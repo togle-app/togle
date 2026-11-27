@@ -33,10 +33,12 @@ export function Todo({
   const [draft, setDraft] = useState('');
   const [menu, setMenu] = useState<Item>();
   const [edit, setEdit] = useState<string>();
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
-  const saving = useRef(false);
+  // What the phone's storage holds, and the newest list that is still to be written to it.
+  const saved = useRef<Item[]>([]);
+  const wanted = useRef<Item[] | undefined>(undefined);
+  const writing = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -47,6 +49,7 @@ export function Todo({
           setError('Could not read your to-dos on this phone.');
           return;
         }
+        saved.current = value ?? [];
         setItems(value ?? []);
       },
       () => {
@@ -58,33 +61,43 @@ export function Todo({
     };
   }, [store, reload]);
 
-  async function save(next: Item[]) {
-    if (!items || saving.current) return false;
-    saving.current = true;
-    setBusy(true);
+  /**
+   * A change is on the screen at the press and written to the phone behind it. Writes go one after the other and the
+   * newest list wins. If the phone cannot write, the list goes back to what is really saved, with a word about it.
+   */
+  function change(next: Item[]) {
+    setItems(next);
     setError('');
+    wanted.current = next;
+    if (!writing.current) write();
+  }
+
+  async function write() {
+    writing.current = true;
     try {
-      await store.write(storageKey, next);
-      setItems(next);
-      return true;
+      while (wanted.current) {
+        const next = wanted.current;
+        wanted.current = undefined;
+        await store.write(storageKey, next);
+        saved.current = next;
+      }
     } catch {
+      wanted.current = undefined;
+      setItems(saved.current);
       setError('Could not save your to-dos. Try again.');
-      return false;
     } finally {
-      saving.current = false;
-      setBusy(false);
+      writing.current = false;
     }
   }
 
-  async function add() {
+  function add() {
     const title = draft.trim();
-    if (!items || !title || saving.current) return;
+    if (!items || !title) return;
     const id =
       Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    if (await save([{ id, title, done: false }, ...items])) {
-      setDraft('');
-      Keyboard.dismiss();
-    }
+    change([{ id, title, done: false }, ...items]);
+    setDraft('');
+    Keyboard.dismiss();
   }
 
   function closeMenu() {
@@ -92,15 +105,13 @@ export function Todo({
     setEdit(undefined);
   }
 
-  async function editItem() {
+  function editItem() {
     const title = edit?.trim();
     if (!items || !menu || !title) return;
-    if (
-      await save(
-        items.map(item => (item.id === menu.id ? { ...item, title } : item)),
-      )
-    )
-      closeMenu();
+    change(
+      items.map(item => (item.id === menu.id ? { ...item, title } : item)),
+    );
+    closeMenu();
   }
 
   const ordered = [...(items ?? [])].sort(
@@ -130,14 +141,14 @@ export function Todo({
           placeholderTextColor={colors.muted}
           value={draft}
           onChangeText={setDraft}
-          editable={!!items && !busy}
+          editable={!!items}
           returnKeyType="done"
           onSubmitEditing={add}
         />
         <Button
           title="Add"
           primary
-          disabled={!items || !draft.trim() || busy}
+          disabled={!items || !draft.trim()}
           onPress={add}
         />
       </View>
@@ -189,7 +200,6 @@ export function Todo({
             <Button
               title="Clear list"
               link
-              disabled={busy}
               onPress={() => {
                 Alert.alert(
                   'Clear personal to-dos?',
@@ -199,7 +209,7 @@ export function Todo({
                     {
                       text: 'Clear list',
                       style: 'destructive',
-                      onPress: () => save([]),
+                      onPress: () => change([]),
                     },
                   ],
                 );
@@ -228,11 +238,10 @@ export function Todo({
                   <Pressable
                     accessibilityRole="checkbox"
                     accessibilityLabel={item.title}
-                    accessibilityState={{ checked: item.done, disabled: busy }}
-                    disabled={busy}
+                    accessibilityState={{ checked: item.done }}
                     style={[styles.toggle, s.grow]}
                     onPress={() =>
-                      save(
+                      change(
                         items.map(current =>
                           current.id === item.id
                             ? { ...current, done: !current.done }
@@ -270,7 +279,6 @@ export function Todo({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={'Options for ' + item.title}
-                    disabled={busy}
                     style={styles.more}
                     onPress={() => {
                       setError('');
@@ -300,13 +308,10 @@ export function Todo({
               <Button title="Edit" onPress={() => setEdit(menu.title)} />
               <Button
                 title="Remove"
-                disabled={busy}
-                onPress={async () => {
-                  if (
-                    items &&
-                    (await save(items.filter(item => item.id !== menu.id)))
-                  )
-                    closeMenu();
+                onPress={() => {
+                  if (!items) return;
+                  change(items.filter(item => item.id !== menu.id));
+                  closeMenu();
                 }}
               />
             </>
@@ -318,7 +323,6 @@ export function Todo({
                 maxLength={240}
                 autoFocus
                 style={s.field}
-                editable={!busy}
                 value={edit}
                 onChangeText={setEdit}
                 returnKeyType="done"
@@ -328,7 +332,7 @@ export function Todo({
                 title="Save"
                 primary
                 onPress={editItem}
-                disabled={busy || !edit.trim()}
+                disabled={!edit.trim()}
               />
             </>
           )}

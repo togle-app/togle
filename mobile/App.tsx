@@ -12,7 +12,13 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import type { Session } from '@supabase/supabase-js';
-import { account, proWaitlist, readPlan, type Plan } from './src/account';
+import {
+  account,
+  deviceStore,
+  proWaitlist,
+  readPlan,
+  type Plan,
+} from './src/account';
 import { SignIn } from './src/SignIn';
 import {
   Block,
@@ -27,6 +33,8 @@ import {
 import { Workspace, type Waitlist } from './src/Workspace';
 
 const logo = require('./assets/togle.png');
+// The plan the account service gave last time, kept on the phone under the account's name.
+const PLAN_KEPT = 'plan-v1';
 // The top and the bottom of the screen are given room by the bar and by the tabs, in their own colour.
 const SIDES = ['left', 'right'] as const;
 type PlanStatus =
@@ -117,10 +125,27 @@ function Togle() {
     if (!userId) return;
     let active = true;
     let request = 0;
+    let answered = false;
+    const store = deviceStore(userId);
+    // The app opens at once on the plan it knew last time, and the account service is asked behind it. What a plan
+    // allows is decided by Togle's services, not by what the phone remembers.
+    store.read<Plan>(PLAN_KEPT).then(
+      plan => {
+        if (!active || answered) return;
+        if (plan === 'free' || plan === 'trial' || plan === 'pro')
+          setEntitlement(previous =>
+            previous?.user === userId
+              ? previous
+              : { user: userId, status: { plan } },
+          );
+      },
+      () => {},
+    );
     const check = () => {
       const revision = ++request;
       const update = (status: PlanStatus) => {
         if (active && revision === request) {
+          answered = answered || !!status.plan;
           setEntitlement(previous =>
             status.error && previous?.user === userId && previous.status.plan
               ? previous
@@ -129,7 +154,10 @@ function Togle() {
         }
       };
       readPlan().then(
-        plan => update({ plan }),
+        plan => {
+          update({ plan });
+          store.write(PLAN_KEPT, plan).catch(() => {});
+        },
         error =>
           update({
             error:
@@ -156,7 +184,13 @@ function Togle() {
       action: 'status' | 'join' | 'leave',
       before?: boolean,
     ) => {
-      setListed({ user, joined: before, busy: true, error: '' });
+      // Joining or leaving shows at the press and goes back, with the reason, if the account service did not take it.
+      setListed({
+        user,
+        joined: action === 'status' ? before : action === 'join',
+        busy: true,
+        error: '',
+      });
       let joined = before;
       let error = '';
       try {

@@ -2,10 +2,12 @@ import React from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import Renderer from 'react-test-renderer';
 import App from '../App';
-import { account, proWaitlist } from '../src/account';
+import { account, proWaitlist, readPlan } from '../src/account';
 import { createPhoneClient } from '../src/device-client';
 import { SignIn, signInProblem } from '../src/SignIn';
 
+// What the phone's own storage holds for the account, as the app left it.
+const mockKept = new Map<string, unknown>();
 jest.mock('../src/account', () => {
   const session = { user: { id: 'account', email: 'test@example.test' } };
   return {
@@ -24,7 +26,12 @@ jest.mock('../src/account', () => {
     },
     readPlan: jest.fn(async () => 'free'),
     proWaitlist: jest.fn(),
-    deviceStore: () => ({ read: async () => null, write: async () => {} }),
+    deviceStore: () => ({
+      read: async (key: string) => mockKept.get(key) ?? null,
+      write: async (key: string, value: unknown) => {
+        mockKept.set(key, value);
+      },
+    }),
     tokenFor: async () => 'test-token',
   };
 });
@@ -253,4 +260,87 @@ test('the top bar runs up under the status bar and the tabs run down under the g
   expect(padded('Togle', 'paddingTop')).toContain(24);
   expect(padded('To-do', 'paddingBottom')).toContain(16);
   await Renderer.act(() => tree.unmount());
+});
+
+test('joining the waitlist shows at the press and goes back, with the reason, if it was not taken', async () => {
+  const waitlist = jest.mocked(proWaitlist);
+  waitlist.mockReset();
+  let refuse!: (failure: Error) => void;
+  waitlist.mockResolvedValueOnce(false);
+  waitlist.mockImplementationOnce(
+    () => new Promise<boolean>((_resolve, reject) => (refuse = reject)),
+  );
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<App />);
+  });
+  const words = () =>
+    tree.root.findAllByType(Text).map(node => node.props.children);
+  const join = tree.root
+    .findAll(node => typeof node.props.onPress === 'function')
+    .find(node =>
+      node
+        .findAllByType(Text)
+        .some(child => child.props.children === 'Join waitlist'),
+    );
+  expect(join).toBeDefined();
+  // The press is not waited for: the account service keeps its answer back.
+  await Renderer.act(async () => {
+    join?.props.onPress();
+  });
+  expect(waitlist).toHaveBeenLastCalledWith('join');
+  expect(words()).toContain('You’re on the Pro waitlist.');
+  await Renderer.act(async () =>
+    refuse(new Error('The Togle Pro waitlist is unavailable. Try again.')),
+  );
+  expect(words()).not.toContain('You’re on the Pro waitlist.');
+  expect(words()).toContain('Join waitlist');
+  expect(words()).toContain(
+    'The Togle Pro waitlist is unavailable. Try again.',
+  );
+  await Renderer.act(() => tree.unmount());
+});
+
+test('the app opens on the plan it knew last time and asks the account service behind it', async () => {
+  jest.mocked(proWaitlist).mockResolvedValue(false);
+  mockKept.set('plan-v1', 'pro');
+  let answer!: (plan: 'free') => void;
+  jest
+    .mocked(readPlan)
+    .mockImplementationOnce(
+      () => new Promise<'free'>(resolve => (answer = resolve)),
+    );
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    onChange({ standing: 'alone', link: 'off', devices: [] });
+    return {
+      ready: Promise.resolve(),
+      pair: jest.fn(),
+      joinInvitation: jest.fn(),
+      cancelPair: jest.fn(),
+      answer: jest.fn(),
+      chat: jest.fn(),
+      readReport: jest.fn(),
+      close: jest.fn(),
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<App />);
+  });
+  try {
+    const words = () =>
+      tree.root.findAllByType(Text).map(node => node.props.children);
+    // The account service has not answered: the app is open on what the plan allowed last time.
+    expect(words()).toContain('Connect this phone');
+    expect(words()).not.toContain('See your agents with Togle Pro');
+    // Its answer decides: the plan is Free now, and that is what is kept for the next start.
+    await Renderer.act(async () => answer('free'));
+    expect(words()).toContain('See your agents with Togle Pro');
+    expect(words()).not.toContain('Connect this phone');
+    expect(mockKept.get('plan-v1')).toBe('free');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+    mockKept.clear();
+    jest.mocked(createPhoneClient).mockReset();
+  }
 });
