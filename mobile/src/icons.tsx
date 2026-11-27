@@ -1,5 +1,6 @@
 import React from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
+import { Pop } from './motion';
 import type { PhoneReceipt } from './phone-report';
 import { useTheme } from './ui';
 
@@ -87,11 +88,14 @@ export function DeliveryTicks({ state }: { state: PhoneReceipt | 'sending' }) {
       accessibilityLabel={label}
       accessibilityLiveRegion="polite"
     >
-      <Icon
-        name={icon}
-        color={state === 'delivered' ? colors.accent : colors.muted}
-        size={16}
-      />
+      {/* A clock that becomes a tick, a tick that becomes two: a small bounce says that something arrived. */}
+      <Pop mark={state}>
+        <Icon
+          name={icon}
+          color={state === 'delivered' ? colors.accent : colors.muted}
+          size={16}
+        />
+      </Pop>
     </View>
   );
 }

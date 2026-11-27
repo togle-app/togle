@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { DeliveryTicks, Icon } from './icons';
+import { Pop } from './motion';
 import type { PhoneQueue } from './phone-report';
 import { Button, ErrorMessage, useTheme } from './ui';
 
@@ -40,7 +41,7 @@ export function ChatDock({
   onChange(value: string): void;
   onSend(): void;
 }) {
-  const { s, colors } = useTheme();
+  const { s, colors, isDark } = useTheme();
   const written = !!draft.text.trim();
   return (
     <View style={[s.divider, { backgroundColor: colors.surface }]}>
@@ -63,42 +64,52 @@ export function ChatDock({
             maxLength={4_000}
             style={[s.field, styles.input]}
           />
-          {stop && !written ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Stop task"
-              accessibilityState={{ disabled: !!stopping, busy: !!stopping }}
-              disabled={stopping}
-              hitSlop={4}
-              onPress={stop}
-              style={[styles.round, { backgroundColor: colors.dangerSoft }]}
-            >
-              {stopping ? (
-                <ActivityIndicator size="small" color={colors.danger} />
-              ) : (
-                <View
-                  style={[styles.square, { backgroundColor: colors.danger }]}
-                />
-              )}
-            </Pressable>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={waiting ? 'Queue message' : 'Send message'}
-              accessibilityState={{ disabled: !written }}
-              testID="chat-send"
-              disabled={!written}
-              hitSlop={4}
-              onPress={onSend}
-              style={[
-                styles.round,
-                { backgroundColor: colors.ink },
-                !written && styles.off,
-              ]}
-            >
-              <Icon name="send" color={colors.bg} size={19} />
-            </Pressable>
-          )}
+          {/* Stop gives its place to the send arrow with the first letter written, and takes it back. */}
+          <Pop
+            mark={stop && !written ? 'stop' : 'send'}
+            style={styles.roundFrame}
+          >
+            {stop && !written ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Stop task"
+                accessibilityState={{ disabled: !!stopping, busy: !!stopping }}
+                disabled={stopping}
+                hitSlop={4}
+                onPress={stop}
+                android_ripple={{ color: colors.line }}
+                style={[styles.round, { backgroundColor: colors.dangerSoft }]}
+              >
+                {stopping ? (
+                  <ActivityIndicator size="small" color={colors.danger} />
+                ) : (
+                  <View
+                    style={[styles.square, { backgroundColor: colors.danger }]}
+                  />
+                )}
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={waiting ? 'Queue message' : 'Send message'}
+                accessibilityState={{ disabled: !written }}
+                testID="chat-send"
+                disabled={!written}
+                hitSlop={4}
+                onPress={onSend}
+                android_ripple={{
+                  color: isDark ? 'rgba(0,0,0,.2)' : 'rgba(255,255,255,.24)',
+                }}
+                style={[
+                  styles.round,
+                  { backgroundColor: colors.ink },
+                  !written && styles.off,
+                ]}
+              >
+                <Icon name="send" color={colors.bg} size={19} />
+              </Pressable>
+            )}
+          </Pop>
         </View>
         {!!status && (
           <Text accessibilityLiveRegion="polite" style={s.secondary}>
@@ -236,6 +247,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 22,
   },
+  // Android draws a touch ripple as a rectangle: the frame around the button cuts it to the circle.
+  roundFrame: { borderRadius: 22, overflow: 'hidden' },
   off: { opacity: 0.5 },
   square: { width: 10, height: 10, borderRadius: 1 },
   notice: {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -19,6 +19,7 @@ import {
   readPlan,
   type Plan,
 } from './src/account';
+import { Appear, Motion } from './src/motion';
 import { SignIn } from './src/SignIn';
 import {
   Block,
@@ -45,7 +46,9 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <Palette>
-        <Togle />
+        <Motion>
+          <Togle />
+        </Motion>
       </Palette>
     </SafeAreaProvider>
   );
@@ -260,6 +263,11 @@ function Togle() {
     setShowAccount(true);
   };
   const page = [s.page, { paddingHorizontal: gutter }];
+  // The first screen after the start is simply there. Signing in or out changes the screen: the next one fades in.
+  const settled = useRef(false);
+  useEffect(() => {
+    if (session !== undefined) settled.current = true;
+  }, [session]);
 
   return (
     <SafeAreaView style={s.fill} edges={SIDES}>
@@ -285,6 +293,11 @@ function Togle() {
             accessibilityLabel="Togle account"
             accessibilityState={{ expanded: showAccount }}
             onPress={openAccount}
+            android_ripple={{
+              color: colors.line,
+              borderless: true,
+              radius: 22,
+            }}
             style={styles.account}
           >
             <View style={[styles.avatar, { backgroundColor: colors.tint }]}>
@@ -310,10 +323,12 @@ function Togle() {
           </Block>
         </View>
       ) : !userId || !email ? (
-        <SignIn />
+        <Appear on={settled.current} rise={0} style={s.fill}>
+          <SignIn />
+        </Appear>
       ) : (
         <>
-          <View style={s.fill}>
+          <Appear on={settled.current} rise={0} style={s.fill}>
             {current?.plan ? (
               <Workspace
                 key={userId}
@@ -335,67 +350,61 @@ function Togle() {
                 <ActivityIndicator color={colors.accent} />
               </View>
             )}
-          </View>
-          {showAccount && (
-            <Sheet onClose={() => setShowAccount(false)}>
-              <Text accessibilityRole="header" style={s.h2}>
-                Togle account
-              </Text>
-              <View>
-                <View style={styles.fact}>
-                  <Text style={s.subtitle}>Email</Text>
-                  <Text selectable style={[s.subtitle, s.strong, styles.value]}>
-                    {email}
+          </Appear>
+          <Sheet open={showAccount} onClose={() => setShowAccount(false)}>
+            <Text accessibilityRole="header" style={s.h2}>
+              Togle account
+            </Text>
+            <View>
+              <View style={styles.fact}>
+                <Text style={s.subtitle}>Email</Text>
+                <Text selectable style={[s.subtitle, s.strong, styles.value]}>
+                  {email}
+                </Text>
+              </View>
+              {current?.plan && (
+                <View style={[styles.fact, s.divider]}>
+                  <Text style={s.subtitle}>Plan</Text>
+                  <Text style={[s.subtitle, s.strong, styles.value]}>
+                    {current.plan === 'free'
+                      ? 'Free'
+                      : current.plan === 'trial'
+                      ? 'Togle Pro trial'
+                      : 'Togle Pro'}
                   </Text>
                 </View>
-                {current?.plan && (
-                  <View style={[styles.fact, s.divider]}>
-                    <Text style={s.subtitle}>Plan</Text>
-                    <Text style={[s.subtitle, s.strong, styles.value]}>
-                      {current.plan === 'free'
-                        ? 'Free'
-                        : current.plan === 'trial'
-                        ? 'Togle Pro trial'
-                        : 'Togle Pro'}
-                    </Text>
-                  </View>
-                )}
-                {pro && (
-                  <View style={[styles.fact, s.divider]}>
-                    <Text style={[s.subtitle, s.grow]}>
-                      {pro.joined ? 'You’re on the Pro waitlist.' : 'Togle Pro'}
-                    </Text>
-                    {(pro.joined !== undefined || !!pro.error) && (
-                      <Button
-                        title={
-                          pro.joined === undefined
-                            ? 'Try again'
-                            : pro.joined
-                            ? 'Leave waitlist'
-                            : 'Join waitlist'
-                        }
-                        primary={pro.joined === false}
-                        disabled={pro.busy}
-                        onPress={pro.change}
-                      />
-                    )}
-                  </View>
-                )}
-              </View>
-              <ErrorMessage message={pro?.error ?? ''} />
-              <ErrorMessage message={signOutError} />
-              <Button
-                title={signingOut ? 'Signing out…' : 'Sign out'}
-                disabled={signingOut}
-                onPress={signOut}
-              />
-              <Button
-                title="Close"
-                link
-                onPress={() => setShowAccount(false)}
-              />
-            </Sheet>
-          )}
+              )}
+              {pro && (
+                <View style={[styles.fact, s.divider]}>
+                  <Text style={[s.subtitle, s.grow]}>
+                    {pro.joined ? 'You’re on the Pro waitlist.' : 'Togle Pro'}
+                  </Text>
+                  {(pro.joined !== undefined || !!pro.error) && (
+                    <Button
+                      title={
+                        pro.joined === undefined
+                          ? 'Try again'
+                          : pro.joined
+                          ? 'Leave waitlist'
+                          : 'Join waitlist'
+                      }
+                      primary={pro.joined === false}
+                      disabled={pro.busy}
+                      onPress={pro.change}
+                    />
+                  )}
+                </View>
+              )}
+            </View>
+            <ErrorMessage message={pro?.error ?? ''} />
+            <ErrorMessage message={signOutError} />
+            <Button
+              title={signingOut ? 'Signing out…' : 'Sign out'}
+              disabled={signingOut}
+              onPress={signOut}
+            />
+            <Button title="Close" link onPress={() => setShowAccount(false)} />
+          </Sheet>
         </>
       )}
     </SafeAreaView>

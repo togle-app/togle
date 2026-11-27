@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  Animated,
   Keyboard,
   Modal,
   Platform,
@@ -21,6 +22,14 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import {
+  arriving,
+  leaving,
+  motion,
+  useGlide,
+  useLinger,
+  useStill,
+} from './motion';
 
 const font = {
   regular: 'Togle-Text-Regular',
@@ -188,6 +197,8 @@ const makeTheme = (colors: typeof light, isDark: boolean) => ({
       paddingHorizontal: 15,
       paddingVertical: 10,
       borderRadius: 10,
+      // Fills its frame, also where a row stretches the frame.
+      flexGrow: 1,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
@@ -362,34 +373,64 @@ export function Button({
   testID?: string;
   style?: StyleProp<ViewStyle>;
 }) {
-  const { s } = useTheme();
+  const { s, colors, isDark } = useTheme();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled: !!disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      testID={testID}
-      style={({ pressed }) => [
-        s.button,
-        primary && s.primary,
-        link && s.link,
-        style,
-        (pressed || disabled) && { opacity: disabled ? 0.5 : 0.72 },
-      ]}
-    >
-      <Text
-        style={[
-          s.buttonText,
-          primary && s.primaryText,
-          link && s.linkText,
-          danger && s.dangerText,
+    <Rounded style={style}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ disabled: !!disabled }}
+        disabled={disabled}
+        onPress={onPress}
+        testID={testID}
+        // A press answers under the finger: Android's ripple there, a dimming on an iPhone.
+        android_ripple={{
+          color: !primary
+            ? colors.line
+            : isDark
+            ? 'rgba(0,0,0,.2)'
+            : 'rgba(255,255,255,.24)',
+        }}
+        style={({ pressed }) => [
+          s.button,
+          primary && s.primary,
+          link && s.link,
+          disabled ? pressStyles.off : dimmed(pressed),
         ]}
       >
-        {title}
-      </Text>
-    </Pressable>
+        <Text
+          style={[
+            s.buttonText,
+            primary && s.primaryText,
+            link && s.linkText,
+            danger && s.dangerText,
+          ]}
+        >
+          {title}
+        </Text>
+      </Pressable>
+    </Rounded>
+  );
+}
+
+/**
+ * A frame around a pressable thing with rounded corners. Android draws a touch ripple as a rectangle, whatever the
+ * corners of the thing pressed: the frame, with the same corners, cuts the ripple to the shape. Where the thing sits
+ * (its margins, its place in a row) is said on the frame.
+ */
+export function Rounded({
+  radius = 10,
+  style,
+  children,
+}: {
+  radius?: number;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={[pressStyles.frame, { borderRadius: radius }, style]}>
+      {children}
+    </View>
   );
 }
 
@@ -413,58 +454,155 @@ export function Block({
   return <View style={[s.block, style]}>{children}</View>;
 }
 
+/**
+ * A sheet from the bottom on a phone, a box in the middle on a tablet; either stays above the keyboard. On a phone it
+ * comes up from below the screen's edge, whole and solid, while the page behind it dims, and goes back down when it is
+ * closed; the box on a tablet fades in a little below its place. Closing counts at the press: with `open` given, the
+ * sheet only stays drawn for the moment it takes to leave, holding what it held last.
+ */
 export function Sheet({
+  open = true,
   onClose,
   children,
 }: {
+  open?: boolean;
+  onClose(): void;
+  children: React.ReactNode;
+}) {
+  // A little longer than the sinking takes: the sheet is never taken away while it can still be seen.
+  const drawn = useLinger(open, motion.sink + 60);
+  const held = useRef(children);
+  if (open) held.current = children;
+  if (!drawn) return null;
+  return (
+    <SheetFrame open={open} onClose={onClose}>
+      {held.current}
+    </SheetFrame>
+  );
+}
+
+/**
+ * The sheet while it is drawn. Each time it starts from below, unseen. How far below is its own height, known once it
+ * has been laid out. Should that word not come, the window's height is taken after a moment: a sheet always shows.
+ */
+function SheetFrame({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
   onClose(): void;
   children: React.ReactNode;
 }) {
   const { s, colors } = useTheme();
   const insets = useInsets();
   const keyboard = useKeyboardSpace();
-  const { width } = useWindowDimensions();
-  // From the bottom on a phone, a box in the middle on a tablet. Either stays above the keyboard.
+  const { width, height } = useWindowDimensions();
   const wide = width > 600;
+  const still = useStill();
+  const [fall] = useState(() => new Animated.Value(height));
+  const [measured, setMeasured] = useState(false);
+  useEffect(() => {
+    if (still) return;
+    const late = setTimeout(() => setMeasured(true), 150);
+    return () => clearTimeout(late);
+  }, [still]);
+  const shown = useGlide(open && (measured || still) ? 1 : 0, {
+    from: 0,
+    ms: open ? motion.page : motion.sink,
+    curve: open ? arriving : leaving,
+  });
   return (
-    <Modal transparent animationType="fade" onRequestClose={onClose}>
+    <Modal transparent animationType="none" onRequestClose={onClose}>
       <View
         ref={keyboard.ref}
         onLayout={keyboard.onLayout}
+        // A sheet on its way out takes no more presses: what was pressed in it counted once.
+        pointerEvents={open ? 'auto' : 'none'}
         style={[
-          sheetStyles.scrim,
+          sheetStyles.frame,
           wide && sheetStyles.middle,
           { paddingBottom: keyboard.space },
         ]}
       >
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            sheetStyles.scrim,
+            { opacity: shown },
+          ]}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close"
           onPress={onClose}
           style={StyleSheet.absoluteFill}
         />
-        <View
+        <Animated.View
+          onLayout={event => {
+            fall.setValue(event.nativeEvent.layout.height);
+            setMeasured(true);
+          }}
           style={[
             s.sheet,
             wide
-              ? [sheetStyles.box, { borderColor: colors.line }]
-              : { paddingBottom: 18 + (keyboard.space ? 0 : insets.bottom) },
+              ? [
+                  sheetStyles.box,
+                  { borderColor: colors.line },
+                  {
+                    opacity: shown,
+                    transform: [
+                      {
+                        translateY: shown.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [16, 0],
+                        }),
+                      },
+                    ],
+                  },
+                ]
+              : {
+                  paddingBottom: 18 + (keyboard.space ? 0 : insets.bottom),
+                  // Unseen only while it waits below the edge; solid from its first step up.
+                  opacity: shown.interpolate({
+                    inputRange: [0, 0.01, 1],
+                    outputRange: [0, 1, 1],
+                  }),
+                  transform: [
+                    {
+                      translateY: Animated.multiply(
+                        shown.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [1, 0],
+                        }),
+                        fall,
+                      ),
+                    },
+                  ],
+                },
           ]}
           accessibilityViewIsModal
         >
           {children}
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );
 }
 
+const pressStyles = StyleSheet.create({
+  off: { opacity: 0.5 },
+  down: { opacity: 0.72 },
+  frame: { overflow: 'hidden' },
+});
+
+/** How a pressed thing looks where there is no ripple under the finger (an iPhone): a little dimmer. */
+export const dimmed = (pressed: boolean) =>
+  pressed && Platform.OS !== 'android' && pressStyles.down;
+
 const sheetStyles = StyleSheet.create({
-  scrim: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(17,20,43,.43)',
-  },
+  frame: { flex: 1, justifyContent: 'flex-end' },
+  scrim: { backgroundColor: 'rgba(17,20,43,.43)' },
   middle: { justifyContent: 'center', alignItems: 'center' },
   box: {
     width: 430,

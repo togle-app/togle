@@ -239,6 +239,7 @@ export function Todo({
                     accessibilityRole="checkbox"
                     accessibilityLabel={item.title}
                     accessibilityState={{ checked: item.done }}
+                    android_ripple={{ color: colors.line }}
                     style={[styles.toggle, s.grow]}
                     onPress={() =>
                       change(
@@ -279,6 +280,11 @@ export function Todo({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={'Options for ' + item.title}
+                    android_ripple={{
+                      color: colors.line,
+                      borderless: true,
+                      radius: 22,
+                    }}
                     style={styles.more}
                     onPress={() => {
                       setError('');
@@ -297,48 +303,50 @@ export function Todo({
           </View>
         )}
       </View>
-      {menu && (
-        <Sheet onClose={closeMenu}>
-          <Text accessibilityRole="header" style={s.h2}>
-            {edit === undefined ? menu.title : 'Edit to-do'}
-          </Text>
-          <ErrorMessage message={error} />
-          {edit === undefined ? (
-            <>
-              <Button title="Edit" onPress={() => setEdit(menu.title)} />
-              <Button
-                title="Remove"
-                onPress={() => {
-                  if (!items) return;
-                  change(items.filter(item => item.id !== menu.id));
-                  closeMenu();
-                }}
-              />
-            </>
-          ) : (
-            <>
-              <TextInput
-                accessibilityLabel="To-do title"
-                testID="todo-edit"
-                maxLength={240}
-                autoFocus
-                style={s.field}
-                value={edit}
-                onChangeText={setEdit}
-                returnKeyType="done"
-                onSubmitEditing={editItem}
-              />
-              <Button
-                title="Save"
-                primary
-                onPress={editItem}
-                disabled={!edit.trim()}
-              />
-            </>
-          )}
-          <Button title="Cancel" link onPress={closeMenu} />
-        </Sheet>
-      )}
+      <Sheet open={!!menu} onClose={closeMenu}>
+        {menu && (
+          <>
+            <Text accessibilityRole="header" style={s.h2}>
+              {edit === undefined ? menu.title : 'Edit to-do'}
+            </Text>
+            <ErrorMessage message={error} />
+            {edit === undefined ? (
+              <>
+                <Button title="Edit" onPress={() => setEdit(menu.title)} />
+                <Button
+                  title="Remove"
+                  onPress={() => {
+                    if (!items) return;
+                    change(items.filter(item => item.id !== menu.id));
+                    closeMenu();
+                  }}
+                />
+              </>
+            ) : (
+              <>
+                <TextInput
+                  accessibilityLabel="To-do title"
+                  testID="todo-edit"
+                  maxLength={240}
+                  autoFocus
+                  style={s.field}
+                  value={edit}
+                  onChangeText={setEdit}
+                  returnKeyType="done"
+                  onSubmitEditing={editItem}
+                />
+                <Button
+                  title="Save"
+                  primary
+                  onPress={editItem}
+                  disabled={!edit.trim()}
+                />
+              </>
+            )}
+            <Button title="Cancel" link onPress={closeMenu} />
+          </>
+        )}
+      </Sheet>
     </>
   );
 }

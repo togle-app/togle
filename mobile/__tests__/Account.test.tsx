@@ -1,9 +1,10 @@
 import React from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, StyleSheet, Text, TextInput, View } from 'react-native';
 import Renderer from 'react-test-renderer';
 import App from '../App';
 import { account, proWaitlist, readPlan } from '../src/account';
 import { createPhoneClient } from '../src/device-client';
+import { motion } from '../src/motion';
 import { SignIn, signInProblem } from '../src/SignIn';
 
 // What the phone's own storage holds for the account, as the app left it.
@@ -342,5 +343,105 @@ test('the app opens on the plan it knew last time and asks the account service b
     await Renderer.act(() => tree.unmount());
     mockKept.clear();
     jest.mocked(createPhoneClient).mockReset();
+  }
+});
+
+test('the step to the code’s page and back is a short movement, and the first page is simply there', async () => {
+  const send = jest.mocked(account!.auth.signInWithOtp);
+  send.mockReset();
+  send.mockResolvedValue({ error: null } as never);
+  motion.still = false;
+  const moved = jest.spyOn(Animated, 'timing');
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<SignIn />);
+  });
+  try {
+    const words = () =>
+      tree.root.findAllByType(Text).map(node => node.props.children);
+    const press = (title: string) =>
+      Renderer.act(async () => {
+        const button = tree.root
+          .findAll(node => typeof node.props.onPress === 'function')
+          .find(node =>
+            node
+              .findAllByType(Text)
+              .some(child => child.props.children === title),
+          );
+        expect(button).toBeDefined();
+        await button?.props.onPress();
+      });
+    expect(moved).not.toHaveBeenCalled();
+    const email = tree.root
+      .findAllByType(TextInput)
+      .find(node => node.props.testID === 'account-email')!;
+    await Renderer.act(async () =>
+      email.props.onChangeText('test@example.test'),
+    );
+    expect(moved).not.toHaveBeenCalled();
+
+    await press('Email me a code');
+    expect(words()).toContain('Check your email');
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(moved.mock.calls[0][1]).toMatchObject({
+      toValue: 1,
+      useNativeDriver: true,
+    });
+    // Asked for again, the page is the same one: nothing moves.
+    await press('Resend code');
+    expect(moved).toHaveBeenCalledTimes(1);
+    await press('Use another address');
+    expect(words()).toContain('Sign in to your Togle account');
+    expect(moved).toHaveBeenCalledTimes(2);
+  } finally {
+    await Renderer.act(() => tree.unmount());
+    moved.mockRestore();
+    motion.still = true;
+  }
+});
+
+test('the first screen is simply there, and signing out or in fades the next one in', async () => {
+  jest.mocked(proWaitlist).mockResolvedValue(false);
+  type Changed = (event: string, session: unknown) => void;
+  let changed!: Changed;
+  const listened = jest
+    .spyOn(account!.auth, 'onAuthStateChange')
+    .mockImplementation(((handler: Changed) => {
+      changed = handler;
+      return { data: { subscription: { unsubscribe() {} } } };
+    }) as never);
+  motion.still = false;
+  const moved = jest.spyOn(Animated, 'timing');
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<App />);
+  });
+  try {
+    const words = () =>
+      tree.root.findAllByType(Text).map(node => node.props.children);
+    expect(words()).toContain('See your agents with Togle Pro');
+    expect(moved).not.toHaveBeenCalled();
+
+    await Renderer.act(async () => changed('SIGNED_OUT', null));
+    expect(words()).toContain('Sign in to your Togle account');
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(moved.mock.calls[0][1]).toMatchObject({
+      toValue: 1,
+      useNativeDriver: true,
+    });
+
+    await Renderer.act(async () =>
+      changed('SIGNED_IN', {
+        user: { id: 'account', email: 'test@example.test' },
+      }),
+    );
+    expect(words()).toContain('See your agents with Togle Pro');
+    expect(moved).toHaveBeenCalledTimes(2);
+  } finally {
+    await Renderer.act(() => tree.unmount());
+    moved.mockRestore();
+    listened.mockRestore();
+    motion.still = true;
+    mockKept.clear();
   }
 });

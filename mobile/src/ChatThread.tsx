@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
+import { Appear } from './motion';
 import type { PhoneActivity, PhoneReceipt } from './phone-report';
 import { activityKey, type SentMessage } from './sent';
 import { Button, useTheme } from './ui';
@@ -197,12 +198,19 @@ export function ChatThread({
     () => placeAnswers(activity, answers),
     [activity, answers],
   );
-  const items: { key: string; yours: boolean; node: React.ReactNode }[] = [];
+  const items: {
+    key: string;
+    yours: boolean;
+    /** Settles in when it comes after the conversation first showed. A line of yours from the record does not. */
+    moves: boolean;
+    node: React.ReactNode;
+  }[] = [];
   const addAnswers = (position: number) => {
     for (const answer of receipts.get(position) ?? []) {
       items.push({
         key: 'answer:' + answer.request,
         yours: true,
+        moves: true,
         node: (
           <YouCard
             text={answer.choice}
@@ -219,6 +227,7 @@ export function ChatThread({
     items.push({
       key: entry.id === undefined ? 'at:' + index : activityKey(entry),
       yours: entry.kind === 'you',
+      moves: entry.kind !== 'you',
       node: <Message entry={entry} agent={agent} />,
     });
   });
@@ -227,6 +236,7 @@ export function ChatThread({
     items.push({
       key: 'sent:' + message.id,
       yours: true,
+      moves: true,
       node: (
         <YouCard
           text={message.text}
@@ -243,14 +253,48 @@ export function ChatThread({
       ),
     });
   }
+  // What is there when the conversation first shows, or when the computer's record first arrives, is simply there.
+  // What comes after settles in: a reply, a work line, a message written here. A line of yours from the record takes
+  // the place of its own card without a movement. Each line is decided once, when it first shows, and only a line
+  // that moves gets a moving frame around it.
+  const firstDraw = useRef(true);
+  const arrived = useRef(activity.length > 0);
+  const [decided] = useState(() => new Map<string, boolean>());
+  const settles = (item: (typeof items)[number]) => {
+    let moving = decided.get(item.key);
+    if (moving === undefined) {
+      moving =
+        item.moves && !firstDraw.current && (item.yours || arrived.current);
+      decided.set(item.key, moving);
+    }
+    return moving;
+  };
+  const shown = new Set(items.map(item => item.key));
+  const lines = activity.length;
+  useEffect(() => {
+    firstDraw.current = false;
+    if (lines) arrived.current = true;
+    for (const key of [...decided.keys()])
+      if (!shown.has(key)) decided.delete(key);
+  });
   return (
     <>
-      {items.map((item, index) => (
-        <React.Fragment key={item.key}>
-          {item.yours && index > 0 && <View style={[s.divider, styles.turn]} />}
-          {item.node}
-        </React.Fragment>
-      ))}
+      {items.map((item, index) => {
+        const turn = item.yours && index > 0 && (
+          <View style={[s.divider, styles.turn]} />
+        );
+        return settles(item) ? (
+          <Appear key={item.key} rise={item.yours ? 14 : 6}>
+            {turn}
+            {item.node}
+          </Appear>
+        ) : (
+          <React.Fragment key={item.key}>
+            {turn}
+            {item.node}
+          </React.Fragment>
+        );
+      })}
     </>
   );
 }

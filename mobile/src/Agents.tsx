@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -8,6 +9,7 @@ import {
 } from 'react-native';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
+import { Appear, Turn } from './motion';
 import {
   AccountLimits,
   UsageReadings,
@@ -16,7 +18,7 @@ import {
   type LoadReport,
 } from './ReportUsage';
 import { StatusPill } from './Session';
-import { Block, Button, usePageTitle, useTheme } from './ui';
+import { Block, Button, Rounded, usePageTitle, useTheme } from './ui';
 
 type Filter = 'all' | 'waiting' | 'working';
 type Props = {
@@ -128,17 +130,16 @@ export function Agents({
             accessibilityLabel="Agent usage"
             accessibilityState={{ expanded: usageOpen }}
             onPress={() => setUsageOpen(open => !open)}
+            android_ripple={{ color: colors.line }}
             style={styles.usageHeading}
           >
             <Icon name="usage" color={colors.muted} size={18} />
             <Text style={[styles.usageTitle, s.strong, s.grow]}>
               Agent usage
             </Text>
-            <Icon
-              name={usageOpen ? 'down' : 'right'}
-              color={colors.muted}
-              size={14}
-            />
+            <Turn open={usageOpen}>
+              <Icon name="right" color={colors.muted} size={14} />
+            </Turn>
           </Pressable>
           {usageOpen &&
             usage.map(({ device, providers }) => (
@@ -164,37 +165,42 @@ export function Agents({
               ['working', 'Working', counts.working],
             ] as const
           ).map(([value, name, amount]) => (
-            <Pressable
-              key={value}
-              accessibilityRole="button"
-              accessibilityLabel={
-                amount === undefined ? name : `${name} ${amount}`
-              }
-              accessibilityState={{ selected: filter === value }}
-              onPress={() => setFilter(value)}
-              style={[
-                styles.filter,
-                compact && styles.filterCompact,
-                filter === value
-                  ? { backgroundColor: colors.tint, borderColor: colors.accent }
-                  : {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.line,
-                    },
-              ]}
-            >
-              <Text
+            <Rounded key={value} radius={24}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  amount === undefined ? name : `${name} ${amount}`
+                }
+                accessibilityState={{ selected: filter === value }}
+                onPress={() => setFilter(value)}
+                android_ripple={{ color: colors.line }}
                 style={[
-                  s.label,
-                  { color: filter === value ? colors.accent : colors.muted },
+                  styles.filter,
+                  compact && styles.filterCompact,
+                  filter === value
+                    ? {
+                        backgroundColor: colors.tint,
+                        borderColor: colors.accent,
+                      }
+                    : {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.line,
+                      },
                 ]}
               >
-                {name}
-                {amount !== undefined && (
-                  <Text style={styles.amount}>{' ' + amount}</Text>
-                )}
-              </Text>
-            </Pressable>
+                <Text
+                  style={[
+                    s.label,
+                    { color: filter === value ? colors.accent : colors.muted },
+                  ]}
+                >
+                  {name}
+                  {amount !== undefined && (
+                    <Text style={styles.amount}>{' ' + amount}</Text>
+                  )}
+                </Text>
+              </Pressable>
+            </Rounded>
           ))}
         </View>
       )}
@@ -250,7 +256,7 @@ function DeviceUsage({
   );
   const agents = report?.kind === 'usage' ? report.agents : [];
   return (
-    <View style={[s.divider, styles.usageGroup]}>
+    <Appear rise={4} style={[s.divider, styles.usageGroup]}>
       <Text style={[s.label, styles.usageHost, { color: colors.muted }]}>
         {device.name}
       </Text>
@@ -275,24 +281,25 @@ function DeviceUsage({
               </View>
               {!!limits?.length && (
                 <>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${name} account limits on ${device.name}`}
-                    accessibilityState={{ expanded: open }}
-                    onPress={() => toggle(key)}
-                    style={styles.limits}
-                  >
-                    <Text style={s.small}>Account limits</Text>
-                    <Icon
-                      name={open ? 'down' : 'right'}
-                      color={colors.muted}
-                      size={12}
-                    />
-                  </Pressable>
+                  <Rounded radius={8} style={styles.limitsFrame}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${name} account limits on ${device.name}`}
+                      accessibilityState={{ expanded: open }}
+                      onPress={() => toggle(key)}
+                      android_ripple={{ color: colors.line }}
+                      style={styles.limits}
+                    >
+                      <Text style={s.small}>Account limits</Text>
+                      <Turn open={open}>
+                        <Icon name="right" color={colors.muted} size={12} />
+                      </Turn>
+                    </Pressable>
+                  </Rounded>
                   {open && (
-                    <View style={styles.limitRows}>
+                    <Appear rise={4} style={styles.limitRows}>
                       <AccountLimits limits={limits} />
-                    </View>
+                    </Appear>
                   )}
                 </>
               )}
@@ -300,7 +307,7 @@ function DeviceUsage({
           </View>
         );
       })}
-    </View>
+    </Appear>
   );
 }
 
@@ -349,6 +356,7 @@ function DeviceCard({
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         onPress={() => toggle(deviceKey)}
+        android_ripple={{ color: colors.line }}
         style={[styles.deviceHead, side]}
       >
         <View style={[styles.deviceIcon, { backgroundColor: fill }]}>
@@ -371,11 +379,9 @@ function DeviceCard({
             </Text>
           </View>
         </View>
-        <Icon
-          name={expanded ? 'down' : 'right'}
-          color={colors.muted}
-          size={19}
-        />
+        <Turn open={expanded}>
+          <Icon name="right" color={colors.muted} size={19} />
+        </Turn>
       </Pressable>
       {expanded &&
         (tasks.length ? (
@@ -387,14 +393,13 @@ function DeviceCard({
                   <Pressable
                     accessibilityRole="button"
                     accessibilityState={{ expanded: !folded[key] }}
+                    android_ripple={{ color: colors.line }}
                     style={[styles.folder, s.divider]}
                     onPress={() => toggle(key)}
                   >
-                    <Icon
-                      name={folded[key] ? 'right' : 'down'}
-                      color={colors.muted}
-                      size={14}
-                    />
+                    <Turn open={!folded[key]}>
+                      <Icon name="right" color={colors.muted} size={14} />
+                    </Turn>
                     <Text style={[s.label, { color: colors.muted }]}>
                       {folder}
                     </Text>
@@ -407,12 +412,16 @@ function DeviceCard({
                       accessibilityRole="button"
                       onPressIn={onPeek && (() => onPeek(item))}
                       onPress={() => onOpen(item)}
+                      android_ripple={{ color: colors.line }}
                       style={({ pressed }) => [
                         styles.row,
                         side,
                         compact && styles.rowCompact,
                         s.divider,
-                        pressed && { backgroundColor: colors.raised },
+                        pressed &&
+                          Platform.OS !== 'android' && {
+                            backgroundColor: colors.raised,
+                          },
                       ]}
                     >
                       <AgentMark agent={item.agent} size={compact ? 27 : 31} />
@@ -479,8 +488,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    alignSelf: 'flex-start',
+    // Room around the words for the touch ripple.
+    paddingHorizontal: 8,
   },
+  // The room is taken back outside, so the words stay where they were.
+  limitsFrame: { alignSelf: 'flex-start', marginHorizontal: -8 },
   limitRows: { paddingBottom: 5 },
   filters: {
     flexDirection: 'row',

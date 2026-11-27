@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   BackHandler,
+  Easing,
   Keyboard,
   Platform,
   Pressable,
@@ -25,6 +27,7 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
+import { arriving, leaving, motion, passing, useStill } from './motion';
 import {
   keepReport,
   reportKey,
@@ -108,6 +111,8 @@ export function Workspace({
   const [showPaste, setShowPaste] = useState(false);
   const [invitation, setInvitation] = useState('');
   const [selected, setSelected] = useState<Selection>();
+  // The session that was just closed: it stays drawn while it moves off the screen.
+  const [closing, setClosing] = useState<Selection>();
   const [answers, setAnswers] = useState<Record<string, Answer[]>>({});
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [sent, setSent] = useState<Record<string, SentMessage[]>>({});
@@ -143,11 +148,11 @@ export function Workspace({
     }
   }
 
-  const host =
-    selected && devices.find(device => device.device === selected.host);
-  const task = host?.tasks.find(item => item.key === selected?.task);
+  const drawn = selected ?? closing;
+  const host = drawn && devices.find(device => device.device === drawn.host);
+  const task = host?.tasks.find(item => item.key === drawn?.task);
   const request = task && questionIn(task);
-  const key = selected && sessionKey(selected.host, selected.task);
+  const key = drawn && sessionKey(drawn.host, drawn.task);
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
   const activeSession = tab === 'Agents' && !!selected && !!host;
   const canReply = connected && !!host?.canAct;
@@ -182,6 +187,7 @@ export function Workspace({
         }
         if (state.standing === 'removed') {
           setSelected(undefined);
+          setClosing(undefined);
           setAnswers({});
           setDrafts({});
           setSent({});
@@ -205,14 +211,22 @@ export function Workspace({
   useEffect(() => {
     if (!activeSession) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      setClosing(selected);
       setSelected(undefined);
       return true;
     });
     return () => listener.remove();
-  }, [activeSession]);
+  }, [activeSession, selected]);
+
+  // Back to the list at the press; the page keeps its place on the screen for the moment it takes to move away.
+  function closeSession() {
+    setClosing(selected);
+    setSelected(undefined);
+  }
 
   function openSession(device: Device, next: Task) {
     Keyboard.dismiss();
+    setClosing(undefined);
     setSelected({
       host: device.device,
       task: next.key,
@@ -553,7 +567,10 @@ export function Workspace({
   return (
     <View style={s.fill}>
       <View style={s.grow}>
-        <Pane active={tab === 'Agents' && !activeSession}>
+        <Pane
+          active={tab === 'Agents' && !activeSession}
+          shift={activeSession ? -PAGE_SHIFT : 0}
+        >
           <Agents
             devices={devices}
             active={tab === 'Agents' && !activeSession}
@@ -568,20 +585,26 @@ export function Workspace({
         <Pane active={tab === 'To-do'} narrow>
           <Todo userId={userId} waiting={waiting} onOpen={openSession} />
         </Pane>
-        {selected && host && (
-          <Pane key={key} active={activeSession} detail>
+        {drawn && host && (
+          <Pane
+            key={key}
+            active={activeSession}
+            detail
+            shift={tab === 'Agents' ? PAGE_SHIFT : 0}
+            onGone={() => setClosing(now => (now === drawn ? undefined : now))}
+          >
             <Session
               host={host}
               task={task}
-              sessionKey={selected.task}
-              title={selected.title}
-              agent={selected.agent}
+              sessionKey={drawn.task}
+              title={drawn.title}
+              agent={drawn.agent}
               request={request}
               answers={sessionAnswers}
               canReply={canReply}
               active={activeSession}
               loadReport={loadReport}
-              onBack={() => setSelected(undefined)}
+              onBack={closeSession}
               onReply={reply}
               draft={(key && drafts[key]) || EMPTY_DRAFT}
               changeDraft={changeDraft}
@@ -610,10 +633,15 @@ export function Workspace({
               accessibilityRole="tab"
               accessibilityLabel={name}
               accessibilityState={{ selected: tab === name }}
+              android_ripple={{
+                color: colors.line,
+                borderless: true,
+                radius: 44,
+              }}
               style={styles.tab}
               onPress={() => {
                 Keyboard.dismiss();
-                if (name === 'Agents' && tab === name) setSelected(undefined);
+                if (name === 'Agents' && tab === name) closeSession();
                 setTab(name);
               }}
             >
@@ -650,24 +678,119 @@ export function Workspace({
   );
 }
 
-// Keep each pane laid out so its scroll offset survives opening a session or switching tabs.
+/** How far a page comes in from, and a list steps aside to: a short way, with a fade, as Android moves between pages. */
+const PAGE_SHIFT = 30;
+
+/**
+ * Keep each pane laid out so its scroll offset survives opening a session or switching tabs. One page gives way to the
+ * next the way Android does it: what leaves fades out first, and only then does what comes show, so two pages are
+ * never seen through each other. A page comes in from the side it was put away to, and leaves to it: a session to the
+ * right, the list under it to the left, a tab on the spot. What is pressed counts at once; the movement only follows.
+ */
 function Pane({
   active,
   detail,
   narrow,
+  shift = 0,
+  onGone,
   children,
 }: {
   active: boolean;
   detail?: boolean;
   /** A single list reads best as a column; the Agents page takes the width for two columns of computers. */
   narrow?: boolean;
+  /** Where it is while put away, to the right (more than 0) or to the left of its place. */
+  shift?: number;
+  /** Put away and off the screen: a page that was closed can be dropped now. */
+  onGone?(): void;
   children: React.ReactNode;
 }) {
   const { s } = useTheme();
   const gutter = useGutter();
+  const still = useStill();
+  // A page that is opened comes in; the lists are simply there when the app starts.
+  const start = active && !(detail && !still) ? 1 : 0;
+  // Its place, from put away (0) to where it belongs (1), and how much of it is seen.
+  const [place] = useState(() => new Animated.Value(start));
+  const [seen] = useState(() => new Animated.Value(start));
+  const at = useRef(start);
+  const away = useRef(shift);
+  if (!active) away.current = shift;
+  const gone = useRef(onGone);
+  gone.current = onGone;
+  const [moving, setMoving] = useState(false);
+  useEffect(() => {
+    const to = active ? 1 : 0;
+    if (still) {
+      at.current = to;
+      place.setValue(to);
+      seen.setValue(to);
+      setMoving(false);
+      if (!active) gone.current?.();
+      return;
+    }
+    if (at.current === to) return;
+    at.current = to;
+    setMoving(true);
+    const run = Animated.parallel(
+      active
+        ? [
+            // It shows fast once the other page is gone, and glides the rest of its way while it is read.
+            Animated.timing(seen, {
+              toValue: 1,
+              delay: motion.leave,
+              duration: motion.page - motion.leave,
+              easing: arriving,
+              useNativeDriver: true,
+            }),
+            Animated.timing(place, {
+              toValue: 1,
+              delay: motion.leave,
+              duration: motion.page - motion.leave,
+              easing: passing,
+              useNativeDriver: true,
+            }),
+          ]
+        : [
+            Animated.timing(seen, {
+              toValue: 0,
+              duration: motion.leave,
+              easing: Easing.linear,
+              useNativeDriver: true,
+            }),
+            Animated.timing(place, {
+              toValue: 0,
+              duration: motion.leave,
+              easing: leaving,
+              useNativeDriver: true,
+            }),
+          ],
+    );
+    run.start(({ finished }) => {
+      if (!finished) return;
+      setMoving(false);
+      if (!active) gone.current?.();
+    });
+    return () => run.stop();
+  }, [active, still, place, seen]);
   return (
-    <View
-      style={[StyleSheet.absoluteFill, !active && styles.hidden]}
+    <Animated.View
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          opacity: seen,
+          transform: [
+            {
+              translateX: place.interpolate({
+                inputRange: [0, 1],
+                outputRange: [away.current, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+      // A page that fades is drawn once and moved as a picture, on Android too.
+      renderToHardwareTextureAndroid={moving}
       pointerEvents={active ? 'auto' : 'none'}
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
@@ -688,14 +811,13 @@ function Pane({
           {children}
         </ScrollView>
       )}
-    </View>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   page: { alignSelf: 'center', width: '100%' },
   wide: { maxWidth: 1040 },
-  hidden: { opacity: 0 },
   gate: {
     alignItems: 'center',
     paddingVertical: 26,

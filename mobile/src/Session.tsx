@@ -21,6 +21,7 @@ import {
 import { activityKey, ChatThread, type Answer } from './ChatThread';
 import type { Device, PhoneChatAction, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
+import { Appear, Spin } from './motion';
 import type {
   PhoneActivity,
   PhoneDelivery,
@@ -37,6 +38,8 @@ import { unplaced, type SentMessage } from './sent';
 import {
   Button,
   ErrorMessage,
+  Rounded,
+  dimmed,
   useKeyboardSpace,
   useLate,
   useTheme,
@@ -85,7 +88,11 @@ export function StatusPill({ state }: { state: Task['state'] }) {
       : [{ backgroundColor: ink }, state === 'stopped' && styles.square];
   return (
     <View style={[styles.pill, { backgroundColor: fill }]}>
-      <View style={[styles.dot, mark]} />
+      {state === 'working' ? (
+        <Spin on style={[styles.dot, mark]} />
+      ) : (
+        <View style={[styles.dot, mark]} />
+      )}
       <Text style={[s.tiny, { color: ink }]}>{statuses[state]}</Text>
     </View>
   );
@@ -118,15 +125,18 @@ function SessionHeader({
     <View style={[styles.headerBand, { borderColor: colors.line }]}>
       <View style={[styles.header, { paddingHorizontal: side }]}>
         <View style={styles.breadcrumb}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back to Agents"
-            onPress={onBack}
-            style={styles.back}
-          >
-            <Icon name="left" color={colors.accent} size={19} />
-            <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
-          </Pressable>
+          <Rounded radius={8} style={styles.backFrame}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to Agents"
+              onPress={onBack}
+              android_ripple={{ color: colors.line }}
+              style={styles.back}
+            >
+              <Icon name="left" color={colors.accent} size={19} />
+              <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
+            </Pressable>
+          </Rounded>
           <Text numberOfLines={1} style={[s.meta, s.grow]}>
             {host.name}
             {task?.folder ? '  /  ' + task.folder : ''}
@@ -248,6 +258,11 @@ export function Session({
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const followsLatest = useRef(true);
   const [away, setAway] = useState(false);
+  // What a session shows when it opens is simply there. A question or a hand-back that comes later settles in.
+  const opened = useRef(false);
+  useEffect(() => {
+    opened.current = true;
+  }, []);
   const [actionError, setActionError] = useState('');
   const [activityRevision, setActivityRevision] = useState(0);
   // What goes to the computer goes one after the other, in the order of the presses: no press is lost to another.
@@ -523,7 +538,7 @@ export function Session({
                 onRemove={forget}
               />
               {pending ? (
-                <View testID="chat-question" style={card}>
+                <Appear on={opened.current} testID="chat-question" style={card}>
                   <Text
                     accessibilityRole="header"
                     selectable
@@ -534,27 +549,29 @@ export function Session({
                   {canReply ? (
                     <View style={styles.choices}>
                       {pending.choices?.map((choice, index) => (
-                        <Pressable
-                          key={index}
-                          accessibilityRole="button"
-                          testID={'answer-choice-' + index}
-                          onPress={() =>
-                            onReply(
-                              index,
-                              lastEntry ? activityKey(lastEntry) : undefined,
-                            )
-                          }
-                          style={({ pressed }) => [
-                            s.button,
-                            styles.choice,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text style={[s.buttonText, styles.choiceText]}>
-                            {choice}
-                          </Text>
-                          <Icon name="right" color={colors.ink} size={19} />
-                        </Pressable>
+                        <Rounded key={index}>
+                          <Pressable
+                            accessibilityRole="button"
+                            testID={'answer-choice-' + index}
+                            onPress={() =>
+                              onReply(
+                                index,
+                                lastEntry ? activityKey(lastEntry) : undefined,
+                              )
+                            }
+                            android_ripple={{ color: colors.line }}
+                            style={({ pressed }) => [
+                              s.button,
+                              styles.choice,
+                              dimmed(pressed),
+                            ]}
+                          >
+                            <Text style={[s.buttonText, styles.choiceText]}>
+                              {choice}
+                            </Text>
+                            <Icon name="right" color={colors.ink} size={19} />
+                          </Pressable>
+                        </Rounded>
                       ))}
                     </View>
                   ) : (
@@ -563,7 +580,7 @@ export function Session({
                     </Text>
                   )}
                   <ErrorMessage message={error ?? ''} />
-                </View>
+                </Appear>
               ) : (
                 <>
                   {host.online && !task && !displayedAnswer && (
@@ -611,7 +628,11 @@ export function Session({
                     </View>
                   )}
                   {handBack && (
-                    <View testID="session-hand-back" style={card}>
+                    <Appear
+                      on={opened.current}
+                      testID="session-hand-back"
+                      style={card}
+                    >
                       <Text
                         accessibilityRole="header"
                         style={[s.h2, styles.questionTitle]}
@@ -630,7 +651,7 @@ export function Session({
                           onPress={stopTask}
                         />
                       )}
-                    </View>
+                    </Appear>
                   )}
                   {host.online &&
                     task &&
@@ -670,18 +691,21 @@ export function Session({
             </View>
           </ScrollView>
           {away && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Go to the latest"
-              onPress={latest}
-              style={[
-                styles.latest,
-                { backgroundColor: colors.surface, borderColor: colors.line },
-              ]}
-            >
-              <Icon name="down" color={colors.accent} size={14} />
-              <Text style={[s.label, { color: colors.accent }]}>Latest</Text>
-            </Pressable>
+            <Appear style={styles.latestPlace}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Go to the latest"
+                onPress={latest}
+                android_ripple={{ color: colors.line }}
+                style={[
+                  styles.latest,
+                  { backgroundColor: colors.surface, borderColor: colors.line },
+                ]}
+              >
+                <Icon name="down" color={colors.accent} size={14} />
+                <Text style={[s.label, { color: colors.accent }]}>Latest</Text>
+              </Pressable>
+            </Appear>
           )}
         </View>
         {canSend ? (
@@ -729,7 +753,16 @@ const styles = StyleSheet.create({
   headerBand: { borderBottomWidth: 1 },
   header: { paddingBottom: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  back: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  back: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    // Room around the words for the touch ripple.
+    paddingHorizontal: 8,
+  },
+  // The room is taken back outside, so the words stay where they were.
+  backFrame: { marginHorizontal: -8 },
   title: { fontSize: 23, letterSpacing: -0.8 },
   identity: {
     flexDirection: 'row',
@@ -771,7 +804,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   choiceText: { flexShrink: 1, textAlign: 'left' },
-  pressed: { opacity: 0.72 },
   stopTask: { alignSelf: 'flex-start', marginTop: 2 },
   loading: { marginTop: 18 },
   unread: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -782,10 +814,15 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     overflow: 'hidden',
   },
-  latest: {
+  // Its rounded ends cut the touch ripple of the button inside to the same shape.
+  latestPlace: {
     position: 'absolute',
     bottom: 12,
     alignSelf: 'center',
+    borderRadius: 24,
+    overflow: 'hidden',
+  },
+  latest: {
     minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',

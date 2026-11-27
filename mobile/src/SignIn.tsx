@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Keyboard,
   ScrollView,
@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { account } from './account';
+import { Appear } from './motion';
 import {
   Block,
   Button,
@@ -63,6 +64,11 @@ export function SignIn() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  // The first page is simply there. The step to the code's page, and back, is a short movement.
+  const stepped = useRef(false);
+  useEffect(() => {
+    stepped.current = true;
+  }, []);
   const address = email.trim();
   const validEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address);
   // The card sits a little down the page and takes more room inside on a tablet.
@@ -124,95 +130,102 @@ export function SignIn() {
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        <Block style={[styles.card, card]}>
-          <Text accessibilityRole="header" style={[s.h1, styles.heading]}>
-            {sent ? 'Check your email' : 'Sign in to your Togle account'}
-          </Text>
-          <Text style={s.secondary}>
-            {sent
-              ? 'Enter the sign-in code sent to ' + address + '.'
-              : 'Use the same account as your computers. With Togle Pro, their agents appear here.'}
-          </Text>
-          {account ? (
-            <View style={styles.fields}>
-              <View style={styles.field}>
-                <Text style={s.label}>{sent ? 'Code' : 'Email'}</Text>
-                {sent ? (
-                  <TextInput
-                    accessibilityLabel="Code from the email"
-                    testID="account-code"
-                    autoFocus
-                    autoComplete="one-time-code"
-                    keyboardType="number-pad"
-                    maxLength={10}
-                    onChangeText={value => setCode(value.replace(/\D/g, ''))}
-                    editable={!busy}
-                    style={s.field}
-                    value={code}
-                    returnKeyType="go"
-                    onSubmitEditing={() => run('verify')}
-                  />
-                ) : (
-                  <TextInput
-                    accessibilityLabel="Email address"
-                    testID="account-email"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="email"
-                    keyboardType="email-address"
-                    placeholder="you@example.com"
-                    placeholderTextColor={colors.muted}
-                    maxLength={254}
-                    editable={!busy}
-                    onChangeText={setEmail}
-                    style={s.field}
-                    value={email}
-                    returnKeyType="go"
-                    onSubmitEditing={() => run('send')}
-                  />
+        <Block style={card}>
+          {/* The card stays where it is. What it holds changes with a short movement when a code is on its way. */}
+          <Appear
+            key={sent ? 'code' : 'email'}
+            on={stepped.current}
+            style={styles.card}
+          >
+            <Text accessibilityRole="header" style={[s.h1, styles.heading]}>
+              {sent ? 'Check your email' : 'Sign in to your Togle account'}
+            </Text>
+            <Text style={s.secondary}>
+              {sent
+                ? 'Enter the sign-in code sent to ' + address + '.'
+                : 'Use the same account as your computers. With Togle Pro, their agents appear here.'}
+            </Text>
+            {account ? (
+              <View style={styles.fields}>
+                <View style={styles.field}>
+                  <Text style={s.label}>{sent ? 'Code' : 'Email'}</Text>
+                  {sent ? (
+                    <TextInput
+                      accessibilityLabel="Code from the email"
+                      testID="account-code"
+                      autoFocus
+                      autoComplete="one-time-code"
+                      keyboardType="number-pad"
+                      maxLength={10}
+                      onChangeText={value => setCode(value.replace(/\D/g, ''))}
+                      editable={!busy}
+                      style={s.field}
+                      value={code}
+                      returnKeyType="go"
+                      onSubmitEditing={() => run('verify')}
+                    />
+                  ) : (
+                    <TextInput
+                      accessibilityLabel="Email address"
+                      testID="account-email"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      autoComplete="email"
+                      keyboardType="email-address"
+                      placeholder="you@example.com"
+                      placeholderTextColor={colors.muted}
+                      maxLength={254}
+                      editable={!busy}
+                      onChangeText={setEmail}
+                      style={s.field}
+                      value={email}
+                      returnKeyType="go"
+                      onSubmitEditing={() => run('send')}
+                    />
+                  )}
+                </View>
+                <ErrorMessage message={error} />
+                {!!note && (
+                  <Text accessibilityLiveRegion="polite" style={s.secondary}>
+                    {note}
+                  </Text>
+                )}
+                <Button
+                  title={
+                    busy ? 'Please wait…' : sent ? 'Sign in' : 'Email me a code'
+                  }
+                  primary
+                  disabled={busy || (sent ? code.length < 6 : !validEmail)}
+                  onPress={() => run(sent ? 'verify' : 'send')}
+                />
+                {sent && (
+                  <View style={[s.actions, styles.links]}>
+                    <Button
+                      title="Resend code"
+                      link
+                      disabled={busy}
+                      onPress={() => run('send')}
+                    />
+                    <Button
+                      title="Use another address"
+                      link
+                      disabled={busy}
+                      onPress={() => {
+                        setSent(false);
+                        setCode('');
+                        setError('');
+                        setNote('');
+                      }}
+                    />
+                  </View>
                 )}
               </View>
-              <ErrorMessage message={error} />
-              {!!note && (
-                <Text accessibilityLiveRegion="polite" style={s.secondary}>
-                  {note}
-                </Text>
-              )}
-              <Button
-                title={
-                  busy ? 'Please wait…' : sent ? 'Sign in' : 'Email me a code'
-                }
-                primary
-                disabled={busy || (sent ? code.length < 6 : !validEmail)}
-                onPress={() => run(sent ? 'verify' : 'send')}
-              />
-              {sent && (
-                <View style={[s.actions, styles.links]}>
-                  <Button
-                    title="Resend code"
-                    link
-                    disabled={busy}
-                    onPress={() => run('send')}
-                  />
-                  <Button
-                    title="Use another address"
-                    link
-                    disabled={busy}
-                    onPress={() => {
-                      setSent(false);
-                      setCode('');
-                      setError('');
-                      setNote('');
-                    }}
-                  />
-                </View>
-              )}
-            </View>
-          ) : (
-            <Text style={s.secondary}>
-              Togle account sign-in is unavailable in this build.
-            </Text>
-          )}
+            ) : (
+              <Text style={s.secondary}>
+                Togle account sign-in is unavailable in this build.
+              </Text>
+            )}
+          </Appear>
         </Block>
       </ScrollView>
     </View>
