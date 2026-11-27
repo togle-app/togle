@@ -319,6 +319,20 @@ export function useKeyboardSpace() {
   return { ref, space, onLayout: fit };
 }
 
+/** True once `on` has lasted a quarter of a second: a wait shorter than that shows no sign at all, so nothing blinks. */
+export function useLate(on: boolean, ms = 250) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!on) {
+      setLate(false);
+      return;
+    }
+    const timer = setTimeout(() => setLate(true), ms);
+    return () => clearTimeout(timer);
+  }, [on, ms]);
+  return on && late;
+}
+
 /** A page's heading grows with the window: 32 on a phone, up to 46 on a tablet. */
 export function usePageTitle() {
   const { s } = useTheme();

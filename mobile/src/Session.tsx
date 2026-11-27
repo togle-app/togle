@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -30,9 +30,24 @@ import {
   AccountLimits,
   UsageReadings,
   usePhoneReportState,
+  type KeptReports,
   type LoadReport,
 } from './ReportUsage';
-import { Button, ErrorMessage, useKeyboardSpace, useTheme } from './ui';
+import { unplaced, type SentMessage } from './sent';
+import {
+  Button,
+  ErrorMessage,
+  useKeyboardSpace,
+  useLate,
+  useTheme,
+} from './ui';
+
+export type ChangeSent = (
+  update: (sent: SentMessage[]) => SentMessage[],
+) => void;
+
+const wordsOf = (failure: unknown, otherwise: string) =>
+  failure instanceof Error ? failure.message : otherwise;
 
 const statuses: Record<Task['state'], string> = {
   waiting: 'Waiting',
@@ -194,6 +209,9 @@ export function Session({
   onReply,
   draft = EMPTY_DRAFT,
   changeDraft,
+  sent,
+  changeSent,
+  kept,
   onChat,
 }: {
   host: Device;
@@ -211,6 +229,11 @@ export function Session({
   onReply(choice: number, after?: string): void;
   draft?: ChatDraft;
   changeDraft?: ChangeDraft;
+  /** Messages written here that the computer's record does not show yet. Kept by the caller, so they outlive this page. */
+  sent?: SentMessage[];
+  changeSent?: ChangeSent;
+  /** Conversations read before: this one opens with what was read last and is read again behind it. */
+  kept?: KeptReports;
   onChat?(action: PhoneChatAction): Promise<PhoneDelivery | undefined>;
 }) {
   const { s, colors } = useTheme();
@@ -225,11 +248,17 @@ export function Session({
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const followsLatest = useRef(true);
   const [away, setAway] = useState(false);
-  const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [feedback, setFeedback] = useState('');
   const [activityRevision, setActivityRevision] = useState(0);
-  const sending = useRef(false);
+  // What goes to the computer goes one after the other, in the order of the presses: no press is lost to another.
+  const outbox = useRef<Promise<unknown>>(Promise.resolve());
+  const [stopping, setStopping] = useState(false);
+  const stopHeld = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [gone, setGone] = useState<{ revision: string; places: number[] }>();
+  const [ownSent, setOwnSent] = useState<SentMessage[]>([]);
+  const sentHere = sent ?? ownSent;
+  const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
@@ -252,6 +281,7 @@ export function Session({
     loadReport,
     key,
     task && `${task.state}:${task.updatedAt ?? 0}:${activityRevision}`,
+    kept,
   );
   // What was read stays while the computer is offline. A session an online computer no longer lists is not shown.
   const details =
@@ -259,9 +289,23 @@ export function Session({
       ? report
       : undefined;
   const loading = !!task && status === 'loading';
+  // A read that takes a moment shows no sign: the sign comes when it lasts.
+  const late = useLate(loading);
   const unread = !!task && status === 'failed';
   const activity = details?.activity ?? EMPTY_ACTIVITY;
   const queue = details?.queue;
+  const waitingSent = useMemo(
+    () => unplaced(sentHere, activity, queue),
+    [sentHere, activity, queue],
+  );
+  // A message the record shows now has no card of its own any more, for good.
+  useEffect(() => {
+    if (waitingSent.length === sentHere.length) return;
+    const placed = new Set(
+      sentHere.filter(item => !waitingSent.includes(item)).map(item => item.id),
+    );
+    changeSentHere(list => list.filter(item => !placed.has(item.id)));
+  }, [waitingSent, sentHere, changeSentHere]);
   const lastEntry = activity.at(-1);
   const header = (
     <SessionHeader
@@ -297,12 +341,12 @@ export function Session({
     setAway(!following);
   }
 
-  // "Message sent" is a passing word: the message itself is in the conversation, with its ticks.
+  // The pressed look of Stop gives way to the computer's own word as soon as the task changes.
+  const state = task?.state;
   useEffect(() => {
-    if (!feedback || feedback === 'Sending…') return;
-    const timer = setTimeout(() => setFeedback(''), 5000);
-    return () => clearTimeout(timer);
-  }, [feedback]);
+    setStopping(false);
+  }, [state]);
+  useEffect(() => () => clearTimeout(stopHeld.current), []);
 
   function latest() {
     followsLatest.current = true;
@@ -310,52 +354,121 @@ export function Session({
     scroll.current?.scrollToEnd({ animated: true });
   }
 
-  async function runChat(action: PhoneChatAction) {
-    if (!canSend || !onChat || sending.current) return false;
-    sending.current = true;
-    setActionBusy(true);
-    setActionError('');
-    setFeedback(action.what === 'send-message' ? 'Sending…' : '');
-    try {
-      const delivery = await onChat(action);
-      setFeedback(
-        delivery === 'queued'
-          ? `Message queued on ${host.name}`
-          : delivery === 'sent'
-          ? 'Message sent'
-          : '',
-      );
-      return true;
-    } catch (failure) {
-      setFeedback('');
-      setActionError(
-        failure instanceof Error
-          ? failure.message
-          : 'The computer did not confirm the action.',
-      );
-      return false;
-    } finally {
-      setActivityRevision(value => value + 1);
-      sending.current = false;
-      setActionBusy(false);
-    }
+  /** Hands an action to the computer after the ones pressed before it, and reads the conversation again after. */
+  function act(action: PhoneChatAction) {
+    const send = onChat;
+    const run = () => {
+      if (!send) throw new Error('Continue this conversation on its computer.');
+      return send(action);
+    };
+    const result = outbox.current.then(run, run);
+    outbox.current = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result.finally(() => setActivityRevision(value => value + 1));
   }
 
-  async function sendDraft() {
-    const text = draft.text.trim();
-    if (!canSend || !changeDraft || !text || sending.current) return;
-    const id = draft.sendingId ?? messageId();
-    changeDraft(previous => ({ ...previous, sendingId: id }));
-    latest();
-    if (await runChat({ what: 'send-message', id, text })) {
-      changeDraft(previous =>
-        previous.sendingId === id ? EMPTY_DRAFT : previous,
+  function deliver(message: SentMessage) {
+    const settle = (change: Partial<SentMessage>) =>
+      changeSentHere(list =>
+        list.map(item =>
+          item.id === message.id ? { ...item, ...change } : item,
+        ),
       );
-    }
+    act({ what: 'send-message', id: message.id, text: message.text }).then(
+      delivery =>
+        settle({
+          phase: delivery === 'queued' ? 'queued' : 'sent',
+          error: undefined,
+        }),
+      failure =>
+        settle({
+          phase: 'failed',
+          error: wordsOf(failure, 'The computer did not confirm the message.'),
+        }),
+    );
+  }
+
+  function sendDraft() {
+    const text = draft.text.trim();
+    if (!canSend || !changeDraft || !text) return;
+    const message: SentMessage = {
+      id: messageId(),
+      text,
+      at: Date.now(),
+      known: activity.filter(entry => entry.kind === 'you').map(activityKey),
+      phase: 'sending',
+    };
+    // In the conversation and out of the box at the press. The computer's answer turns its clock into a tick.
+    changeSentHere(list => [...list, message]);
+    changeDraft(() => EMPTY_DRAFT);
+    setActionError('');
+    latest();
+    deliver(message);
+  }
+
+  /** The same message with the same id: the computer takes it once, also when its first answer was lost on the way. */
+  function sendAgain(message: SentMessage) {
+    changeSentHere(list =>
+      list.map(item =>
+        item.id === message.id
+          ? { ...item, phase: 'sending', error: undefined }
+          : item,
+      ),
+    );
+    deliver(message);
+  }
+
+  function forget(message: SentMessage) {
+    changeSentHere(list => list.filter(item => item.id !== message.id));
+  }
+
+  function stopTask() {
+    if (stopping) return;
+    setStopping(true);
+    setActionError('');
+    act({ what: 'stop' }).then(
+      // Pressed until the task changes, or a moment after the computer answered and nothing changed.
+      () => {
+        stopHeld.current = setTimeout(() => setStopping(false), 1500);
+      },
+      failure => {
+        setStopping(false);
+        setActionError(
+          wordsOf(failure, 'The computer did not confirm the action.'),
+        );
+      },
+    );
+  }
+
+  function changeQueue(action: 'send' | 'remove', index?: number) {
+    if (!queue || queueBusy) return;
+    const revision = queue.revision;
+    setQueueBusy(true);
+    setActionError('');
+    // A removed message leaves the screen at the press. It is back if the computer did not take it out.
+    if (action === 'remove' && index !== undefined)
+      setGone({ revision, places: [index] });
+    act({
+      what: 'manage-queue',
+      revision,
+      action,
+      ...(index === undefined ? {} : { index }),
+    })
+      .then(
+        () => undefined,
+        failure => {
+          setGone(undefined);
+          setActionError(
+            wordsOf(failure, 'The computer did not confirm the action.'),
+          );
+        },
+      )
+      .finally(() => setQueueBusy(false));
   }
 
   function reviseDraft(text: string) {
-    setFeedback('');
     setActionError('');
     changeDraft?.(() => ({ text }));
   }
@@ -405,6 +518,9 @@ export function Session({
                 activity={activity}
                 answers={answers}
                 agent={displayName}
+                sent={waitingSent}
+                onRetry={canSend ? sendAgain : undefined}
+                onRemove={forget}
               />
               {pending ? (
                 <View testID="chat-question" style={card}>
@@ -473,7 +589,7 @@ export function Session({
                       went offline.
                     </Text>
                   )}
-                  {loading && (
+                  {late && (
                     <ActivityIndicator
                       color={colors.accent}
                       accessibilityLabel="Loading the conversation"
@@ -507,11 +623,11 @@ export function Session({
                       </Text>
                       {stopInCard && (
                         <Button
-                          title="Stop task"
+                          title={stopping ? 'Stopping…' : 'Stop task'}
                           danger
-                          disabled={actionBusy}
+                          disabled={stopping}
                           style={styles.stopTask}
-                          onPress={() => runChat({ what: 'stop' })}
+                          onPress={stopTask}
                         />
                       )}
                     </View>
@@ -541,27 +657,13 @@ export function Session({
                 <ChatQueue
                   queue={queue}
                   host={host.name}
-                  busy={actionBusy}
-                  onSend={
-                    canSend
-                      ? () =>
-                          runChat({
-                            what: 'manage-queue',
-                            revision: queue.revision,
-                            action: 'send',
-                          })
-                      : undefined
+                  busy={queueBusy}
+                  gone={
+                    gone?.revision === queue.revision ? gone.places : undefined
                   }
+                  onSend={canSend ? () => changeQueue('send') : undefined}
                   onRemove={
-                    canSend
-                      ? index =>
-                          runChat({
-                            what: 'manage-queue',
-                            revision: queue.revision,
-                            action: 'remove',
-                            index,
-                          })
-                      : undefined
+                    canSend ? index => changeQueue('remove', index) : undefined
                   }
                 />
               )}
@@ -587,17 +689,13 @@ export function Session({
             agent={displayName}
             draft={draft}
             waiting={task?.state === 'waiting'}
-            busy={actionBusy}
-            status={feedback}
+            stopping={stopping}
+            status={stopping ? 'Stopping…' : ''}
             error={actionError}
             side={side}
             onSend={sendDraft}
             onChange={reviseDraft}
-            stop={
-              task?.canStop && !stopInCard
-                ? () => runChat({ what: 'stop' })
-                : undefined
-            }
+            stop={task?.canStop && !stopInCard ? stopTask : undefined}
           />
         ) : !host.online ? (
           <ReplyNotice

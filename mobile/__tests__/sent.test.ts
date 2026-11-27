@@ -1,0 +1,81 @@
+import type { PhoneActivity, PhoneQueue } from '../src/phone-report';
+import { activityKey, unplaced, type SentMessage } from '../src/sent';
+
+const you = (id: number, text: string): PhoneActivity => ({
+  kind: 'you',
+  id,
+  text,
+});
+const agent = (id: number, text: string): PhoneActivity => ({
+  kind: 'agent',
+  id,
+  text,
+});
+const message = (
+  id: string,
+  text: string,
+  phase: SentMessage['phase'],
+  known: PhoneActivity[] = [],
+): SentMessage => ({
+  id,
+  text,
+  at: 1,
+  known: known.map(activityKey),
+  phase,
+});
+const queue = (...messages: string[]): PhoneQueue => ({
+  revision: 'A'.repeat(43),
+  canSend: false,
+  messages,
+});
+const ids = (list: SentMessage[]) => list.map(item => item.id);
+
+test('a sent message keeps its own card until the conversation shows its words in a new line', () => {
+  const before = [you(1, 'Run the tests'), agent(2, 'They pass.')];
+  const sent = [message('a', 'Run the tests', 'sent', before)];
+  // The same words were said before it was sent: that older line is not this message.
+  expect(ids(unplaced(sent, before))).toEqual(['a']);
+  expect(ids(unplaced(sent, [...before, you(3, 'Run  the\ntests')]))).toEqual(
+    [],
+  );
+});
+
+test('two messages with the same words need a line each', () => {
+  const sent = [
+    message('a', 'again', 'sent'),
+    message('b', 'again', 'sending'),
+  ];
+  expect(ids(unplaced(sent, [you(1, 'again')]))).toEqual(['b']);
+  expect(ids(unplaced(sent, [you(1, 'again'), you(2, 'again')]))).toEqual([]);
+});
+
+test('a message the agent holds in its queue is shown there and not twice', () => {
+  const long = 'Check both routes. '.repeat(30).trim();
+  const sent = [message('a', long, 'queued')];
+  expect(ids(unplaced(sent, []))).toEqual(['a']);
+  // The queue shows the first few hundred characters of a long message.
+  expect(ids(unplaced(sent, [], queue(long.slice(0, 319) + '…')))).toEqual([]);
+  expect(ids(unplaced(sent, [], queue('Something else')))).toEqual(['a']);
+  // It is in the agent's queue, not in the conversation: a new line of yours with other words is not it.
+  expect(
+    ids(unplaced(sent, [you(3, 'Something typed at the computer')])),
+  ).toEqual(['a']);
+});
+
+test('a message the computer took is the next new line of yours, also where the record words it differently', () => {
+  const taken = [message('a', 'the password is hunter2-long', 'sent')];
+  const record = [you(7, 'the password is ••••')];
+  expect(ids(unplaced(taken, record))).toEqual([]);
+  // One still on its way, or one the computer did not take, is not placed by a line with other words.
+  expect(ids(unplaced([{ ...taken[0], phase: 'sending' }], record))).toEqual([
+    'a',
+  ]);
+  expect(ids(unplaced([{ ...taken[0], phase: 'failed' }], record))).toEqual([
+    'a',
+  ]);
+});
+
+test('a message marked as not sent that arrived after all is no longer shown as failed', () => {
+  const sent = [message('a', 'say ok', 'failed')];
+  expect(ids(unplaced(sent, [you(4, 'say ok')]))).toEqual([]);
+});

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, TextInput } from 'react-native';
+import { Text, TextInput, View } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { DataScanner } from 'react-native-data-scanner';
 import { Workspace } from '../src/Workspace';
@@ -156,17 +156,21 @@ test('refreshes an open usage group every three minutes and hides it when report
           node.props.accessibilityLabel === label &&
           typeof node.props.onPress === 'function',
       )[0];
-    expect(readReport).not.toHaveBeenCalled();
+    // The waiting question's conversation is asked for ahead of time; usage is read only once its list is open.
+    const usageReads = () =>
+      readReport.mock.calls.filter(([, query]) => query.kind === 'usage')
+        .length;
+    expect(usageReads()).toBe(0);
     await Renderer.act(async () => button('Agent usage').props.onPress());
     expect(readReport).toHaveBeenLastCalledWith('host', { kind: 'usage' });
     expect(visible('1,234 tokens')).toBe(true);
     await Renderer.act(async () => jest.advanceTimersByTime(60_000));
-    expect(readReport).toHaveBeenCalledTimes(1);
+    expect(usageReads()).toBe(1);
     await Renderer.act(async () => jest.advanceTimersByTime(120_000));
-    expect(readReport).toHaveBeenCalledTimes(2);
+    expect(usageReads()).toBe(2);
     await Renderer.act(async () => button('To-do').props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(180_000));
-    expect(readReport).toHaveBeenCalledTimes(2);
+    expect(usageReads()).toBe(2);
     await Renderer.act(async () =>
       update({ ...state, devices: [{ ...host, phoneReports: false }] }),
     );
@@ -179,17 +183,27 @@ test('refreshes an open usage group every three minutes and hides it when report
   }
 });
 
-test('keeps a chat draft across tabs and retries the same message after a missed receipt', async () => {
+test('shows a sent message at once, keeps it across tabs, and sends the same message again after a missed receipt', async () => {
   const original = state.devices[0];
   const host = {
     ...original,
     phoneReports: true,
     tasks: [{ ...original.tasks[0], canSend: true }],
   };
+  let refuse!: (failure: Error) => void;
   const chat = jest
     .fn()
-    .mockRejectedValueOnce(new Error('Could not confirm delivery.'))
+    .mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (refuse = reject)),
+    )
     .mockResolvedValueOnce('queued');
+  const conversation = {
+    kind: 'session',
+    task: 'session',
+    activity: [],
+    usage: { readings: [], limits: [] },
+  };
+  const readReport = jest.fn().mockResolvedValue(conversation);
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     onChange({ ...state, devices: [host] });
     return {
@@ -200,12 +214,7 @@ test('keeps a chat draft across tabs and retries the same message after a missed
       close: jest.fn(),
       answer: jest.fn(),
       chat,
-      readReport: jest.fn().mockResolvedValue({
-        kind: 'session',
-        task: 'session',
-        activity: [],
-        usage: { readings: [], limits: [] },
-      }),
+      readReport,
     };
   });
   let tree!: Renderer.ReactTestRenderer;
@@ -233,6 +242,18 @@ test('keeps a chat draft across tabs and retries the same message after a missed
       tree.root
         .findAllByType(TextInput)
         .find(node => node.props.testID === 'chat-message')!;
+    // A message is drawn as its Markdown parts: read them together.
+    const said = (words: string) =>
+      tree.root
+        .findAllByType(Text)
+        .filter(node => [node.props.children].flat().join('') === words).length;
+    const marked = (label: string) =>
+      tree.root
+        .findAllByType(View)
+        .filter(node => node.props.accessibilityLabel === label).length;
+    const shows = (words: string) =>
+      tree.root.findAllByType(Text).some(node => node.props.children === words);
+
     await press('Review a release');
     await Renderer.act(async () =>
       draft().props.onChangeText('Check both routes'),
@@ -240,14 +261,36 @@ test('keeps a chat draft across tabs and retries the same message after a missed
     await press('To-do');
     await press('Agents');
     expect(draft().props.value).toBe('Check both routes');
+
+    // Pressed: the message is in the conversation with a clock and the box is empty, while the computer has not
+    // answered yet.
     await press('Queue message');
-    expect(draft().props.value).toBe('Check both routes');
-    expect(
-      tree.root
-        .findAllByType(Text)
-        .some(node => node.props.children === 'Could not confirm delivery.'),
-    ).toBe(true);
-    await press('Queue message');
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(said('Check both routes')).toBe(1);
+    expect(marked('Sending')).toBe(1);
+    expect(draft().props.value).toBe('');
+
+    await Renderer.act(async () =>
+      refuse(new Error('Could not confirm delivery.')),
+    );
+    expect(shows('Not sent')).toBe(true);
+    expect(shows('Could not confirm delivery.')).toBe(true);
+    expect(marked('Sending')).toBe(0);
+    expect(said('Check both routes')).toBe(1);
+
+    // It is still there after a look at another tab, and Try again sends the very same message.
+    await press('To-do');
+    await press('Agents');
+    expect(shows('Not sent')).toBe(true);
+    conversation.activity = [];
+    Object.assign(conversation, {
+      queue: {
+        revision: 'A'.repeat(43),
+        canSend: false,
+        messages: ['Check both routes'],
+      },
+    });
+    await press('Try again');
     expect(chat).toHaveBeenCalledTimes(2);
     expect(chat.mock.calls[0]).toEqual(chat.mock.calls[1]);
     expect(chat.mock.calls[0]).toEqual([
@@ -258,12 +301,164 @@ test('keeps a chat draft across tabs and retries the same message after a missed
         text: 'Check both routes',
       }),
     ]);
+    expect(shows('Not sent')).toBe(false);
+    // The agent's queue on the computer shows it now: one card, in the queue, and none of its own.
+    expect(said('Queued on Work laptop')).toBe(1);
+    expect(said('Check both routes')).toBe(1);
     expect(draft().props.value).toBe('');
-    expect(
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
+test('a session opened before opens filled the second time and is read again behind what it shows', async () => {
+  const original = state.devices[0];
+  const host = { ...original, phoneReports: true };
+  let arrive: ((value: unknown) => void) | undefined;
+  const conversation = {
+    kind: 'session',
+    task: 'session',
+    activity: [{ kind: 'agent', id: 1, text: 'Both releases build.' }],
+    usage: { readings: [], limits: [] },
+  };
+  const readReport = jest.fn().mockResolvedValue(conversation);
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    onChange({ ...state, devices: [host] });
+    return {
+      ready: Promise.resolve(),
+      pair: jest.fn(),
+      joinInvitation: jest.fn(),
+      cancelPair: jest.fn(),
+      close: jest.fn(),
+      answer: jest.fn(),
+      chat: jest.fn(),
+      readReport,
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(
+      <Workspace userId="account" email="test@example.test" plan="pro" />,
+    );
+  });
+  try {
+    const press = async (label: string) => {
+      const targets = tree.root.findAll(
+        node => typeof node.props.onPress === 'function',
+      );
+      const button =
+        targets.find(node => node.props.accessibilityLabel === label) ??
+        targets.find(node =>
+          node
+            .findAllByType(Text)
+            .some(child => child.props.children === label),
+        );
+      expect(button).toBeDefined();
+      await Renderer.act(async () => button?.props.onPress());
+    };
+    const said = (words: string) =>
       tree.root
         .findAllByType(Text)
-        .some(node => node.props.children === 'Message queued on Work laptop'),
-    ).toBe(true);
+        .some(node => [node.props.children].flat().join('') === words);
+    // A question waits in To-do, so its conversation was asked for before anybody opened it.
+    expect(readReport).toHaveBeenCalledWith('host', {
+      kind: 'session',
+      task: 'session',
+      view: 'chat',
+    });
+    await press('Review a release');
+    expect(said('Both releases build.')).toBe(true);
+    await press('Back to Agents');
+    expect(said('Both releases build.')).toBe(false);
+
+    // The next read does not come back: the page still opens with what was read before.
+    readReport.mockImplementation(
+      () => new Promise(resolve => (arrive = resolve)),
+    );
+    const reads = readReport.mock.calls.length;
+    await press('Review a release');
+    expect(said('Both releases build.')).toBe(true);
+    expect(
+      tree.root.findAll(
+        node => node.props.accessibilityLabel === 'Loading the conversation',
+      ),
+    ).toHaveLength(0);
+    expect(readReport.mock.calls.length).toBe(reads + 1);
+    await Renderer.act(async () =>
+      arrive?.({
+        ...conversation,
+        activity: [
+          ...conversation.activity,
+          { kind: 'agent', id: 2, text: 'The notes are written.' },
+        ],
+      }),
+    );
+    expect(said('The notes are written.')).toBe(true);
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
+test('what a computer stops sharing is not kept for the next visit', async () => {
+  const original = state.devices[0];
+  const host = { ...original, phoneReports: true };
+  const readReport = jest.fn().mockResolvedValue({
+    kind: 'session',
+    task: 'session',
+    activity: [{ kind: 'agent', id: 1, text: 'Both releases build.' }],
+    usage: { readings: [], limits: [] },
+  });
+  let update!: (value: PhoneState) => void;
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange({ ...state, devices: [host] });
+    return {
+      ready: Promise.resolve(),
+      pair: jest.fn(),
+      joinInvitation: jest.fn(),
+      cancelPair: jest.fn(),
+      close: jest.fn(),
+      answer: jest.fn(),
+      chat: jest.fn(),
+      readReport,
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(
+      <Workspace userId="account" email="test@example.test" plan="pro" />,
+    );
+  });
+  try {
+    const press = async (label: string) => {
+      const targets = tree.root.findAll(
+        node => typeof node.props.onPress === 'function',
+      );
+      const button =
+        targets.find(node => node.props.accessibilityLabel === label) ??
+        targets.find(node =>
+          node
+            .findAllByType(Text)
+            .some(child => child.props.children === label),
+        );
+      expect(button).toBeDefined();
+      await Renderer.act(async () => button?.props.onPress());
+    };
+    const said = (words: string) =>
+      tree.root
+        .findAllByType(Text)
+        .some(node => [node.props.children].flat().join('') === words);
+    await press('Review a release');
+    expect(said('Both releases build.')).toBe(true);
+    await press('Back to Agents');
+    // The computer stops sharing what its sessions say, then shares again, and the next read does not come back.
+    await Renderer.act(async () =>
+      update({ ...state, devices: [{ ...host, phoneReports: false }] }),
+    );
+    readReport.mockImplementation(() => new Promise(() => {}));
+    await Renderer.act(async () => update({ ...state, devices: [host] }));
+    await press('Review a release');
+    expect(said('Both releases build.')).toBe(false);
   } finally {
     await Renderer.act(() => tree.unmount());
   }

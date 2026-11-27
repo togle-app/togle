@@ -9,6 +9,29 @@ export type LoadReport = (
   query: PhoneQuery,
 ) => Promise<PhoneReport>;
 
+/**
+ * Reports read before, kept while the app runs (never saved): a place opens with what was read last and is read again
+ * behind it. Whoever holds the map takes out what a computer no longer shares.
+ */
+export type KeptReports = Map<string, PhoneReport>;
+const KEPT_MOST = 12;
+
+export const reportKey = (device: string, session?: string) =>
+  JSON.stringify([device, session ?? '']);
+
+export function keepReport(
+  kept: KeptReports,
+  key: string,
+  report: PhoneReport,
+) {
+  kept.delete(key);
+  kept.set(key, report);
+  for (const oldest of kept.keys()) {
+    if (kept.size <= KEPT_MOST) break;
+    kept.delete(oldest);
+  }
+}
+
 /** Where the reading of a report stands: the computer shares none, it is on its way, it is here, or it could not be read. */
 export type ReportStatus = 'off' | 'loading' | 'ready' | 'failed';
 
@@ -23,8 +46,10 @@ export function usePhoneReportState(
   load: LoadReport,
   session?: string,
   revision?: string,
+  kept?: KeptReports,
 ) {
-  const [report, setReport] = useState<PhoneReport>();
+  const keptKey = reportKey(host.device, session);
+  const [report, setReport] = useState(() => kept?.get(keptKey));
   const [failed, setFailed] = useState(false);
   const refreshRef = useRef<() => void>(undefined);
   const previous = useRef(revision);
@@ -33,9 +58,10 @@ export function usePhoneReportState(
   const device = host.device;
   useEffect(() => {
     if (!revoked) return;
+    kept?.delete(keptKey);
     setReport(undefined);
     setFailed(false);
-  }, [revoked]);
+  }, [revoked, kept, keptKey]);
   useEffect(() => {
     if (!share || !active) return;
 
@@ -60,6 +86,7 @@ export function usePhoneReportState(
       reread = false;
       load(device, query)
         .then(value => {
+          if (kept) keepReport(kept, keptKey, value);
           if (!viewing) return;
           setReport(value);
           setFailed(false);
@@ -85,7 +112,7 @@ export function usePhoneReportState(
       clearInterval(timer);
       appState.remove();
     };
-  }, [active, device, load, session, share]);
+  }, [active, device, load, session, share, kept, keptKey]);
   useEffect(() => {
     if (previous.current === revision) return;
     previous.current = revision;
@@ -108,8 +135,10 @@ export function usePhoneReport(
   load: LoadReport,
   session?: string,
   revision?: string,
+  kept?: KeptReports,
 ) {
-  return usePhoneReportState(host, active, load, session, revision).report;
+  return usePhoneReportState(host, active, load, session, revision, kept)
+    .report;
 }
 
 function resetCountdown(at: number, now = Date.now()): string {

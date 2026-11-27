@@ -1,10 +1,17 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { DeliveryTicks, Icon } from './icons';
 import type { PhoneQueue } from './phone-report';
 import { Button, ErrorMessage, useTheme } from './ui';
 
-export type ChatDraft = { text: string; sendingId?: string };
+export type ChatDraft = { text: string };
 export type ChangeDraft = (update: (draft: ChatDraft) => ChatDraft) => void;
 export const EMPTY_DRAFT: ChatDraft = { text: '' };
 
@@ -13,8 +20,8 @@ export function ChatDock({
   agent,
   draft,
   waiting,
-  busy,
   stop,
+  stopping,
   status,
   error,
   side = 14,
@@ -24,8 +31,9 @@ export function ChatDock({
   agent: string;
   draft: ChatDraft;
   waiting: boolean;
-  busy: boolean;
   stop?: () => void;
+  /** Stop was pressed and the computer has not said yet that the task stopped. */
+  stopping?: boolean;
   status: string;
   error: string;
   side?: number;
@@ -59,29 +67,33 @@ export function ChatDock({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Stop task"
-              accessibilityState={{ disabled: busy }}
-              disabled={busy}
+              accessibilityState={{ disabled: !!stopping, busy: !!stopping }}
+              disabled={stopping}
               hitSlop={4}
               onPress={stop}
               style={[styles.round, { backgroundColor: colors.dangerSoft }]}
             >
-              <View
-                style={[styles.square, { backgroundColor: colors.danger }]}
-              />
+              {stopping ? (
+                <ActivityIndicator size="small" color={colors.danger} />
+              ) : (
+                <View
+                  style={[styles.square, { backgroundColor: colors.danger }]}
+                />
+              )}
             </Pressable>
           ) : (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={waiting ? 'Queue message' : 'Send message'}
-              accessibilityState={{ disabled: !written || busy }}
+              accessibilityState={{ disabled: !written }}
               testID="chat-send"
-              disabled={!written || busy}
+              disabled={!written}
               hitSlop={4}
               onPress={onSend}
               style={[
                 styles.round,
                 { backgroundColor: colors.ink },
-                (!written || busy) && styles.off,
+                !written && styles.off,
               ]}
             >
               <Icon name="send" color={colors.bg} size={19} />
@@ -134,26 +146,36 @@ export function ReplyNotice({
   );
 }
 
+/**
+ * The messages the agent holds until it can take them. `gone` are places in the list that were taken out here a moment
+ * ago: they leave the screen at the press, before the computer has said so.
+ */
 export function ChatQueue({
   queue,
   host,
   busy,
+  gone,
   onSend,
   onRemove,
 }: {
   queue: PhoneQueue;
   host: string;
   busy: boolean;
+  gone?: number[];
   onSend?: () => void;
   onRemove?: (index: number) => void;
 }) {
   const { s, colors } = useTheme();
+  const shown = queue.messages
+    .map((text, index) => ({ text, index }))
+    .filter(({ index }) => !gone?.includes(index));
+  if (!shown.length) return null;
   return (
     <View style={[styles.queue, { borderColor: colors.line }]}>
       <Text accessibilityRole="header" style={[s.h2, styles.queueTitle]}>
         Queued on {host}
       </Text>
-      {queue.messages.map((text, index) => (
+      {shown.map(({ text, index }) => (
         <View key={index} style={[s.topRow, s.divider, styles.queueItem]}>
           <Text selectable style={[s.message, s.grow]}>
             {text}
@@ -172,7 +194,11 @@ export function ChatQueue({
       ))}
       {!!queue.note && <Text style={s.secondary}>{queue.note}</Text>}
       {queue.canSend && onSend && (
-        <Button title="Send now" onPress={onSend} disabled={busy} />
+        <Button
+          title={busy ? 'Sending…' : 'Send now'}
+          onPress={onSend}
+          disabled={busy}
+        />
       )}
     </View>
   );

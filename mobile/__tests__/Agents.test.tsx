@@ -94,3 +94,29 @@ test('a filter with nothing in it says so and leads back to all agents', async (
   expect(words()).not.toContain('No agents waiting');
   await Renderer.act(() => tree.unmount());
 });
+
+test('a finger on a session asks for its conversation before the page opens', async () => {
+  const onPeek = jest.fn();
+  const host = device([task('a', 'website', 'working')]);
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(
+      <Agents
+        devices={[host]}
+        active
+        loadReport={jest.fn()}
+        onPeek={onPeek}
+        onOpen={jest.fn()}
+      />,
+    );
+  });
+  const row = tree.root.findAll(
+    node =>
+      typeof node.props.onPressIn === 'function' &&
+      node.findAllByType(Text).some(child => child.props.children === 'Task a'),
+  )[0];
+  expect(row).toBeDefined();
+  await Renderer.act(async () => row.props.onPressIn());
+  expect(onPeek).toHaveBeenCalledWith(host, host.tasks[0]);
+  await Renderer.act(() => tree.unmount());
+});

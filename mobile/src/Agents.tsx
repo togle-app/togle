@@ -12,6 +12,7 @@ import {
   AccountLimits,
   UsageReadings,
   usePhoneReport,
+  type KeptReports,
   type LoadReport,
 } from './ReportUsage';
 import { StatusPill } from './Session';
@@ -25,6 +26,10 @@ type Props = {
   notice?: React.ReactNode;
   /** The line under the heading while no computer is listed. */
   hint?: string;
+  /** Usage read before: the list opens with it and reads again behind it. */
+  kept?: KeptReports;
+  /** A finger went down on a session's row: a moment's head start for reading its conversation. */
+  onPeek?(device: Device, task: Task): void;
   onOpen(device: Device, task: Task): void;
 };
 
@@ -37,6 +42,8 @@ export function Agents({
   loadReport,
   notice,
   hint,
+  kept,
+  onPeek,
   onOpen,
 }: Props) {
   const { s, colors } = useTheme();
@@ -95,6 +102,7 @@ export function Agents({
       compact={compact}
       folded={folded}
       toggle={toggle}
+      onPeek={onPeek && (task => onPeek(device, task))}
       onOpen={task => onOpen(device, task)}
     />
   );
@@ -140,6 +148,7 @@ export function Agents({
                 providers={providers}
                 active={active}
                 loadReport={loadReport}
+                kept={kept}
                 folded={folded}
                 toggle={toggle}
               />
@@ -218,6 +227,7 @@ function DeviceUsage({
   providers,
   active,
   loadReport,
+  kept,
   folded,
   toggle,
 }: {
@@ -225,11 +235,19 @@ function DeviceUsage({
   providers: string[];
   active: boolean;
   loadReport: LoadReport;
+  kept?: KeptReports;
   folded: Record<string, boolean>;
   toggle(key: string): void;
 }) {
   const { s, colors } = useTheme();
-  const report = usePhoneReport(device, active, loadReport);
+  const report = usePhoneReport(
+    device,
+    active,
+    loadReport,
+    undefined,
+    undefined,
+    kept,
+  );
   const agents = report?.kind === 'usage' ? report.agents : [];
   return (
     <View style={[s.divider, styles.usageGroup]}>
@@ -292,6 +310,7 @@ function DeviceCard({
   compact,
   folded,
   toggle,
+  onPeek,
   onOpen,
 }: {
   device: Device;
@@ -299,6 +318,7 @@ function DeviceCard({
   compact: boolean;
   folded: Record<string, boolean>;
   toggle(key: string): void;
+  onPeek?(task: Task): void;
   onOpen(task: Task): void;
 }) {
   const { s, colors } = useTheme();
@@ -385,6 +405,7 @@ function DeviceCard({
                     <Pressable
                       key={item.key}
                       accessibilityRole="button"
+                      onPressIn={onPeek && (() => onPeek(item))}
                       onPress={() => onOpen(item)}
                       style={({ pressed }) => [
                         styles.row,

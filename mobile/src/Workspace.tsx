@@ -25,8 +25,14 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
-import type { LoadReport } from './ReportUsage';
-import { Session } from './Session';
+import {
+  keepReport,
+  reportKey,
+  type KeptReports,
+  type LoadReport,
+} from './ReportUsage';
+import type { SentMessage } from './sent';
+import { Session, type ChangeSent } from './Session';
 import { Todo, type WaitingQuestion } from './Todo';
 import {
   Block,
@@ -49,6 +55,24 @@ type PairingAction = 'scan' | 'paste' | 'code';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
 const EMPTY_ANSWERS: Answer[] = [];
+const EMPTY_SENT: SentMessage[] = [];
+
+/**
+ * What a computer no longer shares is not kept on the phone: a report goes when its computer stops sharing reports or
+ * no longer lists the session, and all of a computer's reports go with the computer. An offline computer's stay.
+ */
+function prune(kept: KeptReports, devices: Device[]) {
+  for (const key of [...kept.keys()]) {
+    const [device, session] = JSON.parse(key) as [string, string];
+    const host = devices.find(item => item.device === device);
+    const shared =
+      host &&
+      (!host.online ||
+        (host.phoneReports === true &&
+          (!session || host.tasks.some(task => task.key === session))));
+    if (!shared) kept.delete(key);
+  }
+}
 
 function questionIn(task: Task) {
   if (!task.mine) return;
@@ -86,6 +110,9 @@ export function Workspace({
   const [selected, setSelected] = useState<Selection>();
   const [answers, setAnswers] = useState<Record<string, Answer[]>>({});
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
+  const [sent, setSent] = useState<Record<string, SentMessage[]>>({});
+  // Conversations and usage read before, so that a place opens filled and is read again behind what it shows.
+  const kept = useRef<KeptReports>(new Map()).current;
   const inFlight = useRef(new Set<string>());
   const pairingClient = useRef<PhoneClient | null>(null);
   const client = useRef<PhoneClient | null>(null);
@@ -146,6 +173,8 @@ export function Workspace({
       onChange: state => {
         if (!active) return;
         setPhone(state);
+        if (state.standing === 'member') prune(kept, state.devices);
+        else kept.clear();
         if (state.standing === 'member') {
           setShowingCode(false);
           setInvitation('');
@@ -155,6 +184,7 @@ export function Workspace({
           setSelected(undefined);
           setAnswers({});
           setDrafts({});
+          setSent({});
         }
       },
     });
@@ -168,8 +198,9 @@ export function Workspace({
       client.current = null;
       if (pairingClient.current === phoneClient) pairingClient.current = null;
       phoneClient.close();
+      kept.clear();
     };
-  }, [email, userId, permitted, retry]);
+  }, [email, userId, permitted, retry, kept]);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -306,6 +337,42 @@ export function Workspace({
       [key]: update(values[key] ?? EMPTY_DRAFT),
     }));
   };
+
+  const changeSent: ChangeSent = update => {
+    if (!key) return;
+    setSent(values => ({
+      ...values,
+      [key]: update(values[key] ?? EMPTY_SENT),
+    }));
+  };
+
+  // A finger on a session, or a question waiting in To-do: its conversation is asked for now, so it is there when
+  // the page opens. One kept already is read again by the page itself.
+  const peek = useCallback(
+    (device: Device, next: Task) => {
+      if (!device.online || device.phoneReports !== true) return;
+      const place = reportKey(device.device, next.key);
+      if (kept.has(place)) return;
+      loadReport(device.device, {
+        kind: 'session',
+        task: next.key,
+        view: 'chat',
+      }).then(
+        report => keepReport(kept, place, report),
+        () => {},
+      );
+    },
+    [kept, loadReport],
+  );
+  const toAnswer = waiting
+    .slice(0, 3)
+    .map(item => sessionKey(item.host.device, item.task.key))
+    .join('\n');
+  useEffect(() => {
+    for (const item of waiting.slice(0, 3)) peek(item.host, item.task);
+    // The list is rebuilt on every draw: its first three sessions, by name, say when it changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toAnswer, peek]);
 
   async function chat(action: PhoneChatAction) {
     const current = client.current;
@@ -493,6 +560,8 @@ export function Workspace({
             loadReport={loadReport}
             notice={notice}
             hint={permitted ? 'Your computers and servers' : undefined}
+            kept={kept}
+            onPeek={peek}
             onOpen={openSession}
           />
         </Pane>
@@ -516,6 +585,9 @@ export function Workspace({
               onReply={reply}
               draft={(key && drafts[key]) || EMPTY_DRAFT}
               changeDraft={changeDraft}
+              sent={(key && sent[key]) || EMPTY_SENT}
+              changeSent={changeSent}
+              kept={kept}
               onChat={chat}
             />
           </Pane>

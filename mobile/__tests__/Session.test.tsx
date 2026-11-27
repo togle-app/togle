@@ -357,25 +357,32 @@ describe('reading a conversation', () => {
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
 
-  test('shows that it is loading, and says nothing about an empty session before it knows', async () => {
+  test('shows no sign for a short wait, a loading sign for a long one, and says nothing about an empty session before it knows', async () => {
+    jest.useFakeTimers();
     let arrive!: (value: PhoneSessionReport) => void;
     const load = jest.fn(
       () => new Promise<PhoneSessionReport>(resolve => (arrive = resolve)),
     );
-    let tree!: Renderer.ReactTestRenderer;
-    await Renderer.act(async () => {
-      tree = Renderer.create(element(load));
-    });
-    expect(labelled(tree, 'Loading the conversation').length).toBeGreaterThan(
-      0,
-    );
-    expect(wordsOf(tree)).not.toContain(EMPTY);
-    await Renderer.act(async () => arrive({ ...report, activity: [] }));
-    expect(labelled(tree, 'Loading the conversation')).toHaveLength(0);
-    expect(wordsOf(tree)).toContain(EMPTY);
-    await Renderer.act(() => tree.unmount());
+    let tree: Renderer.ReactTestRenderer | undefined;
+    try {
+      await Renderer.act(async () => {
+        tree = Renderer.create(element(load));
+      });
+      const loading = () => labelled(tree!, 'Loading the conversation').length;
+      // A read that comes back within a quarter of a second shows no sign at all: nothing blinks.
+      expect(loading()).toBe(0);
+      expect(wordsOf(tree!)).not.toContain(EMPTY);
+      await Renderer.act(async () => jest.advanceTimersByTime(250));
+      expect(loading()).toBeGreaterThan(0);
+      expect(wordsOf(tree!)).not.toContain(EMPTY);
+      await Renderer.act(async () => arrive({ ...report, activity: [] }));
+      expect(loading()).toBe(0);
+      expect(wordsOf(tree!)).toContain(EMPTY);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      jest.useRealTimers();
+    }
   });
-
   test('says when the conversation could not be loaded and reads it again on Try again', async () => {
     const load = jest
       .fn()
@@ -470,7 +477,7 @@ describe('reading a conversation', () => {
     await Renderer.act(() => tree.unmount());
   });
 
-  test('"Message sent" goes after a moment, and the box stays above the keyboard', async () => {
+  test('a message is in the conversation at the press, and the box stays above the keyboard', async () => {
     jest.useFakeTimers();
     // A phone of ordinary size with ordinary type: there the heading has a fixed place.
     const before = {
@@ -486,13 +493,17 @@ describe('reading a conversation', () => {
         listeners[name] = handler as (event?: unknown) => void;
         return { remove: jest.fn() } as never;
       });
-    const chat = jest.fn().mockResolvedValue('sent');
+    let answer!: (delivery: 'sent') => void;
+    const chat = jest.fn(
+      () => new Promise<'sent'>(resolve => (answer = resolve)),
+    );
+    const load = jest.fn().mockResolvedValue(report);
     let draft = { text: 'Run the lint step too.' };
     let tree: Renderer.ReactTestRenderer | undefined;
     try {
       await Renderer.act(async () => {
         tree = Renderer.create(
-          element(jest.fn().mockResolvedValue(report), {
+          element(load, {
             task: { ...task, canSend: true },
             onChat: chat,
             draft,
@@ -532,21 +543,210 @@ describe('reading a conversation', () => {
       expect(root().paddingBottom).toBe(0);
       expect(headingScrolls()).toBe(false);
 
+      const said = (words: string) =>
+        tree!.root
+          .findAllByType(Text)
+          .filter(node => [node.props.children].flat().join('') === words)
+          .length;
+      const marked = (label: string) =>
+        tree!.root
+          .findAllByType(View)
+          .filter(node => node.props.accessibilityLabel === label).length;
       const send = tree!.root.findAll(
         node =>
           node.props.accessibilityLabel === 'Send message' &&
           typeof node.props.onPress === 'function',
       )[0];
       await Renderer.act(async () => send.props.onPress());
+      // The computer has not answered: the message is there with a clock, and the box is empty.
       expect(chat).toHaveBeenCalledTimes(1);
-      expect(wordsOf(tree!)).toContain('Message sent');
-      await Renderer.act(async () => jest.advanceTimersByTime(5000));
-      expect(wordsOf(tree!)).not.toContain('Message sent');
+      expect(said('Run the lint step too.')).toBe(1);
+      expect(marked('Sending')).toBe(1);
+      expect(draft.text).toBe('');
+
+      // It answers: one tick. Then its record of the conversation shows the message: still one card, two ticks.
+      load.mockResolvedValue({
+        ...report,
+        activity: [
+          ...report.activity,
+          {
+            kind: 'you',
+            id: 2,
+            text: 'Run the lint step too.',
+            delivery: 'delivered',
+          },
+        ],
+      });
+      await Renderer.act(async () => answer('sent'));
+      expect(marked('Sending')).toBe(0);
+      expect(said('Run the lint step too.')).toBe(1);
+      expect(marked('Delivered to agent')).toBe(1);
+
+      // Much later the record's newest lines no longer hold the message: it does not come back as a card of its own.
+      load.mockResolvedValue({
+        ...report,
+        activity: [{ kind: 'agent', id: 9, text: 'The lint step passes.' }],
+      });
+      await Renderer.act(async () =>
+        tree!.update(
+          element(load, {
+            task: { ...task, canSend: true, updatedAt: 5 },
+            onChat: chat,
+            draft,
+            changeDraft: update => {
+              draft = update(draft);
+            },
+          }),
+        ),
+      );
+      expect(said('The lint step passes.')).toBe(1);
+      expect(said('Run the lint step too.')).toBe(0);
     } finally {
       await Renderer.act(() => tree?.unmount());
       listen.mockRestore();
       Dimensions.set(before);
       jest.useRealTimers();
     }
+  });
+});
+
+describe('pressing something the computer has to do', () => {
+  const task: Task = {
+    key: 's',
+    title: 'Check the release build',
+    agent: 'Codex',
+    state: 'working',
+    folder: 'release',
+    line: '',
+    mine: true,
+    canSend: true,
+    canStop: true,
+    pending: [],
+  };
+  const host: Device = {
+    device: 'server',
+    name: 'Build server',
+    role: 'computer',
+    online: true,
+    canAct: true,
+    phoneReports: true,
+    tasks: [task],
+  };
+  const report: PhoneSessionReport = {
+    kind: 'session',
+    task: 's',
+    usage: { readings: [], limits: [] },
+    activity: [{ kind: 'agent', id: 1, text: 'The build finished.' }],
+    queue: {
+      revision: 'A'.repeat(43),
+      canSend: false,
+      messages: ['First note', 'Second note'],
+    },
+  };
+  const element = (
+    chat: jest.Mock,
+    props: Partial<React.ComponentProps<typeof Session>> = {},
+  ) => (
+    <Session
+      host={host}
+      task={task}
+      sessionKey="s"
+      title={task.title}
+      agent={task.agent}
+      request={undefined}
+      answers={[]}
+      canReply
+      active
+      loadReport={jest.fn().mockResolvedValue(report)}
+      onBack={jest.fn()}
+      onReply={jest.fn()}
+      onChat={chat}
+      changeDraft={jest.fn()}
+      {...props}
+    />
+  );
+  const wordsOf = (tree: Renderer.ReactTestRenderer) =>
+    tree.root.findAllByType(Text).map(node => node.props.children);
+  const button = (tree: Renderer.ReactTestRenderer, label: string) =>
+    tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === 'function',
+    )[0];
+
+  test('Stop looks pressed from the press until the computer says the task changed', async () => {
+    let answer!: () => void;
+    const chat = jest.fn(
+      () =>
+        new Promise<undefined>(resolve => (answer = () => resolve(undefined))),
+    );
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(chat));
+    });
+    expect(wordsOf(tree)).not.toContain('Stopping…');
+    await Renderer.act(async () => button(tree, 'Stop task').props.onPress());
+    expect(chat).toHaveBeenCalledWith({ what: 'stop' });
+    expect(wordsOf(tree)).toContain('Stopping…');
+    expect(button(tree, 'Stop task').props.accessibilityState.busy).toBe(true);
+    // A second press while it is on its way asks for nothing more.
+    await Renderer.act(async () => button(tree, 'Stop task').props.onPress());
+    expect(chat).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => answer());
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(wordsOf(tree)).toContain('Stopping…');
+    await Renderer.act(async () =>
+      tree.update(element(chat, { task: { ...task, state: 'stopped' } })),
+    );
+    expect(wordsOf(tree)).not.toContain('Stopping…');
+    await Renderer.act(() => tree.unmount());
+  });
+
+  test('a Stop the computer did not take is given back with its reason', async () => {
+    const chat = jest
+      .fn()
+      .mockRejectedValue(new Error('Build server didn’t answer in time.'));
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(chat));
+    });
+    await Renderer.act(async () => button(tree, 'Stop task').props.onPress());
+    expect(wordsOf(tree)).not.toContain('Stopping…');
+    expect(wordsOf(tree)).toContain('Build server didn’t answer in time.');
+    expect(button(tree, 'Stop task').props.accessibilityState.busy).toBe(false);
+    await Renderer.act(() => tree.unmount());
+  });
+
+  test('a queued message leaves the list at the press and is back if the computer did not take it out', async () => {
+    let refuse!: (failure: Error) => void;
+    const chat = jest.fn(
+      () => new Promise<undefined>((_resolve, reject) => (refuse = reject)),
+    );
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(chat));
+    });
+    expect(wordsOf(tree)).toEqual(
+      expect.arrayContaining(['First note', 'Second note']),
+    );
+    await Renderer.act(async () =>
+      button(tree, 'Remove queued message 1').props.onPress(),
+    );
+    expect(chat).toHaveBeenCalledWith({
+      what: 'manage-queue',
+      revision: 'A'.repeat(43),
+      action: 'remove',
+      index: 0,
+    });
+    expect(wordsOf(tree)).not.toContain('First note');
+    expect(wordsOf(tree)).toContain('Second note');
+    // The other message keeps its own place in the computer's list while this one is on its way.
+    expect(button(tree, 'Remove queued message 2').props.disabled).toBe(true);
+    await Renderer.act(async () =>
+      refuse(new Error('The queue changed on Build server.')),
+    );
+    expect(wordsOf(tree)).toContain('First note');
+    expect(wordsOf(tree)).toContain('The queue changed on Build server.');
+    await Renderer.act(() => tree.unmount());
   });
 });

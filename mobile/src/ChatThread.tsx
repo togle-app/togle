@@ -3,7 +3,10 @@ import { StyleSheet, Text, View } from 'react-native';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
 import type { PhoneActivity, PhoneReceipt } from './phone-report';
-import { useTheme } from './ui';
+import { activityKey, type SentMessage } from './sent';
+import { Button, useTheme } from './ui';
+
+export { activityKey };
 
 export type Answer = {
   request: string;
@@ -22,10 +25,6 @@ const clock = new Intl.DateTimeFormat(undefined, {
 
 function timeOf(at?: number): string {
   return at && at > 946_684_800_000 ? clock.format(at) : '';
-}
-
-export function activityKey(entry: PhoneActivity): string {
-  return JSON.stringify([entry.kind, entry.id ?? entry.text]);
 }
 
 function splitQuote(message: string) {
@@ -67,11 +66,18 @@ function YouCard({
   quote,
   at,
   delivery,
+  problem,
+  onRetry,
+  onRemove,
 }: {
   text: string;
   quote?: string;
   at?: number;
-  delivery: PhoneReceipt | 'sending';
+  /** A clock while it is on its way, one tick when the computer has it, two when the agent's record does. */
+  delivery: PhoneReceipt | 'sending' | 'failed';
+  problem?: string;
+  onRetry?(): void;
+  onRemove?(): void;
 }) {
   const { colors, s } = useTheme();
   const time = timeOf(at);
@@ -87,7 +93,16 @@ function YouCard({
         <Text style={s.small}>You</Text>
         {!!time && <Text style={s.meta}>{time}</Text>}
         <View style={styles.receipt}>
-          <DeliveryTicks state={delivery} />
+          {delivery === 'failed' ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[s.small, { color: colors.danger }]}
+            >
+              Not sent
+            </Text>
+          ) : (
+            <DeliveryTicks state={delivery} />
+          )}
         </View>
       </View>
       {!!quote && (
@@ -99,6 +114,15 @@ function YouCard({
         </Text>
       )}
       <ChatText text={text} />
+      {delivery === 'failed' && (
+        <>
+          {!!problem && <Text style={s.error}>{problem}</Text>}
+          <View style={s.actions}>
+            {onRetry && <Button title="Try again" onPress={onRetry} />}
+            {onRemove && <Button title="Remove" link onPress={onRemove} />}
+          </View>
+        </>
+      )}
     </View>
   );
 }
@@ -149,15 +173,24 @@ function Message({ entry, agent }: { entry: PhoneActivity; agent?: string }) {
   );
 }
 
-/** The conversation, a line between one request of yours and the next. `agent` is the name shown over its replies. */
+/**
+ * The conversation, a line between one request of yours and the next. `agent` is the name shown over its replies.
+ * `sent` are messages written on this phone that the computer's record does not show yet: they stand after it.
+ */
 export function ChatThread({
   activity,
   answers,
   agent,
+  sent,
+  onRetry,
+  onRemove,
 }: {
   activity: PhoneActivity[];
   answers: Answer[];
   agent?: string;
+  sent?: SentMessage[];
+  onRetry?(message: SentMessage): void;
+  onRemove?(message: SentMessage): void;
 }) {
   const { s } = useTheme();
   const receipts = useMemo(
@@ -190,6 +223,26 @@ export function ChatThread({
     });
   });
   addAnswers(activity.length);
+  for (const message of sent ?? []) {
+    items.push({
+      key: 'sent:' + message.id,
+      yours: true,
+      node: (
+        <YouCard
+          text={message.text}
+          at={message.at}
+          delivery={
+            message.phase === 'sending' || message.phase === 'failed'
+              ? message.phase
+              : 'sent'
+          }
+          problem={message.error}
+          onRetry={onRetry && (() => onRetry(message))}
+          onRemove={onRemove && (() => onRemove(message))}
+        />
+      ),
+    });
+  }
   return (
     <>
       {items.map((item, index) => (
