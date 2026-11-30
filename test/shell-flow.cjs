@@ -1317,6 +1317,29 @@ async function checkSettings(T, agent) {
 /** Meeting notes in Markdown: what it can hold, links that open outside, code to copy, and nothing that loads or runs. */
 // A call's notes in cards: the lead, then a card for each section with its kind, the times in them as chips, and who took each item
 // first under To do; a column more as the window has room, and nothing out of the window at 420.
+async function checkProBeta(T, agent) {
+  const ui = await open(T, agent, 'pro-beta')
+  await ui.click('.shell-settings', 'Settings')
+  const accounts = '#settings-accounts'
+  const signIn = async email => {
+    await ui.click(`${accounts} button`, 'Sign in to your Togle account')
+    await ui.fill('form input[type="email"]', email)
+    await ui.click('form button', 'Email me a code')
+    await ui.fill('form input[aria-label="Code from the email"]', '123456')
+    await ui.click('form button', 'Sign in')
+  }
+  await signIn('approved@example.test')
+  await ui.wait("document.querySelector('#settings-accounts')?.innerText.includes('Beta access')")
+  assert.deepEqual(await ui.calls('togleProBetaAccess'), [['approved@example.test']])
+  assert.deepEqual(await ui.calls('proWaitlist'), [])
+  await ui.click(`${accounts} button`, 'Togle account')
+  await ui.click('[role="menuitem"]', 'Sign out')
+  await signIn('other@example.test')
+  await ui.wait("document.querySelector('#settings-accounts')?.innerText.includes('Join waitlist')")
+  assert.deepEqual(await ui.calls('proWaitlist'), [['other@example.test', 'status']])
+  ui.window.destroy()
+}
+
 async function checkNotesCards(T, agent) {
   for (const [width, columns] of [[420, 1], [1024, 2], [1600, 3]]) {
     const ui = await open(T, agent, 'meeting-notes', width)
@@ -1395,6 +1418,7 @@ app.whenReady().then(async () => {
     await checkNotesCards(T, agent)
     await checkRichText(T, agent)
     await checkSettings(T, agent)
+    await checkProBeta(T, agent)
     await checkNoAgents(T, agent)
     await checkFirstMinute(T, agent)
     await checkShow(T, agent)

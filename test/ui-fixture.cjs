@@ -30,7 +30,12 @@ module.exports = function install(fixture) {
     { id: 'chatgpt-default', provider: 'chatgpt', label: 'ChatGPT', shared: true, signedIn: fixture.scenario === 'model-settings', email: fixture.scenario === 'model-settings' ? 'personal@example.test' : undefined }
   ]
   let togleEmail, onWaitlist = false
-  api.togleAccountState = async () => ({ available: true, ...(togleEmail && { user: { id: 'togle-test-account', email: togleEmail } }) })
+  const proBeta = fixture.scenario === 'pro-beta'
+  api.togleAccountState = async () => ({ available: true, ...(proBeta && { beta: true }), ...(togleEmail && { user: { id: togleEmail, email: togleEmail } }) })
+  api.togleProBetaAccess = async user => {
+    record('togleProBetaAccess', [user])
+    return user === 'approved@example.test'
+  }
   api.togleAccountSendCode = async email => { record('togleAccountSendCode', [email]) }
   api.togleAccountSignIn = async (email, code) => {
     if (code !== '123456') throw new Error('Invalid code')
@@ -39,7 +44,7 @@ module.exports = function install(fixture) {
   api.togleAccountSignOut = async () => { togleEmail = undefined; emit('onTogleAccountChanged') }
   api.proWaitlist = async (user, action) => {
     record('proWaitlist', [user, action])
-    if (!togleEmail || user !== 'togle-test-account') throw new Error('Sign in first.')
+    if (!togleEmail || user !== togleEmail) throw new Error('Sign in first.')
     if (action !== 'status') onWaitlist = action === 'join'
     return onWaitlist
   }

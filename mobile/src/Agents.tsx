@@ -367,6 +367,9 @@ function DeviceCard({
   const deviceKey = JSON.stringify([device.device]);
   const expanded = !folded[deviceKey];
   const server = device.role === 'server';
+  const noSessions = server && !device.phoneReports
+    ? 'Finish setup in the server terminal to share a project folder.'
+    : 'No sessions shared right now.';
   const [ink, fill] = !device.online
     ? [colors.muted, colors.raised]
     : server
@@ -494,7 +497,7 @@ function DeviceCard({
             {device.tasksPending
               ? 'Loading shared sessions…'
               : device.online
-              ? 'No sessions shared right now.'
+              ? noSessions
               : 'Shared sessions appear when this device is online.'}
           </Text>
         ))}

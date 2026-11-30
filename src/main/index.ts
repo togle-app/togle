@@ -242,22 +242,28 @@ function openNoticeDestination(destination: NoticeDestination): void {
   openWindow()
   send('notices:open', destination)
 }
-let pendingDeviceLink: { code: string; until: number; page?: 'account' | 'devices' } | undefined
+let pendingDeviceLink: { code: string; until: number; page?: 'account' | 'devices'; waitingForPairing?: true } | undefined
 function useDeviceLink(): void {
   const pending = pendingDeviceLink
   if (!pending || !reach || quitting) return
   if (Date.now() >= pending.until) { pendingDeviceLink = undefined; return }
-  const step = deviceLinkStep(reach.state())
+  const state = reach.state()
+  const step = deviceLinkStep(state)
   if (step === 'wait') return
   const page = step === 'account' ? 'account' : 'devices'
   if (page !== pending.page) {
     pending.page = page
     openNoticeDestination({ page })
   }
-  if (step !== 'ready' && step !== 'busy') return
-  // A second link cannot replace a pairing already on screen.
+  if (step === 'busy') {
+    pending.waitingForPairing = true
+    return
+  }
+  if (step !== 'ready') return
   pendingDeviceLink = undefined
-  if (step === 'ready') void reach.addByCode(pending.code, 'server').catch(() => undefined)
+  if (!pending.waitingForPairing || state.adding?.stage !== 'added') {
+    void reach.addByCode(pending.code, 'server').catch(() => undefined)
+  }
 }
 function receiveDeviceLink(argv: readonly string[]): boolean {
   if (!betaBuild) return false

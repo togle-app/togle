@@ -168,6 +168,7 @@ const api: TogleApi = {
   pickRunnerFolder: () => ipcRenderer.invoke('runners:pick-folder'),
   onRunnersChanged: cb => subscribe('runners:changed', () => cb()),
   togleAccountState: () => ipcRenderer.invoke('togle-account:state'),
+  togleProBetaAccess: user => ipcRenderer.invoke('togle-account:pro-beta-access', user),
   togleAccountSendCode: email => ipcRenderer.invoke('togle-account:send-code', email),
   togleAccountSignIn: (email, code) => ipcRenderer.invoke('togle-account:sign-in', email, code),
   togleAccountSignOut: () => ipcRenderer.invoke('togle-account:sign-out'),

@@ -50,7 +50,7 @@ export const account = config.accountUrl
     })
   : undefined;
 
-export type Plan = 'free' | 'trial' | 'pro';
+export type Plan = 'free' | 'trial' | 'pro' | 'beta';
 
 export async function readPlan(userId: string): Promise<Plan> {
   if (!account) throw Error('Togle account sign-in is unavailable.');
@@ -63,9 +63,10 @@ export async function readPlan(userId: string): Promise<Plan> {
     .setHeader('Authorization', 'Bearer ' + token);
   if (error) throw Error('Could not check your Togle plan. Try again.');
   const row = Array.isArray(data) ? data[0] : undefined;
+  if (row?.reach_beta === true) return 'beta';
   const plan: unknown = row?.plan;
   // Studio's public microphone beta reports "pro" for every account. On the phone,
-  // the paid and trial dates determine which remote-access onboarding to show.
+  // use actual paid and trial dates for accounts outside the device beta.
   if (plan === 'pro' && row.public_beta === true) {
     const now = Date.now();
     if (Date.parse(row.pro_ends) > now) return 'pro';

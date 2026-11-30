@@ -273,6 +273,7 @@ export interface TogleApi {
   /** Something in the tasks changed: ask again for what is shown. */
   onRunnersChanged(cb: () => void): Unsubscribe
   togleAccountState(): Promise<import('./togle-account').TogleAccountState>
+  togleProBetaAccess(user: string): Promise<boolean>
   togleAccountSendCode(email: string): Promise<void>
   togleAccountSignIn(email: string, code: string): Promise<{ email: string }>
   togleAccountSignOut(): Promise<void>

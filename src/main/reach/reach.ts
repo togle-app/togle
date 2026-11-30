@@ -98,6 +98,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private problem?: string
   private actOnThis = true
   private sharedFolder?: string
+  private shareTerminalSessions = false
+  private sharingKey?: string
+  private sharingRevision = 0
   private acted: ActedHere[] = []
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
@@ -121,6 +124,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private shareAgain = false
   private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
+  private openingRoom?: Promise<void>
   private codeWanted = false
   private codeTries = 0
   /** A device being added here: its room, and the exchange once the room is joined. */
@@ -154,7 +158,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       await this.options.store.write(FILES.identity, this.identity)
     }
     this.recovery = (await this.options.store.read<{ account: string; key: RecoveryKey }>('reach-recovery')) ?? undefined
-    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; account?: string }>(FILES.book)
+    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; account?: string; sharingKey?: string }>(FILES.book)
     this.boundAccount = saved?.account
     this.legacyBinding = this.options.kind === 'computer' && !!saved?.book && !Object.hasOwn(saved, 'account')
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
@@ -162,12 +166,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
     const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
     for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
-    const settings = await this.options.store.read<{ actOnThis?: boolean; sharedFolder?: string }>(FILES.settings)
+    const settings = await this.options.store.read<{ actOnThis?: boolean; sharedFolder?: string; shareTerminalSessions?: boolean; sharingKey?: string }>(FILES.settings)
+    this.sharingKey = this.options.kind === 'server' && this.standing === 'member' ? saved?.sharingKey : undefined
+    const loadSharing = !this.options.hostedBeta || this.options.kind !== 'server' ||
+      (this.standing === 'member' && settings?.sharingKey === this.sharingKey)
     this.actOnThis = this.options.hostedBeta || this.options.kind === 'server'
-      ? settings?.actOnThis === true : settings?.actOnThis !== false
-    if (this.options.hostedBeta && typeof settings?.sharedFolder === 'string' && path.isAbsolute(settings.sharedFolder)) {
+      ? loadSharing && settings?.actOnThis === true : settings?.actOnThis !== false
+    if (loadSharing && this.options.hostedBeta && typeof settings?.sharedFolder === 'string' && path.isAbsolute(settings.sharedFolder)) {
       this.sharedFolder = settings.sharedFolder
+      this.shareTerminalSessions = this.options.kind === 'server' && settings.shareTerminalSessions === true
     }
+    if (this.options.hostedBeta && this.options.kind === 'server' && !this.sharedFolder) this.actOnThis = false
     this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
     this.link = new CourierLink({
       url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
@@ -214,6 +223,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return {
       available: true,
       ...(this.options.hostedBeta ? { hostedBeta: true, sharedFolder: this.sharedFolder } : {}),
+      ...(this.shareTerminalSessions ? { shareTerminalSessions: true } : {}),
       ...(this.options.phonePilot && this.options.kind === 'computer' ? { phonePilot: true } : {}),
       ...(who ? { account: { email: who.email } } : {}),
       link: this.link?.state ?? 'off',
@@ -377,6 +387,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.codeWanted = true
     this.codeTries = 0
     this.problem = undefined
+    if (this.code) {
+      this.link?.say({ t: 'room-close', room: this.code.room })
+      this.code = undefined
+      this.emit('changed')
+    }
     await this.openRoom()
   }
 
@@ -388,7 +403,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
-  private async openRoom(): Promise<void> {
+  private openRoom(): Promise<void> {
+    this.openingRoom ??= this.createRoom().finally(() => { this.openingRoom = undefined })
+    return this.openingRoom
+  }
+
+  private async createRoom(): Promise<void> {
     const link = this.link!
     if (link.state !== 'guest' && link.state !== 'member') {
       const user = this.options.account?.who()?.user
@@ -485,7 +505,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.emit('changed')
       throw error
     }
-    if (this.adding !== current) return
+    if (this.adding !== current || current.stage !== 'joining') return
     const session = Buffer.from(joined.session ?? '', 'base64url')
     if (session.length < 16) {
       current.stage = 'failed'
@@ -558,18 +578,37 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     await this.saveSharingSettings({ actOnThis: on })
   }
 
-  async setSharedFolder(folder: string | null): Promise<void> {
+  async setSharedFolder(folder: string | null, options: { includeTerminal?: boolean; actOnThis?: boolean } = {}): Promise<void> {
     if (!this.options.hostedBeta || (folder !== null && !path.isAbsolute(folder))) throw new Error('Choose a local folder to share.')
-    await this.saveSharingSettings({ sharedFolder: folder === null ? null : path.resolve(folder) })
+    await this.saveSharingSettings({
+      sharedFolder: folder === null ? null : path.resolve(folder),
+      shareTerminalSessions: folder !== null && this.options.kind === 'server' && options.includeTerminal === true,
+      actOnThis: folder === null && this.options.kind === 'server' ? false : options.actOnThis
+    })
   }
 
-  private saveSharingSettings(change: { actOnThis?: boolean; sharedFolder?: string | null }): Promise<void> {
+  private saveSharingSettings(change: { actOnThis?: boolean; sharedFolder?: string | null; shareTerminalSessions?: boolean }): Promise<void> {
+    const book = this.book
+    const scopedServer = this.options.hostedBeta && this.options.kind === 'server'
+    const groupChanged = (): void => {
+      if (scopedServer && book !== this.book) throw new Error('This server’s device group changed. Open setup again.')
+    }
     const save = this.savingSharing.then(async () => {
+      groupChanged()
       const actOnThis = change.actOnThis ?? this.actOnThis
       const sharedFolder = change.sharedFolder === undefined ? this.sharedFolder : change.sharedFolder ?? undefined
-      await this.options.store.write(FILES.settings, { actOnThis, sharedFolder })
+      const shareTerminalSessions = change.shareTerminalSessions ?? this.shareTerminalSessions
+      if (scopedServer && (actOnThis || sharedFolder) && this.standing !== 'member') throw new Error('Approve this server on your managing computer first.')
+      await this.options.store.write(FILES.settings, {
+        actOnThis, sharedFolder,
+        ...(shareTerminalSessions ? { shareTerminalSessions } : {}),
+        ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
+      })
+      groupChanged()
       this.actOnThis = actOnThis
       this.sharedFolder = sharedFolder
+      this.shareTerminalSessions = shareTerminalSessions
+      this.sharingRevision++
       this.tasksChanged()
       this.emit('changed')
     })
@@ -665,11 +704,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   private wire(link: CourierLink): void {
     link.on('state', () => {
+      // Pairing rooms are tied to the socket that opened them.
+      if (link.state === 'connecting' && this.code && this.standing !== 'member') this.codeEnded()
       if (link.state !== 'member') {
         this.online.clear()
         if (this.invite) {
           this.invite = undefined
           this.adding = undefined
+        } else if (this.adding && (this.adding.stage === 'joining' || this.adding.stage === 'confirm')) {
+          this.adding.stage = 'failed'
+          this.adding.message = 'The connection was interrupted. Open the current setup link from the other device.'
         }
       }
       this.checkSessionReads()
@@ -769,7 +813,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       return
     }
     const current = this.adding
-    if (current?.room !== room || !current.adding) return
+    if (current?.room !== room || !current.adding || current.stage === 'failed') return
     const outcome = current.adding.receive(data)
     if (outcome.say) this.link?.say({ t: 'room-say', room, data: outcome.say })
     if (outcome.failed) {
@@ -813,10 +857,24 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       return
     }
     this.boundAccount = this.options.account?.who()?.user
+    if (this.options.hostedBeta && this.options.kind === 'server') {
+      this.resetServerSharing()
+      // A new approval needs a new grant, even when the same computer adds the server again.
+      this.sharingKey = randomBytes(16).toString('base64url')
+    }
     this.book = book
     this.standing = 'member'
     this.problem = undefined
-    await this.saveBook()
+    try {
+      await this.saveBook()
+    } catch {
+      if (this.book !== book) return
+      this.letGo()
+      this.problem = 'Togle could not save this connection. Remove the device on your managing computer and try again.'
+      this.emit('changed')
+      return
+    }
+    if (this.book !== book) return
     for (const device of this.online) if (this.book.trusted(device, this.now)) void this.greet(device)
     this.tasksChanged()
     this.emit('changed')
@@ -857,21 +915,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
   }
 
-  private async sendTasks(pass: Pass, updated?: TaskView[]): Promise<void> {
+  private async sendTasks(pass: Pass, updated?: TaskView[], revision = this.sharingRevision): Promise<void> {
     const phone = pass.role === 'phone'
     const choices = this.pilotChoicesOn()
     const reports = phone && this.canShareReports('phone')
     const desktopReports = pass.role === 'computer' && this.canShareReports('computer')
     const desktopChat = desktopReports && this.options.kind === 'server' && this.phoneChatOn()
     const list = phone && !choices && !reports ? [] : updated ?? await this.localTasks()
-    const tasks = reports ? sharePhoneSummaries(this.reportTasks(list), choices, this.phoneChatOn())
+    if (revision !== this.sharingRevision) return
+    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions ? recentTasks(list, this.now) : this.reportTasks(list), choices, this.phoneChatOn())
       : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices, desktopChat)
     const report = { tasks, ...(reports ? { phoneReports: true, canAct: choices } : phone ? {} : { canAct: this.actOnThis }),
       ...(desktopReports ? { desktopReports: true } : {}) }
     const snapshot = JSON.stringify(report)
     if (updated && this.shared.get(pass.device) === snapshot) return
     await this.send(pass.device, { kind: 'tasks', ...report, at: this.now })
-    this.shared.set(pass.device, snapshot)
+    if (revision === this.sharingRevision) this.shared.set(pass.device, snapshot)
   }
 
   private pilotChoicesOn(): boolean {
@@ -910,20 +969,26 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if ((!server && !this.options.phonePilot && !this.options.desktopActivity) || folder === undefined) return tasks
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
-    return tasks.filter(task =>
-      (!server || task.mine) && path.isAbsolute(task.folder) && path.relative(workspace, path.resolve(task.folder)) === ''
+    const scoped = tasks.filter(task =>
+      (!server || task.mine || this.shareTerminalSessions) &&
+      path.isAbsolute(task.folder) && path.relative(workspace, path.resolve(task.folder)) === ''
     )
+    // Terminal sessions contribute their title and status without output or pending requests.
+    return server && this.shareTerminalSessions
+      ? scoped.map(task => task.mine ? task : { ...task, line: '', pending: [], commandsRunning: false })
+      : scoped
   }
 
   private async shareTasks(): Promise<void> {
     if (this.standing !== 'member' || !this.options.tasks) return
+    const revision = this.sharingRevision
     let list: TaskView[] | undefined
     for (const device of this.online) {
       const pass = this.book?.trusted(device, this.now)
       // A server only runs agents: it doesn't see the person's other devices.
       if (!pass || pass.role === 'server') continue
       list ??= await this.localTasks()
-      await this.sendTasks(pass, list).catch(() => undefined)
+      await this.sendTasks(pass, list, revision).catch(() => undefined)
     }
   }
 
@@ -1002,14 +1067,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       return
     }
     this.reporting.add(key)
-    const scope = this.sharedFolder
+    const revision = this.sharingRevision
     try {
       const tasks = this.reportTasks(await this.localTasks().catch((): TaskView[] => []))
       if (!this.connectedDevice(pass.device, pass.role)) return
       const includeQueue = pass.role === 'phone' && this.options.phoneMessages === true
       const report = await phoneReport(this.options.tasks!.phone!, tasks, query, includeQueue, this.options.accountUsage === true).catch(() => undefined)
       if (this.connectedDevice(pass.device, pass.role)) {
-        await this.send(pass.device, { kind: 'phone-report', n, report: scope === this.sharedFolder ? report : undefined })
+        await this.send(pass.device, { kind: 'phone-report', n, report: revision === this.sharingRevision ? report : undefined })
       }
     } finally {
       this.reporting.delete(key)
@@ -1032,7 +1097,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
     if (this.sendingToTasks.has(act.task)) throw new Error('This session is receiving a message. Try again in a moment.')
     this.sendingToTasks.add(act.task)
-    const scope = this.sharedFolder
+    const revision = this.sharingRevision
     let repeated = false
     const dispatch = async (): Promise<PhoneDelivery> => {
       const prior = await this.phoneReceipt(key, request, created + PHONE_RETRY_MS)
@@ -1041,7 +1106,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         return prior
       }
       // A device or folder can lose authorization while its reservation is being written.
-      if (scope !== this.sharedFolder || this.legacyBinding || this.accountPaused() || !this.actOnThis || !this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role))
+      if (revision !== this.sharingRevision || this.legacyBinding || this.accountPaused() || !this.actOnThis || !this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role))
         throw new Error('Remote access to this task is unavailable.')
       const delivery = await this.options.tasks!.phoneMessage!(act.task, act.text.replace(/\r\n?/g, '\n'), act.quote).catch(async error => {
         if (error instanceof PhoneMessageNotDispatched) await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, 'rejected')
@@ -1127,9 +1192,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const tasks = this.options.tasks
     if (!tasks || !act || typeof act.task !== 'string') return answer(false, 'That task is not here.')
     try {
-      const scope = this.sharedFolder
+      const revision = this.sharingRevision
       const task = (await this.localTasks()).find((item) => item.key === act.task)
-      if (!await this.canDispatch(pass, note) || scope !== this.sharedFolder) return answer(false, 'Remote access to this task is unavailable.')
+      if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision) return answer(false, 'Remote access to this task is unavailable.')
       let what: string
       let delivery: PhoneDelivery | undefined
       if (chatAct) {
@@ -1188,9 +1253,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   // ---- Keeping --------------------------------------------------------------------------------------------------------------
 
+  private resetServerSharing(): void {
+    this.sharingKey = undefined
+    this.sharedFolder = undefined
+    this.shareTerminalSessions = false
+    this.actOnThis = false
+    this.sharingRevision++
+  }
+
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
     this.standing = 'removed'
+    if (this.options.hostedBeta && this.options.kind === 'server') this.resetServerSharing()
     this.invite = undefined
     this.adding = undefined
     this.recovery = undefined
@@ -1206,12 +1280,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.checkSessionReads()
     this.keys.clear()
     this.problem = undefined
-    void this.saveBook()
+    void this.saveBook().catch(() => undefined)
     this.emit('changed')
   }
 
   private async saveBook(): Promise<void> {
-    await this.options.store.write(FILES.book, { standing: this.standing, account: this.boundAccount ?? null, ...(this.book ? { book: this.book.data() } : {}) })
+    await this.options.store.write(FILES.book, {
+      standing: this.standing,
+      account: this.boundAccount ?? null,
+      ...(this.book ? { book: this.book.data() } : {}),
+      ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
+    })
   }
 
   private async until(check: () => boolean, ms: number): Promise<void> {

@@ -35,6 +35,12 @@ import { Workspace } from './src/Workspace';
 const logo = require('./assets/togle.png');
 // The plan the account service gave last time, kept on the phone under the account's name.
 const PLAN_KEPT = 'mobile-plan-v2';
+const PLAN_LABELS: Record<Plan, string> = {
+  free: 'Free',
+  trial: 'Togle Pro trial',
+  pro: 'Togle Pro',
+  beta: 'Pro beta access',
+};
 // The top and the bottom of the screen are given room by the bar and by the tabs, in their own colour.
 const SIDES = ['left', 'right'] as const;
 type PlanStatus =
@@ -130,7 +136,7 @@ function Togle() {
     store.read<Plan>(PLAN_KEPT).then(
       plan => {
         if (!active || answered) return;
-        if (plan === 'free' || plan === 'trial' || plan === 'pro')
+        if (plan === 'free' || plan === 'trial' || plan === 'pro' || plan === 'beta')
           setEntitlement(previous =>
             previous?.user === userId && previous.status.plan
               ? previous
@@ -293,11 +299,7 @@ function Togle() {
                 <View style={[styles.fact, s.divider]}>
                   <Text style={s.subtitle}>Plan</Text>
                   <Text style={[s.subtitle, s.strong, styles.value]}>
-                    {current.plan === 'free'
-                      ? 'Free'
-                      : current.plan === 'trial'
-                      ? 'Togle Pro trial'
-                      : 'Togle Pro'}
+                    {PLAN_LABELS[current.plan]}
                   </Text>
                 </View>
               )}

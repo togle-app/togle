@@ -2,6 +2,7 @@ import { app, safeStorage } from 'electron'
 import type { TogleAccountState } from '@shared/togle-account'
 import { accountConfig, type AccountConfig } from './account-config'
 import { StudioAccount, type StudioSession } from './reach/studio-account'
+import { betaBuild } from './release-channel'
 import { readSecret, writeSecret } from './storage'
 
 declare const __TOGLE_ACCOUNT_CONFIG__: AccountConfig | undefined
@@ -37,11 +38,17 @@ export function registerTogleAccount(handle: Handle, changed: () => void): Studi
     if (!secure()) return { available: false, problem: 'Unlock a system keyring to sign in to your Togle account.' }
     await account.load()
     const who = account.who()
-    return { available: true, ...(who && { user: { id: who.user, email: who.email } }) }
+    return { available: true, ...(betaBuild && { beta: true }), ...(who && { user: { id: who.user, email: who.email } }) }
   })
   handle('togle-account:send-code', (email) => requireAccount().sendCode(typeof email === 'string' ? email : ''))
   handle('togle-account:sign-in', (email, code) => requireAccount().verify(typeof email === 'string' ? email : '', typeof code === 'string' ? code : ''))
   handle('togle-account:sign-out', () => requireAccount().signOut())
+  handle('togle-account:pro-beta-access', async (user) => {
+    if (!betaBuild || typeof user !== 'string') throw new Error('Open Togle Beta to check Pro beta access.')
+    const plan = await requireAccount().plan(user)
+    if (!plan) throw new Error('Couldn’t check your Pro beta access. Try again.')
+    return plan.reachBeta === true
+  })
   handle('togle-account:waitlist', (user, action) => {
     if (typeof user !== 'string' || (action !== 'status' && action !== 'join' && action !== 'leave')) throw new Error('Choose a waitlist action.')
     return requireAccount().waitlist(user, action)

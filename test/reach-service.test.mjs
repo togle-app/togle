@@ -225,7 +225,9 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   assert.equal((await until(() => report, 'the phone conversation')).activity[0].text, 'Linux check complete')
 
   await Promise.all([host.setActOnThis(true), host.setSharedFolder(task.folder)])
-  assert.deepEqual(store.files.get('reach-settings'), { sharedFolder: task.folder, actOnThis: true })
+  const { sharingKey, ...settings } = store.files.get('reach-settings')
+  assert.ok(sharingKey)
+  assert.deepEqual(settings, { sharedFolder: task.folder, actOnThis: true })
   await until(() => phoneSnapshot()?.tasks[0]?.canSend && desktopSnapshot()?.tasks[0]?.canSend, 'both controllers’ composer')
   await assert.rejects(send(controller, 'b', 'outside'), /Continue this conversation/)
   await assert.rejects(send(phone, 'a', 'observed'), /Continue this conversation/)
@@ -238,9 +240,65 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   ])
   assert.deepEqual(host.remoteTasks(), [])
   await assert.rejects(host.act(controller.state().me.device, { what: 'stop', task: task.key }), /server only runs agents/)
+
+  await host.setSharedFolder(task.folder, { includeTerminal: true, actOnThis: true })
+  await until(() => phoneSnapshot()?.tasks.some(item => item.key === 'observed')
+    && desktopSnapshot()?.tasks.some(item => item.key === 'observed'), 'the existing terminal sessions to appear on both devices')
+  for (const { tasks: shared } of [desktopSnapshot(), phoneSnapshot()]) {
+    assert.equal(shared.some(item => item.key === 'outside'), false)
+    const observed = shared.find(item => item.key === 'observed')
+    assert.equal(observed.mine, false)
+    assert.equal(observed.line, '')
+    assert.deepEqual(observed.pending, [])
+    assert.equal(observed.canSend, undefined)
+  }
+  assert.equal(store.files.get('reach-settings').shareTerminalSessions, true)
+  await assert.rejects(controller.readSession(hostId, 'observed'), /not sharing/)
+  await assert.rejects(controller.act(hostId, { what: 'stop', task: 'observed' }), /answered where it runs/)
+  await assert.rejects(send(phone, 'c', 'observed'), /Continue this conversation/)
+
   await host.setSharedFolder(null)
+  assert.equal(store.files.get('reach-settings').shareTerminalSessions, undefined)
+  assert.equal(host.state().actOnThis, false)
   await until(() => desktopSnapshot()?.tasks.length === 0 && phoneSnapshot()?.tasks.length === 0, 'sharing withdrawn')
   await assert.rejects(controller.readSession(hostId, task.key), /not sharing/)
+
+  await host.setSharedFolder(task.folder, { includeTerminal: true, actOnThis: true })
+  await controller.remove(hostId)
+  await until(() => host.state().standing === 'removed', 'the server to lose its device group')
+  assert.equal(host.state().sharedFolder, undefined)
+  host.stop()
+  const resetHost = await device('Linux VPS', 'server', { store, tasks, hostedBeta: true, desktopActivity: true })
+  assert.equal(resetHost.state().sharedFolder, undefined)
+  await assert.rejects(resetHost.setSharedFolder(task.folder), /approve this server/i)
+  await add(controller, resetHost)
+  await until(() => desktopSnapshot()?.at, 'the replaced server to show its new sharing state')
+  assert.equal(resetHost.state().me.device, hostId)
+  assert.equal(resetHost.state().actOnThis, false)
+  assert.deepEqual(desktopSnapshot().tasks, [], 're-pairing starts with no folder or remote control')
+
+  let listingStarted = false
+  let finishListing
+  const finish = new Promise(resolve => { finishListing = resolve })
+  tasks.list = async () => {
+    listingStarted = true
+    await finish
+    return tasks.tasks
+  }
+  const delivered = []
+  const collect = () => delivered.push(...(desktopSnapshot()?.tasks ?? []))
+  controller.on('changed', collect)
+  try {
+    await resetHost.setSharedFolder(task.folder)
+    await until(() => listingStarted, 'the VPS to start listing tasks for the shared folder')
+    await resetHost.setSharedFolder(null)
+    finishListing()
+    await until(() => !resetHost.sharing, 'the task list refresh to finish after withdrawing the folder')
+    assert.deepEqual(delivered, [], 'a list fetched before sharing was withdrawn never leaves the VPS')
+  } finally {
+    finishListing()
+    controller.off('changed', collect)
+  }
 })
 
 let pc, laptop, server, pcTasks
@@ -604,6 +662,37 @@ test('a paired desktop reads a shared conversation from its host with remote act
   await assert.rejects(other.readSession(hostId, task.key), /not sharing/)
 })
 
+test('retrying or reconnecting replaces an unpaired Linux host code', async () => {
+  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless'), hostedBeta: true })
+  await managing.connectAccount()
+  const host = await device('New Linux server', 'server', { hostedBeta: true })
+  await host.showCode()
+  const first = host.state().code.code
+
+  await host.showCode()
+  const beforeDrop = host.state().code.code
+  assert.notEqual(beforeDrop, first)
+  await assert.rejects(managing.addByCode(first, 'server'), /No device shows/)
+
+  courier.dropAll()
+  await until(() => !host.state().code, 'the disconnected host to stop showing its old code')
+  const current = await until(() => host.state().code, 'the reconnected host to show a new code')
+  assert.notEqual(current.code, beforeDrop)
+  await until(() => managing.state().connection === 'on', 'the managing PC to reconnect')
+  await managing.addByCode(current.code, 'server')
+  await until(() => managing.state().adding?.stage === 'confirm', 'the new code to open the approval screen')
+  assert.equal(host.state().standing, 'alone')
+  courier.dropAll()
+  await until(() => managing.state().adding?.stage === 'failed', 'the old approval to be dismissed when the connection drops')
+  await assert.rejects(managing.confirmAdd(), /There is no device waiting/)
+  await until(() => managing.state().connection === 'on', 'the controller to reconnect')
+  const replacement = await until(() => host.state().code?.code !== current.code && host.state().code, 'the server to show a new invitation')
+  await managing.addByCode(replacement.code, 'server')
+  await until(() => managing.state().adding?.stage === 'confirm', 'the replacement approval prompt')
+  await managing.confirmAdd()
+  await until(() => host.state().standing === 'member', 'the host to join after approval')
+})
+
 test('a wrong code adds nothing, and the device shows a new code by itself', async () => {
   const phone = await device('Phone', 'phone')
   await phone.showCode()
@@ -763,6 +852,7 @@ test('sign-out hides the group and the same account resumes it after an app rest
 test('Togle account sign-in: an email code and an encrypted session that renews before it expires', async () => {
   const calls = []
   let clock = 1_000_000
+  let plan = { plan: 'trial', trial_ends: '2026-11-20T09:00:00Z', pro_ends: null }
   const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   const fetcher = async (url, init) => {
     const path = new URL(url).pathname + new URL(url).search
@@ -773,7 +863,7 @@ test('Togle account sign-in: an email code and an encrypted session that renews 
     if (path === '/rest/v1/rpc/my_pro_waitlist') return reply(200, false)
     if (path === '/rest/v1/rpc/join_pro_waitlist') return reply(200, true)
     if (path === '/rest/v1/rpc/leave_pro_waitlist') return reply(200, false)
-    if (path === '/rest/v1/rpc/my_plan') return reply(200, [{ plan: 'trial', trial_ends: '2026-11-20T09:00:00Z', pro_ends: null }])
+    if (path === '/rest/v1/rpc/my_plan') return reply(200, [plan])
     if (path === '/auth/v1/logout?scope=local') return new Response(null, { status: 204 })
     return reply(404, {})
   }
@@ -797,6 +887,11 @@ test('Togle account sign-in: an email code and an encrypted session that renews 
   assert.equal(await account.token(), 'a2', 'renewed when it runs out')
   assert.equal((await kept.read('s')).refresh, 'f2', 'kept for the next start')
   assert.deepEqual(await account.plan(), { plan: 'trial', trialEnds: Date.parse('2026-11-20T09:00:00Z') })
+  plan = { plan: 'pro', public_beta: true }
+  assert.deepEqual(await account.plan('u1'), { plan: 'pro' }, 'Studio’s public beta alone grants no device access')
+  plan.reach_beta = true
+  assert.equal(await account.plan('another-user'), undefined)
+  assert.deepEqual(await account.plan('u1'), { plan: 'pro', reachBeta: true })
   await account.signOut()
   assert.deepEqual(calls.at(-1), ['/auth/v1/logout?scope=local', {}, 'Bearer a2'])
   assert.equal(account.who(), undefined)

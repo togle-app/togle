@@ -59,7 +59,10 @@ function statusOf(host: Reach) {
     online: state.link === 'member' && state.connection === 'on',
     connection: state.connection,
     folder: state.sharedFolder,
+    shareTerminalSessions: state.shareTerminalSessions,
     canAct: state.actOnThis,
+    pairing: state.code && { code: state.code.code, expiresAt: state.code.expiresAt },
+    setupAvailable: true,
     ...(state.problem ? { problem: state.problem } : {})
   }
 }
@@ -82,6 +85,7 @@ async function serve(shutdown: AbortController): Promise<void> {
   let hub: RunnerHub | undefined
   let reach: Reach | undefined
   let ready = false
+  let refreshTerminalSessions: ReturnType<typeof setInterval> | undefined
   const running = () => {
     if (!ready || !hub || !reach || signal.aborted) throw new Error('Togle is starting or stopping. Try again in a moment.')
     return { hub, reach }
@@ -111,10 +115,7 @@ async function serve(shutdown: AbortController): Promise<void> {
       'host-status': async () => statusOf(running().reach),
       'host-pair': async () => {
         const host = running().reach
-        const current = host.state()
-        if (current.standing === 'member') throw new Error('This computer is already paired.')
-        const code = current.code
-        if (code && code.expiresAt > Date.now()) return { code: code.code, expiresAt: code.expiresAt }
+        if (host.state().standing === 'member') throw new Error('This computer is already paired.')
         pairing ??= host.showCode().then(() => {
           const shown = host.state().code
           if (!shown) throw new Error('Togle did not get a pairing code. Try again.')
@@ -125,11 +126,30 @@ async function serve(shutdown: AbortController): Promise<void> {
         }).finally(() => { pairing = undefined })
         return pairing
       },
+      'host-cancel-pair': async (body) => {
+        const { code } = request(body)
+        const host = running().reach
+        const state = host.state()
+        if (typeof code === 'string' && state.standing !== 'member' && state.code?.code === code) host.cancelCode()
+        return {}
+      },
       'host-share': async (body) => {
         const given = request(body)
+        if (given.includeTerminal !== undefined && typeof given.includeTerminal !== 'boolean') throw new Error('Choose whether to share terminal sessions.')
         await changeSetting(async () => {
           const folder = given.folder === null ? null : await folderAt(given.folder)
-          await running().reach.setSharedFolder(folder)
+          await running().reach.setSharedFolder(folder, { includeTerminal: given.includeTerminal === true })
+        })
+        return statusOf(running().reach)
+      },
+      'host-setup': async (body) => {
+        const { folder, actions } = request(body)
+        if (typeof actions !== 'boolean') throw new Error('Choose whether to allow remote control.')
+        await changeSetting(async () => {
+          const project = await folderAt(folder)
+          const host = running().reach
+          if (host.state().standing !== 'member') throw new Error('Approve this server on your managing computer first.')
+          await host.setSharedFolder(project, { includeTerminal: true, actOnThis: actions })
         })
         return statusOf(running().reach)
       },
@@ -248,9 +268,14 @@ async function serve(shutdown: AbortController): Promise<void> {
     if (signal.aborted) return
     ready = true
     void hostHub.restore()
+    refreshTerminalSessions = setInterval(() => {
+      if (host.state().shareTerminalSessions) host.tasksChanged()
+    }, 10_000)
+    refreshTerminalSessions.unref()
     await stopped
   } finally {
     ready = false
+    clearInterval(refreshTerminalSessions)
     reach?.cancelCode()
     reach?.stop()
     await channel.close()

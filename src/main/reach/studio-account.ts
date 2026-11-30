@@ -7,7 +7,7 @@ export interface SessionStore {
 
 export interface StudioSession { access: string; refresh: string; expiresAt: number; email: string; user: string; origin?: string }
 
-export interface StudioPlan { plan: 'pro' | 'trial' | 'free'; trialEnds?: number; proEnds?: number }
+export interface StudioPlan { plan: 'pro' | 'trial' | 'free'; trialEnds?: number; proEnds?: number; reachBeta?: true }
 
 export interface StudioAccountOptions {
   url: string
@@ -126,15 +126,21 @@ export class StudioAccount {
   }
 
   /** The plan on this Togle account. */
-  async plan(): Promise<StudioPlan | undefined> {
-    const token = await this.token()
-    if (!token) return undefined
-    const response = await this.call('/rest/v1/rpc/my_plan', {}, token)
+  async plan(user?: string): Promise<StudioPlan | undefined> {
+    const session = await this.run(() => this.current())
+    if (!session || (user !== undefined && session.user !== user)) return undefined
+    const response = await this.call('/rest/v1/rpc/my_plan', {}, session.access)
     if (!response.ok) return undefined
-    const rows = await response.json() as { plan?: string; trial_ends?: string | null; pro_ends?: string | null }[]
+    const rows = await response.json() as { plan?: string; trial_ends?: string | null; pro_ends?: string | null; reach_beta?: boolean }[]
+    if (this.session?.user !== session.user) return undefined
     const row = rows?.[0]
     if (!row || (row.plan !== 'pro' && row.plan !== 'trial' && row.plan !== 'free')) return undefined
-    return { plan: row.plan, ...(row.trial_ends ? { trialEnds: Date.parse(row.trial_ends) } : {}), ...(row.pro_ends ? { proEnds: Date.parse(row.pro_ends) } : {}) }
+    return {
+      plan: row.plan,
+      ...(row.trial_ends ? { trialEnds: Date.parse(row.trial_ends) } : {}),
+      ...(row.pro_ends ? { proEnds: Date.parse(row.pro_ends) } : {}),
+      ...(row.reach_beta === true ? { reachBeta: true } : {})
+    }
   }
 
   signOut(): Promise<void> {

@@ -159,10 +159,14 @@ if [ "$mode" = host ]; then
   "$host" start || die 'Togle Beta was downloaded, but its background host could not start.'
   stage=''
   ln -sfnT "$host" "$launcher"
+  rmdir "$lock"
+  lock=''
   printf 'Togle Beta is installed and running. Check it with "%s" status.\n' "$launcher"
-  if ! "$launcher"; then
-    printf 'When the relay is reachable, run "%s" to open setup.\n' "$launcher"
+  # The install script may have arrived through a pipe. Setup reads the terminal itself.
+  if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
+    if "$launcher" </dev/tty; then exit 0; fi
   fi
+  printf 'Run "%s" setup in your terminal to continue.\n' "$launcher"
   exit 0
 fi
 

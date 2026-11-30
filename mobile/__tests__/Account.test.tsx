@@ -276,7 +276,10 @@ test('the top bar runs up under the status bar and the tabs run down under the g
   await Renderer.act(() => tree.unmount());
 });
 
-test('a returning Free user can pair after the account gets Pro access', async () => {
+test.each([
+  ['pro', 'Togle Pro'],
+  ['beta', 'Pro beta access'],
+] as const)('a returning Free user can pair after the account gets %s access', async (plan, label) => {
   mockKept.clear();
   const listen = jest.mocked(AppState.addEventListener);
   listen.mockClear();
@@ -304,7 +307,7 @@ test('a returning Free user can pair after the account gets Pro access', async (
     expect(words()).toContain(PRO_REQUIRED);
     expect(phone).not.toHaveBeenCalled();
 
-    jest.mocked(readPlan).mockResolvedValueOnce('pro');
+    jest.mocked(readPlan).mockResolvedValueOnce(plan);
     await Renderer.act(async () => {
       for (const [event, listener] of listen.mock.calls)
         if (event === 'change') listener('active');
@@ -313,6 +316,13 @@ test('a returning Free user can pair after the account gets Pro access', async (
     expect(words()).toContain('Connect this phone');
     expect(words()).not.toContain(PRO_REQUIRED);
     expect(phone).toHaveBeenCalledTimes(1);
+    const accountButton = tree!.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Togle account' &&
+        typeof node.props.onPress === 'function',
+    )[0];
+    await Renderer.act(async () => accountButton.props.onPress());
+    expect(words()).toContain(label);
   } finally {
     await Renderer.act(() => tree?.unmount());
     listen.mockClear();

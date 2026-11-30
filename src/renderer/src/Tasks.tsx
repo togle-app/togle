@@ -826,6 +826,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           const foldKey = `device:${device.device}`
           const isFolded = folded.has(foldKey)
           const listId = `device-tasks-${device.device}`
+          const needsSetup = device.role === 'server' && device.online && device.at && !device.desktopReports
           return (
             <section key={device.device} className="task-device" aria-label={`Agent tasks on ${device.name}`}>
               <div className="tasks-head">
@@ -845,7 +846,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
                       <RemoteRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected} onSelect={() => setSelected(remoteKey(device.device, task.key))} />
                     ))}
                   </div>
-                ) : <p className="empty">{device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>)}
+                ) : <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>)}
               </div>
             </section>
           )

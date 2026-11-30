@@ -130,7 +130,7 @@ export function Workspace({
   const inFlight = useRef(new Map<string, symbol>());
   const pairingClient = useRef<PhoneClient | null>(null);
   const client = useRef<PhoneClient | null>(null);
-  const permitted = plan === 'pro' || plan === 'trial';
+  const permitted = plan === 'pro' || plan === 'trial' || plan === 'beta';
   const connected =
     permitted &&
     phone?.standing === 'member' &&

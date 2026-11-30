@@ -92,6 +92,7 @@ export interface ReachState {
   available: boolean
   hostedBeta?: boolean
   sharedFolder?: string
+  shareTerminalSessions?: boolean
   /** This development host allows paired phones and computers to answer eligible Codex questions. */
   phonePilot?: boolean
   /** Signed in to Togle Studio on this computer. */

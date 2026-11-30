@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process'
-import { constants, lstat, open, mkdir } from 'node:fs/promises'
+import { constants, lstat, open, mkdir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { version } from '../../../package.json'
@@ -13,13 +15,18 @@ const environment = { ...process.env, TOGLE_DATA: data }
 const say = (line: string) => { process.stdout.write(line + '\n') }
 const here = path.dirname(fileURLToPath(import.meta.url))
 
+type Pairing = { code: string; expiresAt: number }
+
 type HostStatus = {
   online: boolean
   standing: 'alone' | 'member' | 'removed'
-  link: string
+  connection?: 'on' | 'off' | 'needs-pro'
   name: string
   folder?: string
+  shareTerminalSessions?: boolean
   canAct: boolean
+  pairing?: Pairing
+  setupAvailable?: true
   problem?: string
 }
 
@@ -38,8 +45,15 @@ async function request<T>(kind: string, body: object = {}, timeoutMs = 5_000): P
 
 function status(host: HostStatus) {
   say(`Togle is running on ${host.name}.`)
-  say(`Device connection: ${host.online ? 'connected' : host.standing === 'member' ? host.link : 'waiting to pair'}`)
+  let connection = 'waiting to pair'
+  if (host.online) connection = 'connected'
+  else if (host.standing === 'member') {
+    connection = host.connection === 'off' ? 'paused' : host.connection === 'needs-pro' ? 'waiting for Pro access' : 'reconnecting'
+  }
+  say(`Device connection: ${connection}`)
   if (host.folder) say(`Shared folder: ${host.folder}`)
+  if (host.folder) say(`Remote control: ${host.canAct ? 'on' : 'off'}`)
+  if (host.shareTerminalSessions) say('Terminal sessions: shared as read-only summaries')
   if (host.problem) say(host.problem)
 }
 
@@ -91,31 +105,114 @@ async function runningHost(): Promise<HostStatus> {
   throw new Error(`Togle did not start. See ${logPath}.`)
 }
 
-async function setup() {
-  const host = await runningHost()
-  if (host.standing === 'member') return status(host)
+function resumeSetup(): void {
+  say('Run togle-beta setup in your terminal to finish setup.')
+}
 
-  const { code, expiresAt } = await request<{ code: string; expiresAt: number }>('host-pair', {}, 30_000)
-  say('Open this link on your managing computer to sign in and connect this host:')
+function showPairing(code: string): void {
+  say('1. Open this link on your managing computer and sign in to your Togle account if prompted.')
   say('https://togle.app/connect/#' + encodeURIComponent(code))
+  say('2. Approve this server in Togle Beta. Then return to this terminal.')
   say('If needed, use this pairing code in Togle Beta: ' + code)
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return
+}
 
-  say('Waiting for approval. Ctrl+C closes this screen and leaves Togle running.')
-  while (Date.now() < expiresAt) {
-    await wait(1_500)
-    const current = await request<HostStatus>('host-status')
-    if (current.online) {
-      say(`Connected. ${current.name} is ready to share its agent sessions.`)
-      return
+async function connectHost(): Promise<HostStatus | undefined> {
+  let pairing = await request<Pairing>('host-pair', {}, 30_000)
+  showPairing(pairing.code)
+
+  const interrupted = new AbortController()
+  const interrupt = () => interrupted.abort()
+  process.once('SIGINT', interrupt)
+  try {
+    say('Waiting for approval. Ctrl+C cancels the invitation and leaves Togle running.')
+    while (Date.now() < pairing.expiresAt && !interrupted.signal.aborted) {
+      await wait(1_500, undefined, { signal: interrupted.signal })
+      const current = await request<HostStatus>('host-status')
+      if (interrupted.signal.aborted) break
+      if (current.online) return current
+      if (current.pairing && current.pairing.code !== pairing.code) {
+        pairing = current.pairing
+        say('The pairing link changed. Use this link to continue setup.')
+        showPairing(pairing.code)
+      }
     }
+  } catch (error) {
+    if (!interrupted.signal.aborted) throw error
+  } finally {
+    process.off('SIGINT', interrupt)
   }
-  say('The pairing code expired. Run togle-beta to get a new link.')
+  if (interrupted.signal.aborted) {
+    await request('host-cancel-pair', { code: pairing.code }).catch(() => undefined)
+    return
+  }
+  say('The pairing code expired.')
+  resumeSetup()
   process.exitCode = 1
+}
+
+async function setup(reconfigure = false): Promise<void> {
+  const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY
+  const initial = await runningHost()
+  if (!reconfigure && initial.standing === 'member' && initial.folder) return status(initial)
+  if (!initial.setupAvailable) {
+    say('The previous Togle service is still running. When its tasks are idle, run togle-beta shutdown, then togle-beta setup.')
+    return
+  }
+  if (!interactive) {
+    status(initial)
+    return resumeSetup()
+  }
+  const host = initial.standing === 'member' ? initial : await connectHost()
+  if (!host) return
+
+  say(host.online ? `Connected to your Togle devices as ${host.name}.` : `This server is paired as ${host.name}.`)
+  say('Choose a project folder. Paired devices can see Togle sessions and read-only summaries of existing terminal sessions in that folder.')
+  const cwd = process.cwd()
+  const suggested = host.folder ?? (cwd === homedir() || cwd === path.parse(cwd).root ? undefined : cwd)
+  const prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
+  prompt.on('SIGINT', () => prompt.close())
+  const lines = prompt[Symbol.asyncIterator]()
+  async function ask(label: string): Promise<string | undefined> {
+    process.stdout.write(label)
+    const next = await lines.next()
+    return next.done ? undefined : next.value.trim()
+  }
+  try {
+    let folder: string
+    for (;;) {
+      const answer = await ask(suggested ? `Project folder [${suggested}]: ` : 'Project folder: ')
+      if (answer === undefined) return resumeSetup()
+      const selected = answer || suggested
+      const expanded = selected === '~' ? homedir() : selected?.startsWith('~/') ? path.join(homedir(), selected.slice(2)) : selected
+      if (expanded) {
+        folder = path.resolve(expanded)
+        if ((await stat(folder).catch(() => undefined))?.isDirectory()) break
+      }
+      say('Enter an existing project folder.')
+    }
+
+    say('Remote control lets paired devices message and stop sessions managed by Togle. Command approvals stay on this server.')
+    const defaultOn = !host.folder || host.canAct
+    for (;;) {
+      const answer = await ask(`Enable remote control? ${defaultOn ? '[Y/n]' : '[y/N]'}: `)
+      if (answer === undefined) return resumeSetup()
+      const choice = answer.toLowerCase()
+      if (choice === '' || /^(yes|no|y|n)$/.test(choice)) {
+        const actions = choice === '' ? defaultOn : choice.startsWith('y')
+        const configured = await request<HostStatus>('host-setup', { folder, actions })
+        say('Setup complete. Open Agents in Togle to see this server.')
+        return status(configured)
+      }
+      say('Enter yes or no.')
+    }
+  } finally {
+    prompt.close()
+  }
 }
 
 async function main([command, ...args]: string[]) {
   if (!command) return setup()
+  if (command === 'setup' && !args.length) return setup(true)
   if (command === '--version' && !args.length) return say(version)
   if (command === 'start' && !args.length) return status(await runningHost())
   if (command === 'status' && !args.length) return status(await request<HostStatus>('host-status'))
@@ -127,13 +224,16 @@ async function main([command, ...args]: string[]) {
   if (command === 'pair' && !args.length) {
     const current = await request<HostStatus>('host-status')
     if (current.standing === 'member') return status(current)
-    const { code } = await request<{ code: string }>('host-pair', {}, 30_000)
+    const { code } = await request<Pairing>('host-pair', {}, 30_000)
     say(`Pairing code: ${code}`)
     say('On your managing computer, open Togle → Settings → Devices → Add a device → Enter a code.')
     return
   }
   if (command === 'share' && args.length === 1) {
     return status(await request<HostStatus>('host-share', { folder: args[0] === '--off' ? null : path.resolve(args[0]) }))
+  }
+  if (command === 'share' && args.length === 2 && args[0] === '--include-terminal' && args[1] !== '--off') {
+    return status(await request<HostStatus>('host-share', { folder: path.resolve(args[1]), includeTerminal: true }))
   }
   if (command === 'actions' && args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     const on = args[0] === 'on'
@@ -187,12 +287,15 @@ async function main([command, ...args]: string[]) {
     process.exitCode = 2
     process.stderr.write('Check the command and its arguments.\n')
   }
-  say(`togle-beta                        Open Togle and connect this computer
+  say(`togle-beta                        Open Togle and finish initial setup
+togle-beta setup                  Set up or change this server
 togle-beta start                  Start Togle in the background
 togle-beta status                 Check if Togle is running and paired
 togle-beta shutdown               Shut down the background host
 togle-beta pair                   Get a code for your managing computer
 togle-beta share <folder|--off>   Set the folder available to paired devices
+togle-beta share --include-terminal <folder>
+                                   Also show sessions opened directly in that folder
 togle-beta actions on|off         Allow or pause remote actions
 togle-beta run codex <prompt>     Start an agent in the current folder
 togle-beta tasks                  List tasks and their IDs

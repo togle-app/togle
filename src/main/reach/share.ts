@@ -131,7 +131,7 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       state: task.state,
       line: '',
       pending: question ? [question] : [],
-      mine: true,
+      mine: task.mine,
       ...(chat && canMessageFromPhone(task) ? {
         canSend: true,
         ...(task.state === 'working' || task.state === 'waiting' ? { canStop: true } : {})

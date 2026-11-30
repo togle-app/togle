@@ -32,15 +32,33 @@ export function TogleAccountRow() {
   }
   return <>
     <Row label={false} name="Togle account" note={account?.problem}>
-      {account?.available && !account.user && <span className="setting-value">Pro waitlist</span>}
+      {account?.available && !account.user && <span className="setting-value">{account.beta ? 'Pro beta access' : 'Pro waitlist'}</span>}
       {account?.user
         ? <Menu className="choice" label={<Opens>{account.user.email}</Opens>} ariaLabel="Togle account" align="right" items={[{ label: 'Sign out', disabled: !!busy, onSelect: () => void run('out', () => api.togleAccountSignOut()) }]} />
         : account?.available && <button className="small" aria-label="Sign in to your Togle account" aria-expanded={signingIn} onClick={() => setSigningIn(!signingIn)}>Sign in</button>}
     </Row>
-    {signingIn && account?.available && !account.user && <SignIn busy={busy} error={error} run={run} onCancel={() => { setSigningIn(false); setError('') }} />}
+    {signingIn && account?.available && !account.user && <SignIn beta={account.beta} busy={busy} error={error} run={run} onCancel={() => { setSigningIn(false); setError('') }} />}
     {error && !signingIn && <p className="error" role="alert">{error}</p>}
-    {account?.user && <Waitlist key={account.user.id} user={account.user.id} />}
+    {account?.user && (account.beta ? <ProBeta key={account.user.id} user={account.user.id} /> : <Waitlist key={account.user.id} user={account.user.id} />)}
   </>
+}
+
+function ProBeta({ user }: { user: string }) {
+  const [access, setAccess] = useState<boolean>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let active = true
+    void api.togleProBetaAccess(user).then(value => { if (active) setAccess(value) }, failure => {
+      if (active) setError(errorText(failure))
+    })
+    return () => { active = false }
+  }, [user, attempt])
+  if (access === false) return <Waitlist user={user} />
+  return <Row label={false} name="Togle Pro" note={error || (access ? 'Connect your computers and phone in Devices.' : undefined)}>
+    {access && <span className="setting-value">Beta access</span>}
+    {error && <button className="small" onClick={() => { setError(''); setAttempt(previous => previous + 1) }}>Retry</button>}
+  </Row>
 }
 
 function Waitlist({ user }: { user: string }) {
@@ -69,7 +87,7 @@ function Waitlist({ user }: { user: string }) {
 }
 
 /** Signing in with a code sent by email: device enrollment is a separate action. */
-function SignIn({ busy, error, run, onCancel }: { busy: string; error: string; run: Run; onCancel: () => void }) {
+function SignIn({ beta, busy, error, run, onCancel }: { beta?: true; busy: string; error: string; run: Run; onCancel: () => void }) {
   const [email, setEmail] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
@@ -80,7 +98,7 @@ function SignIn({ busy, error, run, onCancel }: { busy: string; error: string; r
   return (
     <FormOver label="Sign in to your Togle account" busy={!!busy} onClose={onCancel} onSubmit={submit}>
       <span className="tasks-label">Sign in to your Togle account</span>
-      <Field name={sent ? 'Code' : 'Email'} note={sent ? <>A code is on its way to <span className="free-text">{email}</span>. Enter it here.</> : 'Use the email for your Togle account, or enter one to create it. After signing in, you can join the Pro waitlist. Local tools work without an account.'}>
+      <Field name={sent ? 'Code' : 'Email'} note={sent ? <>A code is on its way to <span className="free-text">{email}</span>. Enter it here.</> : beta ? 'Use the email for your Togle account to check your Pro beta access.' : 'Use the email for your Togle account, or enter one to create it. After signing in, you can join the Pro waitlist. Local tools work without an account.'}>
         {sent
           ? <input aria-label="Code from the email" inputMode="numeric" autoComplete="one-time-code" maxLength={10} autoFocus value={code} disabled={!!busy} onChange={(event) => setCode(event.target.value)} />
           : <input aria-label="Email address" type="email" autoComplete="email" maxLength={200} value={email} disabled={!!busy} onChange={(event) => setEmail(event.target.value)} />}

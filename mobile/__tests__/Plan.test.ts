@@ -42,6 +42,15 @@ test('Studio beta access, an active Pro subscription, and a trial show the right
   await expect(readPlan('first')).resolves.toBe('pro');
 });
 
+test('device beta access comes from the account independently of Studio beta', async () => {
+  mockRpc.mockResolvedValueOnce({ data: [{ plan: 'pro', public_beta: true, reach_beta: true }] });
+  await expect(readPlan('first')).resolves.toBe('beta');
+  mockRpc.mockResolvedValueOnce({ data: [{ plan: 'free', public_beta: false, reach_beta: true }] });
+  await expect(readPlan('first')).resolves.toBe('beta');
+  mockRpc.mockResolvedValueOnce({ data: [{ plan: 'pro', public_beta: true, reach_beta: false }] });
+  await expect(readPlan('first')).resolves.toBe('free');
+});
+
 test('a plan lookup cannot use the token from a different account', async () => {
   let finish!: (current: ReturnType<typeof session>) => void;
   mockGetSession.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

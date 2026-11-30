@@ -17,7 +17,7 @@ The release roadmap includes remote approval and starting tasks with presence ve
 
 On a Beta release that includes a signed Linux host archive, the existing Linux install command chooses the background host when run without an X11 or Wayland display. Use `sh -s -- --headless` at the end of the install command to select it explicitly, or `sh -s -- --desktop` to select the graphical app from a terminal without a display. Beta 6's published archives contain only the graphical Linux app.
 
-The installer starts Togle as the current user and shows a setup link. Open it on your managing Windows PC and choose **Open Togle Beta**. Sign in if prompted, then review and approve the new computer. Run `~/.local/bin/togle-beta` whenever you need to reopen setup. You can also use the code under **Settings → Devices → Add a device → Enter a code**. The host reconnects with its own device keys and keeps its agent records in its private profile.
+The installer starts Togle and opens setup in the terminal. On your managing Windows PC, open the setup link and choose **Open Togle Beta**. Sign in to your Togle account if prompted, then approve the server in Devices. In the server terminal, choose the project folder and confirm remote control. It starts selected for new setups. Each paired device can see sessions in the chosen folder. Remote control applies to Togle-managed sessions, and command approvals stay on the server. Run `~/.local/bin/togle-beta setup` to resume setup or change the folder and remote control. You can also use the code under **Settings → Devices → Add a device → Enter a code**. The host reconnects with its own device keys and keeps its agent records in its private profile.
 
 ```sh
 ~/.local/bin/togle-beta status
@@ -27,7 +27,7 @@ The installer starts Togle as the current user and shows a setup link. Open it o
 ~/.local/bin/togle-beta run codex "Tell me which project folder is open."
 ```
 
-Share a specific project folder. The host shares only sessions managed by Togle in that folder. To see task and request IDs locally, use `togle-beta tasks` and `togle-beta show <task>`. Command approvals stay on the Linux host and can be answered with `togle-beta answer`. The host stays up after closing the terminal. Use `togle-beta start` after a reboot and `togle-beta shutdown` to stop it. The release host connects to the same relay as the desktop Beta.
+Share a specific project folder. To also list sessions started directly in the terminal, use `togle-beta share --include-terminal "$PWD"`. Paired devices receive the title and status of those sessions. Sessions managed by Togle also support conversation viewing and optional remote actions. To see task and request IDs locally, use `togle-beta tasks` and `togle-beta show <task>`. Command approvals stay on the Linux host and can be answered with `togle-beta answer`. The host stays up after closing the terminal. Use `togle-beta start` after a reboot and `togle-beta shutdown` to stop it. The release host connects to the same relay as the desktop Beta.
 
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 

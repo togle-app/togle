@@ -310,6 +310,7 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
     '#!/bin/sh',
     'printf "%s\\n" "${1:-setup}" >> "$HOME/calls"',
     'if [ "$#" = 0 ]; then echo "https://togle.app/connect/#1234-ABCD"; fi',
+    'if [ "$#" = 0 ] && [ -t 0 ]; then echo "Setup can read the terminal."; fi',
     '',
   ].join('\n'), { mode: 0o755 })
   const tar = spawnSync('tar', ['-czf', '-', '-C', home, 'togle'])
@@ -337,10 +338,18 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
   const installed = await command(signed.url)
   assert.equal(installed.code, 0, installed.out)
   assert.match(installed.out, /installed and running/)
-  assert.match(installed.out, /https:\/\/togle\.app\/connect\/#1234-ABCD/)
+  assert.match(installed.out, /setup in your terminal to continue/)
+  assert.doesNotMatch(installed.out, /connect\/#/)
   assert.doesNotMatch(installed.out, /applications menu/)
-  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'start\nsetup\n')
+  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'start\n')
   assert.equal((await run(path.join(home, '.local/bin/togle-beta'), ['status'], env)).code, 0)
+
+  const interactive = await run('script', ['-qefc', 'cat "$TOGLE_TEST_INSTALL_SCRIPT" | sh', '/dev/null'], {
+    ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_INSTALL_SCRIPT: script
+  })
+  assert.equal(interactive.code, 0, interactive.out)
+  assert.match(interactive.out, /Setup can read the terminal\./)
+  assert.match(interactive.out, /https:\/\/togle\.app\/connect\/#1234-ABCD/)
 })
 
 test('the Mac installer verifies the staged app before replacing the existing installation', {
