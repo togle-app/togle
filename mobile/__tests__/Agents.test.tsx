@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
 import type { Device, Task } from '../src/device-client';
+import type { LoadReport } from '../src/ReportUsage';
 
 const task = (key: string, folder: string, state: Task['state']): Task => ({
   key,
@@ -23,17 +24,13 @@ const device = (tasks: Task[]): Device => ({
   tasks,
 });
 
-async function show(devices: Device[]) {
+async function show(devices: Device[], loadReport: LoadReport = jest.fn()) {
   let tree!: Renderer.ReactTestRenderer;
+  const page = (hosts: Device[]) => (
+    <Agents devices={hosts} active loadReport={loadReport} onOpen={jest.fn()} />
+  );
   await Renderer.act(async () => {
-    tree = Renderer.create(
-      <Agents
-        devices={devices}
-        active
-        loadReport={jest.fn()}
-        onOpen={jest.fn()}
-      />,
-    );
+    tree = Renderer.create(page(devices));
   });
   const words = () =>
     tree.root.findAllByType(Text).map(node => node.props.children);
@@ -52,7 +49,9 @@ async function show(devices: Device[]) {
       expect(target).toBeDefined();
       await target?.props.onPress();
     });
-  return { tree, words, press };
+  const update = (hosts: Device[]) =>
+    Renderer.act(() => tree.update(page(hosts)));
+  return { tree, words, press, update };
 }
 
 test('a computer with one folder lists its sessions without a folder line, and a row names its folder', async () => {
@@ -82,6 +81,22 @@ test('a computer with several folders keeps a fold for each', async () => {
   await Renderer.act(() => tree.unmount());
 });
 
+test('a session row shows its host update time and changes in place on a new snapshot', async () => {
+  const at = Date.UTC(2026, 10, 28, 12, 34);
+  const showDate = (time: number) => 'Updated ' + new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }).format(time);
+  const first = { ...task('a', 'website', 'working'), updatedAt: at };
+  const second = { ...task('b', 'website', 'idle'), updatedAt: 0 };
+  const { tree, words, update } = await show([device([first, second])]);
+  expect(words().filter(word => typeof word === 'string' && word.startsWith('Updated ')))
+    .toEqual([showDate(at)]);
+  await update([device([{ ...first, updatedAt: at + 60_000 }, second])]);
+  expect(words()).toContain(showDate(at + 60_000));
+  expect(words()).not.toContain(showDate(at));
+  await Renderer.act(() => tree.unmount());
+});
+
 test('a filter with nothing in it says so and leads back to all agents', async () => {
   const { tree, words, press } = await show([
     device([task('a', 'website', 'working')]),
@@ -92,6 +107,53 @@ test('a filter with nothing in it says so and leads back to all agents', async (
   await press('Show all agents');
   expect(words()).toContain('Task a');
   expect(words()).not.toContain('No agents waiting');
+  await Renderer.act(() => tree.unmount());
+});
+
+test('going offline leaves the device visible even with a session filter selected', async () => {
+  const host = device([task('a', 'website', 'working')]);
+  const { tree, words, press, update } = await show([host]);
+  await press('Working 1');
+  await update([{ ...host, online: false, tasks: [] }]);
+  expect(words()).toContain('1 paired device');
+  expect(words()).toContain('Work laptop');
+  expect(words()).toContain(
+    'Shared sessions appear when this device is online.',
+  );
+  expect(words()).not.toContain('No agents working');
+  await update([host]);
+  expect(
+    tree.root.findAll(node => node.props.accessibilityLabel === 'Working 1')[0]
+      .props.accessibilityState.selected,
+  ).toBe(true);
+  await Renderer.act(() => tree.unmount());
+});
+
+test('usage distinguishes a failed read from a successful report and can be retried', async () => {
+  const host = {
+    ...device([task('a', 'website', 'working')]),
+    phoneReports: true,
+  };
+  const load = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('timed out'))
+    .mockResolvedValue({
+      kind: 'usage',
+      agents: [
+        {
+          runner: 'codex',
+          name: 'Codex',
+          usage: { readings: ['123 tokens'], limits: [] },
+        },
+      ],
+    });
+  const { tree, words, press } = await show([host], load);
+  await press('Agent usage');
+  expect(words()).toContain('Couldn’t read usage from this device.');
+  expect(words()).not.toContain('Not reported');
+  await press('Retry usage on Work laptop');
+  expect(words()).toContain('123 tokens');
+  expect(words()).not.toContain('Couldn’t read usage from this device.');
   await Renderer.act(() => tree.unmount());
 });
 

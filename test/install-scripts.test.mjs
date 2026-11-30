@@ -218,7 +218,7 @@ test('install.ps1 installs only what the release key signed', { skip: !powershel
 })
 
 const shell = ['sh', 'C:\\Program Files\\Git\\bin\\sh.exe'].find((candidate) => spawnSync(candidate, ['-c', 'command -v openssl && command -v curl'], { windowsHide: true }).status === 0)
-test('install.sh installs only what the release key signed, and has no connector yet', { skip: !shell && 'needs a POSIX shell with curl and openssl' }, async () => {
+test('install.sh installs only what the release key signed', { skip: !shell && 'needs a POSIX shell with curl and openssl' }, async () => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-install-'))
   const script = path.join(folder, 'install.sh')
   fs.writeFileSync(script, installers(pub).sh)
@@ -240,7 +240,7 @@ test('install.sh installs only what the release key signed, and has no connector
   } finally { forged.close() }
   const connector = await run(shell, [script, '--connector'], {})
   assert.notEqual(connector.code, 0)
-  assert.match(connector.out, /connector, Togle for a server, is not released yet/)
+  assert.match(connector.out, /background host is available on the Togle Beta channel/)
 })
 
 test('the shell installer reports an empty stable channel', { skip: !shell }, async t => {
@@ -282,7 +282,7 @@ test('the Linux installer retries a partial download and installs Beta alongside
     return true
   })
   t.after(() => release.close())
-  const result = await run(shell, [script], {
+  const result = await run(shell, [script, '--desktop'], {
     TOGLE_INSTALL_RELEASES: release.url, TOGLE_INSTALL_PLATFORM: 'linux-x64', XDG_DATA_HOME: dataHome, HOME: folder
   })
   assert.equal(result.code, 0, result.out)
@@ -293,6 +293,54 @@ test('the Linux installer retries a partial download and installs Beta alongside
   assert.ok(fs.readFileSync(path.join(dataHome, 'applications', 'togle-beta.desktop'), 'utf8').includes(`Exec="${launch}"`))
   for (const file of [stableApp, stableShortcut]) assert.equal(fs.readFileSync(file, 'utf8'), 'existing Togle')
   assert.deepEqual(await run(launch, [], {}), { code: 0, out: 'app started\n' })
+})
+
+test('the Linux Beta installer starts a signed host and offers to pair in a terminal', {
+  skip: !shell || process.platform !== 'linux'
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-host-install-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const tag = 'v0.2.0-beta.1'
+  const script = path.join(home, 'install.sh')
+  fs.writeFileSync(script, installers(pub, tag).sh)
+  const staging = path.join(home, 'togle')
+  fs.mkdirSync(staging)
+  fs.writeFileSync(path.join(staging, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fs.writeFileSync(path.join(staging, 'togle-beta'), [
+    '#!/bin/sh',
+    'printf "%s\\n" "${1:-setup}" >> "$HOME/calls"',
+    'if [ "$#" = 0 ]; then echo "https://togle.app/connect/#1234-ABCD"; fi',
+    '',
+  ].join('\n'), { mode: 0o755 })
+  const tar = spawnSync('tar', ['-czf', '-', '-C', home, 'togle'])
+  assert.equal(tar.status, 0, tar.stderr.toString())
+  const desktop = { 'Togle-0.2.0-beta.1.AppImage': Buffer.from('desktop') }
+  const file = 'Togle-0.2.0-beta.1-linux-x64-host.tar.gz'
+  const missing = await serve(key, desktop, tag)
+  t.after(() => missing.close())
+  const tampered = await serve(other.key, { ...desktop, [file]: tar.stdout }, tag)
+  t.after(() => tampered.close())
+  const signed = await serve(key, { ...desktop, [file]: tar.stdout }, tag)
+  t.after(() => signed.close())
+  const env = {
+    HOME: home, XDG_DATA_HOME: path.join(home, 'user data'),
+    TOGLE_INSTALL_PLATFORM: 'linux-x64', DISPLAY: '', WAYLAND_DISPLAY: ''
+  }
+  const command = (url) => run(shell, [script], { ...env, TOGLE_INSTALL_RELEASES: url })
+  const unavailable = await command(missing.url)
+  assert.equal(unavailable.code, 1)
+  assert.match(unavailable.out, /no signed terminal build/)
+  const refused = await command(tampered.url)
+  assert.equal(refused.code, 1)
+  assert.match(refused.out, /does not match Togle's release key/)
+  assert.ok(!fs.existsSync(path.join(home, 'calls')))
+  const installed = await command(signed.url)
+  assert.equal(installed.code, 0, installed.out)
+  assert.match(installed.out, /installed and running/)
+  assert.match(installed.out, /https:\/\/togle\.app\/connect\/#1234-ABCD/)
+  assert.doesNotMatch(installed.out, /applications menu/)
+  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'start\nsetup\n')
+  assert.equal((await run(path.join(home, '.local/bin/togle-beta'), ['status'], env)).code, 0)
 })
 
 test('the Mac installer verifies the staged app before replacing the existing installation', {

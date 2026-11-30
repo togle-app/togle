@@ -15,6 +15,9 @@ export interface PhoneReportSources {
   queue?(key: string): PhoneQueue | undefined
 }
 
+/** The host rejected the message before handing it to either the agent or its queue. */
+export class PhoneMessageNotDispatched extends Error {}
+
 /** A queue action from the phone applies only to the list it actually saw. */
 export function queueRevision(messages: string[]): string {
   return createHash('sha256').update(JSON.stringify(messages)).digest('base64url')

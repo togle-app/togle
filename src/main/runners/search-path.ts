@@ -5,9 +5,9 @@
 // folders. Whatever this process starts afterwards (the agents too) has the wider PATH.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import koffi from 'koffi'
 
 /** The folders of a PATH value, with the %NAMES% in it filled in; a folder whose name is not set is left out. */
 export function pathFolders(value: string, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -95,6 +95,7 @@ let regGetValue: RegGetValue | null | undefined
 function savedPath(machine: boolean): string {
   if (regGetValue === undefined) {
     try {
+      const koffi = createRequire(import.meta.url)('koffi') as typeof import('koffi')
       regGetValue = koffi.load('advapi32.dll').func('int32_t __stdcall RegGetValueW(intptr_t key, str16 subKey, str16 value, uint32_t flags, void *type, void *data, _Inout_ uint32_t *size)') as RegGetValue
     } catch {
       regGetValue = null

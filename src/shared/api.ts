@@ -306,8 +306,8 @@ export interface TogleApi {
   /** Whether other devices may act on this computer. */
   reachActOnThis(on: boolean): Promise<import('./reach').ReachState>
   reachShareFolder(choose: boolean): Promise<import('./reach').ReachState>
-  /** Refuses a request or stops a task on another device. */
-  reachAct(device: string, act: import('./reach').RemoteAct): Promise<void>
+  /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */
+  reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./phone-report').PhoneDelivery | undefined>
   /** The small notice window is told what to show: a task that waits or finished, or null for nothing. */
   onTaskNotice(cb: (notice: TaskNotice | null) => void): Unsubscribe
   /** The notice window is this tall, in pixels, so the window is no taller. */
@@ -403,7 +403,7 @@ export interface TogleApi {
   onConfirmClose(cb: (warning: CloseWarning) => void): Unsubscribe
 }
 
-export type NoticeDestination = { keys: string[] } | { page: 'meetings' | 'studio' | 'devices' }
+export type NoticeDestination = { keys: string[] } | { page: 'meetings' | 'studio' | 'devices' | 'account' }
 
 export type SettingsPatch = {
   [K in keyof Settings]?: Settings[K] extends object ? Partial<Settings[K]> : Settings[K]

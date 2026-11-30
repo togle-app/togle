@@ -45,8 +45,11 @@ import type { TodoFile } from './todo'
 import { registerTodo } from './todo-register'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
+import { codeFromDeviceLink, deviceLinkStep } from './reach/device-link'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
+import { ROOM_MS } from '@shared/courier-protocol'
+import { betaBuild } from './release-channel'
 import { StoredFresh, StoredGroups, StoredRecords, StoredTitles } from './runners/titles'
 import { TaskSubjects } from './runners/subjects'
 import { MICROPHONE_PRODUCT, microphonePage } from '@shared/microphone-link'
@@ -238,6 +241,31 @@ function openNoticeDestination(destination: NoticeDestination): void {
   if ('page' in destination && destination.page === 'studio') { void microphoneLink.show().catch(() => openWindow()); return }
   openWindow()
   send('notices:open', destination)
+}
+let pendingDeviceLink: { code: string; until: number; page?: 'account' | 'devices' } | undefined
+function useDeviceLink(): void {
+  const pending = pendingDeviceLink
+  if (!pending || !reach || quitting) return
+  if (Date.now() >= pending.until) { pendingDeviceLink = undefined; return }
+  const step = deviceLinkStep(reach.state())
+  if (step === 'wait') return
+  const page = step === 'account' ? 'account' : 'devices'
+  if (page !== pending.page) {
+    pending.page = page
+    openNoticeDestination({ page })
+  }
+  if (step !== 'ready' && step !== 'busy') return
+  // A second link cannot replace a pairing already on screen.
+  pendingDeviceLink = undefined
+  if (step === 'ready') void reach.addByCode(pending.code, 'server').catch(() => undefined)
+}
+function receiveDeviceLink(argv: readonly string[]): boolean {
+  if (!betaBuild) return false
+  const code = codeFromDeviceLink(argv)
+  if (!code) return false
+  pendingDeviceLink = { code, until: Date.now() + ROOM_MS }
+  useDeviceLink()
+  return true
 }
 function requestDetectedCall(id: CallApp): void {
   const room = desktopMeetings.app === id ? desktopMeetings.id : undefined
@@ -1908,11 +1936,16 @@ if (process.argv.includes('--togle-hook')) {
     app.setToastActivatorCLSID(app.isPackaged ? TOAST_ACTIVATOR : '{965C78C6-7CA2-4D14-A2EC-FE98371F4477}')
   }
   app.on('second-instance', (_event, argv) => {
+    if (receiveDeviceLink(argv)) return
     const action = sourceNotifications ? devNotificationArgument(argv) : undefined
     if (!action) { openWindow(); return }
     if (noticesStarted) windowsNotices?.activate(action)
     else pendingDevActivation = action
   })
+  if (betaBuild) {
+    receiveDeviceLink(process.argv)
+    app.on('open-url', (event, url) => { if (receiveDeviceLink([url])) event.preventDefault() })
+  }
   app.on('activate', openWindow)
 
   app.whenReady().then(async () => {
@@ -2112,6 +2145,8 @@ if (process.argv.includes('--togle-hook')) {
         else if (Notification.isSupported()) new Notification({ title: `${by} acted on this computer`, body: what }).show()
       }
     }, togleAccount)
+    reach?.on('changed', useDeviceLink)
+    useDeviceLink()
     // The `togle` command reaches the running Togle on its local channel (togle run claude, togle tasks).
     startChannel({ dataFolder: app.getPath('userData'), hub: runners, openBox: opening => taskBox.show(opening) }).then(
       server => { if (quitting) void server.close(); else localChannel = server },

@@ -27,6 +27,17 @@
 
 !macro customInstall
   !insertmacro TogleCliPath Add
+  !if "${APP_ID}" == "io.togle.app.beta"
+    Push $0
+    ReadRegStr $0 HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle\shell\open\command" ""
+    ${If} $0 == ""
+    ${OrIf} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+      WriteRegStr HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle" "" "URL:Togle Beta setup"
+      WriteRegStr HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle" "URL Protocol" ""
+      WriteRegStr HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+    ${EndIf}
+    Pop $0
+  !endif
 !macroend
 
 !macro customUnInstall
@@ -37,6 +48,12 @@
     ${If} $0 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
       DeleteRegKey HKCU "Software\Classes\CLSID\${TOGLE_TOAST_CLSID}"
     ${EndIf}
+    !if "${APP_ID}" == "io.togle.app.beta"
+      ReadRegStr $0 HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle\shell\open\command" ""
+      ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+        DeleteRegKey HKCU "${TOGLE_CLI_REGISTRY_PREFIX}Software\Classes\togle"
+      ${EndIf}
+    !endif
     Pop $0
   ${EndIf}
 !macroend

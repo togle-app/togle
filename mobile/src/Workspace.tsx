@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -27,6 +27,7 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
+import { refreshWhileVisible } from './refresh';
 import { arriving, leaving, motion, passing, useStill } from './motion';
 import {
   keepReport,
@@ -43,36 +44,41 @@ import {
   ErrorMessage,
   useGutter,
   useInsets,
+  useKeyboardSpace,
   useTheme,
 } from './ui';
 
 type Tab = 'Agents' | 'To-do';
-/** The account's place on the Togle Pro waitlist: unknown until the account service has answered. */
-export type Waitlist = {
-  joined?: boolean;
-  busy: boolean;
-  error: string;
-  change(): void;
-};
 type PairingAction = 'scan' | 'paste' | 'code';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
 const EMPTY_ANSWERS: Answer[] = [];
 const EMPTY_SENT: SentMessage[] = [];
+const EMPTY_DEVICES: Device[] = [];
+const PRO_REQUIRED = 'Togle Pro is required to connect your devices.';
+const AgentsPage = memo(Agents);
+const TodoPage = memo(Todo);
+
+function withoutSessions<T>(values: Record<string, T>, removed: Set<string>) {
+  if (!Object.keys(values).some(key => removed.has(key))) return values;
+  const next = { ...values };
+  for (const key of removed) delete next[key];
+  return next;
+}
 
 /**
  * What a computer no longer shares is not kept on the phone: a report goes when its computer stops sharing reports or
  * no longer lists the session, and all of a computer's reports go with the computer. An offline computer's stay.
  */
-function prune(kept: KeptReports, devices: Device[]) {
+function prune<T>(kept: Map<string, T>, devices: Device[]) {
   for (const key of [...kept.keys()]) {
     const [device, session] = JSON.parse(key) as [string, string];
     const host = devices.find(item => item.device === device);
     const shared =
       host &&
-      (!host.online ||
+      (!host.online || host.tasksPending ||
         (host.phoneReports === true &&
-          (!session || host.tasks.some(task => task.key === session))));
+          (!session || host.tasks.some(task => task.key === session && task.mine))));
     if (!shared) kept.delete(key);
   }
 }
@@ -91,14 +97,14 @@ export function Workspace({
   userId,
   email,
   plan,
-  waitlist,
-  onAccount,
+  planError,
+  onRetryPlan,
 }: {
   userId: string;
   email: string;
-  plan: Plan;
-  waitlist?: Waitlist;
-  onAccount?(): void;
+  plan?: Plan;
+  planError?: string;
+  onRetryPlan?(): void;
 }) {
   const { s, colors } = useTheme();
   const insets = useInsets();
@@ -107,7 +113,7 @@ export function Workspace({
   const [linkError, setLinkError] = useState('');
   const [retry, setRetry] = useState(0);
   const [showingCode, setShowingCode] = useState(false);
-  const [pairingAction, setPairingAction] = useState<PairingAction>();
+  const [pairingAction, setPairingAction] = useState<PairingAction | 'join'>();
   const [showPaste, setShowPaste] = useState(false);
   const [invitation, setInvitation] = useState('');
   const [selected, setSelected] = useState<Selection>();
@@ -118,18 +124,23 @@ export function Workspace({
   const [sent, setSent] = useState<Record<string, SentMessage[]>>({});
   // Conversations and usage read before, so that a place opens filled and is read again behind what it shows.
   const kept = useRef<KeptReports>(new Map()).current;
-  const inFlight = useRef(new Set<string>());
+  const positions = useRef(new Map<string, number>()).current;
+  const prefetches = useRef(new Map<string, symbol>()).current;
+  const grants = useRef(new Map<string, symbol>()).current;
+  const inFlight = useRef(new Map<string, symbol>());
   const pairingClient = useRef<PhoneClient | null>(null);
   const client = useRef<PhoneClient | null>(null);
-  const permitted = plan !== 'free';
+  const permitted = plan === 'pro' || plan === 'trial';
   const connected =
     permitted &&
     phone?.standing === 'member' &&
     phone.link === 'member' &&
     phone.connection === 'on';
-  const devices = permitted ? phone?.devices ?? [] : [];
-  const waiting: WaitingQuestion[] = [];
-  if (connected) {
+  const accessBlocked = phone?.link === 'refused' || phone?.connection === 'needs-pro' || phone?.connection === 'off';
+  const devices = permitted && !accessBlocked ? phone?.devices ?? EMPTY_DEVICES : EMPTY_DEVICES;
+  const waiting = useMemo(() => {
+    const questions: WaitingQuestion[] = [];
+    if (!connected) return questions;
     for (const host of devices) {
       if (!host.canAct) continue;
       for (const task of host.tasks) {
@@ -139,20 +150,22 @@ export function Workspace({
           needsAnswer &&
           !previous?.some(
             answer =>
-              answer.phase === 'sent' && answer.request === needsAnswer.id,
+              answer.phase !== 'failed' && answer.request === needsAnswer.id,
           )
         ) {
-          waiting.push({ host, task, request: needsAnswer });
+          questions.push({ host, task, request: needsAnswer });
         }
       }
     }
-  }
+    return questions;
+  }, [connected, devices, answers]);
 
   const drawn = selected ?? closing;
   const host = drawn && devices.find(device => device.device === drawn.host);
   const task = host?.tasks.find(item => item.key === drawn?.task);
   const request = task && questionIn(task);
   const key = drawn && sessionKey(drawn.host, drawn.task);
+  const grant = key ? grants.get(key) : undefined;
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
   const activeSession = tab === 'Agents' && !!selected && !!host;
   const canReply = connected && !!host?.canAct;
@@ -163,6 +176,22 @@ export function Workspace({
   }, []);
 
   useEffect(() => {
+    // Only this client's authorized snapshots can seed an offline view. A fresh
+    // authoritative list replaces it, including an empty list or a removed peer.
+    const lastShared = new Map<string, Device>();
+    function clearSessions() {
+      grants.clear();
+      positions.clear();
+      lastShared.clear();
+      inFlight.current.clear();
+      setSelected(undefined);
+      setClosing(undefined);
+      setAnswers({});
+      setDrafts({});
+      setSent({});
+    }
+    clearSessions();
+    setPhone(undefined);
     if (!permitted || !config.relay) return;
     setShowingCode(false);
     setPairingAction(undefined);
@@ -177,21 +206,56 @@ export function Workspace({
       store: deviceStore(userId),
       onChange: state => {
         if (!active) return;
-        setPhone(state);
-        if (state.standing === 'member') prune(kept, state.devices);
-        else kept.clear();
-        if (state.standing === 'member') {
-          setShowingCode(false);
-          setInvitation('');
-          setShowPaste(false);
+        if (state.standing !== 'member' || state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off') {
+          setPhone({ ...state, devices: [] });
+          kept.clear();
+          prefetches.clear();
+          clearSessions();
+          return;
         }
-        if (state.standing === 'removed') {
-          setSelected(undefined);
-          setClosing(undefined);
-          setAnswers({});
-          setDrafts({});
-          setSent({});
+        const removed = new Set(grants.keys());
+        const nextDevices = state.devices.map(device => {
+          const previous = lastShared.get(device.device);
+          const fresh = state.link === 'member' && state.connection === 'on' && device.online && !device.tasksPending;
+          const tasks = fresh ? device.tasks : previous?.tasks ?? [];
+          const reportsWithdrawn = previous?.phoneReports === true && device.phoneReports !== true;
+          const previouslyOwned = new Set(previous?.tasks.filter(item => item.mine).map(item => item.key));
+          for (const item of tasks) {
+            const place = sessionKey(device.device, item.key);
+            const withdrawn = fresh && (reportsWithdrawn || (!item.mine && previouslyOwned.has(item.key)));
+            if (!withdrawn) removed.delete(place);
+            if (fresh && (withdrawn || !grants.has(place))) grants.set(place, Symbol());
+          }
+          if (fresh) {
+            lastShared.set(device.device, device);
+            return device;
+          }
+          const online = device.online && state.link === 'member' && state.connection === 'on';
+          return { ...device, online, canAct: false, phoneReports: false, tasks };
+        });
+        for (const id of lastShared.keys()) {
+          if (!state.devices.some(device => device.device === id)) lastShared.delete(id);
         }
+        if (removed.size) {
+          const stillListed = new Set(nextDevices.flatMap(device => device.tasks.map(t => sessionKey(device.device, t.key))));
+          for (const place of removed) {
+            if (!stillListed.has(place)) grants.delete(place);
+            inFlight.current.delete(place);
+            positions.delete(place);
+          }
+          const keep = (value?: Selection) => value && removed.has(sessionKey(value.host, value.task)) ? undefined : value;
+          setSelected(keep);
+          setClosing(keep);
+          setDrafts(values => withoutSessions(values, removed));
+          setSent(values => withoutSessions(values, removed));
+          setAnswers(values => withoutSessions(values, removed));
+        }
+        prune(kept, nextDevices);
+        prune(prefetches, nextDevices);
+        setPhone({ ...state, devices: nextDevices });
+        setShowingCode(false);
+        setInvitation('');
+        setShowPaste(false);
       },
     });
     client.current = phoneClient;
@@ -205,8 +269,19 @@ export function Workspace({
       if (pairingClient.current === phoneClient) pairingClient.current = null;
       phoneClient.close();
       kept.clear();
+      prefetches.clear();
+      grants.clear();
+      positions.clear();
     };
-  }, [email, userId, permitted, retry, kept]);
+  }, [email, userId, permitted, retry, kept, prefetches, grants, positions]);
+
+  // Hosts push session changes. Check again after suspension or a missed push without touching the current page.
+  useEffect(() => {
+    if (!connected) return;
+    const current = client.current;
+    if (!current?.refreshSessions) return;
+    return refreshWhileVisible(() => current.refreshSessions?.(), 60_000, false);
+  }, [connected, userId, retry]);
 
   useEffect(() => {
     if (!activeSession) return;
@@ -224,7 +299,7 @@ export function Workspace({
     setSelected(undefined);
   }
 
-  function openSession(device: Device, next: Task) {
+  const openSession = useCallback((device: Device, next: Task) => {
     Keyboard.dismiss();
     setClosing(undefined);
     setSelected({
@@ -234,7 +309,38 @@ export function Workspace({
       agent: next.agent,
     });
     setTab('Agents');
-  }
+  }, []);
+
+  const closePaste = useCallback(() => {
+    Keyboard.dismiss();
+    setShowPaste(false);
+    setInvitation('');
+    setLinkError('');
+  }, []);
+  const cancelPair = useCallback(() => {
+    client.current?.cancelPair();
+    setShowingCode(false);
+    setLinkError('');
+  }, []);
+  useEffect(() => {
+    if (!permitted || tab !== 'Agents' || phone?.standing === 'member') return;
+    if (!showPaste && !showingCode && !phone?.invitation) return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (showingCode || phone?.invitation) cancelPair();
+      else if (!pairingClient.current) closePaste();
+      return true;
+    });
+    return () => listener.remove();
+  }, [
+    permitted,
+    tab,
+    phone?.standing,
+    phone?.invitation,
+    showingCode,
+    showPaste,
+    closePaste,
+    cancelPair,
+  ]);
 
   async function startPairing(action: PairingAction) {
     const current = client.current;
@@ -252,7 +358,6 @@ export function Workspace({
         return;
       }
       let value = invitation;
-      setInvitation('');
       if (action === 'scan') {
         try {
           const { DataScanner } =
@@ -273,11 +378,16 @@ export function Workspace({
         }
       }
       if (current !== client.current) return;
-      Keyboard.dismiss();
+      if (action === 'scan') setPairingAction('join');
       await current.joinInvitation(value);
-      if (current === client.current) setShowPaste(false);
+      if (current === client.current) {
+        Keyboard.dismiss();
+        setShowPaste(false);
+        setInvitation('');
+      }
     } catch (failure) {
       if (current !== client.current) return;
+      if (action === 'code') current.cancelPair();
       setShowingCode(false);
       setLinkError(
         failure instanceof Error
@@ -297,6 +407,7 @@ export function Workspace({
       !current ||
       !selected ||
       !key ||
+      !grant || grants.get(key) !== grant ||
       !canReply ||
       !request?.question ||
       choice === undefined ||
@@ -314,7 +425,7 @@ export function Workspace({
       after,
     };
     const record = (value: Answer) => {
-      if (current === client.current)
+      if (current === client.current && grants.get(key) === grant)
         setAnswers(state => ({
           ...state,
           [key]: [
@@ -325,7 +436,7 @@ export function Workspace({
           ].slice(-12),
         }));
     };
-    inFlight.current.add(key);
+    inFlight.current.set(key, grant);
     record({ ...receipt, phase: 'sending' });
     try {
       await current.answer(selected.host, selected.task, request.id, index);
@@ -340,12 +451,12 @@ export function Workspace({
             : 'The computer did not accept your answer.',
       });
     } finally {
-      inFlight.current.delete(key);
+      if (inFlight.current.get(key) === grant) inFlight.current.delete(key);
     }
   }
 
   const changeDraft: ChangeDraft = update => {
-    if (!key) return;
+    if (!key || !grant || grants.get(key) !== grant) return;
     setDrafts(values => ({
       ...values,
       [key]: update(values[key] ?? EMPTY_DRAFT),
@@ -353,7 +464,7 @@ export function Workspace({
   };
 
   const changeSent: ChangeSent = update => {
-    if (!key) return;
+    if (!key || !grant || grants.get(key) !== grant) return;
     setSent(values => ({
       ...values,
       [key]: update(values[key] ?? EMPTY_SENT),
@@ -364,19 +475,25 @@ export function Workspace({
   // the page opens. One kept already is read again by the page itself.
   const peek = useCallback(
     (device: Device, next: Task) => {
-      if (!device.online || device.phoneReports !== true) return;
+      if (!device.online || device.phoneReports !== true || !next.mine) return;
       const place = reportKey(device.device, next.key);
-      if (kept.has(place)) return;
+      if (kept.has(place) || prefetches.has(place)) return;
+      const pendingRead = Symbol();
+      prefetches.set(place, pendingRead);
       loadReport(device.device, {
         kind: 'session',
         task: next.key,
         view: 'chat',
       }).then(
-        report => keepReport(kept, place, report),
+        report => {
+          if (prefetches.get(place) === pendingRead) keepReport(kept, place, report);
+        },
         () => {},
-      );
+      ).finally(() => {
+        if (prefetches.get(place) === pendingRead) prefetches.delete(place);
+      });
     },
-    [kept, loadReport],
+    [kept, loadReport, prefetches],
   );
   const toAnswer = waiting
     .slice(0, 3)
@@ -388,11 +505,14 @@ export function Workspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toAnswer, peek]);
 
+  const chatClient = client.current;
   async function chat(action: PhoneChatAction) {
-    const current = client.current;
-    if (!current || !selected || !canReply || task?.canSend !== true)
+    if (
+      !chatClient || chatClient !== client.current || !selected ||
+      !key || !grant || grants.get(key) !== grant || !canReply || task?.canSend !== true
+    )
       throw new Error('Continue this conversation on its computer.');
-    return current.chat(selected.host, selected.task, action);
+    return chatClient.chat(selected.host, selected.task, action);
   }
 
   const reconnect = () => {
@@ -404,33 +524,16 @@ export function Workspace({
     setShowPaste(false);
     setRetry(value => value + 1);
   };
-  const notice = !permitted ? (
-    <Block style={styles.gate}>
-      <Icon name="agents" color={colors.ink} size={19} />
-      <Text accessibilityRole="header" style={[s.h2, styles.centered]}>
-        See your agents with Togle Pro
-      </Text>
-      <Text style={[s.secondary, styles.centered]}>
-        {waitlist?.joined
-          ? 'You’re on the Pro waitlist.'
-          : 'Pro brings the agents on your computers and servers to your phone.'}
-      </Text>
-      <ErrorMessage message={waitlist?.error ?? ''} />
-      {waitlist && (waitlist.joined !== undefined || !!waitlist.error) && (
-        <Button
-          title={
-            waitlist.joined === undefined
-              ? 'Try again'
-              : waitlist.joined
-              ? 'Leave waitlist'
-              : 'Join waitlist'
-          }
-          primary={waitlist.joined === false}
-          disabled={waitlist.busy}
-          onPress={waitlist.change}
-        />
-      )}
-      {onAccount && <Button title="View account" link onPress={onAccount} />}
+  const notice = !plan ? (
+    planError ? (
+      <Block>
+        <ErrorMessage message={planError} />
+        {onRetryPlan && <Button title="Try again" onPress={onRetryPlan} />}
+      </Block>
+    ) : <ActivityIndicator color={colors.accent} accessibilityLabel="Checking your Togle plan" />
+  ) : !permitted ? (
+    <Block>
+      <Text style={s.text}>{PRO_REQUIRED}</Text>
     </Block>
   ) : !config.relay ? (
     <Block>
@@ -445,36 +548,31 @@ export function Workspace({
     />
   ) : phone?.standing !== 'member' ? (
     <Block>
-      <Text style={s.h2}>
+      <Text accessibilityRole="header" style={s.h2}>
         {phone?.standing === 'removed'
           ? 'Add this phone again'
           : 'Connect this phone'}
       </Text>
-      <Text style={s.secondary}>
-        On your managing computer, open Togle → Settings → Devices → Add a
-        device.
+      <Text style={s.secondary} accessibilityLiveRegion="polite">
+        {phone?.invitation === 'waiting' || phone?.code?.joined
+          ? 'Approve this phone on your computer.'
+          : phone?.code
+          ? 'In Settings → Devices on your computer, choose Enter a code and type the code below.'
+          : showingCode && !phone?.problem && !linkError
+          ? 'Getting a pairing code…'
+          : showPaste
+          ? 'On your computer, choose Copy invitation below the QR code, then paste it here.'
+          : 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show QR code under Add a device.'}
       </Text>
-      {phone?.invitation === 'waiting' && (
-        <Text style={s.text} accessibilityLiveRegion="polite">
-          Approve this phone on your computer.
-        </Text>
-      )}
       {phone?.code && (
-        <>
-          <Text
-            selectable
-            accessibilityLabel={'Pairing code ' + phone.code.code}
-            testID="pairing-code"
-            style={[s.h1, styles.code, { backgroundColor: colors.tint }]}
-          >
-            {phone.code.code}
-          </Text>
-          <Text style={s.text}>
-            {phone.code.joined
-              ? 'Approve this phone on your computer.'
-              : 'Enter this code on your computer.'}
-          </Text>
-        </>
+        <Text
+          selectable
+          accessibilityLabel={'Pairing code ' + phone.code.code}
+          testID="pairing-code"
+          style={[s.h1, styles.code, { backgroundColor: colors.tint }]}
+        >
+          {phone.code.code}
+        </Text>
       )}
       <ErrorMessage
         message={linkError || phone?.code?.problem || phone?.problem || ''}
@@ -485,54 +583,68 @@ export function Workspace({
         <Button
           title="Cancel pairing"
           disabled={phone.link === 'member'}
-          onPress={() => {
-            client.current?.cancelPair();
-            setShowingCode(false);
-            setLinkError('');
-          }}
+          onPress={cancelPair}
         />
       ) : phone.link === 'member' ? (
         <Button title="Try again" onPress={reconnect} />
+      ) : showPaste ? (
+        <>
+          <Text style={s.label}>Pairing invitation</Text>
+          <TextInput
+            accessibilityLabel="Pairing invitation"
+            style={s.field}
+            value={invitation}
+            onChangeText={value => {
+              setInvitation(value);
+              setLinkError('');
+            }}
+            autoFocus
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+            returnKeyType="go"
+            maxLength={120}
+            secureTextEntry
+            editable={!pairingAction}
+            onSubmitEditing={() => {
+              if (invitation.trim()) startPairing('paste');
+            }}
+          />
+          <Button
+            title={pairingAction === 'paste' ? 'Connecting…' : 'Use invitation'}
+            primary
+            onPress={() => startPairing('paste')}
+            disabled={!invitation.trim() || !!pairingAction}
+          />
+          <Button
+            title="Back"
+            link
+            disabled={!!pairingAction}
+            onPress={closePaste}
+          />
+        </>
       ) : (
         <>
           <Button
             title={
-              pairingAction === 'scan' ? 'Opening scanner…' : 'Scan QR code'
+              pairingAction === 'scan'
+                ? 'Opening scanner…'
+                : pairingAction === 'join'
+                ? 'Connecting…'
+                : 'Scan QR code'
             }
             primary
             disabled={!!pairingAction}
             onPress={() => startPairing('scan')}
           />
-          {showPaste ? (
-            <>
-              <TextInput
-                accessibilityLabel="Pairing invitation"
-                style={s.field}
-                value={invitation}
-                onChangeText={setInvitation}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="off"
-                returnKeyType="go"
-                maxLength={120}
-                secureTextEntry
-                onSubmitEditing={() => {
-                  if (invitation.trim()) startPairing('paste');
-                }}
-              />
-              <Button
-                title="Use invitation"
-                onPress={() => startPairing('paste')}
-                disabled={!invitation.trim() || !!pairingAction}
-              />
-            </>
-          ) : (
-            <Button
-              title="Paste invitation"
-              disabled={!!pairingAction}
-              onPress={() => setShowPaste(true)}
-            />
-          )}
+          <Button
+            title="Paste invitation"
+            disabled={!!pairingAction}
+            onPress={() => {
+              setLinkError('');
+              setShowPaste(true);
+            }}
+          />
           <Button
             title="Show pairing code"
             link
@@ -548,7 +660,7 @@ export function Workspace({
         {phone.connection === 'off'
           ? 'Device connection is switched off for this account.'
           : phone.connection === 'needs-pro'
-          ? 'Device connection requires Togle Pro.'
+          ? PRO_REQUIRED
           : phone.link === 'refused'
           ? 'Could not connect this phone.'
           : 'Connecting to your devices…'}
@@ -571,7 +683,7 @@ export function Workspace({
           active={tab === 'Agents' && !activeSession}
           shift={activeSession ? -PAGE_SHIFT : 0}
         >
-          <Agents
+          <AgentsPage
             devices={devices}
             active={tab === 'Agents' && !activeSession}
             loadReport={loadReport}
@@ -583,7 +695,7 @@ export function Workspace({
           />
         </Pane>
         <Pane active={tab === 'To-do'} narrow>
-          <Todo userId={userId} waiting={waiting} onOpen={openSession} />
+          <TodoPage userId={userId} waiting={waiting} onOpen={openSession} />
         </Pane>
         {drawn && host && (
           <Pane
@@ -611,6 +723,7 @@ export function Workspace({
               sent={(key && sent[key]) || EMPTY_SENT}
               changeSent={changeSent}
               kept={kept}
+              positions={positions}
               onChat={chat}
             />
           </Pane>
@@ -705,8 +818,6 @@ function Pane({
   onGone?(): void;
   children: React.ReactNode;
 }) {
-  const { s } = useTheme();
-  const gutter = useGutter();
   const still = useStill();
   // A page that is opened comes in; the lists are simply there when the app starts.
   const start = active && !(detail && !still) ? 1 : 0;
@@ -798,33 +909,40 @@ function Pane({
       {detail ? (
         children
       ) : (
-        <ScrollView
-          style={s.fill}
-          contentContainerStyle={[
-            s.page,
-            styles.page,
-            { paddingHorizontal: gutter },
-            narrow ? { maxWidth: 660 + 2 * gutter } : styles.wide,
-          ]}
-          keyboardShouldPersistTaps="handled"
-        >
-          {children}
-        </ScrollView>
+        <ListPage narrow={narrow}>{children}</ListPage>
       )}
     </Animated.View>
+  );
+}
+
+function ListPage({ narrow, children }: {
+  narrow?: boolean;
+  children: React.ReactNode;
+}) {
+  const { s } = useTheme();
+  const gutter = useGutter();
+  const keyboard = useKeyboardSpace();
+  return (
+    <View ref={keyboard.ref} onLayout={keyboard.onLayout} style={[s.fill, { paddingBottom: keyboard.space }]}>
+      <ScrollView
+        style={s.fill}
+        contentContainerStyle={[
+          s.page,
+          styles.page,
+          { paddingHorizontal: gutter },
+          narrow ? { maxWidth: 660 + 2 * gutter } : styles.wide,
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {children}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   page: { alignSelf: 'center', width: '100%' },
   wide: { maxWidth: 1040 },
-  gate: {
-    alignItems: 'center',
-    paddingVertical: 26,
-    paddingHorizontal: 20,
-    gap: 10,
-  },
-  centered: { textAlign: 'center' },
   code: {
     alignSelf: 'flex-start',
     fontSize: 25,

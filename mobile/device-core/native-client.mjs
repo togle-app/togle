@@ -1,11 +1,20 @@
 import { Reach } from './reach'
 
+function mayAnswer(host) {
+  if (!host?.online || (host.role !== 'computer' && host.role !== 'server')) return false
+  if (host.canAct !== undefined) return host.canAct === true
+  // Older hosts share only an explicitly offered Codex choice, without a canAct bit.
+  return host.role === 'computer' && !host.phoneReports && host.tasks.some(task => task.mine && task.agent === 'Codex' &&
+    task.state === 'waiting' && task.pending.some(request => request.kind === 'question' && request.choices?.length))
+}
+
 export function createPhoneClient({ relay, name, email, accessToken, store, onChange }) {
   const phone = new Reach({
     kind: 'phone', courier: relay, name: () => name, store,
     account: { who: () => ({ email }), token: accessToken }
   })
   let closed = false
+  let pairingGeneration = 0
   const active = new Set()
   const answered = new Set()
   const chatPending = new Set()
@@ -13,15 +22,18 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
     if (closed) return
     const state = phone.state()
     const reports = new Map(phone.remoteTasks().map(device => [device.device, device]))
+    const blocked = state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off'
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
       code: state.code, invitation: state.invitation, problem: state.problem,
-      devices: state.standing === 'member' ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
+      devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
         const report = reports.get(device.device)
         const online = state.link === 'member' && device.online
-        const canAct = online && (report?.canAct ?? Boolean(report?.tasks.length))
+        const canAct = online && state.connection === 'on' && mayAnswer(report)
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
-        return { ...device, online, canAct, phoneReports, tasks: online ? report?.tasks ?? [] : [] }
+        return { ...device, online, canAct, phoneReports,
+          ...(online && state.connection === 'on' && !report ? { tasksPending: true } : {}),
+          tasks: online && state.connection === 'on' ? report?.tasks ?? [] : [] }
       }) : []
     })
   }
@@ -30,13 +42,21 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
 
   return {
     ready,
-    async pair() { await ready; if (!closed) await phone.showCode() },
+    refreshSessions() {
+      if (!closed) void phone.refreshSessionSummaries()
+    },
+    async pair() {
+      const generation = pairingGeneration
+      await ready
+      if (!closed && generation === pairingGeneration) await phone.showCode()
+    },
     async joinInvitation(invitation) {
+      const generation = pairingGeneration
       await ready
       if (closed) throw new Error('The device connection is closed.')
-      await phone.joinInvitation(invitation)
+      if (generation === pairingGeneration) await phone.joinInvitation(invitation)
     },
-    cancelPair() { if (!closed) phone.cancelCode() },
+    cancelPair() { pairingGeneration++; if (!closed) phone.cancelCode() },
     async readReport(device, query) {
       await ready
       if (closed) throw new Error('The device connection is closed.')
@@ -45,7 +65,7 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
     async chat(device, key, action) {
       await ready
       const state = phone.state()
-      const host = phone.remoteTasks().find(entry => entry.device === device && entry.role === 'computer' && entry.online)
+      const host = phone.remoteTasks().find(entry => entry.device === device && entry.online && entry.phoneReports === true)
       const task = host?.tasks.find(item => item.key === key && item.mine)
       if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' ||
           host?.canAct !== true || task?.canSend !== true || (action.what === 'stop' && task.canStop !== true)) {
@@ -64,10 +84,11 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
       await ready
       const state = phone.state()
       const host = phone.remoteTasks().find(entry => entry.device === deviceId && entry.online)
-      const request = host?.tasks.find(task => task.key === taskId && task.mine)?.pending
-        .find(item => item.id === requestId && item.kind === 'question')
+      const task = host?.tasks.find(item => item.key === taskId && item.mine && item.state === 'waiting')
+      const request = task?.pending.find(item => item.id === requestId && item.kind === 'question')
       const id = JSON.stringify([deviceId, taskId, requestId])
-      if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' || host?.canAct === false ||
+      if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' || !mayAnswer(host) ||
+          (host.canAct === undefined && task?.agent !== 'Codex') ||
           !Number.isSafeInteger(choice) || choice < 0 || choice >= (request?.choices?.length ?? 0) || answered.has(id)) {
         throw new Error('This question is no longer available.')
       }
@@ -81,9 +102,8 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
     },
     close() {
       closed = true
-      // The keys and signed device book can finish loading while the user signs out.
+      phone.removeAllListeners()
       phone.stop()
-      void ready.then(() => phone.stop(), () => phone.stop())
     }
   }
 }

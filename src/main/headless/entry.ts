@@ -1,0 +1,269 @@
+// The Linux service for Togle's terminal install. It runs without Electron or a display.
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { version } from '../../../package.json'
+import { channelAddress, defaultDataFolder, loadSecret } from '../channel/paths'
+import { MAX_LINE } from '../channel/protocol'
+import { listTasks, startTask } from '../channel/register'
+import { ChannelServer } from '../channel/server'
+import { betaRelay } from '../release-channel'
+import { Reach } from '../reach/reach'
+import { ClaudeBackend } from '../runners/claude'
+import { CodexBackend } from '../runners/codex'
+import { HermesBackend } from '../runners/hermes'
+import { RunnerHub } from '../runners/hub'
+import { widenSearchPath } from '../runners/search-path'
+import { hostStorage, hostTaskRecords } from './storage'
+
+declare const __TOGLE_HEADLESS_DEV__: boolean
+
+function relay(): string {
+  const override = typeof __TOGLE_HEADLESS_DEV__ !== 'undefined' && __TOGLE_HEADLESS_DEV__ && process.env.TOGLE_HEADLESS_RELAY
+  if (!override) return betaRelay
+  const url = new URL(override)
+  if (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v1' ||
+    url.username || url.password || url.search || url.hash) {
+    throw new Error('The test relay must be a loopback WebSocket ending in /v1.')
+  }
+  return url.href
+}
+
+function request(body: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(body)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Togle command.')
+  return value as Record<string, unknown>
+}
+
+function word(value: unknown, label: string, max = 512): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\u0000')) {
+    throw new Error(`Name ${label}.`)
+  }
+  return value
+}
+
+async function folderAt(value: unknown): Promise<string> {
+  const folder = word(value, 'the folder', 4096)
+  if (!path.isAbsolute(folder)) throw new Error('Name the folder in full.')
+  const real = await fs.realpath(folder).catch(() => null)
+  if (!real || !(await fs.stat(real).catch(() => null))?.isDirectory()) throw new Error('That folder is not there.')
+  return real
+}
+
+function statusOf(host: Reach) {
+  const state = host.state()
+  return {
+    name: state.me?.name ?? os.hostname(),
+    standing: state.standing,
+    link: state.link,
+    online: state.link === 'member' && state.connection === 'on',
+    connection: state.connection,
+    folder: state.sharedFolder,
+    canAct: state.actOnThis,
+    ...(state.problem ? { problem: state.problem } : {})
+  }
+}
+
+function pendingStop(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+}
+
+async function serve(shutdown: AbortController): Promise<void> {
+  const { signal } = shutdown
+  if (process.platform !== 'linux') throw new Error('This Togle service runs on Linux.')
+  process.umask(0o077)
+  const dataFolder = process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host')
+  if (!path.isAbsolute(dataFolder)) throw new Error('Togle needs an absolute path for its data folder.')
+  const courier = relay()
+  const storage = await hostStorage(dataFolder)
+  if (signal.aborted) return
+  const stopped = pendingStop(signal)
+  let hub: RunnerHub | undefined
+  let reach: Reach | undefined
+  let ready = false
+  const running = () => {
+    if (!ready || !hub || !reach || signal.aborted) throw new Error('Togle is starting or stopping. Try again in a moment.')
+    return { hub, reach }
+  }
+
+  let pairing: Promise<{ code: string; expiresAt: number }> | undefined
+  let settings = Promise.resolve()
+  function changeSetting(change: () => Promise<void>) {
+    const changed = settings.then(change)
+    settings = changed.catch(() => undefined)
+    return changed
+  }
+
+  const channel = new ChannelServer({
+    secret: await loadSecret(dataFolder),
+    address: channelAddress(dataFolder),
+    handlers: {
+      run: async (body) => {
+        const given = request(body)
+        const folder = await folderAt(given.folder)
+        return startTask(running().hub, JSON.stringify({ ...given, folder }))
+      },
+      tasks: async () => listTasks(running().hub),
+      box: async () => {
+        throw new Error('Include the task as text after the agent name when running Togle from a terminal.')
+      },
+      'host-status': async () => statusOf(running().reach),
+      'host-pair': async () => {
+        const host = running().reach
+        const current = host.state()
+        if (current.standing === 'member') throw new Error('This computer is already paired.')
+        const code = current.code
+        if (code && code.expiresAt > Date.now()) return { code: code.code, expiresAt: code.expiresAt }
+        pairing ??= host.showCode().then(() => {
+          const shown = host.state().code
+          if (!shown) throw new Error('Togle did not get a pairing code. Try again.')
+          return { code: shown.code, expiresAt: shown.expiresAt }
+        }).catch(error => {
+          host.cancelCode()
+          throw error
+        }).finally(() => { pairing = undefined })
+        return pairing
+      },
+      'host-share': async (body) => {
+        const given = request(body)
+        await changeSetting(async () => {
+          const folder = given.folder === null ? null : await folderAt(given.folder)
+          await running().reach.setSharedFolder(folder)
+        })
+        return statusOf(running().reach)
+      },
+      'host-actions': async (body) => {
+        const { on } = request(body)
+        if (on !== true && on !== false) throw new Error('Turn remote actions on or off.')
+        await changeSetting(async () => {
+          const host = running().reach
+          if (on && !host.state().sharedFolder) throw new Error('Choose a folder to share first.')
+          await host.setActOnThis(on)
+        })
+        return statusOf(running().reach)
+      },
+      'host-detail': async (body) => {
+        const task = word(request(body).task, 'the task')
+        const detail = await running().hub.detail(task)
+        const log = detail.log.slice(-40).map(entry => ({
+          id: entry.id, kind: entry.kind, at: entry.at, text: entry.text.slice(0, 4000), delivery: entry.delivery
+        }))
+        const result = { task: detail.task, log }
+        // Channel replies encode the JSON twice. Keep the complete live request or refuse this read.
+        if (Buffer.byteLength(JSON.stringify(JSON.stringify(result))) >= MAX_LINE - 512) {
+          throw new Error('That task is too large to show in the terminal.')
+        }
+        return result
+      },
+      'host-answer': async (body) => {
+        const given = request(body)
+        const task = word(given.task, 'the task')
+        const id = word(given.request, 'the request')
+        const { decision } = given
+        if (decision !== 'allow-once' && decision !== 'refuse') throw new Error('Allow once or refuse.')
+        const local = running().hub
+        const { task: live } = await local.detail(task)
+        if (!live.mine || !live.pending.some(item => item.id === id && item.kind !== 'question')) {
+          throw new Error('That request is no longer waiting for permission.')
+        }
+        local.answer(task, id, decision)
+        return {}
+      },
+      'host-reply': async (body) => {
+        const given = request(body)
+        const task = word(given.task, 'the task')
+        const id = word(given.request, 'the question')
+        const answer = word(given.text, 'your answer', 4000)
+        const local = running().hub
+        const { task: live } = await local.detail(task)
+        if (!live.mine || !live.pending.some(item => item.id === id && item.kind === 'question')) {
+          throw new Error('That question is no longer waiting.')
+        }
+        local.reply(task, id, answer)
+        return {}
+      },
+      'host-stop': async (body) => {
+        await running().hub.stop(word(request(body).task, 'the task'))
+        return {}
+      },
+      'host-shutdown': async (_body, call) => {
+        running()
+        // The local channel closes this call after returning the signed acknowledgment.
+        call.signal.addEventListener('abort', () => shutdown.abort(), { once: true })
+        return {}
+      }
+    }
+  })
+  // An existing desktop or service owns its socket. Do not initialize our device identity before claiming the socket.
+  await channel.listen()
+  let taskRecords: Awaited<ReturnType<typeof hostTaskRecords>> | undefined
+  try {
+    if (signal.aborted) return
+    taskRecords = await hostTaskRecords(storage)
+    const keep = path.join(dataFolder, 'agents')
+    const told = () => undefined
+    const hostHub = hub = new RunnerHub({
+      ...taskRecords,
+      backends: [
+        new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex') }),
+        new ClaudeBackend({ told, keep: path.join(keep, 'claude') }),
+        new HermesBackend({ told, keep: path.join(keep, 'hermes') })
+      ],
+      changed: () => reach?.tasksChanged(),
+      widenPath: widenSearchPath
+    })
+    const host: Reach = reach = new Reach({
+      courier,
+      name: () => os.hostname().slice(0, 60),
+      store: storage,
+      kind: 'server',
+      hostedBeta: true,
+      phonePilot: true,
+      phoneActivity: true,
+      phoneMessages: true,
+      desktopActivity: true,
+      tasks: {
+        list: async () => {
+          const folder = host.state().sharedFolder
+          return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list() : []
+        },
+        answer: (key, id, decision) => hostHub.answer(key, id, decision),
+        replyChoice: (key, id, choice) => hostHub.replyChoice(key, id, choice),
+        stop: key => hostHub.stop(key),
+        endCommands: key => hostHub.endCommands(key),
+        phoneMessage: (key, words, quote) => hostHub.sendFromPhone(key, words, quote),
+        phoneQueue: (key, revision, action, index) => hostHub.changePhoneQueue(key, revision, action, index),
+        phone: {
+          detail: key => hostHub.detail(key),
+          history: key => hostHub.history(key, false),
+          model: key => hostHub.model(key),
+          usage: (runner, session) => hostHub.usage(runner, session),
+          limits: () => [],
+          queue: key => hostHub.phoneQueue(key)
+        }
+      }
+    })
+    await host.start()
+    if (signal.aborted) return
+    ready = true
+    void hostHub.restore()
+    await stopped
+  } finally {
+    ready = false
+    reach?.cancelCode()
+    reach?.stop()
+    await channel.close()
+    await settings
+    await hub?.dispose()
+    await taskRecords?.flush()
+  }
+}
+
+const shutdown = new AbortController()
+process.once('SIGINT', () => shutdown.abort())
+process.once('SIGTERM', () => shutdown.abort())
+void serve(shutdown).catch(error => {
+  console.error(`Togle: ${(error as Error).message}`)
+  process.exitCode = 1
+})

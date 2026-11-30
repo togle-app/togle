@@ -230,6 +230,7 @@ export function Spin({
         toValue: 1,
         duration: 1100,
         easing: Easing.linear,
+        isInteraction: false,
         useNativeDriver: true,
       }),
     );
@@ -238,6 +239,9 @@ export function Spin({
   }, [on, still, turn]);
   return (
     <Animated.View
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={[
         style,
         {

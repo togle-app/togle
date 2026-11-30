@@ -1,6 +1,6 @@
 {
   "name": "togle",
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "private": true,
   "description": "Manage AI agents on one computer, dictate text, and turn meetings into notes and to-dos.",
   "license": "MIT",
@@ -25,6 +25,7 @@
     "dev": "electron-vite dev --watch",
     "clean": "node scripts/build.cjs clean --all",
     "build": "node scripts/build.cjs build",
+    "build:linux-host": "node scripts/build-headless.mjs",
     "start": "electron-vite preview",
     "open": "node scripts/open-app.cjs",
     "pack": "node scripts/build.cjs package --dir",

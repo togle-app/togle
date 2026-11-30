@@ -1,8 +1,10 @@
 import React from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { AppState, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { DataScanner } from 'react-native-data-scanner';
 import { Workspace } from '../src/Workspace';
+import { Session as SessionView } from '../src/Session';
+import { Agents as AgentsView } from '../src/Agents';
 import { createPhoneClient, type PhoneState } from '../src/device-client';
 
 jest.mock('../src/account', () => ({
@@ -111,6 +113,46 @@ test('opens a To-do reply in Agents and keeps the list filter and usage fold', a
   await Renderer.act(() => tree.unmount());
 });
 
+test('reconciles sessions while visible and on resume, and stops when remote access changes', async () => {
+  jest.useFakeTimers();
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  const refreshSessions = jest.fn();
+  let update!: (next: PhoneState) => void;
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange(state);
+    return {
+      ready: Promise.resolve(), refreshSessions, close: jest.fn(), pair: jest.fn(),
+      joinInvitation: jest.fn(), cancelPair: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport: jest.fn(),
+    };
+  });
+  let tree: Renderer.ReactTestRenderer | undefined;
+  const change = (next: AppStateStatus) => Renderer.act(() => {
+    for (const [kind, handler] of listen.mock.calls) if (kind === 'change') handler(next);
+  });
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
+    });
+    expect(refreshSessions).toHaveBeenCalledTimes(0);
+    await Renderer.act(async () => jest.advanceTimersByTime(60_000));
+    expect(refreshSessions).toHaveBeenCalledTimes(1);
+    await change('background');
+    await Renderer.act(async () => jest.advanceTimersByTime(180_000));
+    expect(refreshSessions).toHaveBeenCalledTimes(1);
+    await change('active');
+    await change('active');
+    expect(refreshSessions).toHaveBeenCalledTimes(2);
+    await Renderer.act(async () => update({ ...state, connection: 'off' }));
+    await Renderer.act(async () => jest.advanceTimersByTime(180_000));
+    expect(refreshSessions).toHaveBeenCalledTimes(2);
+  } finally {
+    await Renderer.act(() => tree?.unmount());
+    listen.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
 test('refreshes an open usage group every three minutes and hides it when reporting is revoked', async () => {
   jest.useFakeTimers();
   const host = { ...state.devices[0], phoneReports: true };
@@ -176,7 +218,7 @@ test('refreshes an open usage group every three minutes and hides it when report
     );
     await Renderer.act(async () => button('Agents').props.onPress());
     expect(visible('1,234 tokens')).toBe(false);
-    expect(visible('Not reported')).toBe(true);
+    expect(visible('This device isn’t sharing agent usage.')).toBe(true);
   } finally {
     await Renderer.act(() => tree?.unmount());
     jest.useRealTimers();
@@ -273,7 +315,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     await Renderer.act(async () =>
       refuse(new Error('Could not confirm delivery.')),
     );
-    expect(shows('Not sent')).toBe(true);
+    expect(shows('Delivery unconfirmed')).toBe(true);
     expect(shows('Could not confirm delivery.')).toBe(true);
     expect(marked('Sending')).toBe(0);
     expect(said('Check both routes')).toBe(1);
@@ -281,7 +323,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     // It is still there after a look at another tab, and Try again sends the very same message.
     await press('To-do');
     await press('Agents');
-    expect(shows('Not sent')).toBe(true);
+    expect(shows('Delivery unconfirmed')).toBe(true);
     conversation.activity = [];
     Object.assign(conversation, {
       queue: {
@@ -301,7 +343,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
         text: 'Check both routes',
       }),
     ]);
-    expect(shows('Not sent')).toBe(false);
+    expect(shows('Delivery unconfirmed')).toBe(false);
     // The agent's queue on the computer shows it now: one card, in the queue, and none of its own.
     expect(said('Queued on Work laptop')).toBe(1);
     expect(said('Check both routes')).toBe(1);
@@ -402,12 +444,15 @@ test('a session opened before opens filled the second time and is read again beh
 test('what a computer stops sharing is not kept for the next visit', async () => {
   const original = state.devices[0];
   const host = { ...original, phoneReports: true };
-  const readReport = jest.fn().mockResolvedValue({
+  const conversation = {
     kind: 'session',
     task: 'session',
     activity: [{ kind: 'agent', id: 1, text: 'Both releases build.' }],
     usage: { readings: [], limits: [] },
-  });
+  };
+  let finishPrefetch!: (value: typeof conversation) => void;
+  const readReport = jest.fn().mockResolvedValue(conversation)
+    .mockImplementationOnce(() => new Promise(resolve => { finishPrefetch = resolve; }));
   let update!: (value: PhoneState) => void;
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
@@ -455,6 +500,7 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
     await Renderer.act(async () =>
       update({ ...state, devices: [{ ...host, phoneReports: false }] }),
     );
+    await Renderer.act(async () => finishPrefetch(conversation));
     readReport.mockImplementation(() => new Promise(() => {}));
     await Renderer.act(async () => update({ ...state, devices: [host] }));
     await press('Review a release');
@@ -462,6 +508,57 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
   } finally {
     await Renderer.act(() => tree.unmount());
   }
+});
+
+test.each(['removed', 'ownership withdrawn', 'reports withdrawn'])(
+  'a reconnect preserves the draft and a session with access %s discards its old actions',
+  async reason => {
+  const host = { ...state.devices[0], phoneReports: true };
+  const task = host.tasks[0];
+  const online = { ...state, devices: [host] };
+  let update!: (next: PhoneState) => void;
+  let accept!: () => void;
+  const answer = jest.fn(() => new Promise<void>(resolve => { accept = resolve; }));
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange(online);
+    return {
+      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      chat: jest.fn(), answer, close: jest.fn(), readReport: jest.fn(() => new Promise(() => {})),
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => { tree = Renderer.create(<Workspace userId="owner" email="owner@example.test" plan="pro" />); });
+  const open = () => tree.root.findByType(AgentsView).props.onOpen(host, task);
+  const session = () => tree.root.findByType(SessionView).props;
+  try {
+    await Renderer.act(async () => open());
+    await Renderer.act(async () => session().changeDraft(() => ({ text: 'unfinished' })));
+    await Renderer.act(async () => update({ ...state, link: 'connecting', devices: [{ ...host, online: false, tasks: [] }] }));
+    expect(session().draft.text).toBe('unfinished');
+    expect(session().canReply).toBe(false);
+    await Renderer.act(async () => update({ ...state, devices: [{ ...host, tasksPending: true, tasks: [] }] }));
+    expect(session().draft.text).toBe('unfinished');
+    expect(session().host.online).toBe(true);
+    expect(session().canReply).toBe(false);
+    await Renderer.act(async () => update(online));
+    const old = session();
+    await Renderer.act(async () => { old.onReply(0); });
+    expect(answer).toHaveBeenCalledTimes(1);
+    const restricted = reason === 'reports withdrawn'
+      ? { ...host, phoneReports: false }
+      : { ...host, tasks: reason === 'removed' ? [] : [{ ...task, mine: false }] };
+    await Renderer.act(async () => update({ ...state, devices: [restricted] }));
+    expect(tree.root.findAllByType(SessionView)).toHaveLength(0);
+    await Renderer.act(async () => update(online));
+    await Renderer.act(async () => open());
+    await Renderer.act(async () => {
+      accept();
+      old.changeDraft(() => ({ text: 'old draft' }));
+    });
+    expect(session().draft.text).toBe('');
+    expect(session().answers).toEqual([]);
+  } finally { await Renderer.act(() => tree.unmount()); }
 });
 
 test('pairs with a scanned or pasted invitation and waits for computer approval', async () => {
@@ -475,12 +572,19 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
     update({ ...guest, link: 'guest', invitation: 'waiting' });
   });
   const cancelPair = jest.fn(() => update(guest));
+  let receiveCode!: () => void;
+  const pair = jest.fn(() => new Promise<void>(resolve => {
+    receiveCode = () => {
+      update({ ...guest, code: { code: 'AB12-3456', expiresAt: Date.now() + 60_000, joined: false } });
+      resolve();
+    };
+  }));
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
     onChange(guest);
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
+      pair,
       joinInvitation,
       cancelPair,
       close: jest.fn(),
@@ -530,9 +634,29 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
       tree.root
         .findAllByType(TextInput)
         .find(node => node.props.accessibilityLabel === 'Pairing invitation')!;
+    expect(field().props.autoFocus).toBe(true);
+    expect(shows('Pairing invitation')).toBe(true);
+    expect(shows('Scan QR code')).toBe(false);
+    await press('Back');
+    expect(shows('Scan QR code')).toBe(true);
+    let codeRequest!: Promise<void>;
+    await Renderer.act(async () => {
+      const button = tree.root.findAll(node => typeof node.props.onPress === 'function')
+        .find(node => node.findAllByType(Text).some(child => child.props.children === 'Show pairing code'));
+      codeRequest = button!.props.onPress();
+    });
+    expect(shows('Getting a pairing code…')).toBe(true);
+    await Renderer.act(async () => { receiveCode(); await codeRequest; });
+    expect(shows('AB12-3456')).toBe(true);
+    await press('Cancel pairing');
+    await press('Paste invitation');
     await Renderer.act(async () => field().props.onChangeText(invitation));
+    joinInvitation.mockRejectedValueOnce(new Error('Could not connect. Try again.'));
     await press('Use invitation');
-    expect(joinInvitation).toHaveBeenCalledTimes(2);
+    expect(shows('Could not connect. Try again.')).toBe(true);
+    expect(field().props.value).toBe(invitation);
+    await press('Use invitation');
+    expect(joinInvitation).toHaveBeenCalledTimes(3);
     expect(joinInvitation).toHaveBeenLastCalledWith(invitation);
     await Renderer.act(async () => update(state));
     expect(shows('Connect this phone')).toBe(false);

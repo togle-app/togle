@@ -107,7 +107,7 @@ used the regular install identity and keep that behavior when their install scri
 | Mac | `curl -fsSL https://togle.app/stable/install.sh \| sh` verifies the ZIP and runs Apple's Gatekeeper check before installing to `~/Applications`. | Togle checks the ZIP and opens its location. |
 | Linux | The same command verifies the x64 AppImage and adds Togle to the user's applications menu. | Togle checks the AppImage, replaces itself and starts again. |
 
-`--connector` (Togle for a server) is not released yet: it comes with Togle Studio's devices.
+The Beta Linux installer selects the signed host archive when no display is present. Run `npm run build:linux-host` on the target Linux architecture before rebuilding native dependencies for Electron. Sign the host archive with the same release key and attach it with its signature. See [Linux without a desktop](reach.md#linux-without-a-desktop).
 
 ## winget and Homebrew
 

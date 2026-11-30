@@ -429,9 +429,9 @@ module.exports = function install(fixture) {
       actOnThis: true,
       acted: [{ at: Date.UTC(2026, 10, 13, 9, 12), device: 'mac', name: 'MacBook', what: 'Stopped Write the release notes' }]
     }
-    const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, at: Date.now(), tasks: [
+    const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:apply', title: 'Apply the staging plan', agent: 'Codex', folder: 'infra', state: 'waiting', line: 'The plan is ready. 3 resources change and none are destroyed.', pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', danger: 'It changes what runs in a live environment.' }], mine: true, commandsRunning: false, updatedAt: Date.now() },
-      { key: 'hermes:report', title: 'Write the nightly report', agent: 'Hermes', folder: 'reports', state: 'working', line: 'Reading the logs', pending: [], mine: true, commandsRunning: false, updatedAt: Date.now() }
+      { key: 'hermes:report', title: 'Write the nightly report', agent: 'Hermes', folder: 'reports', state: 'working', line: 'Reading the logs', pending: [], mine: true, canSend: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'mac', name: 'MacBook', role: 'computer', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:color', title: 'Set the chart color', agent: 'Codex', folder: 'website', state: 'waiting', line: 'Asks: Which color should I use?', pending: [{ id: 'live-color', kind: 'question', question: 'Which color should I use?', choices: ['Blue', 'Green'] }], mine: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'travel', name: 'Travel laptop', role: 'computer', online: false, at: 0, tasks: [] }]
@@ -466,6 +466,7 @@ module.exports = function install(fixture) {
         task.pending = []
       }
       reachChanged()
+      if (act.what === 'send-message') return 'queued'
     }
     api.reachInvite = async () => {
       reach = { ...reach, invite: { code: 'togle-pair:v1:' + 'x'.repeat(22) + ':' + 'A'.repeat(64), expiresAt: Date.now() + 600_000, joined: false }, adding: { stage: 'joining' } }

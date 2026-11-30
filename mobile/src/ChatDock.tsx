@@ -15,6 +15,7 @@ import { Button, ErrorMessage, useTheme } from './ui';
 export type ChatDraft = { text: string };
 export type ChangeDraft = (update: (draft: ChatDraft) => ChatDraft) => void;
 export const EMPTY_DRAFT: ChatDraft = { text: '' };
+export const MESSAGE_LIMIT = 4_000;
 
 /** The message box under a conversation: Stop while nothing is written, the send arrow once something is. */
 export function ChatDock({
@@ -42,7 +43,10 @@ export function ChatDock({
   onSend(): void;
 }) {
   const { s, colors, isDark } = useTheme();
-  const written = !!draft.text.trim();
+  const length = draft.text.trim().length;
+  const written = length > 0;
+  const over = length > MESSAGE_LIMIT;
+  const disabled = !written || over;
   return (
     <View style={[s.divider, { backgroundColor: colors.surface }]}>
       <View style={[styles.dock, { paddingHorizontal: side }]}>
@@ -54,14 +58,15 @@ export function ChatDock({
           ]}
         >
           <TextInput
-            accessibilityLabel={`Message ${agent}`}
+            accessibilityLabel={
+              waiting ? `Queue a message for ${agent}` : `Message ${agent}`
+            }
             testID="chat-message"
             placeholder={waiting ? 'Queue a message' : `Message ${agent}`}
             placeholderTextColor={colors.muted}
             value={draft.text}
             onChangeText={onChange}
             multiline
-            maxLength={4_000}
             style={[s.field, styles.input]}
           />
           {/* Stop gives its place to the send arrow with the first letter written, and takes it back. */}
@@ -92,9 +97,9 @@ export function ChatDock({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={waiting ? 'Queue message' : 'Send message'}
-                accessibilityState={{ disabled: !written }}
+                accessibilityState={{ disabled }}
                 testID="chat-send"
-                disabled={!written}
+                disabled={disabled}
                 hitSlop={4}
                 onPress={onSend}
                 android_ripple={{
@@ -103,7 +108,7 @@ export function ChatDock({
                 style={[
                   styles.round,
                   { backgroundColor: colors.ink },
-                  !written && styles.off,
+                  disabled && styles.off,
                 ]}
               >
                 <Icon name="send" color={colors.bg} size={19} />
@@ -111,6 +116,11 @@ export function ChatDock({
             )}
           </Pop>
         </View>
+        {over && (
+          <Text accessibilityLiveRegion="polite" style={s.error}>
+            {`Shorten your message to ${MESSAGE_LIMIT.toLocaleString()} characters to send.`}
+          </Text>
+        )}
         {!!status && (
           <Text accessibilityLiveRegion="polite" style={s.secondary}>
             {status}
@@ -171,7 +181,7 @@ export function ChatQueue({
 }: {
   queue: PhoneQueue;
   host: string;
-  busy: boolean;
+  busy?: 'send' | 'remove';
   gone?: number[];
   onSend?: () => void;
   onRemove?: (index: number) => void;
@@ -197,7 +207,7 @@ export function ChatQueue({
               title="Remove"
               accessibilityLabel={`Remove queued message ${index + 1}`}
               link
-              disabled={busy}
+              disabled={!!busy}
               onPress={() => onRemove(index)}
             />
           )}
@@ -206,9 +216,9 @@ export function ChatQueue({
       {!!queue.note && <Text style={s.secondary}>{queue.note}</Text>}
       {queue.canSend && onSend && (
         <Button
-          title={busy ? 'Sending…' : 'Send now'}
+          title={busy === 'send' ? 'Sending…' : 'Send now'}
           onPress={onSend}
-          disabled={busy}
+          disabled={!!busy}
         />
       )}
     </View>

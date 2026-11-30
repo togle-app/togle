@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, KNOWN_AGENTS, isFresh, needsYou, slashList, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import type { DeviceTasks, RemoteAct, RemoteTask } from '@shared/reach'
+import type { PhoneDelivery } from '@shared/phone-report'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
@@ -2057,15 +2058,19 @@ function RemoteRow({ task, now, selected, onSelect }: { task: RemoteTask; now: n
 /**
  * A shared task, its current request, and the actions the host offers.
  */
-function RemotePanel({ device, task, now, connected, onBack, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; act: (remote: RemoteAct) => Promise<void> }) {
+function RemotePanel({ device, task, now, connected, onBack, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; act: (remote: RemoteAct) => Promise<PhoneDelivery | undefined> }) {
   const inFlight = useRef(false)
   const [busy, setBusy] = useState(false)
   const [answered, setAnswered] = useState<string>()
   const [error, setError] = useState('')
+  const [draft, setDraft] = useState('')
+  const [receipt, setReceipt] = useState<PhoneDelivery>()
+  const attempt = useRef<Extract<RemoteAct, { what: 'send-message' }>>(undefined)
   const running = task.state === 'working' || task.state === 'waiting'
   const here = task.mine && !task.terminal
   const canAct = connected && device.online && device.canAct !== false && here
   const canRead = connected && device.online && device.desktopReports === true && task.mine
+  const canSend = canAct && canRead && device.role === 'server' && device.canAct === true && task.canSend === true
   const { report, retry } = useSharedConversation(device.device, task.key, task.updatedAt, canRead)
   const latest = task.line?.trim()
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))
@@ -2076,8 +2081,14 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
     setBusy(true)
     setError('')
     try {
-      await act(action)
+      const delivery = await act(action)
       if (action.what === 'reply-choice') setAnswered(action.request)
+      if (action.what === 'send-message') {
+        if (!delivery) throw new Error('Check the conversation for your message.')
+        setReceipt(delivery)
+        attempt.current = undefined
+        setDraft('')
+      }
       retry()
     } catch (failure) {
       setError(errorText(failure))
@@ -2085,6 +2096,18 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
       inFlight.current = false
       setBusy(false)
     }
+  }
+
+  function send(): void {
+    const text = draft.trim()
+    if (!canSend || inFlight.current || !text) return
+    // Keep the message identifier if the device loses the acknowledgment.
+    if (attempt.current?.text !== text) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
+      attempt.current = { what: 'send-message', task: task.key, id, createdAt: Date.now(), text }
+    }
+    setReceipt(undefined)
+    void perform(attempt.current)
   }
   return (
     <div className="task-panel">
@@ -2173,6 +2196,32 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
           </section>
         )
       })}
+      {canSend && (
+        <div className="task-reply-place">
+          {receipt && <p className="hint remote-answer" role="status">
+            {receipt === 'queued' ? `Message queued on ${device.name}.` : `Message sent to ${device.name}.`}
+          </p>}
+          <form className="task-reply" onSubmit={event => { event.preventDefault(); send() }}>
+            <div className="reply-row">
+              <textarea
+                rows={1}
+                value={draft}
+                maxLength={4_000}
+                disabled={busy}
+                placeholder={`Message ${task.agent}`}
+                aria-label="Reply to the agent"
+                onChange={event => setDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+                  event.preventDefault()
+                  send()
+                }}
+              />
+              <button className="reply-send primary" disabled={busy || !draft.trim()} aria-label="Send"><Icon name="send" size={14} /></button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   )
 }

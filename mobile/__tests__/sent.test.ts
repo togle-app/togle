@@ -62,17 +62,25 @@ test('a message the agent holds in its queue is shown there and not twice', () =
   ).toEqual(['a']);
 });
 
-test('a message the computer took is the next new line of yours, also where the record words it differently', () => {
-  const taken = [message('a', 'the password is hunter2-long', 'sent')];
-  const record = [you(7, 'the password is ••••')];
+test('a confirmed message matches its redacted host echo, and unrelated desktop messages stay separate', () => {
+  const taken = [message('a', 'the password=hunter2-long', 'sent')];
+  const record = [you(7, 'the password=••••')];
   expect(ids(unplaced(taken, record))).toEqual([]);
-  // One still on its way, or one the computer did not take, is not placed by a line with other words.
-  expect(ids(unplaced([{ ...taken[0], phase: 'sending' }], record))).toEqual([
-    'a',
-  ]);
-  expect(ids(unplaced([{ ...taken[0], phase: 'failed' }], record))).toEqual([
-    'a',
-  ]);
+  expect(unplaced(taken, [you(8, 'typed on the desktop')])).toBe(taken);
+});
+
+test('a claimed echo or queue slot stays claimed when pending cards render again', () => {
+  const pending = [message('a', 'again', 'queued'), message('b', 'again', 'queued')];
+  const echo = [you(1, 'again')];
+  const afterEcho = unplaced(pending, echo);
+  expect(ids(afterEcho)).toEqual(['b']);
+  expect(unplaced(afterEcho, echo)).toBe(afterEcho);
+  const first = queue('again');
+  const afterQueue = unplaced(pending, [], first);
+  expect(ids(afterQueue)).toEqual(['b']);
+  expect(unplaced(afterQueue, [], first)).toBe(afterQueue);
+  expect(unplaced(afterQueue, [], queue('again', 'again'))).toEqual([]);
+  expect(unplaced(pending, [], queue('ag'))).toBe(pending);
 });
 
 test('a message marked as not sent that arrived after all is no longer shown as failed', () => {

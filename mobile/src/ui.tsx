@@ -13,6 +13,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useColorScheme,
@@ -197,8 +198,6 @@ const makeTheme = (colors: typeof light, isDark: boolean) => ({
       paddingHorizontal: 15,
       paddingVertical: 10,
       borderRadius: 10,
-      // Fills its frame, also where a row stretches the frame.
-      flexGrow: 1,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
@@ -252,9 +251,9 @@ const makeTheme = (colors: typeof light, isDark: boolean) => ({
       backgroundColor: colors.surface,
       borderTopLeftRadius: 16,
       borderTopRightRadius: 16,
-      paddingHorizontal: 16,
-      paddingTop: 18,
-      gap: 13,
+      maxHeight: '100%',
+      flexShrink: 1,
+      overflow: 'hidden',
     },
   }),
 });
@@ -522,7 +521,12 @@ function SheetFrame({
         style={[
           sheetStyles.frame,
           wide && sheetStyles.middle,
-          { paddingBottom: keyboard.space },
+          {
+            paddingTop: Math.max(8, insets.top),
+            paddingBottom: keyboard.space || (wide ? Math.max(8, insets.bottom) : 0),
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          },
         ]}
       >
         <Animated.View
@@ -533,8 +537,8 @@ function SheetFrame({
           ]}
         />
         <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close"
+          accessible={false}
+          importantForAccessibility="no"
           onPress={onClose}
           style={StyleSheet.absoluteFill}
         />
@@ -562,7 +566,6 @@ function SheetFrame({
                   },
                 ]
               : {
-                  paddingBottom: 18 + (keyboard.space ? 0 : insets.bottom),
                   // Unseen only while it waits below the edge; solid from its first step up.
                   opacity: shown.interpolate({
                     inputRange: [0, 0.01, 1],
@@ -583,7 +586,16 @@ function SheetFrame({
           ]}
           accessibilityViewIsModal
         >
-          {children}
+          <ScrollView
+            style={sheetStyles.scroll}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[
+              sheetStyles.content,
+              wide ? sheetStyles.boxContent : { paddingBottom: 18 + (keyboard.space ? 0 : insets.bottom) },
+            ]}
+          >
+            {children}
+          </ScrollView>
         </Animated.View>
       </View>
     </Modal>
@@ -604,6 +616,9 @@ const sheetStyles = StyleSheet.create({
   frame: { flex: 1, justifyContent: 'flex-end' },
   scrim: { backgroundColor: 'rgba(17,20,43,.43)' },
   middle: { justifyContent: 'center', alignItems: 'center' },
+  scroll: { flexGrow: 0, flexShrink: 1 },
+  content: { paddingHorizontal: 16, paddingTop: 18, gap: 13 },
+  boxContent: { padding: 21, paddingHorizontal: 21, paddingTop: 21 },
   box: {
     width: 430,
     maxWidth: '100%',
@@ -612,8 +627,5 @@ const sheetStyles = StyleSheet.create({
     borderTopRightRadius: 20,
     borderBottomLeftRadius: 20,
     borderBottomRightRadius: 20,
-    paddingHorizontal: 21,
-    paddingTop: 21,
-    paddingBottom: 21,
   },
 });

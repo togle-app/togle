@@ -52,8 +52,8 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
   }
   // Opened to fix something: at the part that does, ready to use.
   useEffect(() => {
-    if (!at) return
-    const target = document.getElementById(at === 'speech' ? 'settings-speech' : at === 'ai' ? 'settings-accounts' : at === 'keys' ? 'settings-keys' : at === 'devices' ? 'settings-devices' : 'settings-voice')
+    if (!at || at === 'devices') return
+    const target = document.getElementById(at === 'speech' ? 'settings-speech' : at === 'ai' ? 'settings-accounts' : at === 'keys' ? 'settings-keys' : 'settings-voice')
     target?.scrollIntoView({ block: 'start' })
     ;(target?.tabIndex === -1 ? target : target?.querySelector<HTMLElement>('h3'))?.focus({ preventScroll: true })
   }, [at])
@@ -84,7 +84,7 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
             </div>
             <div className="sets-part">
               <Agents settings={settings} save={save} />
-              <Devices />
+              <Devices reveal={at === 'devices'} />
               <Appearance settings={settings} save={save} />
               <Updates settings={settings} save={save} />
             </div>

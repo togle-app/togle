@@ -11,7 +11,25 @@ Reach is the development name for Togle Pro’s hosted device connection. The To
 - **Agents across devices.** **This computer** comes first. Each paired computer and server has its own foldable section, including an offline device or one with no recent tasks. Open a task to see its reported state and current request. Paired computers can **Refuse** a command or **Stop** a managed task when the host allows it. Command approval takes place on the computer running the task.
 - **A record** (Settings → Devices): what other devices did on this computer, and a system notice each time.
 
-The release roadmap includes remote approval and starting tasks with presence verification, earlier conversation history and desktop follow-ups, synced to-dos and notes, a headless server connector and the public mobile app. Togle Beta on Linux uses the same graphical app as other desktops.
+The release roadmap includes remote approval and starting tasks with presence verification, earlier conversation history, synced to-dos and notes, and the public mobile app.
+
+## Linux without a desktop
+
+On a Beta release that includes a signed Linux host archive, the existing Linux install command chooses the background host when run without an X11 or Wayland display. Use `sh -s -- --headless` at the end of the install command to select it explicitly, or `sh -s -- --desktop` to select the graphical app from a terminal without a display. Beta 6's published archives contain only the graphical Linux app.
+
+The installer starts Togle as the current user and shows a setup link. Open it on your managing Windows PC and choose **Open Togle Beta**. Sign in if prompted, then review and approve the new computer. Run `~/.local/bin/togle-beta` whenever you need to reopen setup. You can also use the code under **Settings → Devices → Add a device → Enter a code**. The host reconnects with its own device keys and keeps its agent records in its private profile.
+
+```sh
+~/.local/bin/togle-beta status
+~/.local/bin/togle-beta pair
+~/.local/bin/togle-beta share "$PWD"
+~/.local/bin/togle-beta actions on
+~/.local/bin/togle-beta run codex "Tell me which project folder is open."
+```
+
+Share a specific project folder. The host shares only sessions managed by Togle in that folder. To see task and request IDs locally, use `togle-beta tasks` and `togle-beta show <task>`. Command approvals stay on the Linux host and can be answered with `togle-beta answer`. The host stays up after closing the terminal. Use `togle-beta start` after a reboot and `togle-beta shutdown` to stop it. The release host connects to the same relay as the desktop Beta.
+
+Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
 ## Private device control pilot
 

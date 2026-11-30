@@ -21,9 +21,11 @@ die() {
   exit 1
 }
 
+mode=auto
 for arg in "$@"; do
   case "$arg" in
-    --connector) die "The connector, Togle for a server, is not released yet. It comes with Togle Studio's devices." ;;
+    --headless|--connector) mode=host ;;
+    --desktop) mode=desktop ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -40,12 +42,28 @@ if [ -z "$platform" ]; then
   fi
   platform="$os-$arch"
 fi
+if [ "$mode" = auto ]; then
+  case "$platform" in
+    Linux-*|linux-*)
+      if [ "$app_directory" = togle-beta ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then mode=host; fi
+      ;;
+  esac
+fi
+if [ "$mode" = host ]; then
+  [ "$app_directory" = togle-beta ] || die 'The Linux background host is available on the Togle Beta channel.'
+  case "$platform" in
+    Linux-x86_64|linux-x64) suffixes='-linux-x64-host.tar.gz' ;;
+    Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes='-linux-arm64-host.tar.gz' ;;
+    *) die "Togle Beta has no terminal build for $platform." ;;
+  esac
+else
 case "$platform" in
   Darwin-arm64|darwin-arm64) suffixes='-arm64-mac.zip' ;;
   Darwin-x86_64|darwin-x64) suffixes='-x64-mac.zip -mac.zip' ;;
   Linux-x86_64|linux-x64) suffixes='-x64.AppImage .AppImage' ;;
   *) die "Togle Free has no build for $platform yet." ;;
 esac
+fi
 
 need() { command -v "$1" >/dev/null 2>&1 || die "Togle's installer needs $1."; }
 need curl
@@ -99,7 +117,10 @@ for suffix in $suffixes; do
     break
   fi
 done
-if [ -z "$url" ]; then die "Togle Free $tag has no build for $platform with a release signature."; fi
+if [ -z "$url" ]; then
+  if [ "$mode" = host ]; then die "Togle Beta $tag has no signed terminal build for $platform."; fi
+  die "Togle Free $tag has no build for $platform with a release signature."
+fi
 name=${url##*/}
 
 echo "Downloading $name..."
@@ -112,6 +133,38 @@ if ! openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/$name.si
 fi
 echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
+
+if [ "$mode" = host ]; then
+  need tar
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac
+  dir="$data_home/$app_directory"
+  bin="$HOME/.local/bin"
+  launcher="$bin/togle-beta"
+  mkdir -p "$dir" "$bin"
+  if ! mkdir "$dir/.host-install-lock" 2>/dev/null; then
+    die 'Another Togle Beta host installation is in progress.'
+  fi
+  lock="$dir/.host-install-lock"
+  if [ -e "$launcher" ] || [ -L "$launcher" ]; then
+    case "$(readlink "$launcher" || true)" in
+      "$dir"/host-*/togle/togle-beta) ;;
+      *) die "The file $launcher already exists. Move it aside before installing Togle Beta." ;;
+    esac
+  fi
+  stage=$(mktemp -d "$dir/host-$version.XXXXXX")
+  tar -xzf "$work/$name" -C "$stage" --no-same-owner
+  host="$stage/togle/togle-beta"
+  [ -x "$host" ] && [ -x "$stage/togle/node" ] || die 'The signed Togle Beta host is missing its launcher or runtime.'
+  "$host" start || die 'Togle Beta was downloaded, but its background host could not start.'
+  stage=''
+  ln -sfnT "$host" "$launcher"
+  printf 'Togle Beta is installed and running. Check it with "%s" status.\n' "$launcher"
+  if ! "$launcher"; then
+    printf 'When the relay is reachable, run "%s" to open setup.\n' "$launcher"
+  fi
+  exit 0
+fi
 
 case "$platform" in
   Darwin*|darwin*)

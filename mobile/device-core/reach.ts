@@ -19,6 +19,7 @@ import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkOptions } from './link'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
+import { readTaskSummaries } from './task-summaries'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -104,11 +105,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
   private invitation?: { room: string; joining?: Joining }
   private codeWanted = false
+  private codeAttempt = 0
   private codeTries = 0
   /** A device being added here: its room, and the exchange once the room is joined. */
   private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; message?: string }
   private claimingOwner = false
   private started = false
+  private stopped = false
 
   constructor(options: ReachOptions) {
     super()
@@ -121,9 +124,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Loads this device's keys and book (making its keys the first time) and connects when it is one of a group. */
   async start(): Promise<void> {
-    if (this.started) return
+    if (this.started || this.stopped) return
     this.started = true
     this.identity = (await this.options.store.read<Identity>(FILES.identity)) ?? undefined
+    if (this.stopped) return
     if (!this.identity) {
       this.identity = makeIdentity()
       await this.options.store.write(FILES.identity, this.identity)
@@ -137,6 +141,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const settings = await this.options.store.read<{ actOnThis?: boolean }>(FILES.settings)
     this.actOnThis = settings?.actOnThis !== false
     this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
+    if (this.stopped) return
     this.link = new CourierLink({
       url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       accountToken: this.options.kind === 'phone' ? this.options.account?.token : undefined
@@ -149,6 +154,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   stop(): void {
+    this.stopped = true
     this.bookVersion++
     this.codeWanted = false
     this.code = undefined
@@ -239,10 +245,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   async showCode(): Promise<void> {
     if (this.standing === 'member') throw new Error('This device is one of your devices already.')
     if (this.invitation) throw new Error('Cancel the current invitation first.')
+    if (this.codeWanted) return
     this.codeWanted = true
     this.codeTries = 0
     this.problem = undefined
-    await this.openRoom()
+    const attempt = ++this.codeAttempt
+    try {
+      await this.openRoom(attempt)
+    } catch (error) {
+      if (this.codeAttempt !== attempt || !this.codeWanted) return
+      this.codeWanted = false
+      throw error
+    }
   }
 
   cancelCode(): void {
@@ -252,7 +266,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.code = undefined
     this.invitation = undefined
     this.problem = undefined
-    if (this.standing !== 'member' && !this.options.account?.who()) this.link?.stop()
+    if (this.standing !== 'member' && (this.options.kind === 'phone' || !this.options.account?.who())) this.link?.stop()
     this.emit('changed')
   }
 
@@ -297,21 +311,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
   }
 
-  private async openRoom(): Promise<void> {
+  private async openRoom(attempt: number): Promise<void> {
     const link = this.link!
+    const current = () => this.codeWanted && this.codeAttempt === attempt && !this.stopped && this.standing !== 'member'
     if (link.state !== 'guest' && link.state !== 'member') {
       link.start()
-      await this.until(() => link.state === 'guest' || link.state === 'member' || link.state === 'refused', 20_000)
+      await this.until(() => !current() || link.state === 'guest' || link.state === 'member' || link.state === 'refused', 20_000)
     }
-    if (!this.codeWanted || this.standing === 'member') return
-    if (link.state === 'refused') throw new Error(link.refusal?.message ?? 'Togle Studio turned this device away.')
+    if (!current()) return
+    if (link.state === 'refused') throw new Error(link.refusal?.message ?? 'This phone couldn’t connect to your devices.')
     const session = randomBytes(16)
     const opened = await link.request({ t: 'room-open', session: session.toString('base64url') })
-    if (!opened.room) throw new Error('Togle Studio gave no code.')
-    if (!this.codeWanted || this.standing === 'member') {
-      link.say({ t: 'room-close', room: opened.room })
+    if (!current()) {
+      if (opened.room) link.say({ t: 'room-close', room: opened.room })
       return
     }
+    if (!opened.room) throw new Error('We couldn’t get a pairing code. Try again.')
     const code = codeFor(opened.room)
     const { device, sign, agree } = this.identity!
     const me: Candidate = { device, sign, agree, kind: this.options.kind, name: this.options.name().slice(0, 60) || 'Computer' }
@@ -326,11 +341,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.codeWanted || this.standing === 'member') { this.emit('changed'); return }
     if (++this.codeTries > 20) { this.codeWanted = false; this.problem = problem ?? 'No computer took the code. Show a new one when you are ready.'; this.emit('changed'); return }
     this.emit('changed')
+    const attempt = this.codeAttempt
     setTimeout(() => {
-      if (!this.codeWanted || this.code) return
-      void this.openRoom().then(() => {
-        if (problem && this.code) { this.code.problem = problem; this.emit('changed') }
-      }, (error: Error) => { this.problem = error.message; this.emit('changed') })
+      if (!this.codeWanted || this.code || this.codeAttempt !== attempt) return
+      void this.openRoom(attempt).then(() => {
+        if (problem && this.code && this.codeAttempt === attempt) { this.code.problem = problem; this.emit('changed') }
+      }, (error: Error) => {
+        if (this.codeAttempt !== attempt || !this.codeWanted) return
+        this.codeWanted = false
+        this.problem = error.message
+        this.emit('changed')
+      })
     }, had ? 500 : 0).unref?.()
   }
 
@@ -352,7 +373,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       throw error
     }
     const session = Buffer.from(joined.session ?? '', 'base64url')
-    if (session.length < 16) { this.adding = { ...this.adding, stage: 'failed', message: 'Togle Studio gave no session for that code.' }; this.emit('changed'); return }
+    if (session.length < 16) { this.adding = { ...this.adding, stage: 'failed', message: 'We couldn’t start pairing with that code. Try again.' }; this.emit('changed'); return }
     const adding = new Adding(code, session)
     this.adding = { room: roomOf(code), adding, stage: 'joining' }
     this.link!.say({ t: 'room-say', room: this.adding.room, data: adding.open() })
@@ -451,6 +472,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   // ---- The courier ------------------------------------------------------------------------------------------------------
 
+  /** Reuse the same authenticated summary request used when an approved computer comes online. */
+  async refreshSessionSummaries(): Promise<void> {
+    if (this.options.kind !== 'phone' || this.standing !== 'member' ||
+      this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
+    await Promise.all([...this.online].map(async device => {
+      const peer = this.book?.trusted(device, this.now)
+      if (device !== this.identity?.device && peer && peer.role !== 'phone') {
+        await this.send(device, { kind: 'want', at: this.now }).catch(() => undefined)
+      }
+    }))
+  }
+
   async readPhoneReport(device: string, query: PhoneQuery): Promise<PhoneReport> {
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
     const n = randomBytes(12).toString('base64url')
@@ -463,8 +496,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
+    const role = this.book?.trusted(device, this.now)?.role
     if (this.options.kind !== 'phone' || this.standing !== 'member' || this.link?.state !== 'member' ||
-      this.link.welcome?.connection !== 'on' || this.book?.trusted(device, this.now)?.role !== 'computer' || !this.online.has(device)) return false
+      this.link.welcome?.connection !== 'on' || (role !== 'computer' && role !== 'server') || !this.online.has(device)) return false
     const snapshot = this.remote.get(device)
     return !!snapshot?.phoneReports && (query.kind === 'usage' || snapshot.tasks.some(task => task.key === query.task && task.mine))
   }
@@ -748,9 +782,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const previous = this.remote.get(pass.device)
         if (previous && previous.at > note.at) return
         this.remote.set(pass.device, {
-          device: pass.device, name: pass.name, role: pass.role, online: true, tasks: note.tasks.slice(0, 60), at: note.at,
+          device: pass.device, name: pass.name, role: pass.role, online: true, tasks: readTaskSummaries(note.tasks), at: note.at,
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
-          ...(pass.role === 'computer' && note.phoneReports === true ? { phoneReports: true } : {})
+          ...(note.phoneReports === true ? { phoneReports: true } : {})
         })
         this.checkPhoneReads()
         this.emit('changed')
@@ -888,7 +922,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private async until(check: () => boolean, ms: number): Promise<void> {
     const began = Date.now()
     while (!check()) {
-      if (Date.now() - began > ms) throw new CourierError('later', 'Togle Studio didn’t answer. Check the connection and try again.')
+      if (Date.now() - began > ms) throw new CourierError('later', 'The device connection timed out. Try again.')
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
   }

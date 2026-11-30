@@ -357,6 +357,64 @@ describe('reading a conversation', () => {
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
 
+  test('typing in the composer leaves existing transcript rows alone', async () => {
+    const body = jest.fn(() => '**Build** finished.');
+    const activity = [{ kind: 'agent', id: 1, get text() { return body(); } }];
+    const load = jest.fn().mockResolvedValue({ ...report, activity });
+    const chat = jest.fn();
+    const answers: Answer[] = [];
+    const writable = { ...task, canSend: true };
+    function Page() {
+      const [draft, changeDraft] = React.useState({ text: '' });
+      return element(load, { task: writable, answers, draft, changeDraft, onChat: chat });
+    }
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(<Page />); });
+      expect(body).toHaveBeenCalled();
+      body.mockClear();
+      const input = () => tree.root.findAllByProps({ testID: 'chat-message' })[0];
+      for (const draft of ['r', 'ru', 'run']) {
+        await Renderer.act(async () => input().props.onChangeText(draft));
+        expect(input().props.value).toBe(draft);
+      }
+      expect(body).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+    }
+  });
+
+  test('coalesces streaming snapshots, preserves the composer, and reads a finished turn immediately', async () => {
+    jest.useFakeTimers();
+    const load = jest.fn().mockResolvedValue(report);
+    let tree!: Renderer.ReactTestRenderer;
+    const at = Date.now();
+    const page = (second: number, state: Task['state'] = 'working') => {
+      const current = { ...task, canSend: true, updatedAt: at + second * 1000, state };
+      return element(load, {
+        task: current, host: { ...host, tasks: [current] },
+        draft: { text: 'Keep my draft' }, changeDraft: jest.fn(), onChat: jest.fn(),
+      });
+    };
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(page(0)) });
+      await Renderer.act(async () => tree.update(page(1)));
+      expect(load).toHaveBeenCalledTimes(2);
+      await Renderer.act(async () => tree.update(page(2)));
+      await Renderer.act(async () => tree.update(page(3)));
+      expect(load).toHaveBeenCalledTimes(2);
+      await Renderer.act(async () => jest.advanceTimersByTime(2000));
+      expect(load).toHaveBeenCalledTimes(3);
+      await Renderer.act(async () => tree.update(page(4)));
+      await Renderer.act(async () => tree.update(page(5, 'idle')));
+      expect(load).toHaveBeenCalledTimes(4);
+      expect(tree.root.findAll(node => node.props.value === 'Keep my draft').length).toBeGreaterThan(0);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      jest.useRealTimers();
+    }
+  });
+
   test('shows no sign for a short wait, a loading sign for a long one, and says nothing about an empty session before it knows', async () => {
     jest.useFakeTimers();
     let arrive!: (value: PhoneSessionReport) => void;
@@ -442,6 +500,11 @@ describe('reading a conversation', () => {
     );
     expect(said()).toBe(false);
     expect(wordsOf(tree)).toContain('This session is no longer shared.');
+    // Going offline again does not bring that withdrawn conversation back.
+    await Renderer.act(async () =>
+      tree.update(element(load, { host: offline, task: undefined })),
+    );
+    expect(said()).toBe(false);
 
     // It stops sharing its sessions' contents: the same.
     await Renderer.act(async () => tree.update(element(load)));
@@ -450,6 +513,54 @@ describe('reading a conversation', () => {
       tree.update(element(load, { host: { ...host, phoneReports: false } })),
     );
     expect(said()).toBe(false);
+    await Renderer.act(() => tree.unmount());
+  });
+
+  test('shows the last confirmed session date through an offline transition and clears it after withdrawal', async () => {
+    const at = Date.UTC(2026, 10, 28, 12, 34);
+    const dated = { ...task, updatedAt: at };
+    const display = 'Updated ' + new Intl.DateTimeFormat(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    }).format(at);
+    const load = jest.fn().mockResolvedValue(report);
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(load, { task: dated, host: { ...host, tasks: [dated] } }));
+    });
+    expect(wordsOf(tree)).toContain(display);
+    const offline = { ...host, online: false, tasks: [] };
+    await Renderer.act(async () => tree.update(element(load, { task: undefined, host: offline })));
+    expect(wordsOf(tree)).toContain(display);
+    await Renderer.act(async () => tree.update(element(load, { task: undefined, host: { ...host, tasks: [] } })));
+    expect(wordsOf(tree)).not.toContain(display);
+    await Renderer.act(async () => tree.update(element(load, { task: undefined, host: offline })));
+    expect(wordsOf(tree)).not.toContain(display);
+    await Renderer.act(() => tree.unmount());
+  });
+
+  test('drops an outstanding conversation read after its host stops sharing', async () => {
+    const kept = new Map();
+    let arrive!: (value: PhoneSessionReport) => void;
+    const load = jest.fn(
+      () =>
+        new Promise<PhoneSessionReport>(resolve => {
+          arrive = resolve;
+        }),
+    );
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(load, { kept }));
+    });
+    await Renderer.act(async () =>
+      tree.update(
+        element(load, { kept, host: { ...host, phoneReports: false } }),
+      ),
+    );
+    await Renderer.act(async () => arrive(report));
+    expect(kept.size).toBe(0);
+    expect(wordsOf(tree)).toContain(
+      'Only the session overview is shared from Build server.',
+    );
     await Renderer.act(() => tree.unmount());
   });
 
@@ -475,6 +586,149 @@ describe('reading a conversation', () => {
         ),
     ).toBe(true);
     await Renderer.act(() => tree.unmount());
+  });
+
+  test('reopens a cached conversation at its reading position after native layout, and follows the end again after Latest', async () => {
+    const load = jest.fn().mockResolvedValue(report);
+    const kept = new Map();
+    const positions = new Map<string, number>();
+    const open = async () => {
+      let tree!: Renderer.ReactTestRenderer;
+      await Renderer.act(async () => {
+        tree = Renderer.create(element(load, { kept, positions }));
+      });
+      const view = tree.root.findByType(ScrollView);
+      const scrollTo = jest.spyOn(view.instance, 'scrollTo').mockClear();
+      const scrollToEnd = jest.spyOn(view.instance, 'scrollToEnd').mockClear();
+      const viewport = () =>
+        view.props.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      const content = (height: number) =>
+        view.props.onContentSizeChange(350, height);
+      return { tree, view, scrollTo, scrollToEnd, viewport, content };
+    };
+    const first = await open();
+    await Renderer.act(async () => {
+      first.viewport();
+      first.content(1600);
+      first.view.props.onScrollBeginDrag();
+      first.view.props.onScroll({
+        nativeEvent: {
+          contentSize: { height: 1600 },
+          layoutMeasurement: { height: 400 },
+          contentOffset: { y: 290 },
+        },
+      });
+    });
+    expect(first.scrollToEnd).toHaveBeenCalled();
+    await Renderer.act(() => first.tree.unmount());
+    const second = await open();
+    await Renderer.act(async () => second.content(1800));
+    expect(second.scrollTo).not.toHaveBeenCalled();
+    await Renderer.act(async () => second.viewport());
+    expect(second.scrollTo).toHaveBeenCalledWith({ y: 290, animated: false });
+    const latest = second.tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Go to the latest' &&
+        typeof node.props.onPress === 'function',
+    )[0];
+    await Renderer.act(async () => latest.props.onPress());
+    await Renderer.act(() => second.tree.unmount());
+    expect(positions.size).toBe(0);
+    const third = await open();
+    await Renderer.act(async () => {
+      third.viewport();
+      third.content(1800);
+    });
+    expect(third.scrollToEnd).toHaveBeenCalled();
+    expect(third.scrollTo).not.toHaveBeenCalled();
+    await Renderer.act(() => third.tree.unmount());
+  });
+
+  test('keeps following through keyboard layout and queued receipts, while a drag, momentum or accessible scroll can read older messages', async () => {
+    const load = jest.fn().mockResolvedValue(report);
+    const chat = jest.fn().mockResolvedValue('queued');
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        element(load, {
+          task: { ...task, canSend: true },
+          draft: { text: 'Also check Linux.' },
+          changeDraft: jest.fn(),
+          onChat: chat,
+        }),
+      );
+    });
+    try {
+      const thread = tree.root.findByType(ScrollView);
+      const scrolled = (y: number, content: number, viewport: number) => ({
+        nativeEvent: {
+          contentOffset: { y },
+          contentSize: { height: content },
+          layoutMeasurement: { height: viewport },
+        },
+      });
+      const latestButton = () =>
+        tree.root.findAll(
+          node =>
+            node.props.accessibilityLabel === 'Go to the latest' &&
+            typeof node.props.onPress === 'function',
+        )[0];
+      const end = jest.spyOn(thread.instance, 'scrollToEnd').mockClear();
+      await Renderer.act(async () => {
+        thread.props.onLayout({ nativeEvent: { layout: { height: 400 } } });
+        thread.props.onContentSizeChange(350, 1400);
+        thread.props.onScroll(scrolled(1000, 1400, 400));
+        // Android can emit a scroll event with updated layout before JS gets the size callbacks.
+        thread.props.onScroll(scrolled(950, 1700, 390));
+        thread.props.onLayout({ nativeEvent: { layout: { height: 390 } } });
+        thread.props.onContentSizeChange(350, 1700);
+        thread.props.onScroll(scrolled(1310, 1700, 390));
+      });
+      expect(latestButton()).toBeUndefined();
+      // Accessibility scrolls can arrive without a finger drag.
+      await Renderer.act(async () =>
+        thread.props.onScroll(scrolled(700, 1700, 390)),
+      );
+      expect(latestButton()).toBeDefined();
+      await Renderer.act(async () => latestButton().props.onPress());
+      await Renderer.act(async () => {
+        thread.props.onScroll(scrolled(760, 1700, 390));
+        thread.props.onScroll(scrolled(820, 1700, 390));
+      });
+      expect(latestButton()).toBeUndefined();
+      // A drag can interrupt the jump and its momentum continues to the end.
+      await Renderer.act(async () => {
+        thread.props.onScrollBeginDrag();
+        thread.props.onScrollEndDrag(scrolled(500, 1700, 390));
+      });
+      expect(latestButton()).toBeDefined();
+      await Renderer.act(async () =>
+        thread.props.onScroll(scrolled(1310, 1700, 390)),
+      );
+      expect(latestButton()).toBeUndefined();
+      await Renderer.act(async () =>
+        thread.props.onScroll(scrolled(640, 1700, 390)),
+      );
+      expect(latestButton()).toBeDefined();
+      const send = tree.root.findAll(
+        node =>
+          node.props.testID === 'chat-send' &&
+          typeof node.props.onPress === 'function',
+      )[0];
+      await Renderer.act(async () => send.props.onPress());
+      expect(chat).toHaveBeenCalledTimes(1);
+      end.mockClear();
+      await Renderer.act(async () => {
+        thread.props.onScroll(scrolled(705, 1700, 390));
+        thread.props.onScroll(scrolled(705, 1840, 500));
+        thread.props.onContentSizeChange(350, 1840);
+        thread.props.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      });
+      expect(latestButton()).toBeUndefined();
+      expect(end).toHaveBeenCalledWith({ animated: false });
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
   });
 
   test('a message is in the conversation at the press, and the box stays above the keyboard', async () => {
@@ -523,11 +777,11 @@ describe('reading a conversation', () => {
       const root = () =>
         StyleSheet.flatten(tree!.root.findAllByType(View)[0].props.style);
       expect(root().paddingBottom).toBe(0);
+      const thread = () => tree!.root.findAllByType(ScrollView)[0];
       const headingScrolls = () =>
-        tree!.root
-          .findAllByType(ScrollView)[0]
-          .findAll(node => node.props.accessibilityLabel === 'Back to Agents')
-          .length > 0;
+        thread()
+          .findAllByType(Text)
+          .some(node => node.props.children === task.title);
       expect(headingScrolls()).toBe(false);
       const shown =
         listeners.keyboardWillChangeFrame ?? listeners.keyboardDidShow;
@@ -539,9 +793,32 @@ describe('reading a conversation', () => {
       expect(root().paddingBottom).toBe(284);
       // While the keys are up the heading scrolls with the conversation, and it is back in its place after.
       expect(headingScrolls()).toBe(true);
+      expect(
+        thread().findAllByProps({ accessibilityLabel: 'Back to Agents' }),
+      ).toHaveLength(0);
+      expect(labelled(tree!, 'Back to Agents').length).toBeGreaterThan(0);
       await Renderer.act(async () => hidden());
       expect(root().paddingBottom).toBe(0);
       expect(headingScrolls()).toBe(false);
+      // Several reported providers can make the summary taller than the available chat space.
+      const header = tree!.root
+        .findAllByType(View)
+        .find(
+          node =>
+            typeof node.props.onLayout === 'function' &&
+            node
+              .findAllByType(Text)
+              .some(child => child.props.children === task.title) &&
+            !node.findAllByType(ScrollView).length,
+        );
+      expect(header).toBeDefined();
+      await Renderer.act(async () =>
+        header!.props.onLayout({ nativeEvent: { layout: { height: 320 } } }),
+      );
+      expect(headingScrolls()).toBe(true);
+      expect(
+        thread().findAllByProps({ accessibilityLabel: 'Back to Agents' }),
+      ).toHaveLength(0);
 
       const said = (words: string) =>
         tree!.root
@@ -674,6 +951,38 @@ describe('pressing something the computer has to do', () => {
         typeof node.props.onPress === 'function',
     )[0];
 
+  test('preserves an oversized paste and allows sending after the draft is shortened', async () => {
+    const chat = jest.fn().mockResolvedValue('sent');
+    const long = 'x'.repeat(4001);
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(chat, { draft: { text: long } }));
+    });
+    const input = tree.root.findAllByProps({ testID: 'chat-message' })[0];
+    expect(input.props.value).toBe(long);
+    expect(input.props.maxLength).toBeUndefined();
+    expect(wordsOf(tree)).toContain(
+      'Shorten your message to 4,000 characters to send.',
+    );
+    expect(button(tree, 'Send message').props.disabled).toBe(true);
+    await Renderer.act(async () =>
+      button(tree, 'Send message').props.onPress(),
+    );
+    expect(chat).not.toHaveBeenCalled();
+    const text = long.slice(1);
+    await Renderer.act(async () =>
+      tree.update(element(chat, { draft: { text } })),
+    );
+    expect(button(tree, 'Send message').props.disabled).toBe(false);
+    const send = button(tree, 'Send message').props.onPress;
+    await Renderer.act(async () => { send(); send(); });
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(chat).toHaveBeenCalledWith(
+      expect.objectContaining({ what: 'send-message', text }),
+    );
+    await Renderer.act(() => tree.unmount());
+  });
+
   test('Stop looks pressed from the press until the computer says the task changed', async () => {
     let answer!: () => void;
     const chat = jest.fn(
@@ -685,7 +994,8 @@ describe('pressing something the computer has to do', () => {
       tree = Renderer.create(element(chat));
     });
     expect(wordsOf(tree)).not.toContain('Stopping…');
-    await Renderer.act(async () => button(tree, 'Stop task').props.onPress());
+    const stop = button(tree, 'Stop task').props.onPress;
+    await Renderer.act(async () => { stop(); stop(); });
     expect(chat).toHaveBeenCalledWith({ what: 'stop' });
     expect(wordsOf(tree)).toContain('Stopping…');
     expect(button(tree, 'Stop task').props.accessibilityState.busy).toBe(true);
@@ -729,9 +1039,8 @@ describe('pressing something the computer has to do', () => {
     expect(wordsOf(tree)).toEqual(
       expect.arrayContaining(['First note', 'Second note']),
     );
-    await Renderer.act(async () =>
-      button(tree, 'Remove queued message 1').props.onPress(),
-    );
+    const remove = button(tree, 'Remove queued message 1').props.onPress;
+    await Renderer.act(async () => { remove(); remove(); });
     expect(chat).toHaveBeenCalledWith({
       what: 'manage-queue',
       revision: 'A'.repeat(43),
@@ -747,6 +1056,7 @@ describe('pressing something the computer has to do', () => {
     );
     expect(wordsOf(tree)).toContain('First note');
     expect(wordsOf(tree)).toContain('The queue changed on Build server.');
+    expect(chat).toHaveBeenCalledTimes(1);
     await Renderer.act(() => tree.unmount());
   });
 });

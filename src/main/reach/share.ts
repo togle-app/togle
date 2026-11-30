@@ -74,7 +74,7 @@ export function sharePhoneTasks(tasks: TaskView[]): RemoteTask[] {
 }
 
 /** A task as another device sees it. */
-export function shareTask(task: TaskView, offerChoices = false): RemoteTask {
+export function shareTask(task: TaskView, offerChoices = false, chat = false): RemoteTask {
   const question = offerChoices ? pilotQuestion(task) : undefined
   return {
     key: task.key,
@@ -95,6 +95,7 @@ export function shareTask(task: TaskView, offerChoices = false): RemoteTask {
     // A task in the background (Claude Code) is refused and stopped from here like any other, whether its screen is open on
     // that computer or not: the mark is for a terminal Togle only watches.
     ...(task.terminal && !task.screen ? { terminal: true } : {}),
+    ...(chat && canMessageFromPhone(task) ? { canSend: true } : {}),
     commandsRunning: task.commandsRunning,
     updatedAt: task.updatedAt
   }
@@ -108,8 +109,8 @@ export function recentTasks(tasks: TaskView[], now: number): TaskView[] {
     .slice(0, 40)
 }
 
-export function shareTasks(tasks: TaskView[], now = Date.now(), offerChoices = false): RemoteTask[] {
-  return recentTasks(tasks, now).map(task => shareTask(task, offerChoices))
+export function shareTasks(tasks: TaskView[], now = Date.now(), offerChoices = false, chat = false): RemoteTask[] {
+  return recentTasks(tasks, now).map(task => shareTask(task, offerChoices, chat))
 }
 
 /** A phone sees the session summary and an eligible choice, with activity fetched separately. */

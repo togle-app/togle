@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -15,7 +15,6 @@ import type { Session } from '@supabase/supabase-js';
 import {
   account,
   deviceStore,
-  proWaitlist,
   readPlan,
   type Plan,
 } from './src/account';
@@ -31,11 +30,11 @@ import {
   useInsets,
   useTheme,
 } from './src/ui';
-import { Workspace, type Waitlist } from './src/Workspace';
+import { Workspace } from './src/Workspace';
 
 const logo = require('./assets/togle.png');
 // The plan the account service gave last time, kept on the phone under the account's name.
-const PLAN_KEPT = 'plan-v1';
+const PLAN_KEPT = 'mobile-plan-v2';
 // The top and the bottom of the screen are given room by the bar and by the tabs, in their own colour.
 const SIDES = ['left', 'right'] as const;
 type PlanStatus =
@@ -61,6 +60,7 @@ function Togle() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [authError, setAuthError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [planRetry, setPlanRetry] = useState(0);
   const [showAccount, setShowAccount] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
@@ -72,14 +72,6 @@ function Togle() {
   }>();
   const current =
     entitlement?.user === userId ? entitlement?.status : undefined;
-  const free = current?.plan === 'free';
-  const [listed, setListed] = useState<{
-    user: string;
-    joined?: boolean;
-    busy: boolean;
-    error: string;
-  }>();
-  const membership = listed?.user === userId ? listed : undefined;
 
   useEffect(() => {
     if (!account) {
@@ -96,7 +88,10 @@ function Togle() {
       sessionChanged = true;
       setAuthError('');
       setSession(next);
-      if (!next) setShowAccount(false);
+      if (!next) {
+        setShowAccount(false);
+        setEntitlement(undefined);
+      }
     });
     client.auth.getSession().then(
       ({ data, error }) => {
@@ -137,7 +132,7 @@ function Togle() {
         if (!active || answered) return;
         if (plan === 'free' || plan === 'trial' || plan === 'pro')
           setEntitlement(previous =>
-            previous?.user === userId
+            previous?.user === userId && previous.status.plan
               ? previous
               : { user: userId, status: { plan } },
           );
@@ -156,8 +151,9 @@ function Togle() {
           );
         }
       };
-      readPlan().then(
+      readPlan(userId).then(
         plan => {
+          if (!active || revision !== request) return;
           update({ plan });
           store.write(PLAN_KEPT, plan).catch(() => {});
         },
@@ -178,62 +174,7 @@ function Togle() {
       active = false;
       listener.remove();
     };
-  }, [userId, retry]);
-
-  // Pro is a waitlist for now: an account on the Free plan can join it here, as in Togle on a computer.
-  const askWaitlist = useCallback(
-    async (
-      user: string,
-      action: 'status' | 'join' | 'leave',
-      before?: boolean,
-    ) => {
-      // Joining or leaving shows at the press and goes back, with the reason, if the account service did not take it.
-      setListed({
-        user,
-        joined: action === 'status' ? before : action === 'join',
-        busy: true,
-        error: '',
-      });
-      let joined = before;
-      let error = '';
-      try {
-        joined = await proWaitlist(action);
-      } catch (failure) {
-        error =
-          failure instanceof Error
-            ? failure.message
-            : 'The Togle Pro waitlist is unavailable. Try again.';
-      }
-      // Another account may have signed in while the service answered.
-      setListed(now =>
-        now?.user === user ? { user, joined, busy: false, error } : now,
-      );
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (userId && free) askWaitlist(userId, 'status');
-  }, [userId, free, askWaitlist]);
-
-  const pro: Waitlist | undefined =
-    userId && free
-      ? {
-          joined: membership?.joined,
-          busy: membership?.busy ?? true,
-          error: membership?.error ?? '',
-          change: () =>
-            askWaitlist(
-              userId,
-              membership?.joined === undefined
-                ? 'status'
-                : membership.joined
-                ? 'leave'
-                : 'join',
-              membership?.joined,
-            ),
-        }
-      : undefined;
+  }, [userId, planRetry]);
 
   async function signOut() {
     if (!account || signingOut) return;
@@ -244,7 +185,6 @@ function Togle() {
       if (result.error) throw result.error;
       setShowAccount(false);
       setEntitlement(undefined);
-      setListed(undefined);
     } catch {
       setSignOutError('Could not sign out. Try again.');
     } finally {
@@ -313,7 +253,7 @@ function Togle() {
       </View>
       {session === undefined ? (
         <View style={s.loading}>
-          <ActivityIndicator color={colors.accent} />
+          <ActivityIndicator color={colors.accent} accessibilityLabel="Opening your account" />
         </View>
       ) : authError ? (
         <View style={page}>
@@ -329,27 +269,14 @@ function Togle() {
       ) : (
         <>
           <Appear on={settled.current} rise={0} style={s.fill}>
-            {current?.plan ? (
-              <Workspace
-                key={userId}
-                userId={userId}
-                email={email}
-                plan={current.plan}
-                waitlist={pro}
-                onAccount={openAccount}
-              />
-            ) : current?.error ? (
-              <View style={page}>
-                <Block>
-                  <ErrorMessage message={current.error} />
-                  <Button title="Try again" onPress={tryAgain} />
-                </Block>
-              </View>
-            ) : (
-              <View style={s.loading}>
-                <ActivityIndicator color={colors.accent} />
-              </View>
-            )}
+            <Workspace
+              key={userId}
+              userId={userId}
+              email={email}
+              plan={current?.plan}
+              planError={current?.error}
+              onRetryPlan={() => setPlanRetry(value => value + 1)}
+            />
           </Appear>
           <Sheet open={showAccount} onClose={() => setShowAccount(false)}>
             <Text accessibilityRole="header" style={s.h2}>
@@ -374,29 +301,7 @@ function Togle() {
                   </Text>
                 </View>
               )}
-              {pro && (
-                <View style={[styles.fact, s.divider]}>
-                  <Text style={[s.subtitle, s.grow]}>
-                    {pro.joined ? 'You’re on the Pro waitlist.' : 'Togle Pro'}
-                  </Text>
-                  {(pro.joined !== undefined || !!pro.error) && (
-                    <Button
-                      title={
-                        pro.joined === undefined
-                          ? 'Try again'
-                          : pro.joined
-                          ? 'Leave waitlist'
-                          : 'Join waitlist'
-                      }
-                      primary={pro.joined === false}
-                      disabled={pro.busy}
-                      onPress={pro.change}
-                    />
-                  )}
-                </View>
-              )}
             </View>
-            <ErrorMessage message={pro?.error ?? ''} />
             <ErrorMessage message={signOutError} />
             <Button
               title={signingOut ? 'Signing out…' : 'Sign out'}

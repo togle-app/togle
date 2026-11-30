@@ -58,6 +58,12 @@ export const projectFolderOf = (folder: string): string => {
   return copy ? copy[1] : folder
 }
 
+/** The place named for the agent sorting a task: its project's folder name, or Everyday. */
+export function placeWords(place: string, folder: string): string {
+  if (place === 'everyday') return 'Everyday (work outside any project)'
+  return `project ${folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder}`
+}
+
 /** The group Togle puts a task in by itself: Scheduled for a scheduled job, Everyday for work outside any project, else its project. */
 export function ownGroupOf(task: { schedule?: string; outsideProject?: boolean; folder: string }, platform: string): string {
   if (task.schedule) return 'scheduled'

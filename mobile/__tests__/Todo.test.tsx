@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, TextInput } from 'react-native';
+import { Alert, Text, TextInput } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Todo } from '../src/Todo';
 
@@ -79,7 +79,7 @@ test('a to-do is on the list at the press, and what follows is written after it 
   await Renderer.act(() => tree.unmount());
 });
 
-test('a list the phone could not write goes back to what is saved, with a word about it', async () => {
+test('a failed save keeps the visible edits and offers a retry', async () => {
   mockStore.read.mockResolvedValue([
     { id: 'a', title: 'Review the copy', done: false },
   ]);
@@ -94,8 +94,95 @@ test('a list the phone could not write goes back to what is saved, with a word a
     expect.arrayContaining(['Send the notes', 'Review the copy']),
   );
   await Renderer.act(async () => refuse(new Error('no room')));
-  expect(words()).not.toContain('Send the notes');
+  expect(words()).toContain('Send the notes');
   expect(words()).toContain('Review the copy');
   expect(words()).toContain('Could not save your to-dos. Try again.');
+  mockStore.write.mockResolvedValue(undefined);
+  await press('Retry save');
+  expect(mockStore.write.mock.calls.at(-1)?.[1]).toEqual([
+    expect.objectContaining({ title: 'Send the notes' }),
+    expect.objectContaining({ title: 'Review the copy' }),
+  ]);
+  expect(words()).not.toContain('Could not save your to-dos. Try again.');
   await Renderer.act(() => tree.unmount());
+});
+
+test('a newer edit is saved in the background even if the preceding write fails', async () => {
+  mockStore.read.mockResolvedValue([]);
+  let fail!: (error: Error) => void;
+  mockStore.write
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = reject;
+        }),
+    )
+    .mockResolvedValue(undefined);
+  const { tree, field, press, box } = await show();
+  await Renderer.act(async () => field().props.onChangeText('Send the notes'));
+  await press('Add');
+  await Renderer.act(async () => box('Send the notes').props.onPress());
+  await Renderer.act(async () => fail(new Error('no room')));
+  expect(box('Send the notes').props.accessibilityState.checked).toBe(true);
+  expect(mockStore.write).toHaveBeenCalledTimes(2);
+  expect(mockStore.write.mock.calls[1][1]).toEqual([
+    expect.objectContaining({ title: 'Send the notes', done: true }),
+  ]);
+  await Renderer.act(() => tree.unmount());
+});
+
+test('removing a to-do names the item and only commits after confirmation', async () => {
+  mockStore.read.mockResolvedValue([
+    { id: 'a', title: 'Review the copy', done: false },
+  ]);
+  mockStore.write.mockResolvedValue(undefined);
+  const confirm = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const { tree, press, box } = await show();
+  try {
+    await press('Options for Review the copy');
+    await press('Remove to-do');
+    const [title, item, buttons] = confirm.mock.calls[0];
+    expect([title, item]).toEqual(['Remove this to-do?', 'Review the copy']);
+    expect(mockStore.write).not.toHaveBeenCalled();
+    await Renderer.act(async () =>
+      buttons?.find(button => button.style === 'destructive')?.onPress?.(),
+    );
+    expect(mockStore.write).toHaveBeenCalledWith('personal-todos-v1', []);
+    expect(box('Review the copy')).toBeUndefined();
+  } finally {
+    confirm.mockRestore();
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
+test('two row presses in one render keep both edits and submitting a draft twice adds it once', async () => {
+  mockStore.read.mockResolvedValue([
+    { id: 'a', title: 'First', done: false },
+    { id: 'b', title: 'Second', done: false },
+  ]);
+  mockStore.write.mockResolvedValue(undefined);
+  const { tree, field, box } = await show();
+  try {
+    await Renderer.act(async () => field().props.onChangeText('Third'));
+    await Renderer.act(async () => {
+      box('First').props.onPress();
+      box('Second').props.onPress();
+      field().props.onSubmitEditing();
+      field().props.onSubmitEditing();
+    });
+    expect(mockStore.write.mock.calls.at(-1)?.[1]).toEqual([
+      expect.objectContaining({ title: 'Third', done: false }),
+      { id: 'a', title: 'First', done: true },
+      { id: 'b', title: 'Second', done: true },
+    ]);
+  } finally { await Renderer.act(() => tree.unmount()); }
+});
+
+test('an unreadable stored entry offers recovery without overwriting the original list', async () => {
+  mockStore.read.mockResolvedValue([null]);
+  const { tree, words } = await show();
+  try {
+    expect(words()).toContain('Could not read your to-dos on this phone.');
+    expect(mockStore.write).not.toHaveBeenCalled();
+  } finally { await Renderer.act(() => tree.unmount()); }
 });

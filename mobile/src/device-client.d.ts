@@ -28,6 +28,8 @@ export type Device = {
   online: boolean;
   canAct: boolean;
   phoneReports?: boolean;
+  /** The device is online, but has not supplied this connection's first task list. */
+  tasksPending?: boolean;
   tasks: Task[];
 };
 
@@ -47,7 +49,7 @@ export type DeviceStore = {
 };
 
 export type PhoneChatAction =
-  | { what: 'send-message'; id: string; text: string }
+  | { what: 'send-message'; id: string; createdAt?: number; text: string }
   | {
       what: 'manage-queue';
       revision: string;
@@ -61,6 +63,7 @@ export type PhoneClient = {
   pair(): Promise<void>;
   joinInvitation(invitation: string): Promise<void>;
   cancelPair(): void;
+  refreshSessions?(): void;
   readReport(device: string, query: PhoneQuery): Promise<PhoneReport>;
   chat(
     device: string,

@@ -6,16 +6,16 @@ import { homedir } from 'node:os'
 import { isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
-import { queueRevision } from '../reach/phone-report'
+import { PhoneMessageNotDispatched, queueRevision } from '../reach/phone-report'
 import { phoneChoices } from '../reach/share'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
 import { codexQuestionReplies } from '@shared/codex-questions'
 import { withQuote } from '@shared/quote'
-import { ownGroupOf, projectFolderOf } from '@shared/task-groups'
+import { ownGroupOf, placeWords, projectFolderOf } from '@shared/task-groups'
 import { carriedFlags } from './claude-job'
 import { askedLine } from './claude-sessions'
 import { endTree, listProcesses } from './process-tree'
-import { placeWords, type SortTask } from './subjects'
+import type { SortTask } from './subjects'
 import { refuseCommand } from './terminal'
 import type { Backend, Detected, TaskHandle } from './types'
 
@@ -536,7 +536,7 @@ export class RunnerHub {
       await this.send(key, message)
       return 'sent'
     }
-    if ((owned.held?.length ?? 0) >= HELD_MOST) throw new Error('The message queue is full.')
+    if ((owned.held?.length ?? 0) >= HELD_MOST) throw new PhoneMessageNotDispatched('The message queue is full.')
     this.holdMessage(owned, message)
     return 'queued'
   }
@@ -725,13 +725,12 @@ export class RunnerHub {
   private async deliverHeld(owned: Owned, asked: boolean): Promise<void> {
     if (this.disposed || this.owned.get(owned.key) !== owned || !owned.held?.length) return
     if (!asked && (owned.heldPaused || !this.takesHeld(owned.handle))) return
-    const words = owned.held.join('\n\n')
-    this.dropHeld(owned)
+    const batch = this.dropHeld(owned)
     try {
-      await this.send(owned.key, words)
+      await this.send(owned.key, batch.join('\n\n'))
     } catch (error) {
-      // It did not go in: it waits again, for the person, with why.
-      owned.held = [words]
+      // Keep the original rows before any messages added while the agent was receiving them.
+      owned.held = [...batch, ...(owned.held ?? [])]
       owned.heldNote = (error as Error).message
       owned.heldPaused = true
       this.fresh()

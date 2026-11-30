@@ -7,7 +7,27 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, CourierLink, Reach, StudioAccount, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, codeFromDeviceLink, deviceLinkStep, CourierLink, PhoneMessageNotDispatched, Reach, StudioAccount, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+
+test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
+  const uri = 'togle://connect?code=7F3K-92QD'
+  assert.equal(codeFromDeviceLink(['Togle Beta.exe', '--app-user-model-id=beta', uri]), '7F3K-92QD')
+  assert.equal(codeFromDeviceLink([uri, uri.toLowerCase()]), '7F3K-92QD')
+  assert.equal(codeFromDeviceLink([uri, 'togle://connect?code=ABCD-EFGH']), undefined)
+  for (const invalid of [uri + '&approve=true', uri + '#extra', uri + '\n', uri.replace('7F3K', '7F3I'),
+    uri.replace('togle:', 'https:'), uri.replace('connect', 'user@connect'), uri.replace('connect', 'connect/other')]) {
+    assert.equal(codeFromDeviceLink([invalid]), undefined)
+  }
+  const me = { device: 'this', name: 'This computer', role: 'computer' }
+  const state = { me, account: { email: 'test@example.test' }, canManageDevices: true, standing: 'member', link: 'member', connection: 'on' }
+  assert.equal(deviceLinkStep({}), 'wait')
+  assert.equal(deviceLinkStep({ ...state, account: undefined }), 'account')
+  assert.equal(deviceLinkStep({ ...state, accountPaused: true }), 'account')
+  assert.equal(deviceLinkStep({ ...state, canManageDevices: false }), 'devices')
+  assert.equal(deviceLinkStep({ ...state, connection: 'needs-pro' }), 'devices')
+  assert.equal(deviceLinkStep({ ...state, adding: { stage: 'confirm' } }), 'busy')
+  assert.equal(deviceLinkStep(state), 'ready')
+})
 
 test('only public account keys and HTTPS origins can enter release packages', () => {
   const key = 'sb_publishable_test'
@@ -79,7 +99,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -118,6 +138,109 @@ test('hosted beta shares only the selected folder, with remote actions off until
   assert.equal(store.files.get('reach-settings').sharedFolder, tasks.tasks[0].folder)
   await host.setSharedFolder(null)
   await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
+})
+
+test('paired controllers read and steer only the opted-in Linux host sessions', async () => {
+  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, desktopActivity: true })
+  await controller.connectAccount()
+  await until(() => controller.state().standing === 'member', 'the managing computer')
+  const phone = await device('Headless group phone', 'phone')
+  await add(controller, phone)
+
+  const incompatible = await device('A second desktop', 'computer')
+  await incompatible.showCode()
+  await controller.addByCode(incompatible.state().code.code, 'server')
+  await until(() => controller.state().adding?.stage === 'failed', 'the wrong setup role to be rejected')
+  assert.equal(incompatible.state().standing, 'alone')
+  await assert.rejects(controller.confirmAdd(), /There is no device waiting/)
+
+  const tasks = new Tasks()
+  const task = tasks.tasks[0]
+  task.folder = path.resolve(task.folder)
+  tasks.tasks.push({ ...task, key: 'observed', mine: false })
+  tasks.tasks.push({ ...task, key: 'outside', folder: path.join(task.folder, 'outside') })
+  tasks.phone = {
+    detail: async () => ({ task, log: [{ id: 1, kind: 'agent', at: Date.now(), text: 'Linux check complete' }] }),
+    history: async () => null,
+    model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }),
+    limits: () => []
+  }
+  tasks.phoneMessage = async (key, text) => {
+    tasks.done.push(['message', key, text])
+    return 'queued'
+  }
+  const store = memoryStore()
+  const host = await device('Linux VPS', 'server', {
+    store, tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true
+  })
+  await host.showCode()
+  await controller.addByCode(host.state().code.code, 'server')
+  await until(() => controller.state().adding?.stage === 'confirm', 'the VPS waiting for the PC owner to approve it')
+  assert.equal(controller.state().adding.role, 'server')
+  assert.ok(!controller.state().devices.some(peer => peer.role === 'server'))
+  assert.equal(host.state().standing, 'alone')
+  await controller.confirmAdd()
+  await until(() => host.state().standing === 'member', 'the VPS to be connected after approval')
+  const hostId = host.state().me.device
+  const desktopSnapshot = () => controller.remoteTasks().find(peer => peer.device === hostId)
+  const phoneSnapshot = () => phone.remoteTasks().find(peer => peer.device === hostId)
+  const send = (sender, id, key = task.key) => sender.act(hostId, {
+    what: 'send-message', task: key, id: id.repeat(24), createdAt: Date.now(), text: 'Summarize the checks'
+  })
+  await until(() => desktopSnapshot()?.at, 'the empty Linux host summary')
+  assert.equal(host.state().actOnThis, false)
+  assert.deepEqual(desktopSnapshot().tasks, [])
+  await assert.rejects(controller.readSession(hostId, task.key), /not sharing/)
+
+  const write = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-settings') throw new Error('storage unavailable')
+    return write(name, value)
+  }
+  await assert.rejects(host.setSharedFolder(task.folder), /storage unavailable/)
+  await assert.rejects(host.setActOnThis(true), /storage unavailable/)
+  assert.equal(host.state().sharedFolder, undefined)
+  assert.equal(host.state().actOnThis, false)
+  store.write = write
+
+  await host.setSharedFolder(task.folder)
+  await until(() => phoneSnapshot()?.phoneReports && desktopSnapshot()?.desktopReports, 'scoped host reports')
+  assert.deepEqual(desktopSnapshot().tasks.map(item => item.key), [task.key])
+  assert.deepEqual(phoneSnapshot().tasks.map(item => item.key), [task.key])
+  assert.equal((await controller.readSession(hostId, task.key)).activity[0].text, 'Linux check complete')
+  await assert.rejects(controller.readSession(hostId, 'outside'), /not sharing/)
+  await assert.rejects(send(phone, 'a'), /doesn’t take answers/)
+
+  let report
+  phone.link.on('box', box => {
+    if (box.from !== hostId) return
+    const note = unlock(phone.keyFor(phone.book.get(hostId)), box)
+    if (note.kind === 'phone-report' && note.n === 'server-report') report = note.report
+  })
+  await phone.send(hostId, {
+    kind: 'phone-read', n: 'server-report', at: Date.now(),
+    query: { kind: 'session', task: task.key, view: 'chat' }
+  })
+  assert.equal((await until(() => report, 'the phone conversation')).activity[0].text, 'Linux check complete')
+
+  await Promise.all([host.setActOnThis(true), host.setSharedFolder(task.folder)])
+  assert.deepEqual(store.files.get('reach-settings'), { sharedFolder: task.folder, actOnThis: true })
+  await until(() => phoneSnapshot()?.tasks[0]?.canSend && desktopSnapshot()?.tasks[0]?.canSend, 'both controllers’ composer')
+  await assert.rejects(send(controller, 'b', 'outside'), /Continue this conversation/)
+  await assert.rejects(send(phone, 'a', 'observed'), /Continue this conversation/)
+  await assert.rejects(controller.act(hostId, { what: 'allow', task: task.key, request: 'r1' }), /refused or stopped/)
+  assert.equal(await send(phone, 'a'), 'queued')
+  assert.equal(await send(controller, 'b'), 'queued')
+  await phone.act(hostId, { what: 'stop', task: task.key })
+  assert.deepEqual(tasks.done, [
+    ['message', task.key, 'Summarize the checks'], ['message', task.key, 'Summarize the checks'], ['stop', task.key]
+  ])
+  assert.deepEqual(host.remoteTasks(), [])
+  await assert.rejects(host.act(controller.state().me.device, { what: 'stop', task: task.key }), /server only runs agents/)
+  await host.setSharedFolder(null)
+  await until(() => desktopSnapshot()?.tasks.length === 0 && phoneSnapshot()?.tasks.length === 0, 'sharing withdrawn')
+  await assert.rejects(controller.readSession(hostId, task.key), /not sharing/)
 })
 
 let pc, laptop, server, pcTasks
@@ -295,10 +418,12 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
     limits: () => [{ label: 'weekly', usedPercent: 32, resetsAt: Date.now() + 100_000 }],
     queue: () => queued.length ? { revision, messages: [...queued], canSend: false } : undefined
   }
-  const host = await device('Reports computer', 'computer', {
+  const store = memoryStore()
+  const hostOptions = {
     account: signedIn('token-reports'), tasks, phonePilot: true,
-    phoneActivity: true, phoneMessages: true, accountUsage: true, pilotFolder: task.folder
-  })
+    phoneActivity: true, phoneMessages: true, accountUsage: true, pilotFolder: task.folder, store
+  }
+  const host = await device('Reports computer', 'computer', hostOptions)
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the reports host')
   await host.setActOnThis(false)
@@ -310,6 +435,14 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const report = await until(() => phone.remoteTasks().find(peer => peer.phoneReports && peer.device === hostId), 'the phone’s report capability')
   assert.equal(report.canAct, false)
   assert.deepEqual(report.tasks.map(item => [item.key, item.line, item.pending]), [[task.key, '', []], [hermes.key, '', []]])
+  const changedAt = task.updatedAt + 1
+  task.updatedAt = changedAt
+  host.tasksChanged()
+  const streaming = setInterval(() => host.tasksChanged(), 80)
+  try {
+    await until(() => phone.remoteTasks().find(peer => peer.device === hostId)?.tasks
+      .some(item => item.key === task.key && item.updatedAt === changedAt), 'session updates during continuous output', 3500)
+  } finally { clearInterval(streaming) }
   assert.equal(laptop.remoteTasks().find(peer => peer.device === hostId)?.phoneReports, undefined)
   await assert.rejects(laptop.readSession(hostId, task.key), /not sharing/)
   const replies = new Map()
@@ -383,6 +516,36 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   await phone.act(hostId, { what: 'stop', task: task.key })
   assert.deepEqual(queued, [])
   assert.deepEqual(tasks.done.at(-1), ['stop', task.key])
+
+  // An acknowledgment can get lost after dispatch. A restarted host keeps both a confirmed
+  // receipt and an interrupted reservation, independently of the encrypted envelope's nonce.
+  const uncertain = { ...messageAct, id: 'c'.repeat(24), text: 'Second review', createdAt: Date.now() }
+  const save = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-phone-receipts' && value.some(([key, receipt]) => key.endsWith(uncertain.id) && receipt.delivery))
+      throw new Error('disk unavailable')
+    return save(name, value)
+  }
+  await assert.rejects(phone.act(hostId, uncertain), /verify the message receipt/)
+  store.write = save
+  assert.equal(messages.length, 2)
+  const originalSend = tasks.phoneMessage
+  tasks.phoneMessage = async () => { throw new PhoneMessageNotDispatched('The message queue is full.') }
+  const retryable = { ...messageAct, id: 'e'.repeat(24), createdAt: Date.now() }
+  await assert.rejects(phone.act(hostId, retryable), /queue is full/)
+  tasks.phoneMessage = originalSend
+  assert.equal(await phone.act(hostId, retryable), 'queued')
+  assert.equal(messages.length, 3)
+  assert.ok(!JSON.stringify(store.files.get('reach-phone-receipts')).includes('Second review'))
+  host.stop()
+  await until(() => !phone.state().devices.find(item => item.device === hostId)?.online, 'the host to disconnect')
+  const restarted = await device('Reports computer', 'computer', hostOptions)
+  assert.equal(restarted.state().me.device, hostId)
+  await until(() => phone.remoteTasks().some(peer => peer.device === hostId && peer.online && peer.canAct), 'the restarted host')
+  assert.equal(await phone.act(hostId, messageAct), 'queued')
+  await assert.rejects(phone.act(hostId, uncertain), /Delivery could not be confirmed/)
+  await assert.rejects(phone.act(hostId, { ...messageAct, id: 'd'.repeat(24), createdAt: Date.now() - 2 * 86_400_000 }), /too old to retry/)
+  assert.equal(messages.length, 3)
 })
 
 test('a paired desktop reads a shared conversation from its host with remote actions off', async () => {

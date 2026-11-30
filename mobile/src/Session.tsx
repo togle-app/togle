@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  type LayoutChangeEvent,
   useWindowDimensions,
   View,
   type NativeScrollEvent,
@@ -14,6 +15,7 @@ import {
   ChatDock,
   ChatQueue,
   EMPTY_DRAFT,
+  MESSAGE_LIMIT,
   ReplyNotice,
   type ChatDraft,
   type ChangeDraft,
@@ -21,7 +23,7 @@ import {
 import { activityKey, ChatThread, type Answer } from './ChatThread';
 import type { Device, PhoneChatAction, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
-import { Appear, Spin } from './motion';
+import { Appear, Spin, useStill } from './motion';
 import type {
   PhoneActivity,
   PhoneDelivery,
@@ -29,12 +31,13 @@ import type {
 } from './phone-report';
 import {
   AccountLimits,
+  reportKey,
   UsageReadings,
   usePhoneReportState,
   type KeptReports,
   type LoadReport,
 } from './ReportUsage';
-import { unplaced, type SentMessage } from './sent';
+import { matchingQueueCount, unplaced, type SentMessage } from './sent';
 import {
   Button,
   ErrorMessage,
@@ -60,7 +63,28 @@ const statuses: Record<Task['state'], string> = {
   failed: 'Failed',
 };
 
-export function StatusPill({ state }: { state: Task['state'] }) {
+const sessionDate = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+});
+
+/** An absolute local time stays accurate without a timer per row. Older hosts can omit it or send zero. */
+export function SessionUpdated({ at }: { at?: number }) {
+  const { s } = useTheme();
+  if (typeof at !== 'number' || !Number.isSafeInteger(at) || at <= 0 || at >= 8.64e15) return null;
+  return <Text style={s.meta}>{'Updated ' + sessionDate.format(at)}</Text>;
+}
+
+export function StatusPill({
+  state,
+  active = true,
+}: {
+  state: Task['state'];
+  active?: boolean;
+}) {
   const { colors, s } = useTheme();
   const palette = {
     waiting: [colors.wait, colors.amber],
@@ -89,7 +113,7 @@ export function StatusPill({ state }: { state: Task['state'] }) {
   return (
     <View style={[styles.pill, { backgroundColor: fill }]}>
       {state === 'working' ? (
-        <Spin on style={[styles.dot, mark]} />
+        <Spin on={active} style={[styles.dot, mark]} />
       ) : (
         <View style={[styles.dot, mark]} />
       )}
@@ -98,22 +122,60 @@ export function StatusPill({ state }: { state: Task['state'] }) {
   );
 }
 
+function SessionNavigation({
+  host,
+  folder,
+  side,
+  onBack,
+}: {
+  host: string;
+  folder?: string;
+  side: number;
+  onBack(): void;
+}) {
+  const { s, colors } = useTheme();
+  return (
+    <View style={[styles.breadcrumb, { paddingHorizontal: side }]}>
+      <Rounded radius={8} style={styles.backFrame}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back to Agents"
+          onPress={onBack}
+          android_ripple={{ color: colors.line }}
+          style={styles.back}
+        >
+          <Icon name="left" color={colors.accent} size={19} />
+          <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
+        </Pressable>
+      </Rounded>
+      <Text numberOfLines={1} style={[s.meta, s.grow]}>
+        {host}
+        {folder ? '  /  ' + folder : ''}
+      </Text>
+    </View>
+  );
+}
+
 function SessionHeader({
+  active,
   host,
   task,
   title,
   agent,
   details,
+  updatedAt,
   side,
-  onBack,
+  onLayout,
 }: {
+  active: boolean;
   host: Device;
   task?: Task;
   title: string;
   agent: string;
   details?: PhoneSessionReport;
+  updatedAt?: number;
   side: number;
-  onBack(): void;
+  onLayout(event: LayoutChangeEvent): void;
 }) {
   const { s, colors } = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -122,26 +184,11 @@ function SessionHeader({
   // Both captions take the room of the longer one, so the readings line up.
   const caption = { width: Math.round(104 * Math.min(fontScale, 1.6)) };
   return (
-    <View style={[styles.headerBand, { borderColor: colors.line }]}>
+    <View
+      onLayout={onLayout}
+      style={[styles.headerBand, { borderColor: colors.line }]}
+    >
       <View style={[styles.header, { paddingHorizontal: side }]}>
-        <View style={styles.breadcrumb}>
-          <Rounded radius={8} style={styles.backFrame}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Back to Agents"
-              onPress={onBack}
-              android_ripple={{ color: colors.line }}
-              style={styles.back}
-            >
-              <Icon name="left" color={colors.accent} size={19} />
-              <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
-            </Pressable>
-          </Rounded>
-          <Text numberOfLines={1} style={[s.meta, s.grow]}>
-            {host.name}
-            {task?.folder ? '  /  ' + task.folder : ''}
-          </Text>
-        </View>
         <Text
           accessibilityRole="header"
           numberOfLines={2}
@@ -150,19 +197,20 @@ function SessionHeader({
           {title}
         </Text>
         <View testID="session-identity" style={styles.identity}>
-          {task && <StatusPill state={task.state} />}
+          {task && <StatusPill state={task.state} active={active} />}
           <View style={styles.agent}>
             <AgentMark agent={agent} size={19} bare />
             <Text style={[s.small, { color: colors.ink }]}>{agent}</Text>
           </View>
           {!!model && <Text style={[s.meta, styles.model]}>{model}</Text>}
         </View>
+        <SessionUpdated at={updatedAt} />
         {!host.online && (
           <Text style={[s.meta, styles.offline]}>
             {host.name + ' is offline.'}
           </Text>
         )}
-        {task && (
+        {details && (
           <View style={styles.usage}>
             <View style={styles.usageRow}>
               <View style={[styles.usageLabel, caption]}>
@@ -170,7 +218,7 @@ function SessionHeader({
                 <Text style={[s.small, styles.wrapping]}>This session</Text>
               </View>
               <View style={s.grow}>
-                <UsageReadings readings={details?.usage.readings} />
+                <UsageReadings readings={details.usage.readings} />
               </View>
             </View>
             {!!limits?.length && (
@@ -222,6 +270,7 @@ export function Session({
   sent,
   changeSent,
   kept,
+  positions,
   onChat,
 }: {
   host: Device;
@@ -244,20 +293,60 @@ export function Session({
   changeSent?: ChangeSent;
   /** Conversations read before: this one opens with what was read last and is read again behind it. */
   kept?: KeptReports;
+  positions?: Map<string, number>;
   onChat?(action: PhoneChatAction): Promise<PhoneDelivery | undefined>;
 }) {
   const { s, colors } = useTheme();
   const keyboard = useKeyboardSpace();
+  const still = useStill();
   const { width, height, fontScale } = useWindowDimensions();
+  const [headerHeight, setHeaderHeight] = useState(0);
   // The heading stays in place on a tall screen. On a short one, with large type, or while the keyboard takes half
   // the screen, it scrolls away with the conversation, which needs the room more.
   const fixedHeader =
-    height >= 620 && fontScale <= 1.35 && keyboard.space === 0;
+    height >= 620 &&
+    fontScale <= 1.35 &&
+    keyboard.space === 0 &&
+    headerHeight <= height / 3;
   // The conversation keeps 14 beside it on a phone and up to 26 on a tablet, where it is a column with an edge each side.
   const side = Math.round(Math.min(26, Math.max(14, width * 0.03)));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const followsLatest = useRef(true);
-  const [away, setAway] = useState(false);
+  const key = task?.key ?? sessionKey;
+  const place = reportKey(host.device, key);
+  const previousUpdate = useRef<{ place: string; at?: number }>(undefined);
+  const currentSnapshot = host.online && !host.tasksPending;
+  const updatedAt = currentSnapshot
+    ? task?.updatedAt
+    : task?.updatedAt ?? (previousUpdate.current?.place === place ? previousUpdate.current.at : undefined);
+  useEffect(() => {
+    if (currentSnapshot) previousUpdate.current = { place, at: task?.updatedAt };
+  }, [currentSnapshot, place, task?.updatedAt]);
+  const [initialOffset] = useState(() =>
+    kept?.has(place) ? positions?.get(place) : undefined,
+  );
+  const restore = useRef(initialOffset);
+  const lastOffset = useRef(initialOffset);
+  const measured = useRef({ content: 0, viewport: 0 });
+  const previousScroll = useRef<{
+    content: number;
+    viewport: number;
+    y: number;
+  }>(undefined);
+  const dragging = useRef(false);
+  const followsLatest = useRef(initialOffset === undefined);
+  const [away, setAway] = useState(initialOffset !== undefined);
+  useEffect(
+    () => () => {
+      if (!positions || !kept) return;
+      // An offset is meaningful only for a conversation still in this account's bounded report cache.
+      for (const item of positions.keys())
+        if (!kept.has(item)) positions.delete(item);
+      if (lastOffset.current === undefined || !kept.has(place))
+        positions.delete(place);
+      else positions.set(place, lastOffset.current);
+    },
+    [positions, kept, place],
+  );
   // What a session shows when it opens is simply there. A question or a hand-back that comes later settles in.
   const opened = useRef(false);
   useEffect(() => {
@@ -268,8 +357,12 @@ export function Session({
   // What goes to the computer goes one after the other, in the order of the presses: no press is lost to another.
   const outbox = useRef<Promise<unknown>>(Promise.resolve());
   const [stopping, setStopping] = useState(false);
+  const stopPending = useRef<symbol | undefined>(undefined);
+  const lastSentDraft = useRef<ChatDraft | undefined>(undefined);
+  const sendingIds = useRef(new Set<string>()).current;
   const stopHeld = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueBusy, setQueueBusy] = useState<'send' | 'remove'>();
+  const queuePending = useRef(false);
   const [gone, setGone] = useState<{ revision: string; places: number[] }>();
   const [ownSent, setOwnSent] = useState<SentMessage[]>([]);
   const sentHere = sent ?? ownSent;
@@ -278,25 +371,25 @@ export function Session({
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
   const pending =
-    host.online &&
+    currentSnapshot &&
     request &&
     (!currentAnswer || currentAnswer.phase === 'failed')
       ? request
       : undefined;
   // The agent waits for something this phone was not given: the answer is made on its computer.
   const handBack =
-    host.online && task?.state === 'waiting' && !pending && !currentAnswer;
+    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer;
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
-  const key = task?.key ?? sessionKey;
   const { report, status, retry } = usePhoneReportState(
     host,
     active && !!task,
     loadReport,
     key,
-    task && `${task.state}:${task.updatedAt ?? 0}:${activityRevision}`,
+    task?.updatedAt?.toString(),
     kept,
+    task && `${task.state}:${activityRevision}`,
   );
   // What was read stays while the computer is offline. A session an online computer no longer lists is not shown.
   const details =
@@ -309,28 +402,31 @@ export function Session({
   const unread = !!task && status === 'failed';
   const activity = details?.activity ?? EMPTY_ACTIVITY;
   const queue = details?.queue;
+  const queueRevision = queue?.revision;
+  useEffect(() => {
+    setGone(previous => previous?.revision === queueRevision ? previous : undefined);
+  }, [queueRevision]);
   const waitingSent = useMemo(
     () => unplaced(sentHere, activity, queue),
     [sentHere, activity, queue],
   );
   // A message the record shows now has no card of its own any more, for good.
   useEffect(() => {
-    if (waitingSent.length === sentHere.length) return;
-    const placed = new Set(
-      sentHere.filter(item => !waitingSent.includes(item)).map(item => item.id),
-    );
-    changeSentHere(list => list.filter(item => !placed.has(item.id)));
-  }, [waitingSent, sentHere, changeSentHere]);
+    if (waitingSent !== sentHere)
+      changeSentHere(list => unplaced(list, activity, queue));
+  }, [waitingSent, sentHere, changeSentHere, activity, queue]);
   const lastEntry = activity.at(-1);
   const header = (
     <SessionHeader
+      active={active}
       host={host}
       task={task}
       title={task?.title ?? title}
       agent={displayName}
       details={details}
+      updatedAt={updatedAt}
       side={side}
-      onBack={onBack}
+      onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
     />
   );
   const error =
@@ -349,24 +445,68 @@ export function Session({
     nativeEvent,
   }: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentSize, layoutMeasurement, contentOffset } = nativeEvent;
-    const following =
-      contentSize.height - layoutMeasurement.height - contentOffset.y < 64;
+    if (!active || restore.current !== undefined || !layoutMeasurement.height)
+      return;
+    const content = contentSize.height;
+    const viewport = layoutMeasurement.height;
+    const y = Math.max(0, Math.min(contentOffset.y, content - viewport));
+    const previous = previousScroll.current;
+    previousScroll.current = { content, viewport, y };
+    const following = content - viewport - y < 64;
+    // Resizing the keyboard or receiving a message can put the old offset far from the new end.
+    // Only a drag or movement through unchanged content changes the reader's decision to follow.
+    if (
+      !dragging.current &&
+      (!previous ||
+        previous.content !== content ||
+        previous.viewport !== viewport ||
+        (followsLatest.current
+          ? y >= previous.y
+          : y <= previous.y && following))
+    )
+      return;
+    lastOffset.current = following ? undefined : y;
     if (following === followsLatest.current) return;
     followsLatest.current = following;
     setAway(!following);
   }
 
+  function positionThread() {
+    const { content, viewport } = measured.current;
+    if (!active || !content || !viewport) return;
+    if (restore.current !== undefined) {
+      const bottom = Math.max(0, content - viewport);
+      const y = Math.min(restore.current, bottom);
+      restore.current = undefined;
+      followsLatest.current = bottom - y < 64;
+      lastOffset.current = followsLatest.current ? undefined : y;
+      setAway(!followsLatest.current);
+      scroll.current?.scrollTo({ y, animated: false });
+    } else if (followsLatest.current && !dragging.current) {
+      scroll.current?.scrollToEnd({ animated: false });
+    }
+  }
+
   // The pressed look of Stop gives way to the computer's own word as soon as the task changes.
   const state = task?.state;
   useEffect(() => {
+    clearTimeout(stopHeld.current);
+    stopPending.current = undefined;
     setStopping(false);
   }, [state]);
-  useEffect(() => () => clearTimeout(stopHeld.current), []);
+  useEffect(() => () => {
+    stopPending.current = undefined;
+    clearTimeout(stopHeld.current);
+  }, []);
 
   function latest() {
+    dragging.current = false;
+    previousScroll.current = undefined;
+    restore.current = undefined;
+    lastOffset.current = undefined;
     followsLatest.current = true;
     setAway(false);
-    scroll.current?.scrollToEnd({ animated: true });
+    scroll.current?.scrollToEnd({ animated: !still });
   }
 
   /** Hands an action to the computer after the ones pressed before it, and reads the conversation again after. */
@@ -385,13 +525,15 @@ export function Session({
   }
 
   function deliver(message: SentMessage) {
+    if (sendingIds.has(message.id)) return;
+    sendingIds.add(message.id);
     const settle = (change: Partial<SentMessage>) =>
       changeSentHere(list =>
         list.map(item =>
           item.id === message.id ? { ...item, ...change } : item,
         ),
       );
-    act({ what: 'send-message', id: message.id, text: message.text }).then(
+    act({ what: 'send-message', id: message.id, createdAt: message.at, text: message.text }).then(
       delivery =>
         settle({
           phase: delivery === 'queued' ? 'queued' : 'sent',
@@ -402,17 +544,20 @@ export function Session({
           phase: 'failed',
           error: wordsOf(failure, 'The computer did not confirm the message.'),
         }),
-    );
+    ).finally(() => sendingIds.delete(message.id));
   }
 
   function sendDraft() {
     const text = draft.text.trim();
-    if (!canSend || !changeDraft || !text) return;
+    if (!canSend || !changeDraft || !text || text.length > MESSAGE_LIMIT || lastSentDraft.current === draft)
+      return;
+    lastSentDraft.current = draft;
     const message: SentMessage = {
       id: messageId(),
       text,
       at: Date.now(),
       known: activity.filter(entry => entry.kind === 'you').map(activityKey),
+      knownQueued: matchingQueueCount(text, queue),
       phase: 'sending',
     };
     // In the conversation and out of the box at the press. The computer's answer turns its clock into a tick.
@@ -423,8 +568,9 @@ export function Session({
     deliver(message);
   }
 
-  /** The same message with the same id: the computer takes it once, also when its first answer was lost on the way. */
+  /** Preserve the id and original send time when asking the host for a missing receipt. */
   function sendAgain(message: SentMessage) {
+    if (!canSend || message.phase !== 'failed' || sendingIds.has(message.id)) return;
     changeSentHere(list =>
       list.map(item =>
         item.id === message.id
@@ -440,15 +586,23 @@ export function Session({
   }
 
   function stopTask() {
-    if (stopping) return;
+    if (!canSend || !task?.canStop || stopPending.current) return;
+    const command = Symbol();
+    stopPending.current = command;
     setStopping(true);
     setActionError('');
     act({ what: 'stop' }).then(
       // Pressed until the task changes, or a moment after the computer answered and nothing changed.
       () => {
-        stopHeld.current = setTimeout(() => setStopping(false), 1500);
+        if (stopPending.current === command)
+          stopHeld.current = setTimeout(() => {
+            stopPending.current = undefined;
+            setStopping(false);
+          }, 1500);
       },
       failure => {
+        if (stopPending.current !== command) return;
+        stopPending.current = undefined;
         setStopping(false);
         setActionError(
           wordsOf(failure, 'The computer did not confirm the action.'),
@@ -458,9 +612,10 @@ export function Session({
   }
 
   function changeQueue(action: 'send' | 'remove', index?: number) {
-    if (!queue || queueBusy) return;
+    if (!canSend || !queue || queuePending.current) return;
+    queuePending.current = true;
     const revision = queue.revision;
-    setQueueBusy(true);
+    setQueueBusy(action);
     setActionError('');
     // A removed message leaves the screen at the press. It is back if the computer did not take it out.
     if (action === 'remove' && index !== undefined)
@@ -480,7 +635,10 @@ export function Session({
           );
         },
       )
-      .finally(() => setQueueBusy(false));
+      .finally(() => {
+        queuePending.current = false;
+        setQueueBusy(undefined);
+      });
   }
 
   function reviseDraft(text: string) {
@@ -501,22 +659,35 @@ export function Session({
           width > 800 && styles.column,
         ]}
       >
+        <SessionNavigation
+          host={host.name}
+          folder={task?.folder}
+          side={side}
+          onBack={onBack}
+        />
         {fixedHeader && header}
         <View style={s.grow}>
           <ScrollView
             ref={scroll}
             style={s.grow}
             onScroll={trackPosition}
+            onScrollBeginDrag={() => {
+              dragging.current = true;
+            }}
+            onScrollEndDrag={event => {
+              trackPosition(event);
+              dragging.current = false;
+            }}
             scrollEventThrottle={32}
             keyboardShouldPersistTaps="handled"
             nestedScrollEnabled
-            onLayout={() => {
-              if (active && followsLatest.current)
-                scroll.current?.scrollToEnd({ animated: false });
+            onLayout={event => {
+              measured.current.viewport = event.nativeEvent.layout.height;
+              positionThread();
             }}
-            onContentSizeChange={() => {
-              if (active && followsLatest.current)
-                scroll.current?.scrollToEnd({ animated: false });
+            onContentSizeChange={(_width, contentHeight) => {
+              measured.current.content = contentHeight;
+              positionThread();
             }}
           >
             {!fixedHeader && header}
@@ -583,7 +754,7 @@ export function Session({
                 </Appear>
               ) : (
                 <>
-                  {host.online && !task && !displayedAnswer && (
+                  {currentSnapshot && !task && !displayedAnswer && (
                     <Text
                       style={[
                         s.secondary,
@@ -594,18 +765,21 @@ export function Session({
                       This session is no longer shared.
                     </Text>
                   )}
-                  {!host.online && !activity.length && !displayedAnswer && (
-                    <Text
-                      style={[
-                        s.secondary,
-                        styles.note,
-                        { backgroundColor: colors.raised },
-                      ]}
-                    >
-                      No conversation was saved on this phone before the device
-                      went offline.
-                    </Text>
-                  )}
+                  {!host.online &&
+                    !activity.length &&
+                    !waitingSent.length &&
+                    !displayedAnswer && (
+                      <Text
+                        style={[
+                          s.secondary,
+                          styles.note,
+                          { backgroundColor: colors.raised },
+                        ]}
+                      >
+                        No conversation was saved on this phone before the
+                        device went offline.
+                      </Text>
+                    )}
                   {late && (
                     <ActivityIndicator
                       color={colors.accent}
@@ -653,12 +827,14 @@ export function Session({
                       )}
                     </Appear>
                   )}
-                  {host.online &&
+                  {currentSnapshot &&
                     task &&
                     task.state !== 'waiting' &&
                     !loading &&
                     !unread &&
                     !activity.length &&
+                    !waitingSent.length &&
+                    !queue?.messages.length &&
                     !task.line &&
                     !displayedAnswer && (
                       <Text
@@ -668,7 +844,9 @@ export function Session({
                           { backgroundColor: colors.raised },
                         ]}
                       >
-                        This agent hasn’t shared messages from this session.
+                        {host.phoneReports
+                          ? 'This agent hasn’t shared messages from this session.'
+                          : `Only the session overview is shared from ${host.name}.`}
                       </Text>
                     )}
                   <ErrorMessage message={error ?? ''} />
@@ -721,11 +899,11 @@ export function Session({
             onChange={reviseDraft}
             stop={task?.canStop && !stopInCard ? stopTask : undefined}
           />
-        ) : !host.online ? (
+        ) : !currentSnapshot ? (
           <ReplyNotice
             icon={deviceIcon}
             title="Sending unavailable"
-            detail={`${host.name} is offline.`}
+            detail={host.online ? `Waiting for ${host.name} to share this session.` : `${host.name} is offline.`}
             side={side}
           />
         ) : !task ? null : !canReply ? (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
@@ -99,7 +99,7 @@ function YouCard({
               accessibilityLiveRegion="polite"
               style={[s.small, { color: colors.danger }]}
             >
-              Not sent
+              Delivery unconfirmed
             </Text>
           ) : (
             <DeliveryTicks state={delivery} />
@@ -174,37 +174,26 @@ function Message({ entry, agent }: { entry: PhoneActivity; agent?: string }) {
   );
 }
 
-/**
- * The conversation, a line between one request of yours and the next. `agent` is the name shown over its replies.
- * `sent` are messages written on this phone that the computer's record does not show yet: they stand after it.
- */
-export function ChatThread({
-  activity,
-  answers,
-  agent,
-  sent,
-  onRetry,
-  onRemove,
-}: {
+type HistoryProps = {
   activity: PhoneActivity[];
   answers: Answer[];
   agent?: string;
-  sent?: SentMessage[];
-  onRetry?(message: SentMessage): void;
-  onRemove?(message: SentMessage): void;
-}) {
-  const { s } = useTheme();
-  const receipts = useMemo(
-    () => placeAnswers(activity, answers),
-    [activity, answers],
-  );
-  const items: {
-    key: string;
-    yours: boolean;
-    /** Settles in when it comes after the conversation first showed. A line of yours from the record does not. */
-    moves: boolean;
-    node: React.ReactNode;
-  }[] = [];
+};
+
+type ThreadItem = {
+  key: string;
+  yours: boolean;
+  moves: boolean;
+  node: React.ReactNode;
+};
+
+const History = memo(function HostConversation({
+  activity,
+  answers,
+  agent,
+}: HistoryProps) {
+  const receipts = placeAnswers(activity, answers);
+  const items: ThreadItem[] = [];
   const addAnswers = (position: number) => {
     for (const answer of receipts.get(position) ?? []) {
       items.push({
@@ -232,35 +221,69 @@ export function ChatThread({
     });
   });
   addAnswers(activity.length);
-  for (const message of sent ?? []) {
-    items.push({
-      key: 'sent:' + message.id,
-      yours: true,
-      moves: true,
-      node: (
-        <YouCard
-          text={message.text}
-          at={message.at}
-          delivery={
-            message.phase === 'sending' || message.phase === 'failed'
-              ? message.phase
-              : 'sent'
-          }
-          problem={message.error}
-          onRetry={onRetry && (() => onRetry(message))}
-          onRemove={onRemove && (() => onRemove(message))}
-        />
-      ),
-    });
-  }
+  return <ThreadRows items={items} hasActivity={activity.length > 0} />;
+});
+
+/** Keep host rows independent of the composer and of retry handlers for messages from this phone. */
+export function ChatThread({
+  activity,
+  answers,
+  agent,
+  sent,
+  onRetry,
+  onRemove,
+}: HistoryProps & {
+  sent?: SentMessage[];
+  onRetry?(message: SentMessage): void;
+  onRemove?(message: SentMessage): void;
+}) {
+  const outgoing = (sent ?? []).map(message => ({
+    key: 'sent:' + message.id,
+    yours: true,
+    moves: true,
+    node: (
+      <YouCard
+        text={message.text}
+        at={message.at}
+        delivery={
+          message.phase === 'sending' || message.phase === 'failed'
+            ? message.phase
+            : 'sent'
+        }
+        problem={message.error}
+        onRetry={onRetry && (() => onRetry(message))}
+        onRemove={onRemove && (() => onRemove(message))}
+      />
+    ),
+  }));
+  const hasHistory =
+    activity.length > 0 || answers.some(answer => answer.phase !== 'failed');
+  return (
+    <>
+      <History activity={activity} answers={answers} agent={agent} />
+      <ThreadRows items={outgoing} followsHistory={hasHistory} />
+    </>
+  );
+}
+
+function ThreadRows({
+  items,
+  hasActivity = false,
+  followsHistory = false,
+}: {
+  items: ThreadItem[];
+  hasActivity?: boolean;
+  followsHistory?: boolean;
+}) {
+  const { s } = useTheme();
   // What is there when the conversation first shows, or when the computer's record first arrives, is simply there.
   // What comes after settles in: a reply, a work line, a message written here. A line of yours from the record takes
   // the place of its own card without a movement. Each line is decided once, when it first shows, and only a line
   // that moves gets a moving frame around it.
   const firstDraw = useRef(true);
-  const arrived = useRef(activity.length > 0);
+  const arrived = useRef(hasActivity);
   const [decided] = useState(() => new Map<string, boolean>());
-  const settles = (item: (typeof items)[number]) => {
+  const settles = (item: ThreadItem) => {
     let moving = decided.get(item.key);
     if (moving === undefined) {
       moving =
@@ -270,17 +293,16 @@ export function ChatThread({
     return moving;
   };
   const shown = new Set(items.map(item => item.key));
-  const lines = activity.length;
   useEffect(() => {
     firstDraw.current = false;
-    if (lines) arrived.current = true;
+    if (hasActivity) arrived.current = true;
     for (const key of [...decided.keys()])
       if (!shown.has(key)) decided.delete(key);
   });
   return (
     <>
       {items.map((item, index) => {
-        const turn = item.yours && index > 0 && (
+        const turn = item.yours && (followsHistory || index > 0) && (
           <View style={[s.divider, styles.turn]} />
         );
         return settles(item) ? (

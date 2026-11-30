@@ -6,6 +6,7 @@ import UIKit
 class SceneDelegate: RCTDefaultReactNativeFactoryDelegate, UIWindowSceneDelegate {
   var window: UIWindow?
   var reactNativeFactory: RCTReactNativeFactory?
+  private var privacyWindow: UIWindow?
 
   func scene(
     _ scene: UIScene,
@@ -34,8 +35,23 @@ class SceneDelegate: RCTDefaultReactNativeFactoryDelegate, UIWindowSceneDelegate
       in: window,
       connectionOptions: connectionOptions
     )
+  }
 
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    guard let windowScene = scene as? UIWindowScene, privacyWindow == nil else { return }
+    // UIKit captures the entire scene, including any presented account or pairing sheet.
+    let cover = UIWindow(windowScene: windowScene)
+    let controller = UIViewController()
+    controller.view.backgroundColor = UIColor(named: "LaunchBackground") ?? .systemBackground
+    cover.rootViewController = controller
+    cover.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue + 1)
+    cover.isHidden = false
+    privacyWindow = cover
+  }
 
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    privacyWindow?.isHidden = true
+    privacyWindow = nil
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

@@ -52,34 +52,32 @@ export const account = config.accountUrl
 
 export type Plan = 'free' | 'trial' | 'pro';
 
-export async function readPlan(): Promise<Plan> {
+export async function readPlan(userId: string): Promise<Plan> {
   if (!account) throw Error('Togle account sign-in is unavailable.');
-  const { data, error } = await account.rpc('my_plan');
+  const token = await tokenFor(userId);
+  if (!token) throw Error('Your account changed. Open your account and try again.');
+  // A request started by A must not acquire B's token if the account changes
+  // between a tap and the eventual network fetch.
+  const { data, error } = await account
+    .rpc('my_plan')
+    .setHeader('Authorization', 'Bearer ' + token);
   if (error) throw Error('Could not check your Togle plan. Try again.');
-  const plan: unknown = Array.isArray(data) ? data[0]?.plan : undefined;
+  const row = Array.isArray(data) ? data[0] : undefined;
+  const plan: unknown = row?.plan;
+  // Studio's public microphone beta reports "pro" for every account. On the phone,
+  // the paid and trial dates determine which remote-access onboarding to show.
+  if (plan === 'pro' && row.public_beta === true) {
+    const now = Date.now();
+    if (Date.parse(row.pro_ends) > now) return 'pro';
+    if (Date.parse(row.trial_ends) > now) return 'trial';
+    return 'free';
+  }
   if (plan === 'free' || plan === 'trial' || plan === 'pro') return plan;
   throw Error('Your Togle plan is unavailable. Try again.');
-}
-
-const waitlistCalls = {
-  status: 'my_pro_waitlist',
-  join: 'join_pro_waitlist',
-  leave: 'leave_pro_waitlist',
-} as const;
-
-/** Whether this account is on the Togle Pro waitlist, after joining or leaving it when asked to. */
-export async function proWaitlist(
-  action: keyof typeof waitlistCalls,
-): Promise<boolean> {
-  if (!account) throw Error('Togle account sign-in is unavailable.');
-  const { data, error } = await account.rpc(waitlistCalls[action]);
-  if (error || typeof data !== 'boolean')
-    throw Error('The Togle Pro waitlist is unavailable. Try again.');
-  return data;
 }
 
 export async function tokenFor(userId: string): Promise<string | undefined> {
   const result = await account?.auth.getSession();
   const session = result?.data.session;
-  return session?.user.id === userId ? session.access_token : undefined;
+  return !result?.error && session?.user.id === userId ? session.access_token : undefined;
 }

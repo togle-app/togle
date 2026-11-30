@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BackHandler,
   Keyboard,
   ScrollView,
   StyleSheet,
@@ -61,7 +62,9 @@ export function SignIn() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'send' | 'verify'>();
+  const submitting = useRef<'send' | 'verify' | undefined>(undefined);
+  const attempt = useRef(0);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   // The first page is simply there. The step to the code's page, and back, is a short movement.
@@ -70,24 +73,54 @@ export function SignIn() {
     stepped.current = true;
   }, []);
   const address = email.trim();
-  const validEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address);
   // The card sits a little down the page and takes more room inside on a tablet.
   const card = {
     marginTop: Math.round(Math.min(70, Math.max(8, height * 0.06))),
     padding: Math.round(Math.min(36, Math.max(20, width / 20))),
   };
 
-  async function run(action: 'send' | 'verify') {
-    if (
-      !account ||
-      busy ||
-      !validEmail ||
-      (action === 'verify' && code.length < 6)
-    )
-      return;
-    setBusy(true);
+  const changeAddress = useCallback(() => {
+    if (submitting.current === 'verify') return;
+    ++attempt.current;
+    submitting.current = undefined;
+    setBusy(undefined);
+    setSent(false);
+    setCode('');
     setError('');
     setNote('');
+  }, []);
+
+  useEffect(() => {
+    if (!sent) return;
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        changeAddress();
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [sent, changeAddress]);
+
+  async function run(action: 'send' | 'verify') {
+    if (!account || submitting.current) return;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) {
+      setError('Enter an email address, like you@example.com.');
+      return;
+    }
+    if (action === 'verify' && code.length < 6) {
+      setError('Enter the full code from your email.');
+      return;
+    }
+    const id = ++attempt.current;
+    submitting.current = action;
+    setBusy(action);
+    setError('');
+    setNote('');
+    if (action === 'send' && !sent) {
+      setCode('');
+      setSent(true);
+    }
     try {
       const result =
         action === 'send'
@@ -97,18 +130,22 @@ export function SignIn() {
               token: code,
               type: 'email',
             });
+      if (attempt.current !== id) return;
       if (result.error) throw result.error;
-      Keyboard.dismiss();
       if (action === 'send') {
         // Asked for again from the code's page: say that it worked, the page stays the same.
         if (sent) setNote('A new code is on its way.');
-        setSent(true);
-        setCode('');
-      }
+      } else Keyboard.dismiss();
     } catch (failure) {
-      setError(signInProblem(failure, action));
+      if (attempt.current === id) {
+        if (action === 'send' && !sent) setSent(false);
+        setError(signInProblem(failure, action));
+      }
     } finally {
-      setBusy(false);
+      if (attempt.current === id) {
+        submitting.current = undefined;
+        setBusy(undefined);
+      }
     }
   }
 
@@ -142,8 +179,10 @@ export function SignIn() {
             </Text>
             <Text style={s.secondary}>
               {sent
-                ? 'Enter the sign-in code sent to ' + address + '.'
-                : 'Use the same account as your computers. With Togle Pro, their agents appear here.'}
+                ? busy === 'send'
+                  ? 'Requesting a code for ' + address + '…'
+                  : 'Enter the sign-in code sent to ' + address + '.'
+                : 'Use your computer’s Togle account. With Togle Pro, you can pair this phone to see your agents.'}
             </Text>
             {account ? (
               <View style={styles.fields}>
@@ -157,8 +196,11 @@ export function SignIn() {
                       autoComplete="one-time-code"
                       keyboardType="number-pad"
                       maxLength={10}
-                      onChangeText={value => setCode(value.replace(/\D/g, ''))}
-                      editable={!busy}
+                      onChangeText={value => {
+                        setCode(value.replace(/\D/g, ''));
+                        setError('');
+                      }}
+                      editable={busy !== 'verify'}
                       style={s.field}
                       value={code}
                       returnKeyType="go"
@@ -176,7 +218,10 @@ export function SignIn() {
                       placeholderTextColor={colors.muted}
                       maxLength={254}
                       editable={!busy}
-                      onChangeText={setEmail}
+                      onChangeText={value => {
+                        setEmail(value);
+                        setError('');
+                      }}
                       style={s.field}
                       value={email}
                       returnKeyType="go"
@@ -192,30 +237,31 @@ export function SignIn() {
                 )}
                 <Button
                   title={
-                    busy ? 'Please wait…' : sent ? 'Sign in' : 'Email me a code'
+                    busy === 'verify'
+                      ? 'Signing in…'
+                      : sent
+                      ? 'Sign in'
+                      : busy === 'send'
+                      ? 'Sending code…'
+                      : 'Email me a code'
                   }
                   primary
-                  disabled={busy || (sent ? code.length < 6 : !validEmail)}
+                  disabled={!!busy || !(sent ? code : address)}
                   onPress={() => run(sent ? 'verify' : 'send')}
                 />
                 {sent && (
                   <View style={[s.actions, styles.links]}>
                     <Button
-                      title="Resend code"
+                      title={busy === 'send' ? 'Sending code…' : 'Resend code'}
                       link
-                      disabled={busy}
+                      disabled={!!busy}
                       onPress={() => run('send')}
                     />
                     <Button
                       title="Use another address"
                       link
-                      disabled={busy}
-                      onPress={() => {
-                        setSent(false);
-                        setCode('');
-                        setError('');
-                        setNote('');
-                      }}
+                      disabled={busy === 'verify'}
+                      onPress={changeAddress}
                     />
                   </View>
                 )}

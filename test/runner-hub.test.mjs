@@ -289,6 +289,29 @@ test('words sent from Chat while an agent written to on its screen works wait, a
   }
 })
 
+test('a failed queue send restores individual messages and keeps messages added during handoff', async () => {
+  const backend = new FakeBackend('hermes', { screens: true })
+  const { hub } = hubOf([backend])
+  const folder = scratch()
+  try {
+    const view = await hub.start({ runner: 'hermes', folder, prompt: 'Review' })
+    await hub.sendFromPhone(view.key, 'First')
+    await hub.sendFromPhone(view.key, 'Second')
+    const task = backend.started[0]
+    task.done()
+    task.send = async () => {
+      task.setBase('working')
+      assert.equal(await hub.sendFromPhone(view.key, 'Third'), 'queued')
+      throw new Error('Could not complete delivery')
+    }
+    await assert.rejects(hub.held(view.key, 'send'), /Could not complete delivery/)
+    assert.deepEqual(hub.phoneQueue(view.key).messages, ['First', 'Second', 'Third'])
+  } finally {
+    await hub.dispose()
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('what waits does not go in after a Stop; the person sends it or takes it back, and Hand back gives it back', async () => {
   const claude = new FakeBackend('hermes', { screens: true })
   const { hub } = hubOf([claude])

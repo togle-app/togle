@@ -23,7 +23,7 @@ export function reachConfig(): { courier: string; hostedBeta?: boolean } | undef
 const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text')
 
 const store: ReachStore = {
-  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`) : null),
+  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`, name === 'reach-phone-receipts') : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
     await writeSecret(`${name}.bin`, value)
@@ -134,17 +134,31 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:act', async (device, act) => {
     const given = (act ?? {}) as Record<string, unknown>
     const what = given.what
+    const target = text(device, 'The device', 40)
+    if (what === 'send-message') {
+      const task = text(given.task, 'The task')
+      const message = text(given.text, 'The message', 4_000)
+      const id = text(given.id, 'The message ID', 24)
+      const createdAt = given.createdAt
+      if (!/^[a-f0-9]{24}$/.test(id) || typeof createdAt !== 'number' || !Number.isSafeInteger(createdAt))
+        throw new Error('This message could not be identified. Compose it again.')
+      const host = reach.remoteTasks().find(item => item.device === target)
+      if (host?.role !== 'server' || !host.online || host.canAct !== true || host.desktopReports !== true ||
+        !host.tasks.some(item => item.key === task && item.mine && item.canSend === true))
+        throw new Error('This device is not accepting messages for that session.')
+      return reach.act(target, { what, task, id, createdAt, text: message })
+    }
     if (what === 'reply-choice') {
       const choice = given.choice
       if (typeof choice !== 'number' || !Number.isSafeInteger(choice) || choice < 0) throw new Error('Select one of the answers shown.')
-      await reach.act(text(device, 'The device', 40), {
+      await reach.act(target, {
         what, task: text(given.task, 'The task'), request: text(given.request, 'The question'), choice
       })
       return
     }
     if (what !== 'refuse' && what !== 'stop' && what !== 'end-commands') throw new Error('That action is not available from another device.')
     const remote: RemoteAct = { what, task: text(given.task, 'The task'), ...(typeof given.request === 'string' ? { request: given.request } : {}) }
-    await reach.act(text(device, 'The device', 40), remote)
+    await reach.act(target, remote)
   })
   return reach
 }

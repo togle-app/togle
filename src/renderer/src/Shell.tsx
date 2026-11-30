@@ -166,6 +166,7 @@ export function Shell() {
         if ('page' in destination) {
           if (destination.page === 'meetings') showMeetingList()
           if (destination.page === 'devices') { setSettingsAt('devices'); setView('settings') }
+          if (destination.page === 'account') { setSettingsAt('ai'); setView('settings') }
           return
         }
         openTask(destination.keys[0] ?? '')

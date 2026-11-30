@@ -33,10 +33,18 @@ export function useReach(): ReachState | null {
   return state
 }
 
-export function Devices() {
+export function Devices({ reveal = false }: { reveal?: boolean }) {
   const reach = useReach()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const available = reach?.available
+  // A Windows setup link can open Settings before the first Reach state has arrived.
+  useEffect(() => {
+    if (!reveal || !available) return
+    const section = document.getElementById('settings-devices')
+    section?.scrollIntoView({ block: 'start' })
+    section?.querySelector<HTMLElement>('h3')?.focus({ preventScroll: true })
+  }, [reveal, available])
   if (!reach?.available) return null
   const run = async (what: string, work: () => Promise<unknown>): Promise<void> => {
     setBusy(what); setError('')

@@ -1,0 +1,48 @@
+import type { Request, Task } from '../src/device-client'
+
+type Summary = Task & { commandsRunning: boolean; updatedAt: number }
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const text = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && value.length <= max
+const id = (value: unknown): value is string => text(value, 200) && !!value.trim()
+const state = (value: unknown): value is Task['state'] =>
+  value === 'working' || value === 'waiting' || value === 'idle' || value === 'stopped' || value === 'failed'
+
+function request(value: unknown): Request[] {
+  if (!record(value) || !id(value.id)) return []
+  const kind = value.kind
+  if (kind === 'command' || kind === 'edit') return [{ id: value.id, kind }]
+  if (kind !== 'question' || !text(value.question, 1000) || !value.question.trim() ||
+    !Array.isArray(value.choices) || !value.choices.length || value.choices.length > 10 ||
+    !value.choices.every(label => text(label, 200) && !!label.trim())) return []
+  return [{ id: value.id, kind, question: value.question, choices: value.choices }]
+}
+
+/** Pairing authenticates the sender. Only known, bounded fields enter a phone screen or action. */
+export function readTaskSummaries(values: unknown[]): Summary[] {
+  const result = new Map<string, Summary | undefined>()
+  for (const item of values.slice(0, 60)) {
+    if (!record(item) || !id(item.key)) continue
+    // Two rows with one target would make a press ambiguous.
+    if (result.has(item.key)) {
+      result.set(item.key, undefined)
+      continue
+    }
+    if (!text(item.title, 1000) || !text(item.agent, 200) || !text(item.folder, 1000) ||
+      !text(item.line, 2000) || !state(item.state) || typeof item.mine !== 'boolean' ||
+      !Array.isArray(item.pending)) continue
+    const pending = item.pending.slice(0, 12).flatMap(request)
+    const updatedAt = typeof item.updatedAt === 'number' && Number.isSafeInteger(item.updatedAt) &&
+      item.updatedAt > 0 && item.updatedAt <= 8.64e15 ? item.updatedAt : 0
+    result.set(item.key, {
+      key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
+      line: item.line, mine: item.mine, updatedAt, commandsRunning: item.commandsRunning === true,
+      pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
+      ...(item.canSend === true ? { canSend: true } : {}),
+      ...(item.canSend === true && item.canStop === true ? { canStop: true } : {}),
+    })
+  }
+  return [...result.values()].filter((item): item is Summary => !!item)
+}

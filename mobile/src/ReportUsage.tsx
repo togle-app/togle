@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
+import { refreshWhileVisible } from './refresh';
 import { useTheme } from './ui';
 
 export type LoadReport = (
@@ -47,14 +48,17 @@ export function usePhoneReportState(
   session?: string,
   revision?: string,
   kept?: KeptReports,
+  immediateRevision?: string,
 ) {
   const keptKey = reportKey(host.device, session);
   const [report, setReport] = useState(() => kept?.get(keptKey));
   const [failed, setFailed] = useState(false);
-  const refreshRef = useRef<() => void>(undefined);
-  const previous = useRef(revision);
-  const share = host.online && host.phoneReports === true;
-  const revoked = host.online && host.phoneReports !== true;
+  const refreshRef = useRef<((coalesce?: boolean) => void) | undefined>(undefined);
+  const previous = useRef({ revision, immediateRevision });
+  const confirmed = host.online && !host.tasksPending;
+  const revoked = confirmed && (host.phoneReports !== true ||
+    (session !== undefined && !host.tasks.some(task => task.key === session && task.mine)));
+  const share = confirmed && !revoked;
   const device = host.device;
   useEffect(() => {
     if (!revoked) return;
@@ -71,6 +75,8 @@ export function usePhoneReportState(
     let viewing = true;
     let pending = false;
     let reread = false;
+    let nextPushRead = 0;
+    let trailing: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       if (
         !viewing ||
@@ -86,8 +92,8 @@ export function usePhoneReportState(
       reread = false;
       load(device, query)
         .then(value => {
-          if (kept) keepReport(kept, keptKey, value);
           if (!viewing) return;
+          if (kept) keepReport(kept, keptKey, value);
           setReport(value);
           setFailed(false);
         })
@@ -99,25 +105,38 @@ export function usePhoneReportState(
           if (reread) refresh();
         });
     };
-    refreshRef.current = refresh;
-    refresh();
+    // A streaming agent can publish several snapshots per second. Follow the first immediately,
+    // then reconcile the latest one. Local actions, status transitions and explicit retries stay immediate.
+    const request = (coalesce = false) => {
+      const delay = coalesce ? nextPushRead - Date.now() : 0;
+      if (delay > 0) {
+        if (trailing === undefined) trailing = setTimeout(() => {
+          trailing = undefined;
+          request(true);
+        }, Math.min(delay, 2_000));
+        return;
+      }
+      clearTimeout(trailing);
+      trailing = undefined;
+      nextPushRead = coalesce ? Date.now() + 2_000 : 0;
+      refresh();
+    };
+    refreshRef.current = request;
     // A conversation is read again each minute, account limits every three.
-    const timer = setInterval(refresh, session ? 60_000 : 180_000);
-    const appState = AppState.addEventListener('change', next => {
-      if (next === 'active') refresh();
-    });
+    const stop = refreshWhileVisible(refresh, session ? 60_000 : 180_000);
     return () => {
       viewing = false;
       refreshRef.current = undefined;
-      clearInterval(timer);
-      appState.remove();
+      clearTimeout(trailing);
+      stop();
     };
   }, [active, device, load, session, share, kept, keptKey]);
   useEffect(() => {
-    if (previous.current === revision) return;
-    previous.current = revision;
-    refreshRef.current?.();
-  }, [revision]);
+    const before = previous.current;
+    if (before.revision === revision && before.immediateRevision === immediateRevision) return;
+    previous.current = { revision, immediateRevision };
+    refreshRef.current?.(before.immediateRevision === immediateRevision);
+  }, [revision, immediateRevision]);
   const shown = revoked ? undefined : report;
   const status: ReportStatus = shown
     ? 'ready'
@@ -127,18 +146,6 @@ export function usePhoneReportState(
     ? 'failed'
     : 'loading';
   return { report: shown, status, retry: () => refreshRef.current?.() };
-}
-
-export function usePhoneReport(
-  host: Device,
-  active: boolean,
-  load: LoadReport,
-  session?: string,
-  revision?: string,
-  kept?: KeptReports,
-) {
-  return usePhoneReportState(host, active, load, session, revision, kept)
-    .report;
 }
 
 function resetCountdown(at: number, now = Date.now()): string {
@@ -182,7 +189,9 @@ export function AccountLimits({ limits }: { limits: PhoneUsage['limits'] }) {
       {limits.map((limit, index) => (
         <Text key={index} style={s.meta}>
           {limit.label}{' '}
-          <Text style={s.strong}>{Math.round(limit.usedPercent)}% used</Text>
+          <Text style={s.strong}>
+            {Number(limit.usedPercent.toFixed(1))}% used
+          </Text>
           {limit.resetsAt ? ` · ${resetCountdown(limit.resetsAt, now)}` : ''}
         </Text>
       ))}

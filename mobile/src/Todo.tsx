@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Keyboard,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { deviceStore } from './account';
@@ -16,6 +18,12 @@ import { Button, ErrorMessage, Sheet, usePageTitle, useTheme } from './ui';
 export type WaitingQuestion = { host: Device; task: Task; request: Request };
 type Item = { id: string; title: string; done: boolean };
 const storageKey = 'personal-todos-v1';
+
+function isItem(value: unknown): value is Item {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<Item>;
+  return typeof item.id === 'string' && typeof item.title === 'string' && typeof item.done === 'boolean';
+}
 
 export function Todo({
   userId,
@@ -28,29 +36,33 @@ export function Todo({
 }) {
   const { s, colors } = useTheme();
   const heading = usePageTitle();
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 360;
   const store = useMemo(() => deviceStore(userId), [userId]);
   const [items, setItems] = useState<Item[]>();
   const [draft, setDraft] = useState('');
+  const draftText = useRef('');
   const [menu, setMenu] = useState<Item>();
   const [edit, setEdit] = useState<string>();
   const [error, setError] = useState('');
+  const [failedWrite, setFailedWrite] = useState(false);
   const [reload, setReload] = useState(0);
-  // What the phone's storage holds, and the newest list that is still to be written to it.
-  const saved = useRef<Item[]>([]);
+  // Update the visible list synchronously across taps, and serialize the writes behind it.
+  const latest = useRef<Item[] | undefined>(undefined);
   const wanted = useRef<Item[] | undefined>(undefined);
   const writing = useRef(false);
 
   useEffect(() => {
     let active = true;
-    store.read<Item[]>(storageKey).then(
+    store.read<unknown>(storageKey).then(
       value => {
         if (!active) return;
-        if (value !== null && !Array.isArray(value)) {
+        if (value !== null && !(Array.isArray(value) && value.every(isItem) && new Set(value.map(item => item.id)).size === value.length)) {
           setError('Could not read your to-dos on this phone.');
           return;
         }
-        saved.current = value ?? [];
-        setItems(value ?? []);
+        latest.current = value ?? [];
+        setItems(latest.current);
       },
       () => {
         if (active) setError('Could not read your to-dos on this phone.');
@@ -58,16 +70,21 @@ export function Todo({
     );
     return () => {
       active = false;
+      latest.current = undefined;
     };
   }, [store, reload]);
 
   /**
    * A change is on the screen at the press and written to the phone behind it. Writes go one after the other and the
-   * newest list wins. If the phone cannot write, the list goes back to what is really saved, with a word about it.
+   * newest list wins. A failed save leaves the edits visible so the next edit or retry can save them all.
    */
-  function change(next: Item[]) {
+  function change(update: (list: Item[]) => Item[]) {
+    if (!latest.current) return;
+    const next = update(latest.current);
+    latest.current = next;
     setItems(next);
     setError('');
+    setFailedWrite(false);
     wanted.current = next;
     if (!writing.current) write();
   }
@@ -78,24 +95,27 @@ export function Todo({
       while (wanted.current) {
         const next = wanted.current;
         wanted.current = undefined;
-        await store.write(storageKey, next);
-        saved.current = next;
+        try {
+          await store.write(storageKey, next);
+        } catch {
+          // A newer snapshot includes this edit. Give it its own write before asking for a retry.
+          if (wanted.current) continue;
+          setFailedWrite(true);
+          setError('Could not save your to-dos. Try again.');
+        }
       }
-    } catch {
-      wanted.current = undefined;
-      setItems(saved.current);
-      setError('Could not save your to-dos. Try again.');
     } finally {
       writing.current = false;
     }
   }
 
   function add() {
-    const title = draft.trim();
-    if (!items || !title) return;
+    const title = draftText.current.trim();
+    if (!latest.current || !title) return;
     const id =
       Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    change([{ id, title, done: false }, ...items]);
+    change(list => [{ id, title, done: false }, ...list]);
+    draftText.current = '';
     setDraft('');
     Keyboard.dismiss();
   }
@@ -108,9 +128,7 @@ export function Todo({
   function editItem() {
     const title = edit?.trim();
     if (!items || !menu || !title) return;
-    change(
-      items.map(item => (item.id === menu.id ? { ...item, title } : item)),
-    );
+    change(list => list.map(item => (item.id === menu.id ? { ...item, title } : item)));
     closeMenu();
   }
 
@@ -140,8 +158,10 @@ export function Todo({
           placeholder="Add a to-do"
           placeholderTextColor={colors.muted}
           value={draft}
-          onChangeText={setDraft}
-          editable={!!items}
+          onChangeText={value => {
+            draftText.current = value;
+            setDraft(value);
+          }}
           returnKeyType="done"
           onSubmitEditing={add}
         />
@@ -166,23 +186,32 @@ export function Todo({
                 <View style={styles.mark}>
                   <AgentMark agent={task.agent} />
                 </View>
-                <View style={s.grow}>
-                  <Text style={s.title}>{task.title}</Text>
-                  <Text style={[s.meta, styles.from]}>
-                    {agentName(task.agent)} · {host.name}
-                  </Text>
-                  <Text
-                    style={[s.secondary, styles.asked, { color: colors.ink }]}
-                    numberOfLines={3}
-                  >
-                    {request.question}
-                  </Text>
+                <View
+                  style={[
+                    s.grow,
+                    styles.questionBody,
+                    !narrow && styles.questionInline,
+                  ]}
+                >
+                  <View style={!narrow && s.grow}>
+                    <Text style={s.title}>{task.title}</Text>
+                    <Text style={[s.meta, styles.from]}>
+                      {agentName(task.agent)} · {host.name}
+                    </Text>
+                    <Text
+                      style={[s.secondary, styles.asked, { color: colors.ink }]}
+                      numberOfLines={3}
+                    >
+                      {request.question}
+                    </Text>
+                  </View>
+                  <Button
+                    title="Reply"
+                    accessibilityLabel={'Reply to ' + task.title}
+                    style={narrow && styles.inlineAction}
+                    onPress={() => onOpen(host, task)}
+                  />
                 </View>
-                <Button
-                  title="Reply"
-                  accessibilityLabel={'Reply to ' + task.title}
-                  onPress={() => onOpen(host, task)}
-                />
               </View>
             ))}
           </View>
@@ -190,7 +219,7 @@ export function Todo({
       )}
       <View style={styles.section}>
         <View style={styles.listHeader}>
-          <View>
+          <View style={s.grow}>
             <Text accessibilityRole="header" style={s.section}>
               Personal to-dos
             </Text>
@@ -209,7 +238,7 @@ export function Todo({
                     {
                       text: 'Clear list',
                       style: 'destructive',
-                      onPress: () => change([]),
+                      onPress: () => change(() => []),
                     },
                   ],
                 );
@@ -217,7 +246,20 @@ export function Todo({
             />
           )}
         </View>
-        <ErrorMessage message={menu ? '' : error} />
+        <ErrorMessage message={error} />
+        {!!failedWrite && (
+          <Button
+            title="Retry save"
+            onPress={() => change(list => list)}
+            style={styles.inlineAction}
+          />
+        )}
+        {!items && !error && (
+          <ActivityIndicator
+            color={colors.accent}
+            accessibilityLabel="Loading personal to-dos"
+          />
+        )}
         {!items && !!error && (
           <Button
             title="Try again"
@@ -242,8 +284,8 @@ export function Todo({
                     android_ripple={{ color: colors.line }}
                     style={[styles.toggle, s.grow]}
                     onPress={() =>
-                      change(
-                        items.map(current =>
+                      change(list =>
+                        list.map(current =>
                           current.id === item.id
                             ? { ...current, done: !current.done }
                             : current,
@@ -287,7 +329,6 @@ export function Todo({
                     }}
                     style={styles.more}
                     onPress={() => {
-                      setError('');
                       setMenu(item);
                     }}
                   >
@@ -309,16 +350,28 @@ export function Todo({
             <Text accessibilityRole="header" style={s.h2}>
               {edit === undefined ? menu.title : 'Edit to-do'}
             </Text>
-            <ErrorMessage message={error} />
             {edit === undefined ? (
               <>
-                <Button title="Edit" onPress={() => setEdit(menu.title)} />
                 <Button
-                  title="Remove"
+                  title="Edit to-do"
+                  onPress={() => setEdit(menu.title)}
+                />
+                <Button
+                  title="Remove to-do"
+                  danger
                   onPress={() => {
                     if (!items) return;
-                    change(items.filter(item => item.id !== menu.id));
-                    closeMenu();
+                    Alert.alert('Remove this to-do?', menu.title, [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Remove',
+                        style: 'destructive',
+                        onPress: () => {
+                          change(list => list.filter(item => item.id !== menu.id));
+                          closeMenu();
+                        },
+                      },
+                    ]);
                   }}
                 />
               </>
@@ -364,6 +417,9 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   mark: { alignSelf: 'flex-start', marginTop: 4 },
+  questionBody: { gap: 8 },
+  questionInline: { flexDirection: 'row', alignItems: 'center' },
+  inlineAction: { alignSelf: 'flex-start' },
   from: { marginTop: 3 },
   asked: { marginTop: 5 },
   empty: { padding: 18 },

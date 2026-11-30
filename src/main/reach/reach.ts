@@ -8,7 +8,7 @@
 //
 // Hosted device access is limited to the beta accounts authorized by the relay.
 import { EventEmitter } from 'node:events'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
 import { isPhoneQuery, isSessionReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '@shared/phone-report'
@@ -19,7 +19,7 @@ import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
-import { phoneReport, type PhoneReportSources } from './phone-report'
+import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, pilotQuestion, recentTasks, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 
@@ -81,6 +81,8 @@ type Note =
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
+const PHONE_RETRY_MS = 24 * 60 * 60_000
+type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
 
@@ -102,6 +104,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly keys = new Map<string, Buffer>()
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
+  private savingSharing: Promise<void> = Promise.resolve()
   private readonly asked = new Map<string, { device: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly shared = new Map<string, string>()
   private readonly reporting = new Set<string>()
@@ -112,15 +115,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
   }>()
-  private readonly phoneSends = new Map<string, { request: string; delivery: Promise<PhoneDelivery>; done: boolean }>()
+  private readonly phoneSends = new Map<string, { request: string; delivery: Promise<PhoneDelivery> }>()
   private readonly sendingToTasks = new Set<string>()
   private sharing?: ReturnType<typeof setTimeout>
+  private shareAgain = false
   private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
   private codeWanted = false
   private codeTries = 0
   /** A device being added here: its room, and the exchange once the room is joined. */
-  private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; message?: string }
+  private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; expected?: Candidate['kind']; message?: string }
   private boundAccount?: string
   private legacyBinding = false
   private verifyingAccount?: string
@@ -159,7 +163,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
     for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
     const settings = await this.options.store.read<{ actOnThis?: boolean; sharedFolder?: string }>(FILES.settings)
-    this.actOnThis = this.options.hostedBeta ? settings?.actOnThis === true : settings?.actOnThis !== false
+    this.actOnThis = this.options.hostedBeta || this.options.kind === 'server'
+      ? settings?.actOnThis === true : settings?.actOnThis !== false
     if (this.options.hostedBeta && typeof settings?.sharedFolder === 'string' && path.isAbsolute(settings.sharedFolder)) {
       this.sharedFolder = settings.sharedFolder
     }
@@ -187,6 +192,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   stop(): void {
     clearInterval(this.renewing)
     clearTimeout(this.sharing)
+    this.sharing = undefined
+    this.shareAgain = false
     this.link?.stop()
     for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Togle is closing.')) }
     this.asked.clear()
@@ -456,25 +463,38 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   /** The person typed another device's code: joins its room and runs the exchange, up to the person's yes. */
-  async addByCode(typed: string): Promise<void> {
+  async addByCode(typed: string, expected?: Candidate['kind']): Promise<void> {
     if (!this.identity || !this.book?.manages(this.identity.device)) throw new Error('Add devices on the computer that manages this group.')
     if (this.options.kind !== 'computer' || this.standing !== 'member') throw new Error('Add a device at a computer that is one of your devices.')
     if (!isCode(typed)) throw new Error('A code is eight letters and digits, like 7F3K-92QD.')
     if (this.adding && this.adding.stage !== 'added' && this.adding.stage !== 'failed') throw new Error('A device is being added already.')
+    const link = this.link
+    if (link?.state !== 'member' || link.welcome?.connection !== 'on') throw new Error('This computer is not connected to your devices.')
+    if (expected && (!this.options.hostedBeta || !this.options.account?.who() || this.accountPaused() || this.legacyBinding)) {
+      throw new Error('Sign in to Togle on the computer that manages this group.')
+    }
     const code = normalCode(typed)
-    this.adding = { room: roomOf(code), stage: 'joining' }
+    const current: NonNullable<Reach['adding']> = { room: roomOf(code), stage: 'joining', expected }
+    this.adding = current
     this.emit('changed')
     let joined
-    try { joined = await this.link!.request({ t: 'room-join', room: roomOf(code) }) } catch (error) {
-      this.adding = { ...this.adding, stage: 'failed', message: (error as Error).message }
+    try { joined = await link.request({ t: 'room-join', room: current.room }) } catch (error) {
+      if (this.adding !== current) return
+      current.stage = 'failed'
+      current.message = (error as Error).message
       this.emit('changed')
       throw error
     }
+    if (this.adding !== current) return
     const session = Buffer.from(joined.session ?? '', 'base64url')
-    if (session.length < 16) { this.adding = { ...this.adding, stage: 'failed', message: 'We couldn’t start pairing with that code. Try again.' }; this.emit('changed'); return }
-    const adding = new Adding(code, session)
-    this.adding = { room: roomOf(code), adding, stage: 'joining' }
-    this.link!.say({ t: 'room-say', room: this.adding.room, data: adding.open() })
+    if (session.length < 16) {
+      current.stage = 'failed'
+      current.message = 'We couldn’t start pairing with that code. Try again.'
+      this.emit('changed')
+      return
+    }
+    current.adding = new Adding(code, session)
+    link.say({ t: 'room-say', room: current.room, data: current.adding.open() })
     this.emit('changed')
   }
 
@@ -535,34 +555,55 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   async setActOnThis(on: boolean): Promise<void> {
-    this.actOnThis = on
-    this.tasksChanged()
-    await this.saveSharingSettings()
-    this.emit('changed')
+    await this.saveSharingSettings({ actOnThis: on })
   }
 
   async setSharedFolder(folder: string | null): Promise<void> {
     if (!this.options.hostedBeta || (folder !== null && !path.isAbsolute(folder))) throw new Error('Choose a local folder to share.')
-    this.sharedFolder = folder === null ? undefined : path.resolve(folder)
-    this.tasksChanged()
-    await this.saveSharingSettings()
-    this.emit('changed')
+    await this.saveSharingSettings({ sharedFolder: folder === null ? null : path.resolve(folder) })
   }
 
-  private saveSharingSettings(): Promise<void> {
-    return this.options.store.write(FILES.settings, { actOnThis: this.actOnThis, sharedFolder: this.sharedFolder })
+  private saveSharingSettings(change: { actOnThis?: boolean; sharedFolder?: string | null }): Promise<void> {
+    const save = this.savingSharing.then(async () => {
+      const actOnThis = change.actOnThis ?? this.actOnThis
+      const sharedFolder = change.sharedFolder === undefined ? this.sharedFolder : change.sharedFolder ?? undefined
+      await this.options.store.write(FILES.settings, { actOnThis, sharedFolder })
+      this.actOnThis = actOnThis
+      this.sharedFolder = sharedFolder
+      this.tasksChanged()
+      this.emit('changed')
+    })
+    this.savingSharing = save.catch(() => undefined)
+    return save
   }
 
   /** Something changed in this computer's tasks: shared with the person's other devices a moment later. */
   tasksChanged(): void {
-    if (this.standing !== 'member' || !this.options.tasks) return
-    clearTimeout(this.sharing)
-    this.sharing = setTimeout(() => void this.shareTasks(), TASKS_WAIT_MS)
-    this.sharing.unref?.()
+    if (this.standing !== 'member' || !this.options.tasks || !this.online.size) return
+    if (this.sharing) {
+      this.shareAgain = true
+      return
+    }
+    // Continuous agent output must still reach peers. Batch changes while waiting, then serialize
+    // snapshots so an older, slower listing cannot overwrite a newer one.
+    const timer = setTimeout(async () => {
+      this.shareAgain = false
+      try { await this.shareTasks() }
+      catch { /* Reconcile on the next change or when a peer asks for its current list. */ }
+      finally {
+        if (this.sharing === timer) {
+          this.sharing = undefined
+          if (this.shareAgain) this.tasksChanged()
+        }
+      }
+    }, TASKS_WAIT_MS)
+    this.sharing = timer
+    timer.unref?.()
   }
 
   /** Sends an action to the device that owns the task and waits for its receipt. */
   async act(device: string, act: RemoteAct): Promise<PhoneDelivery | undefined> {
+    if (this.options.kind === 'server') throw new Error('A server only runs agents. It can’t act on your other devices.')
     if (this.standing !== 'member') throw new Error('This device is not one of your devices.')
     const pass = this.book?.trusted(device, this.now)
     if (!pass) throw new Error('That device is not one of yours now.')
@@ -595,7 +636,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private canReadSession(device: string, task: string): boolean {
-    if (this.options.kind !== 'computer' || !this.connectedDevice(device, 'computer')) return false
+    const role = this.book?.trusted(device, this.now)?.role
+    if (this.options.kind !== 'computer' || (role !== 'computer' && role !== 'server') || !this.connectedDevice(device, role)) return false
     const shared = this.remote.get(device)
     return shared?.desktopReports === true && shared.tasks.some(item => item.key === task && item.mine)
   }
@@ -741,8 +783,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.link?.say({ t: 'room-close', room })
     } else if (outcome.result) {
       this.invite = undefined
-      current.candidate = outcome.result
-      current.stage = 'confirm'
+      if (current.expected && outcome.result.kind !== current.expected) {
+        current.stage = 'failed'
+        current.message = 'Open the setup link shown by the Linux computer you want to add.'
+        this.link?.say({ t: 'room-say', room, data: current.adding.refuse() })
+        this.link?.say({ t: 'room-close', room })
+      } else {
+        current.candidate = outcome.result
+        current.stage = 'confirm'
+      }
     }
     this.emit('changed')
   }
@@ -797,7 +846,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     try {
       await this.send(device, { kind: 'book', book: this.book!.for(pass) })
       if (pass.role !== 'server' && this.options.tasks) await this.sendTasks(pass)
-      await this.send(device, { kind: 'want', at: this.now })
+      if (this.options.kind !== 'server') await this.send(device, { kind: 'want', at: this.now })
     } catch { /* offline again; it is greeted when it is back */ }
   }
 
@@ -813,9 +862,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const choices = this.pilotChoicesOn()
     const reports = phone && this.canShareReports('phone')
     const desktopReports = pass.role === 'computer' && this.canShareReports('computer')
+    const desktopChat = desktopReports && this.options.kind === 'server' && this.phoneChatOn()
     const list = phone && !choices && !reports ? [] : updated ?? await this.localTasks()
     const tasks = reports ? sharePhoneSummaries(this.reportTasks(list), choices, this.phoneChatOn())
-      : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices)
+      : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices, desktopChat)
     const report = { tasks, ...(reports ? { phoneReports: true, canAct: choices } : phone ? {} : { canAct: this.actOnThis }),
       ...(desktopReports ? { desktopReports: true } : {}) }
     const snapshot = JSON.stringify(report)
@@ -825,18 +875,23 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private pilotChoicesOn(): boolean {
-    return this.options.kind === 'computer' && this.options.phonePilot === true && this.actOnThis
+    return this.options.kind !== 'phone' && this.options.phonePilot === true && this.actOnThis
       && path.isAbsolute(this.sharingFolder() ?? '')
   }
 
   private canShareReports(role: DeviceKind): boolean {
     const enabled = role === 'computer' ? this.options.desktopActivity === true
       : role === 'phone' && this.options.phonePilot === true && this.options.phoneActivity === true
-    return enabled && this.options.kind === 'computer' && !!this.options.tasks?.phone && path.isAbsolute(this.sharingFolder() ?? '')
+    return enabled && this.options.kind !== 'phone' && !!this.options.tasks?.phone && path.isAbsolute(this.sharingFolder() ?? '')
   }
 
   private phoneChatOn(): boolean {
     return this.options.phoneMessages === true && this.canShareReports('phone') && this.pilotChoicesOn() && !!this.options.tasks?.phoneMessage
+  }
+
+  private acceptsChat(role: DeviceKind, what: RemoteAct['what']): boolean {
+    return role === 'phone' || (role === 'computer' && what === 'send-message' &&
+      this.options.kind === 'server' && this.options.desktopActivity === true)
   }
 
   private reportTasks(tasks: TaskView[]): TaskView[] {
@@ -848,22 +903,27 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private async localTasks(): Promise<TaskView[]> {
-    const tasks = await this.options.tasks!.list()
     const folder = this.sharingFolder()
-    if (this.options.hostedBeta && !folder) return []
-    if ((!this.options.phonePilot && !this.options.desktopActivity) || folder === undefined) return tasks
+    const server = this.options.kind === 'server'
+    if ((this.options.hostedBeta || server) && !folder) return []
+    const tasks = await this.options.tasks!.list()
+    if ((!server && !this.options.phonePilot && !this.options.desktopActivity) || folder === undefined) return tasks
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
-    return tasks.filter(task => path.isAbsolute(task.folder) && path.relative(workspace, path.resolve(task.folder)) === '')
+    return tasks.filter(task =>
+      (!server || task.mine) && path.isAbsolute(task.folder) && path.relative(workspace, path.resolve(task.folder)) === ''
+    )
   }
 
   private async shareTasks(): Promise<void> {
     if (this.standing !== 'member' || !this.options.tasks) return
-    const list = await this.localTasks()
+    let list: TaskView[] | undefined
     for (const device of this.online) {
       const pass = this.book?.trusted(device, this.now)
       // A server only runs agents: it doesn't see the person's other devices.
-      if (pass && pass.role !== 'server') await this.sendTasks(pass, list).catch(() => undefined)
+      if (!pass || pass.role === 'server') continue
+      list ??= await this.localTasks()
+      await this.sendTasks(pass, list).catch(() => undefined)
     }
   }
 
@@ -896,14 +956,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         return
       }
       case 'tasks': {
-        if (pass.role === 'phone' || !Array.isArray(note.tasks) || !Number.isFinite(note.at) || note.at < 0) return
+        if (this.options.kind === 'server' || pass.role === 'phone' || !Array.isArray(note.tasks) || !Number.isFinite(note.at) || note.at < 0) return
         const previous = this.remote.get(pass.device)
         if (previous && previous.at > note.at) return
         this.remote.set(pass.device, {
           device: pass.device, name: pass.name, role: pass.role, online: true, tasks: note.tasks.slice(0, 60), at: note.at,
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
-          ...(pass.role === 'computer' && note.phoneReports === true ? { phoneReports: true } : {}),
-          ...(this.options.kind === 'computer' && pass.role === 'computer' && note.desktopReports === true ? { desktopReports: true } : {})
+          ...(note.phoneReports === true ? { phoneReports: true } : {}),
+          ...(this.options.kind === 'computer' && note.desktopReports === true ? { desktopReports: true } : {})
         })
         this.checkSessionReads()
         this.emit('changed')
@@ -961,7 +1021,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       !act.text.trim() || act.text.length > 4_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(act.text) ||
       (act.quote !== undefined && (typeof act.quote !== 'string' || act.quote.length > 500))) throw new Error('Enter a message of up to 4,000 characters.')
     const key = `${pass.device}:${act.id}`
-    const request = JSON.stringify([act.task, act.text, act.quote])
+    const created = act.createdAt ?? this.now
+    if (!Number.isSafeInteger(created) || created > this.now + ACT_FRESH_MS || created + PHONE_RETRY_MS <= this.now)
+      throw new Error('This message is too old to retry. Check the conversation on your computer.')
+    const request = createHash('sha256').update(JSON.stringify([act.task, act.text, act.quote, act.createdAt])).digest('base64url')
     const previous = this.phoneSends.get(key)
     if (previous) {
       if (previous.request !== request) throw new Error('That message was already sent.')
@@ -969,26 +1032,59 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
     if (this.sendingToTasks.has(act.task)) throw new Error('This session is receiving a message. Try again in a moment.')
     this.sendingToTasks.add(act.task)
-    try {
-      const delivery = this.options.tasks!.phoneMessage!(act.task, act.text.replace(/\r\n?/g, '\n'), act.quote)
-      const receipt = { request, delivery, done: false }
-      this.phoneSends.set(key, receipt)
-      const result = await delivery
-      receipt.done = true
-      if (this.phoneSends.size > 160) {
-        for (const [id, earlier] of this.phoneSends) {
-          if (!earlier.done) continue
-          this.phoneSends.delete(id)
-          break
-        }
+    const scope = this.sharedFolder
+    let repeated = false
+    const dispatch = async (): Promise<PhoneDelivery> => {
+      const prior = await this.phoneReceipt(key, request, created + PHONE_RETRY_MS)
+      if (prior) {
+        repeated = true
+        return prior
       }
-      return { delivery: result, repeated: false }
-    } catch (error) {
-      this.phoneSends.delete(key)
-      throw error
+      // A device or folder can lose authorization while its reservation is being written.
+      if (scope !== this.sharedFolder || this.legacyBinding || this.accountPaused() || !this.actOnThis || !this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role))
+        throw new Error('Remote access to this task is unavailable.')
+      const delivery = await this.options.tasks!.phoneMessage!(act.task, act.text.replace(/\r\n?/g, '\n'), act.quote).catch(async error => {
+        if (error instanceof PhoneMessageNotDispatched) await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, 'rejected')
+        throw error
+      })
+      await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, delivery)
+      return delivery
+    }
+    const delivery = dispatch()
+    this.phoneSends.set(key, { request, delivery })
+    try {
+      return { delivery: await delivery, repeated }
     } finally {
+      this.phoneSends.delete(key)
       this.sendingToTasks.delete(act.task)
     }
+  }
+
+  /** Reserve before dispatch and persist the acknowledgment after it. If the host stopped between them,
+   * a retry reports uncertainty. Only request digests and delivery states go to the encrypted store. */
+  private phoneReceipt(key: string, request: string, until: number, outcome?: PhoneDelivery | 'rejected'): Promise<PhoneDelivery | undefined> {
+    const update = this.savingReceipts.then(async () => {
+      const unavailable = (): never => { throw new Error('This computer could not verify the message receipt. Check the conversation before sending again.') }
+      const saved = await this.options.store.read<[string, PhoneReceipt][]>('reach-phone-receipts').catch(unavailable)
+      if (saved !== null && (!Array.isArray(saved) || !saved.every(row => Array.isArray(row) && row.length === 2 &&
+        typeof row[0] === 'string' && typeof row[1]?.request === 'string' && Number.isSafeInteger(row[1].until) &&
+        (row[1].delivery === undefined || row[1].delivery === 'sent' || row[1].delivery === 'queued')))) unavailable()
+      const receipts = new Map((saved ?? []).filter(([, receipt]) => receipt.until > this.now))
+      const previous = receipts.get(key)
+      if (previous) {
+        if (previous.request !== request) throw new Error('That message was already sent.')
+        if (previous.delivery) return previous.delivery
+        if (!outcome) throw new Error('Delivery could not be confirmed. Check the conversation on your computer.')
+      } else if (outcome || until <= this.now || receipts.size >= 4096) {
+        throw new Error('This computer cannot record another message receipt right now.')
+      }
+      if (outcome === 'rejected') receipts.delete(key)
+      else receipts.set(key, { request, until, delivery: outcome })
+      await this.options.store.write('reach-phone-receipts', [...receipts]).catch(unavailable)
+      return outcome === 'rejected' ? undefined : outcome
+    })
+    this.savingReceipts = update.then(() => undefined, () => undefined)
+    return update
   }
 
   /** This host checks the sending device's role and the current request before acting. */
@@ -1023,7 +1119,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
     const act = note.act
     const chatAct = act?.what === 'send-message' || act?.what === 'manage-queue' || (pass.role === 'phone' && act?.what === 'stop')
-    if (chatAct && (pass.role !== 'phone' || this.options.phoneMessages !== true)) return answer(false, 'This device can only select an answer to a Codex question.')
+    if (chatAct && (!this.acceptsChat(pass.role, act.what) || this.options.phoneMessages !== true)) return answer(false, 'This device can only select an answer to a Codex question.')
     if (pass.role === 'phone' && act?.what !== 'reply-choice' && !chatAct) return answer(false, 'A phone can only select an answer to a Codex question.')
     if (!this.actOnThis) return answer(false, `${this.book?.get(this.identity!.device)?.name ?? 'That computer'} doesn’t take answers from other devices right now.`)
     if (act?.what === 'reply-choice' && !this.pilotChoicesOn()) return answer(false, 'This computer is not accepting remote answers to Codex questions.')
@@ -1037,8 +1133,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       let what: string
       let delivery: PhoneDelivery | undefined
       if (chatAct) {
-        if (!this.phoneChatOn() || this.book?.trusted(pass.device, this.now)?.role !== 'phone' || !this.online.has(pass.device) ||
-          this.link?.state !== 'member' || this.link.welcome?.connection !== 'on' || !task || !canMessageFromPhone(task))
+        if (!this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role) || !task || !canMessageFromPhone(task))
           return answer(false, 'Continue this conversation on its computer.')
         if (act.what === 'send-message') {
           const result = await this.sendPhoneMessage(pass, act)

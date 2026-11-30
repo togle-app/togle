@@ -46,7 +46,7 @@ export interface RemoteTask {
   terminal?: boolean
   /** A command may still run after Stop, so a second press is offered. */
   commandsRunning: boolean
-  /** This pilot phone can send text to, or stop, this managed session. */
+  /** The recipient can send text to, or stop, this managed session. */
   canSend?: boolean
   canStop?: boolean
   updatedAt: number
@@ -75,7 +75,7 @@ export type RemoteAct = {
   task: string
   request?: string
 } | { what: 'reply-choice'; task: string; request: string; choice: number }
-  | { what: 'send-message'; task: string; id: string; text: string; quote?: string }
+  | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string }
   | { what: 'manage-queue'; task: string; revision: string; action: 'send' | 'remove'; index?: number }
 
 /** Something another device did on this computer, for the record this computer keeps. */

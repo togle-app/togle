@@ -13,11 +13,11 @@ import { Appear, Turn } from './motion';
 import {
   AccountLimits,
   UsageReadings,
-  usePhoneReport,
+  usePhoneReportState,
   type KeptReports,
   type LoadReport,
 } from './ReportUsage';
-import { StatusPill } from './Session';
+import { SessionUpdated, StatusPill } from './Session';
 import { Block, Button, Rounded, usePageTitle, useTheme } from './ui';
 
 type Filter = 'all' | 'waiting' | 'working';
@@ -50,10 +50,11 @@ export function Agents({
 }: Props) {
   const { s, colors } = useTheme();
   const heading = usePageTitle();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   // A narrow phone gets tighter rows, a tablet two columns of computers.
   const compact = width <= 390;
-  const columns = width >= 800 ? 2 : 1;
+  const columns = width >= 800 && width / fontScale >= 700 ? 2 : 1;
+  const stackStatus = width / columns / fontScale < 360;
   const [filter, setFilter] = useState<Filter>('all');
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [usageOpen, setUsageOpen] = useState(false);
@@ -67,6 +68,12 @@ export function Agents({
     (total, group) => total + group.providers.length,
     0,
   );
+  const online = devices.filter(device => device.online).length;
+  const summary = online === devices.length
+    ? many(count, 'agent') + ' across ' + many(online, 'device')
+    : online
+    ? online + ' of ' + devices.length + ' devices online'
+    : many(devices.length, 'paired device');
   const counts = { all: 0, waiting: 0, working: 0 };
   for (const host of devices) {
     for (const task of host.tasks) {
@@ -81,15 +88,17 @@ export function Agents({
       Number(b.online) - Number(a.online) ||
       a.name.localeCompare(b.name),
   );
+  // When every session disappears, keep the paired devices visible. Restore the filter when sessions return.
+  const visibleFilter = counts.all ? filter : 'all';
   const shown = ordered
     .map(device => ({
       device,
       tasks:
-        filter === 'all'
+        visibleFilter === 'all'
           ? device.tasks
-          : device.tasks.filter(task => task.state === filter),
+          : device.tasks.filter(task => task.state === visibleFilter),
     }))
-    .filter(entry => filter === 'all' || entry.tasks.length);
+    .filter(entry => visibleFilter === 'all' || entry.tasks.length);
   const rows: (typeof shown)[] = [];
   for (let index = 0; index < shown.length; index += columns)
     rows.push(shown.slice(index, index + columns));
@@ -101,7 +110,9 @@ export function Agents({
       key={device.device}
       device={device}
       tasks={tasks}
+      active={active}
       compact={compact}
+      stackStatus={stackStatus}
       folded={folded}
       toggle={toggle}
       onPeek={onPeek && (task => onPeek(device, task))}
@@ -115,9 +126,7 @@ export function Agents({
           Agents
         </Text>
         {devices.length ? (
-          <Text style={s.subtitle}>
-            {many(count, 'agent') + ' across ' + many(devices.length, 'device')}
-          </Text>
+          <Text style={s.subtitle}>{summary}</Text>
         ) : (
           !!hint && <Text style={s.subtitle}>{hint}</Text>
         )}
@@ -156,7 +165,7 @@ export function Agents({
             ))}
         </View>
       )}
-      {(counts.all > 0 || filter !== 'all') && (
+      {counts.all > 0 && (
         <View style={styles.filters}>
           {(
             [
@@ -216,7 +225,7 @@ export function Agents({
               {row.length < columns && <View style={s.grow} />}
             </View>
           ))}
-      {filter !== 'all' && counts[filter] === 0 && (
+      {visibleFilter !== 'all' && counts[visibleFilter] === 0 && (
         <Block style={styles.empty}>
           <Text accessibilityRole="header" style={s.h2}>
             {'No agents ' + filter}
@@ -246,7 +255,7 @@ function DeviceUsage({
   toggle(key: string): void;
 }) {
   const { s, colors } = useTheme();
-  const report = usePhoneReport(
+  const { report, status, retry } = usePhoneReportState(
     device,
     active,
     loadReport,
@@ -260,53 +269,75 @@ function DeviceUsage({
       <Text style={[s.label, styles.usageHost, { color: colors.muted }]}>
         {device.name}
       </Text>
-      {providers.map((name, index) => {
-        const entry = agents.find(agent => agentName(agent.name) === name);
-        const limits = entry?.usage.limits;
-        const key = JSON.stringify([
-          'limits',
-          device.device,
-          entry?.runner ?? name,
-        ]);
-        const open = !!folded[key];
-        return (
-          <View key={name} style={[styles.usageAgent, index > 0 && s.divider]}>
-            <AgentMark agent={name} size={25} />
-            <View style={s.grow}>
-              <View style={styles.usageLine}>
-                <Text style={[styles.usageTitle, s.strong]}>{name}</Text>
-                <View style={styles.usageValue}>
-                  <UsageReadings readings={entry?.usage.readings} end />
-                </View>
-              </View>
-              {!!limits?.length && (
-                <>
-                  <Rounded radius={8} style={styles.limitsFrame}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`${name} account limits on ${device.name}`}
-                      accessibilityState={{ expanded: open }}
-                      onPress={() => toggle(key)}
-                      android_ripple={{ color: colors.line }}
-                      style={styles.limits}
-                    >
-                      <Text style={s.small}>Account limits</Text>
-                      <Turn open={open}>
-                        <Icon name="right" color={colors.muted} size={12} />
-                      </Turn>
-                    </Pressable>
-                  </Rounded>
-                  {open && (
-                    <Appear rise={4} style={styles.limitRows}>
-                      <AccountLimits limits={limits} />
-                    </Appear>
+      {status === 'failed' ? (
+        <View style={styles.usageProblem}>
+          <Text style={s.meta}>Couldn’t read usage from this device.</Text>
+          <Button
+            title="Try again"
+            accessibilityLabel={'Retry usage on ' + device.name}
+            onPress={retry}
+          />
+        </View>
+      ) : status === 'off' || (report?.kind === 'usage' && !agents.length) ? (
+        <Text style={[s.meta, styles.usageNote]}>
+          {device.online
+            ? 'This device isn’t sharing agent usage.'
+            : 'Usage is unavailable while this device is offline.'}
+        </Text>
+      ) : (
+        providers.map((name, index) => {
+          const entry = agents.find(agent => agentName(agent.name) === name);
+          const limits = entry?.usage.limits;
+          const key = JSON.stringify([
+            'limits',
+            device.device,
+            entry?.runner ?? name,
+          ]);
+          const open = !!folded[key];
+          return (
+            <View
+              key={name}
+              style={[styles.usageAgent, index > 0 && s.divider]}
+            >
+              <AgentMark agent={name} size={25} />
+              <View style={s.grow}>
+                <View style={styles.usageLine}>
+                  <Text style={[styles.usageTitle, s.strong]}>{name}</Text>
+                  {status === 'ready' && (
+                    <View style={styles.usageValue}>
+                      <UsageReadings readings={entry?.usage.readings} end />
+                    </View>
                   )}
-                </>
-              )}
+                </View>
+                {!!limits?.length && (
+                  <>
+                    <Rounded radius={8} style={styles.limitsFrame}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${name} account limits on ${device.name}`}
+                        accessibilityState={{ expanded: open }}
+                        onPress={() => toggle(key)}
+                        android_ripple={{ color: colors.line }}
+                        style={styles.limits}
+                      >
+                        <Text style={s.small}>Account limits</Text>
+                        <Turn open={open}>
+                          <Icon name="right" color={colors.muted} size={12} />
+                        </Turn>
+                      </Pressable>
+                    </Rounded>
+                    {open && (
+                      <Appear rise={4} style={styles.limitRows}>
+                        <AccountLimits limits={limits} />
+                      </Appear>
+                    )}
+                  </>
+                )}
+              </View>
             </View>
-          </View>
-        );
-      })}
+          );
+        })
+      )}
     </Appear>
   );
 }
@@ -314,7 +345,9 @@ function DeviceUsage({
 function DeviceCard({
   device,
   tasks,
+  active,
   compact,
+  stackStatus,
   folded,
   toggle,
   onPeek,
@@ -322,7 +355,9 @@ function DeviceCard({
 }: {
   device: Device;
   tasks: Task[];
+  active: boolean;
   compact: boolean;
+  stackStatus: boolean;
   folded: Record<string, boolean>;
   toggle(key: string): void;
   onPeek?(task: Task): void;
@@ -400,7 +435,7 @@ function DeviceCard({
                     <Turn open={!folded[key]}>
                       <Icon name="right" color={colors.muted} size={14} />
                     </Turn>
-                    <Text style={[s.label, { color: colors.muted }]}>
+                    <Text style={[s.label, s.grow, { color: colors.muted }]}>
                       {folder}
                     </Text>
                   </Pressable>
@@ -410,6 +445,9 @@ function DeviceCard({
                     <Pressable
                       key={item.key}
                       accessibilityRole="button"
+                      accessibilityHint={
+                        'Opens the conversation on ' + device.name
+                      }
                       onPressIn={onPeek && (() => onPeek(item))}
                       onPress={() => onOpen(item)}
                       android_ripple={{ color: colors.line }}
@@ -433,8 +471,16 @@ function DeviceCard({
                           {agentName(item.agent) +
                             (item.folder ? ' · ' + item.folder : '')}
                         </Text>
+                        <SessionUpdated at={item.updatedAt} />
+                        {stackStatus && (
+                          <View style={styles.stackedStatus}>
+                            <StatusPill state={item.state} active={active} />
+                          </View>
+                        )}
                       </View>
-                      <StatusPill state={item.state} />
+                      {!stackStatus && (
+                        <StatusPill state={item.state} active={active} />
+                      )}
                       {!compact && (
                         <Icon name="right" color={colors.muted} size={15} />
                       )}
@@ -445,7 +491,9 @@ function DeviceCard({
           })
         ) : (
           <Text style={[s.secondary, s.divider, styles.none]}>
-            {device.online
+            {device.tasksPending
+              ? 'Loading shared sessions…'
+              : device.online
               ? 'No sessions shared right now.'
               : 'Shared sessions appear when this device is online.'}
           </Text>
@@ -458,7 +506,7 @@ const styles = StyleSheet.create({
   heading: { gap: 7, marginBottom: 8 },
   usage: { borderRadius: 8 },
   usageHeading: {
-    minHeight: 44,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
@@ -467,6 +515,8 @@ const styles = StyleSheet.create({
   usageTitle: { fontSize: 14 },
   usageGroup: { paddingHorizontal: 13, paddingBottom: 4 },
   usageHost: { paddingTop: 11, paddingBottom: 5 },
+  usageNote: { paddingBottom: 8 },
+  usageProblem: { alignItems: 'flex-start', gap: 6, paddingBottom: 8 },
   usageAgent: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -484,7 +534,7 @@ const styles = StyleSheet.create({
   },
   usageValue: { flexShrink: 1, marginLeft: 'auto' },
   limits: {
-    minHeight: 44,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -554,5 +604,6 @@ const styles = StyleSheet.create({
   rowCompact: { gap: 8 },
   titleCompact: { fontSize: 14 },
   sub: { marginTop: 3 },
+  stackedStatus: { alignSelf: 'flex-start', marginTop: 5 },
   none: { padding: 15 },
 });
