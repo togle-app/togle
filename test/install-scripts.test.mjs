@@ -276,7 +276,14 @@ test('the Linux installer retries a partial download and installs Beta alongside
   fs.writeFileSync(script, installers(pub, tag).sh)
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
   const release = await serve(key, { 'Togle-0.2.0-beta.1-arm64.AppImage': bytes, [filename]: bytes }, tag, (name, req, res) => {
-    if (name !== filename || ++attempts !== 1) return false
+    if (name !== filename) return false
+    if (++attempts !== 1) {
+      const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? '')?.[1])
+      if (start !== 8) return false
+      res.writeHead(206, { 'Content-Length': bytes.length - start, 'Content-Range': `bytes ${start}-${bytes.length - 1}/${bytes.length}` })
+      res.end(bytes.subarray(start))
+      return true
+    }
     res.writeHead(200, { 'Content-Length': bytes.length })
     res.write(bytes.subarray(0, 8), () => setTimeout(() => res.destroy(), 60))
     return true
