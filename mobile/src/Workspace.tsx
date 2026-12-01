@@ -28,6 +28,7 @@ import {
 } from './device-client';
 import { Icon } from './icons';
 import { refreshWhileVisible } from './refresh';
+import { shareReads } from './report-reads';
 import { arriving, leaving, motion, passing, useStill } from './motion';
 import {
   keepReport,
@@ -169,11 +170,17 @@ export function Workspace({
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
   const activeSession = tab === 'Agents' && !!selected && !!host;
   const canReply = connected && !!host?.canAct;
-  const loadReport = useCallback<LoadReport>(async (device, query) => {
-    const current = client.current;
-    if (!current) throw new Error('The device connection is closed.');
-    return current.readReport(device, query);
-  }, []);
+  // One read at a time for each host and kind of report, and one read for the same question: a page that opens joins
+  // the read its press started (see shareReads).
+  const loadReport = useMemo<LoadReport>(
+    () =>
+      shareReads(async (device, query) => {
+        const current = client.current;
+        if (!current) throw new Error('The device connection is closed.');
+        return current.readReport(device, query);
+      }),
+    [],
+  );
 
   useEffect(() => {
     // Only this client's authorized snapshots can seed an offline view. A fresh

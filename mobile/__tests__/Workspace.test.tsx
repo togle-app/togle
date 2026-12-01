@@ -494,7 +494,11 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
     await press('Review a release');
-    expect(said('Both releases build.')).toBe(true);
+    // The page joins the read that was started for it. A real computer answers a second read of the same kind,
+    // asked while the first is on its way, with nothing: the page then said "Could not load the conversation."
+    expect(readReport).toHaveBeenCalledTimes(1);
+    expect(said('Both releases build.')).toBe(false);
+    expect(said('Could not load the conversation.')).toBe(false);
     await press('Back to Agents');
     // The computer stops sharing what its sessions say, then shares again, and the next read does not come back.
     await Renderer.act(async () =>
