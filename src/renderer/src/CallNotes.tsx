@@ -5,7 +5,7 @@ import { splitNotes, type NotesKind } from '@shared/notes-sections'
 import { Icon, type IconName } from './Icon'
 import { Markdown } from './Markdown'
 import { MeetingTodos } from './MeetingTodo'
-import { useAccounts, useKeyConnections } from './Accounts'
+import { useAccounts, useKeyConnectionsRead } from './Accounts'
 import { Menu } from './Menu'
 import { openSettings } from './open-settings'
 
@@ -16,8 +16,11 @@ const KIND_ICON: Record<NotesKind, IconName | null> = { marked: 'pin', decided: 
 const writtenBy = (by?: string): string => (by === 'chatgpt' ? 'Written with your ChatGPT plan' : by === 'compat' ? 'Written with your key' : by === 'claude' ? 'Written with Claude' : '')
 
 function NotesAccountChoice({ record, write }: { record: CallSession; write: (sourceId?: string) => void }) {
-  const { accounts } = useAccounts()
-  const connections = useKeyConnections()
+  const { accounts, read: accountsRead } = useAccounts()
+  const { connections, read: connectionsRead } = useKeyConnectionsRead()
+  // Before both lists have been read, an empty one is not "no account": "Connect an account" would be offered for a
+  // moment to someone who has one. Nothing is offered until both are in.
+  if (!accountsRead || !connectionsRead) return null
   const sources = [...accounts.filter(account => account.signedIn), ...connections.filter(connection => connection.hasKey || connection.kind === 'local')]
   const original = record.minutes?.sourceId ?? record.ai?.tasks.background.sourceId ?? record.accountId
   const action = record.summary ? 'Update notes' : 'Write notes'
