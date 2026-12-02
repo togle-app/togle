@@ -8,6 +8,7 @@ import { MAX_LINE } from '../channel/protocol'
 import { listTasks, startTask } from '../channel/register'
 import { ChannelServer } from '../channel/server'
 import { betaRelay } from '../release-channel'
+import { cloudflareRelayUrl } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend } from '../runners/claude'
 import { CodexBackend } from '../runners/codex'
@@ -235,6 +236,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     })
     const host: Reach = reach = new Reach({
       courier,
+      cloudflareRelay: cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY),
       name: () => os.hostname().slice(0, 60),
       store: storage,
       kind: 'server',

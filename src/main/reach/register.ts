@@ -7,6 +7,7 @@ import { readSecret, writeSecret } from '../storage'
 import { Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
 import { betaBuild, betaRelay } from '../release-channel'
+import { cloudflareRelayUrl } from './cloudflare'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
   if (app.isPackaged) return betaBuild ? { courier: betaRelay, hostedBeta: true } : undefined
@@ -75,6 +76,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   }
   const reach = new Reach({
     courier: config.courier,
+    cloudflareRelay: cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY),
     hostedBeta: config.hostedBeta,
     approveDeviceChange,
     phonePilot: config.hostedBeta || process.env.TOGLE_PHONE_PILOT === '1',

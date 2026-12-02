@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict'
+import { createPublicKey, randomBytes, verify } from 'node:crypto'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import os from 'node:os'
+import { test } from 'node:test'
+import { setTimeout as wait } from 'node:timers/promises'
+import { WebSocketServer } from 'ws'
+import { fakeCourier } from './fake-courier.mjs'
+import { CourierLink, Reach, makeIdentity } from './.build/togle.mjs'
+
+const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+const access = 'fixture-account-token'
+const service = 'https://relay.example.test'
+const keyPrefix = Buffer.from('302a300506032b6570032100', 'hex')
+
+function signed(key, text, signature) {
+  const publicKey = createPublicKey({ key: Buffer.concat([keyPrefix, Buffer.from(key, 'base64url')]), type: 'spki', format: 'der' })
+  return verify(null, Buffer.from(text), publicKey, Buffer.from(signature, 'base64url'))
+}
+
+function memoryStore() {
+  const values = new Map()
+  return { values, read: async name => structuredClone(values.get(name) ?? null), write: async (name, value) => values.set(name, structuredClone(value)) }
+}
+
+async function until(check, label) {
+  const deadline = Date.now() + 6000
+  do {
+    if (check()) return
+    await wait(15)
+  } while (Date.now() < deadline)
+  assert.fail('Timed out waiting for ' + label)
+}
+
+async function fastCourier() {
+  const sockets = new WebSocketServer({ noServer: true })
+  const members = new Map()
+  const credentials = new Map()
+  const attempted = []
+  const deliveries = []
+  const errors = []
+  let holdServer = Promise.withResolvers()
+  let origin
+  const server = createServer(async (request, response) => {
+    if (request.method !== 'POST' || request.url !== '/v1/admission') return response.writeHead(404).end()
+    try {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      const { owner, pass, deviceProof } = body
+      const [payload, signature] = pass.split('.')
+      const member = JSON.parse(Buffer.from(payload, 'base64url').toString())
+      assert.equal(member.owner, owner.device)
+      assert.equal(member.account, account)
+      assert.equal('name' in member, false)
+      assert.equal('presence' in member, false)
+      assert.ok(signed(owner.sign, 'togle-courier-roster-pass-v1\n' + payload, signature))
+      attempted.push(member.kind)
+      if (member.kind === 'server') {
+        assert.equal(request.headers.authorization, undefined)
+        assert.equal(deviceProof.account, account)
+        assert.ok(signed(member.sign,
+          'togle-courier-device-admission-v1\n' + JSON.stringify({ origin, pass, at: deviceProof.at }), deviceProof.signature))
+        await holdServer.promise
+      } else {
+        assert.equal(request.headers.authorization, 'Bearer ' + access)
+        assert.equal(deviceProof, undefined)
+      }
+      if (response.destroyed) return
+      const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
+      credentials.set(token, member)
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ token, expiresAt: Date.now() + 60_000 }))
+    } catch (error) {
+      errors.push(error)
+      response.writeHead(403).end()
+    }
+  })
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      assert.equal(request.url, '/v1?handshake=early')
+      const member = credentials.get((request.headers.authorization ?? '').replace(/^Bearer /, ''))
+      assert.ok(member)
+      sockets.handleUpgrade(request, socket, head, ws => {
+        const send = frame => ws.send(JSON.stringify(frame))
+        const nonce = randomBytes(32).toString('base64url')
+        let active = false
+        send({ t: 'challenge', nonce })
+        ws.on('message', raw => {
+          try {
+            const frame = JSON.parse(String(raw))
+            if (!active) {
+              assert.deepEqual(Object.keys(frame).sort(), ['signature', 't'])
+              assert.equal(frame.t, 'prove')
+              assert.ok(signed(member.sign, 'togle-courier-hello\n' + JSON.stringify({ device: member.device, nonce }), frame.signature))
+              active = true
+              send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()] })
+              for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
+              members.set(member.device, ws)
+              return
+            }
+            if (frame.t === 'devices') {
+              send({ t: 'ok', id: frame.id, devices: [...members.keys()].map(device => ({ device, online: true })) })
+              return
+            }
+            assert.equal(frame.t, 'send')
+            assert.equal(frame.box.from, member.device)
+            const peer = members.get(frame.box.to)
+            if (!peer) return send({ t: 'error', id: frame.id, code: 'later', message: 'The peer is offline.' })
+            deliveries.push(frame.box)
+            peer.send(JSON.stringify({ t: 'box', box: frame.box, at: Date.now() }))
+            send({ t: 'ok', id: frame.id, queued: false })
+          } catch (error) { errors.push(error); ws.close(1008) }
+        })
+        ws.on('close', () => {
+          if (members.get(member.device) !== ws) return
+          members.delete(member.device)
+          for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: false }))
+        })
+      })
+    } catch (error) { errors.push(error); socket.destroy() }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  origin = 'http://127.0.0.1:' + server.address().port
+  return {
+    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, deliveries, errors,
+    allowServer: () => holdServer.resolve(),
+    pauseServer: () => { holdServer = Promise.withResolvers() },
+    async close() {
+      holdServer.resolve()
+      for (const socket of sockets.clients) socket.terminate()
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
+  }
+}
+
+test('stopping aborts timed Cloudflare admission before a socket can open', async () => {
+  const pending = Promise.withResolvers()
+  let signal
+  let opens = 0
+  const link = new CourierLink({
+    url: service.replace('https:', 'wss:') + '/v1', identity: makeIdentity(), kind: 'computer',
+    admission: current => { signal = current; return pending.promise },
+    open: () => { opens++; throw Error('Unexpected socket') }
+  })
+  link.start()
+  link.start()
+  assert.ok(signal)
+  assert.equal(opens, 0)
+  link.stop()
+  assert.equal(signal.aborted, true)
+  pending.resolve('late-grant')
+  await wait(0)
+  assert.equal(opens, 0)
+  assert.equal(link.state, 'off')
+})
+
+test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {
+  const legacy = await fakeCourier({ tokens: new Map([[access, account]]) })
+  const fast = await fastCourier()
+  const store = memoryStore()
+  const desktop = new Reach({
+    courier: legacy.url, cloudflareRelay: fast.url, name: () => 'Managing PC', kind: 'computer',
+    store: memoryStore(), hostedBeta: true, delays: [50, 100],
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder: os.tmpdir(), mine: true,
+    state: 'working', commandsRunning: false, pending: [], line: 'Working', updatedAt: Date.now() }
+  const host = new Reach({
+    courier: legacy.url, cloudflareRelay: fast.url, name: () => 'Linux host', kind: 'server', hostedBeta: true, store, delays: [50, 100],
+    desktopActivity: true,
+    tasks: {
+      list: async () => [{ ...task }], answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,
+      phone: {
+        detail: async () => ({ task: { ...task }, log: [{ id: 1, kind: 'agent', at: Date.now(), text: task.title }] }),
+        history: async () => null, model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }),
+        limits: () => []
+      }
+    }
+  })
+  t.after(async () => { desktop.stop(); host.stop(); await Promise.all([legacy.close(), fast.close()]) })
+
+  await Promise.all([desktop.start(), host.start()])
+  await desktop.connectAccount()
+  await until(() => desktop.state().standing === 'member', 'the PC to establish the group')
+  await host.showCode()
+  await desktop.addByCode(host.state().code.code, 'server')
+  await until(() => desktop.state().adding?.stage === 'confirm', 'the PC to approve the server')
+  await desktop.confirmAdd()
+  await until(() => host.state().standing === 'member', 'legacy enrollment of the server')
+  await until(() => fast.attempted.includes('server'), 'the server to request Cloudflare admission')
+  const hostId = host.state().me.device
+  const desktopId = desktop.state().me.device
+  assert.ok(store.values.get('reach-book').relayPass)
+  assert.equal(fast.members.has(hostId), false)
+
+  const title = () => desktop.remoteTasks().find(device => device.device === hostId)?.tasks[0]?.title
+  await host.setSharedFolder(task.folder)
+  await until(() => title() === task.title, 'sharing through the current relay while admission is pending')
+
+  fast.allowServer()
+  await until(() => fast.members.has(hostId) && fast.members.has(desktopId), 'both early handshakes')
+  const sendUpdate = async (newTitle, cloudflare) => {
+    const before = fast.deliveries.filter(box => box.from === hostId).length
+    task.title = newTitle
+    task.updatedAt = Date.now()
+    host.tasksChanged()
+    await until(() => title() === newTitle, 'the new shared task title')
+    const after = fast.deliveries.filter(box => box.from === hostId).length
+    assert.equal(after > before, cloudflare)
+  }
+  await sendUpdate('Cloudflare update', true)
+
+  fast.pauseServer()
+  const firstSocket = fast.members.get(hostId)
+  const requests = fast.attempted.length
+  firstSocket.terminate()
+  await until(() => fast.attempted.length > requests && !fast.members.has(hostId), 'a new admission after the interrupted socket')
+  await sendUpdate('Update while reconnecting', false)
+  fast.allowServer()
+  await until(() => fast.members.has(hostId) && fast.members.get(hostId) !== firstSocket, 'the new Cloudflare socket')
+
+  await sendUpdate('Cloudflare update after reconnect', true)
+  const beforeRead = fast.deliveries.length
+  const report = await desktop.readSession(hostId, task.key)
+  assert.equal(report.activity[0].text, task.title)
+  assert.deepEqual(new Set(fast.deliveries.slice(beforeRead).map(box => box.from)), new Set([desktopId, hostId]))
+  assert.deepEqual(fast.errors, [])
+})

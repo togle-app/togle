@@ -22,6 +22,7 @@ import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome 
 import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, pilotQuestion, recentTasks, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
+import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, type RelayPass } from './cloudflare'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -45,6 +46,7 @@ export interface ReachOptions {
   hostedBeta?: boolean
   approveDeviceChange?: (operation: 'enable' | 'recover' | 'save') => Promise<void>
   courier: string
+  cloudflareRelay?: string
   store: ReachStore
   /** What this install is: the app on a computer you sit at, or the connector on a server. */
   kind: DeviceKind
@@ -71,7 +73,7 @@ export interface ReachOptions {
 
 /** What passes between two devices, inside a locked box. */
 type Note =
-  | { kind: 'book'; book: BookData }
+  | { kind: 'book'; book: BookData; relayPass?: RelayPass }
   | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean; desktopReports?: boolean }
   | { kind: 'want'; at: number }
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
@@ -93,6 +95,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private identity?: Identity
   private book?: Book
   private link?: CourierLink
+  private cloudflare?: CourierLink
+  private readonly cloudflareOnline = new Set<string>()
+  private relayPass?: unknown
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
   private problem?: string
@@ -158,8 +163,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       await this.options.store.write(FILES.identity, this.identity)
     }
     this.recovery = (await this.options.store.read<{ account: string; key: RecoveryKey }>('reach-recovery')) ?? undefined
-    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; account?: string; sharingKey?: string }>(FILES.book)
+    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; account?: string; sharingKey?: string; relayPass?: unknown }>(FILES.book)
     this.boundAccount = saved?.account
+    if (this.options.kind === 'server') this.relayPass = saved?.relayPass
     this.legacyBinding = this.options.kind === 'computer' && !!saved?.book && !Object.hasOwn(saved, 'account')
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
     if (saved?.standing === 'removed') this.standing = 'removed'
@@ -203,6 +209,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     clearTimeout(this.sharing)
     this.sharing = undefined
     this.shareAgain = false
+    this.stopCloudflare()
     this.link?.stop()
     for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Togle is closing.')) }
     this.asked.clear()
@@ -707,6 +714,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       // Pairing rooms are tied to the socket that opened them.
       if (link.state === 'connecting' && this.code && this.standing !== 'member') this.codeEnded()
       if (link.state !== 'member') {
+        this.stopCloudflare()
         this.online.clear()
         if (this.invite) {
           this.invite = undefined
@@ -793,6 +801,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       await this.saveBook()
     }
     if (this.link?.welcome?.connection !== 'on') this.remote.clear()
+    this.connectCloudflare()
     if (member && this.standing === 'member' && this.link?.welcome?.connection === 'on') {
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device)
       await this.renew()
@@ -888,12 +897,92 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return key
   }
 
+  private cloudflareClaim(): { owner: Pass; credential: RelayPass } | undefined {
+    const { identity, book } = this
+    if (!identity || !book || this.standing !== 'member' || this.accountPaused() ||
+        this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
+    const owner = book.issuers()[0]
+    const me = book.trusted(identity.device, this.now)
+    if (!owner || !me || this.link.welcome.owner !== owner.device) return
+    if (this.options.kind === 'computer' && book.manages(identity.device) && this.boundAccount) {
+      return { owner, credential: issueRelayPass(identity, this.boundAccount, me) }
+    }
+    if (this.options.kind === 'server') {
+      const credential = acceptRelayPass(this.relayPass, owner, me, this.now)
+      if (credential) return { owner, credential }
+    }
+  }
+
+  private connectCloudflare(): void {
+    const relay = this.options.cloudflareRelay
+    const identity = this.identity
+    if (!relay || !identity) return
+    if (!this.cloudflareClaim()) return this.stopCloudflare()
+    if (this.cloudflare) return
+    const fast = new CourierLink({
+      url: relay, identity, kind: this.options.kind, open: this.options.open,
+      delays: this.options.delays ?? [500, 1_000, 2_000, 5_000, 15_000],
+      admission: async signal => {
+        const claim = this.cloudflareClaim()
+        if (!claim) throw new Error('The device group has no Cloudflare admission.')
+        const { owner, credential } = claim
+        const access = this.options.kind === 'server' ? identity : await this.options.account?.token()
+        if (!access || signal.aborted || (typeof access === 'string' && this.options.account?.who()?.user !== credential.account)) {
+          throw new Error('The device group could not authenticate to Cloudflare.')
+        }
+        return requestCloudflareAdmission(relay, owner, credential, access, signal)
+      }
+    })
+    this.cloudflare = fast
+    fast.on('state', state => { if (state !== 'member') this.cloudflareOnline.clear() })
+    fast.on('welcome', welcome => {
+      if (!welcome.member || welcome.owner !== this.book?.issuers()[0]?.device || welcome.connection !== 'on') return this.stopCloudflare()
+      this.cloudflareOnline.clear()
+      for (const device of welcome.online) this.cloudflareOnline.add(device)
+    })
+    fast.on('online', (device, online) => {
+      if (online) this.cloudflareOnline.add(device)
+      else this.cloudflareOnline.delete(device)
+    })
+    fast.on('box', box => {
+      if (fast.state === 'member' && this.canUseCloudflare(box.from)) void this.received(box).catch(() => undefined)
+    })
+    fast.start()
+  }
+
+  private stopCloudflare(): void {
+    this.cloudflare?.stop()
+    this.cloudflare = undefined
+    this.cloudflareOnline.clear()
+  }
+
+  private canUseCloudflare(device: string): boolean {
+    if (!this.online.has(device)) return false
+    const role = this.book?.trusted(device, this.now)?.role
+    return this.options.kind === 'server' ? role === 'computer' && this.book?.manages(device) === true : role === 'server'
+  }
+
+  private bookNote(member: Pass): Extract<Note, { kind: 'book' }> {
+    const relayPass = this.options.cloudflareRelay && member.role === 'server' && this.identity && this.boundAccount &&
+      this.book?.manages(this.identity.device) ? issueRelayPass(this.identity, this.boundAccount, member) : undefined
+    return { kind: 'book', book: this.book!.for(member), ...(relayPass ? { relayPass } : {}) }
+  }
+
   private async send(device: string, note: Note): Promise<void> {
     const pass = this.book?.trusted(device, this.now)
     if (!pass || !this.identity || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') {
       throw new Error('Remote access to this device is unavailable.')
     }
     const box: Box = lock(this.keyFor(pass), this.identity.device, device, note)
+    if (note.kind !== 'book' && this.cloudflare?.state === 'member' && this.cloudflareOnline.has(device) && this.canUseCloudflare(device)) {
+      try {
+        await this.cloudflare.request({ t: 'send', box })
+        return
+      } catch (error) {
+        // Only retry when the relay confirms that it could not deliver the message.
+        if (!(error instanceof CourierError && error.fromRelay && error.code === 'later')) throw error
+      }
+    }
     await this.link!.request({ t: 'send', box, keep: note.kind === 'book' })
   }
 
@@ -902,7 +991,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const pass = this.book?.trusted(device, this.now)
     if (!pass) return
     try {
-      await this.send(device, { kind: 'book', book: this.book!.for(pass) })
+      await this.send(device, this.bookNote(pass))
       if (pass.role !== 'server' && this.options.tasks) await this.sendTasks(pass)
       if (this.options.kind !== 'server') await this.send(device, { kind: 'want', at: this.now })
     } catch { /* offline again; it is greeted when it is back */ }
@@ -911,7 +1000,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private async sendBookToAll(): Promise<void> {
     for (const device of this.online) {
       const pass = this.book?.trusted(device, this.now)
-      if (pass) await this.send(device, { kind: 'book', book: this.book!.for(pass) }).catch(() => undefined)
+      if (pass) await this.send(device, this.bookNote(pass)).catch(() => undefined)
     }
   }
 
@@ -1013,10 +1102,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     switch (note.kind) {
       case 'book': {
-        if (!this.book!.merge(note.book, this.now)) return
+        const changed = this.book!.merge(note.book, this.now)
         if (this.book!.wasRemoved(this.identity.device)) return this.letGo()
+        const me = this.book!.trusted(this.identity.device, this.now)
+        const incoming = this.options.cloudflareRelay && this.options.kind === 'server' &&
+          me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+        const current = me && acceptRelayPass(this.relayPass, pass, me, this.now)
+        if (!changed && (!incoming || incoming.pass === current?.pass)) return
+        const previousRelayPass = this.relayPass
+        if (incoming) this.relayPass = incoming
         this.checkSessionReads()
-        await this.saveBook()
+        try { await this.saveBook() }
+        catch (error) {
+          if (incoming && this.relayPass === incoming) this.relayPass = previousRelayPass
+          throw error
+        }
+        this.connectCloudflare()
         this.emit('changed')
         return
       }
@@ -1263,6 +1364,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
+    this.stopCloudflare()
+    this.relayPass = undefined
     this.standing = 'removed'
     if (this.options.hostedBeta && this.options.kind === 'server') this.resetServerSharing()
     this.invite = undefined
@@ -1288,6 +1391,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     await this.options.store.write(FILES.book, {
       standing: this.standing,
       account: this.boundAccount ?? null,
+      ...(this.relayPass ? { relayPass: this.relayPass } : {}),
       ...(this.book ? { book: this.book.data() } : {}),
       ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
     })

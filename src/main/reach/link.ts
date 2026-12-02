@@ -12,7 +12,7 @@ export type LinkState = 'off' | 'connecting' | 'guest' | 'member' | 'refused'
 /** An error the courier answered with, or one of the connection's own ('later'). */
 export class CourierError extends Error {
   readonly code: ErrorCode
-  constructor(code: ErrorCode, message: string) {
+  constructor(code: ErrorCode, message: string, readonly fromRelay = false) {
     super(message)
     this.code = code
   }
@@ -40,8 +40,10 @@ export interface LinkOptions {
   identity: Identity
   kind: DeviceKind
   accountToken?: () => Promise<string | undefined>
+  /** Fetches a Cloudflare WebSocket credential before opening an early-handshake connection. */
+  admission?: (signal: AbortSignal) => Promise<string>
   /** Opens a socket (a test can hand its own). */
-  open?: (url: string) => WebSocket
+  open?: (url: string, headers?: Record<string, string>) => WebSocket
   /** How long to wait before each try after a drop. */
   delays?: number[]
 }
@@ -56,6 +58,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   refusal?: Refused
   private readonly options: LinkOptions
   private socket?: WebSocket
+  private pendingAdmission?: AbortController
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
@@ -78,6 +81,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
    * Connects using the account token and an optional explicit activation or recovery.
    */
   signInWith(account: string, purpose: { pairOnly?: boolean; recovery?: string; previous?: RecoveryKey } = {}): void {
+    this.cancelAdmission()
     this.signIn = { account, ...purpose }
     this.wanted = true
     this.refusal = undefined
@@ -91,6 +95,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   stop(): void {
+    this.cancelAdmission()
     this.signIn = undefined
     this.welcome = undefined
     this.wanted = false
@@ -130,22 +135,63 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   private connect(): void {
     clearTimeout(this.retry)
+    if (!this.wanted || this.socket || this.pendingAdmission) return
     this.set('connecting')
+    const admission = this.options.admission
+    if (!admission) return this.openSocket()
+    const attempt = new AbortController()
+    this.pendingAdmission = attempt
+    void admission(attempt.signal).then(token => {
+      if (this.pendingAdmission !== attempt) return
+      this.openSocket(token)
+      this.pendingAdmission = undefined
+    }).catch(() => {
+      if (this.pendingAdmission !== attempt) return
+      this.pendingAdmission = undefined
+      this.retryLater()
+    })
+  }
+
+  private cancelAdmission(): void {
+    this.pendingAdmission?.abort()
+    this.pendingAdmission = undefined
+  }
+
+  private openSocket(token?: string): void {
     const { identity, kind } = this.options
-    const socket = this.options.open?.(this.options.url) ?? new WebSocket(this.options.url, { maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000 })
+    let url = this.options.url
+    const headers = token ? { Authorization: 'Bearer ' + token } : undefined
+    if (token) {
+      const early = new URL(url)
+      early.searchParams.set('handshake', 'early')
+      url = early.href
+    }
+    const socket = this.options.open?.(url, headers) ?? new WebSocket(url, {
+      ...(headers ? { headers } : {}), maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000
+    })
     this.socket = socket
-    socket.on('open', () => socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind })))
+    const handshake = token ? setTimeout(() => socket.terminate(), 15_000) : undefined
+    handshake?.unref?.()
+    if (!token) socket.on('open', () => socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind })))
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
       let frame: Down
       try { frame = JSON.parse(String(data)) as Down } catch { return }
+      if (frame.t === 'welcome') clearTimeout(handshake)
       this.receive(socket, frame)
     })
-    socket.on('close', () => this.closed(socket))
+    socket.on('close', () => { clearTimeout(handshake); this.closed(socket) })
     socket.on('error', () => { /* close follows */ })
   }
 
   private async prove(socket: WebSocket, nonce: string): Promise<void> {
+    if (this.options.admission) {
+      if (socket === this.socket && socket.readyState === WebSocket.OPEN) {
+        const signature = signWith(this.options.identity, HELLO_PURPOSE, { device: this.options.identity.device, nonce })
+        socket.send(JSON.stringify({ t: 'prove', signature }))
+      }
+      return
+    }
     const explicit = this.signIn
     const account = explicit ? undefined : await this.options.accountToken?.()
     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return
@@ -196,7 +242,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         if (!waiter || !frame.id) return
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
-        waiter.reject(new CourierError(frame.code, frame.message))
+        waiter.reject(new CourierError(frame.code, frame.message, true))
         return
       }
       case 'box': this.emit('box', frame.box, frame.at); return
@@ -214,6 +260,10 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.socket = undefined
     this.failWaiting()
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
+    this.retryLater()
+  }
+
+  private retryLater(): void {
     this.set('connecting')
     const delays = this.options.delays ?? DELAYS
     const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
