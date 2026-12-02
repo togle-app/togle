@@ -53,7 +53,16 @@ function start(rec) {
 }
 
 const [command] = argv
-if (command === '--version') out('2.1.999 (Fake Claude)')
+const trustedFolder = path.join(home, 'trusted-folder')
+if (!command && process.env.FAKE_UNTRUSTED) {
+  out('Trust this folder? Press y to trust or n to leave.')
+  process.stdin.setRawMode?.(true)
+  process.stdin.on('data', data => {
+    if (String(data).trim() !== 'y') return
+    fs.writeFileSync(trustedFolder, process.cwd())
+    out('Folder approved')
+  })
+} else if (command === '--version') out('2.1.999 (Fake Claude)')
 else if (command === '--help') out('Usage: claude [options]\n  --bg, --background   Start the session in the background')
 else if (command === 'agents') {
   // A slow runner starts a program late, and the list reads what the sessions say only then: FAKE_CLAUDE_AGENTS_MS (default 0) is how long it waits first.
@@ -81,7 +90,9 @@ else if (command === 'agents') {
     else if (!word.startsWith('--')) words = rest.slice(at)
     if (words.length) break
   }
-  if (process.env.FAKE_UNTRUSTED) { console.error(`Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.`); process.exit(1) }
+  if (process.env.FAKE_UNTRUSTED && (!fs.existsSync(trustedFolder) || fs.readFileSync(trustedFolder, 'utf8') !== process.cwd())) {
+    console.error('Workspace not trusted. Open Claude Code in the folder and review the prompt.'); process.exit(1)
+  }
   const running = resume ? all().find((rec) => rec.sessionId === resume && alive(rec.pid)) : undefined
   const savedOptions = resume && process.env.FAKE_CLAUDE_SAVED_OPTIONS && settings
     ? all().find((rec) => rec.sessionId === resume) : undefined
@@ -259,6 +270,7 @@ async function session(job) {
     client = socket
     socket.write(lines.join(''))
     let line = ''
+    let lastTyped = 0
     const connected = Date.now()
     const ready = Number(process.env.FAKE_CLAUDE_READY_MS ?? 0)
     // The keys that edit the prompt, counted in the job file: the Up arrow (it gives a queue back to the prompt), the Down arrow (it puts back what
@@ -288,6 +300,7 @@ async function session(job) {
         }
         if (pasting) {
           line += key === '\r' ? '\n' : key
+          lastTyped = Date.now()
           socket.write(key === '\r' ? '\r\n' : key)
           continue
         }
@@ -311,17 +324,23 @@ async function session(job) {
         // The rewind menu takes what is typed as its own.
         if (menu) continue
         if (key === '\r' || key === '\n') {
+          const heard = read(job)?.heard ?? []
+          if (line && (Date.now() - lastTyped < Number(process.env.FAKE_CLAUDE_SUBMIT_AFTER_MS ?? 0) ||
+              heard.length >= Number(process.env.FAKE_CLAUDE_DROP_AFTER ?? Infinity))) continue
           const said = line
           line = ''
           // What it heard, as the line it was given (line breaks of a paste among them): the screen's text is wrapped and rewritten on its way.
-          write(job, { lastHeard: said })
+          write(job, { lastHeard: said, heard: [...heard, said].slice(-100) })
           socket.write('\r\n')
           if (typed && (said === 'y' || said === 'n')) typed(said === 'y')
           else if (typed && (said === '1' || said === '2')) typed(said === '1')
           else turn = turn.then(() => handle(said))
         } else {
           line += key
-          socket.write(key)
+          lastTyped = Date.now()
+          const delay = Number(process.env.FAKE_CLAUDE_DELAY_ECHO_MS ?? 0)
+          if (delay) setTimeout(() => { if (!socket.destroyed) socket.write(key) }, delay)
+          else socket.write(key)
         }
       }
     })

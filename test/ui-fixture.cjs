@@ -700,6 +700,8 @@ module.exports = function install(fixture) {
     return typeof text === 'string' ? clone({ text, cut: text.length > 24000 }) : null
   }
   let failTask = false
+  let folderTrusted = !fixture.folderTrust
+  const folderReviewKey = 'claude:fixture-folder-review'
   // An agent that wants the person signed in first (Cline): it refuses a task, and offers its ways of signing in, until one is used.
   let signIn = null, signInFails = false
   api.agentSignInChoices = async runner => (signIn && signIn.runner === runner ? clone(signIn.choices) : [])
@@ -711,6 +713,7 @@ module.exports = function install(fixture) {
   }
   api.startRunnerTask = async request => {
     record('startRunnerTask', [request])
+    if (request.runner === 'claude' && !folderTrusted) throw new Error('Review this folder in Claude Code before starting the task.')
     if (signIn && signIn.runner === request.runner) throw new Error(signIn.name + ' needs you to sign in first.')
     if (failTask) { failTask = false; throw new Error('That folder is not there.') }
     const started = task('claude:new' + ++sequence, { title: request.prompt.slice(0, 40), folder: request.folder, runner: request.runner, state: 'working', mine: true, line: 'Working…', log: [{ id: 100 + sequence, at: Date.now(), kind: 'you', text: request.prompt }] })
@@ -845,8 +848,18 @@ module.exports = function install(fixture) {
   // A task in a terminal of Togle's own: what it printed (a test adds to it with onTerminalData), and what is sent to it.
   const terminals = new Map()
   api.terminalRead = async key => { record('terminalRead', [key]); return clone(terminals.get(key) ?? { text: '', end: 0 }) }
-  api.terminalWrite = async (key, data) => { record('terminalWrite', [key, data]) }
+  api.terminalWrite = async (key, data) => {
+    record('terminalWrite', [key, data])
+    if (key === folderReviewKey && data === 'y') folderTrusted = true
+  }
   api.terminalResize = async (key, cols, rows) => { record('terminalResize', [key, cols, rows]) }
+  api.reviewClaudeFolder = async folder => {
+    record('reviewClaudeFolder', [folder])
+    const text = 'Do you trust this folder?\r\n'
+    terminals.set(folderReviewKey, { text, end: text.length })
+    return folderReviewKey
+  }
+  api.closeFolderReview = async key => { record('closeFolderReview', [key]); terminals.delete(key) }
   // A picture pasted into a terminal: kept where main keeps one (pasted-pictures.ts), here only by name. A type that is no picture fails as main's does.
   api.savePastedPicture = async (bytes, type) => {
     record('savePastedPicture', [bytes?.length ?? 0, type])

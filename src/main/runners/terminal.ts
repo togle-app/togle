@@ -251,6 +251,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    * screen. Another program gets the reply typed, as before.
    */
   protected readonly pastesLongReplies: boolean = false
+  protected readonly typedThenEnterMs: number = 150
   // Printed and not sent to the window yet, and where that starts.
   private unsent = ''
   private unsentAt = 0
@@ -425,14 +426,25 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    * A reply sent from a view that has no screen on it: the words as one line, and Enter, as the person would on the screen.
    * A line that starts as a command of the agent's own ("/", "!") is not sent: it asks things on the screen that nobody is looking at.
    */
-  async submit(text: string): Promise<void> {
+  async submit(text: string, beforeEnter?: () => void): Promise<void> {
     const line = oneLine(text)
     if (!line) return
     refuseCommand(line)
     const { keys, pasted } = replyKeys(text, this.pastesLongReplies && this.modesNow.has(BRACKETED_PASTE))
+    const printed = this.printed
     this.write(keys)
     // Enter a moment after the words: a program that takes a burst of keys as pasted text would hold the Enter in it.
-    await new Promise((resolve) => setTimeout(resolve, pasted ? PASTE_THEN_ENTER_MS : 150))
+    await new Promise((resolve) => setTimeout(resolve, pasted ? PASTE_THEN_ENTER_MS : this.typedThenEnterMs))
+    // Give a slow Claude screen a chance to draw the input before pressing Enter.
+    if (beforeEnter && !this.ended && this.printed === printed) {
+      await new Promise<void>(resolve => {
+        const finish = () => { clearTimeout(timer); stop(); resolve() }
+        const timer = setTimeout(finish, 650)
+        const stop = this.onOutput(finish)
+      })
+    }
+    beforeEnter?.()
+    if (this.ended) throw new Error('The terminal closed before submitting the reply.')
     this.write('\r')
   }
 

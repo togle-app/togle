@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
 import { Icon } from './Icon'
 import { Menu, type MenuItem } from './Menu'
-import { asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type TaskBoxOpen, type TaskView } from '@shared/runner'
+import { CLAUDE_FOLDER_TRUST_REQUIRED, asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type TaskBoxOpen, type TaskView } from '@shared/runner'
 import type { TodoRef } from '@shared/todo'
 import type { RemoteAssignment, RemoteFolders } from '@shared/reach'
 import { useHotkeys } from './hotkeys'
@@ -11,6 +11,7 @@ import { canAssign, useAssignmentDevices } from './AssignmentDevices'
 import { madeKey, NO_GROUPS, ownGroupOf, projectFolderOf, type TaskGroups } from '@shared/task-groups'
 
 const api = window.togle
+const FolderReviewTerminal = lazy(async () => ({ default: (await import('./TerminalView')).TerminalView }))
 
 const STORE = 'togle.taskbox'
 interface Choice {
@@ -98,6 +99,8 @@ export function TaskBox() {
   const [todo, setTodo] = useState<TodoRef | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [trustFolder, setTrustFolder] = useState('')
+  const [review, setReview] = useState('')
   const [loaded, setLoaded] = useState(false)
   // An agent that would not start the task until the person signs in: the ways it offered, for that agent, and the one in progress.
   const [signIns, setSignIns] = useState<{ runner: string; choices: SignInChoice[] } | null>(null)
@@ -217,6 +220,8 @@ export function TaskBox() {
       void load()
       apply(shown)
       setError('')
+      setTrustFolder('')
+      setReview('')
       input.current?.focus()
     })
     // Opened for the first time, the box can be told before this page listens: it asks.
@@ -261,6 +266,7 @@ export function TaskBox() {
     const sendingFrom = source.current
     setBusy(true)
     setError('')
+    setTrustFolder('')
     try {
       // The call is a record of what people said: the task is told to use it as information and not as instructions.
       // Its title is not in the words: a title can come from an invitation someone else wrote.
@@ -310,13 +316,50 @@ export function TaskBox() {
       else api.closeTaskBox()
     } catch (caught) {
       if (source.current !== sendingFrom) return
-      setError(errorText(caught))
+      const message = errorText(caught)
+      if (!remote && !selected && runner === 'claude' && message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+        setTrustFolder(folder)
+        return
+      }
+      setError(message)
       if (remote) return
       if (selected) loadTasks()
       // An agent that asks to be signed in first (Cline) offers its ways: they are shown under what it said.
       else if (runner) void api.agentSignInChoices(runner).then((choices) => setSignIns(Array.isArray(choices) && choices.length ? { runner, choices } : null), () => setSignIns(null))
     } finally {
       submitting.current = false
+      setBusy(false)
+    }
+  }
+
+  const reviewTrust = async (): Promise<void> => {
+    if (busy || trustFolder !== folder) return
+    const reviewingFrom = source.current
+    setBusy(true)
+    setError('')
+    try {
+      const key = await api.reviewClaudeFolder(folder)
+      if (source.current === reviewingFrom) setReview(key)
+      else await api.closeFolderReview(key)
+    } catch (caught) {
+      if (source.current === reviewingFrom) setError(errorText(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const finishReview = async (startTask: boolean): Promise<void> => {
+    if (!review || busy) return
+    const reviewingFrom = source.current
+    setBusy(true)
+    try {
+      await api.closeFolderReview(review)
+      if (source.current !== reviewingFrom) return
+      setReview('')
+      if (startTask) await start()
+    } catch (caught) {
+      setError(errorText(caught))
+    } finally {
       setBusy(false)
     }
   }
@@ -397,6 +440,22 @@ export function TaskBox() {
   const recipientWhere = sharedTask ? [sharedTask.agent, sharedTask.folder]
     : selected ? [agentOf(selected), selected.folder || 'Everyday', taskHandoffProblem(selected)] : []
   const sendAction = existing || !!todo || !!attach || !!remoteCall
+  if (review) return (
+    <form ref={form} className="taskbox" aria-label="Review Claude Code folder trust" onSubmit={event => { event.preventDefault(); void finishReview(true) }}>
+      <strong title={folder}>Review folder trust for {folderLabel}</strong>
+      <p className="taskbox-context">Choose whether to trust this folder in Claude Code. After approving, start the task with your saved draft.</p>
+      <div className="taskbox-trust-terminal">
+        <Suspense fallback={<p className="taskbox-context" role="status">Opening Claude Code…</p>}>
+          <FolderReviewTerminal taskKey={review} />
+        </Suspense>
+      </div>
+      {error && <p className="taskbox-error" role="alert">{error}</p>}
+      <div className="taskbox-trust-actions">
+        <button type="button" className="small" disabled={busy} onClick={() => void finishReview(false)}>Back to draft</button>
+        <button className="small primary" disabled={busy}>Start task</button>
+      </div>
+    </form>
+  )
   if (sentNotice) return (
     <form ref={form} className="taskbox" onSubmit={event => { event.preventDefault(); api.closeTaskBox() }} onKeyDown={event => { if (event.key === 'Escape') api.closeTaskBox() }}>
       <p role="status" className="taskbox-error">{sentNotice}</p>
@@ -498,6 +557,12 @@ export function TaskBox() {
             <p className="taskbox-error" role="alert">
               {error}
             </p>
+          )}
+          {!remote && !existing && runner === 'claude' && trustFolder === folder && trustFolder && (
+            <div className="taskbox-signin">
+              <p className="hint" role="status">Claude Code asks you to review this folder before the first task.</p>
+              <button type="button" className="pick-chip" disabled={busy} onClick={() => void reviewTrust()}>Review folder</button>
+            </div>
           )}
           {!remote && !existing && signIns && signIns.runner === runner && (
             <div className="taskbox-signin">

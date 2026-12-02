@@ -27,7 +27,7 @@ export class TaskBoxWindow {
   /** How tall its page last asked it to be. */
   private height = LOWEST
 
-  constructor(private readonly builtMain = __dirname) {}
+  constructor(private readonly builtMain = __dirname, private readonly hidden?: () => void) {}
 
   owns(sender: Electron.WebContents): boolean {
     return !!this.window && !this.window.isDestroyed() && this.window.webContents === sender
@@ -61,6 +61,7 @@ export class TaskBoxWindow {
   }
 
   hide(): void {
+    if (this.opened) this.hidden?.()
     this.opened = false
     this.opening = null
     const win = this.window
@@ -78,6 +79,7 @@ export class TaskBoxWindow {
 
   close(): void {
     this.stopped = true
+    this.hide()
     this.window?.destroy()
     this.window = undefined
   }
@@ -141,6 +143,7 @@ export class TaskBoxWindow {
     })
     win.webContents.on('render-process-gone', () => {
       if (this.window === win) {
+        this.hidden?.()
         this.window = undefined
         this.ready = false
       }

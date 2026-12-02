@@ -135,6 +135,7 @@ const rank = (task: TaskView): number => (task.state === 'waiting' ? 0 : task.st
 const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updatedAt - a.updatedAt
 
 export class RunnerHub {
+  private folderReview?: { task?: TaskHandle }
   private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, { at: number; reading: Promise<RunnerUsage> }>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
   private readonly checkingLimits = new WeakSet<Backend>()
@@ -381,6 +382,32 @@ export class RunnerHub {
     const view = this.viewOfOwned(owned, undefined)
     this.options.started?.(view, request, !!checkAccess)
     return view
+  }
+
+  async reviewClaudeFolder(folder: string, output?: Parameters<NonNullable<Backend['reviewFolder']>>[1]): Promise<string> {
+    const backend = this.backend('claude')
+    if (!backend.reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
+    const pending: { task?: TaskHandle } = {}
+    this.folderReview = pending
+    try {
+      const task = await backend.reviewFolder(folder, output)
+      if (this.folderReview !== pending) {
+        await task.close()
+        throw new Error('The folder review was closed.')
+      }
+      pending.task = task
+      return keyOf(task.runner, task.id!)
+    } catch (error) {
+      if (this.folderReview === pending) this.folderReview = undefined
+      throw error
+    }
+  }
+
+  async closeFolderReview(key?: string): Promise<void> {
+    const task = this.folderReview?.task
+    if (key && (!task?.id || keyOf(task.runner, task.id) !== key)) return
+    this.folderReview = undefined
+    await task?.close()
   }
 
   /**
@@ -910,6 +937,8 @@ export class RunnerHub {
   }
 
   private terminalOf(key: string): NonNullable<TaskHandle['terminal']> {
+    const review = this.folderReview?.task
+    if (review?.id && review.terminal && keyOf(review.runner, review.id) === key) return review.terminal
     const side = this.mine(key).handle.terminal
     if (!side) throw new Error('That task does not run in a terminal.')
     return side
@@ -1035,6 +1064,7 @@ export class RunnerHub {
 
   private async shutDown(): Promise<void> {
     this.disposed = true
+    await this.closeFolderReview().catch(() => undefined)
     clearInterval(this.limitTimer)
     if (this.timer) clearTimeout(this.timer)
     this.timer = null

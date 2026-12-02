@@ -23,6 +23,7 @@
 //   Claude Code asks. A person whose Claude Code never asks sees no card.
 import type { IPty } from 'node-pty'
 import type { BackgroundShell, TaskState } from '@shared/runner'
+import { filePathsForTerminal } from '@shared/pasted-pictures'
 import type { HookTarget, HookVerdict } from './claude-hooks'
 import { requestOf, verdictOf } from './claude-requests'
 import { rec, text } from './jsonrpc'
@@ -134,6 +135,7 @@ export class AttachScreen extends TerminalTask {
 
   // Claude Code asks that a paste is marked as one, and takes a long reply whole that way (a long burst of keys it cuts into pieces, mid-word).
   protected override readonly pastesLongReplies: boolean = true
+  protected override readonly typedThenEnterMs: number = 400
 
   protected override get tag(): string {
     return this.screenId
@@ -153,6 +155,8 @@ export interface JobContext {
   look(): void
   /** What the session said last, in words: for the notice that its turn ended. Empty when there is nothing. */
   said(session: string): Promise<string>
+  /** User prompts accepted by the session or waiting in its own queue. */
+  input(session: string): Promise<QueueRecord>
   /** The session is gone for good. */
   over(job: ClaudeJob): void
   /** Why a stopped session may not be opened now, in words: a terminal has its conversation open. Nothing when it may. */
@@ -188,6 +192,11 @@ const ONE_LINE_BACK = '\x01\x0b\x7f'
  * line Up showed the earlier prompt and Down brought the draft back; over a draft of two lines both only moved the cursor).
  */
 const POP_CONFIRM_MS = 3_000
+const SUBMIT_CONFIRM_MS = 2_400
+const submissionWords = (words: string): string => cleanWords(filePathsForTerminal(words)).trim().slice(0, 20_000).replace(/\s+/gu, ' ')
+
+const matchingInputs = (record: QueueRecord, words: string): number =>
+  record.queued.filter(entry => submissionWords(entry) === words).length + record.said.filter(entry => submissionWords(entry) === words).length
 
 /** What a task's record says now: what waits in the agent's own queue, and everything the person said in the conversation. */
 export interface QueueRecord {
@@ -252,6 +261,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   /** The commands it runs in the background as the list last said them, by their ids: the window is told when they change. */
   private shellKey = ''
   private screenTask: AttachScreen | null = null
+  private sending = false
   private screens = 0
   private requests = 0
   private sawWaiting = false
@@ -535,18 +545,41 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   async send(words: string): Promise<void> {
     if (this.over) throw new Error('That task is over.')
     if (this.state === 'waiting' || this.waitingFor) throw new Error('It waits for you on its screen. Reply when that is answered.')
+    if (this.sending) throw new Error('Claude Code is still receiving the previous reply.')
     refuseCommand(words)
-    if (!this.screenTask) await this.show()
-    const screen = this.screenTask
-    if (!screen) throw new Error(this.closed ?? 'Its screen could not be opened.')
-    // A key typed before a screen takes keys is lost (an Esc 0.3 s after an attach was): a screen just opened gets `ESC_AFTER_MS` from its start.
-    // A screen at work does not go quiet, so it is not waited on to settle: it is typed on once it has drawn and had a moment. One that only
-    // waits on a monitor is quiet, as an idle one is.
-    const working = this.state === 'working' && !this.turnOver
-    await screen.drawn(working ? undefined : ESC_AFTER_MS)
-    if (!working) await screen.settled()
-    await screen.submit(words)
-    this.began()
+    this.sending = true
+    try {
+      if (!this.screenTask) await this.show()
+      const screen = this.screenTask
+      if (!screen) throw new Error(this.closed ?? 'Its screen could not be opened.')
+      // A newly opened screen needs time to accept keys. A screen at work may keep printing throughout.
+      const working = this.state === 'working' && !this.turnOver
+      await screen.drawn(working ? undefined : ESC_AFTER_MS)
+      if (!working) await screen.settled()
+      const session = this.session()
+      const expected = submissionWords(words)
+      if (!expected) return
+      const ready = () => {
+        if (this.screenTask !== screen || this.session() !== session || this.state === 'waiting' || this.waitingFor) {
+          throw new Error('Claude Code’s prompt changed. Check Terminal before sending the reply again.')
+        }
+      }
+      const previous = matchingInputs(await this.context.input(session), expected)
+      ready()
+      await screen.submit(words, ready)
+      const deadline = Date.now() + SUBMIT_CONFIRM_MS
+      do {
+        const input = await this.context.input(session).catch(() => undefined)
+        if (input && matchingInputs(input, expected) > previous) {
+          this.began()
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, 75))
+      } while (Date.now() < deadline)
+      throw new Error('Claude Code did not confirm the reply. Check Terminal before sending it again.')
+    } finally {
+      this.sending = false
+    }
   }
 
   /**

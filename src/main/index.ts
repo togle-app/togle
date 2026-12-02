@@ -231,7 +231,7 @@ let todo: TodoFile | null = null
 // What Togle answers to the programs that talk to it: a hook of Claude Code asking about a command.
 let localChannel: ChannelServer | null = null
 // The box to start a task in, opened by its key from any app.
-const taskBox = new TaskBoxWindow()
+const taskBox = new TaskBoxWindow(undefined, () => void runners?.closeFolderReview().catch(() => undefined))
 const callNotice = new CallNoticeWindow()
 // Once, ever: one of Togle's keys was pressed in a code editor that uses it too. Change keys, or keep them.
 const keysNotice = new CornerNoticeWindow<KeysOffer>(__dirname, { surface: 'keysnotice', title: 'Togle keys', slot: 1 })
@@ -2164,6 +2164,10 @@ if (process.argv.includes('--togle-hook')) {
       handle: (channel, listener) => ipcMain.handle(channel, (_event, ...args) => listener(...args)),
       send,
       titles: runnerTitles,
+      folderReviewOutput: chunk => {
+        const box = taskBox.window
+        if (taskBox.isOpen && box && !box.isDestroyed()) box.webContents.send('runners:terminal-data', chunk)
+      },
       records: runnerRecords,
       fresh: freshTasks,
       groups: {

@@ -198,7 +198,7 @@ export function PictureChips({ pictures, onRemove }: { pictures: Attached[]; onR
               <img src={picture.src} alt="" />
               <span className="chip-words">
                 <b>{picture.name}</b>
-                <small>{picture.path}</small>
+                <small title={picture.path}>{picture.path}</small>
               </span>
             </button> : <span className="chip-open" title={picture.path}>
               <Icon name="file" size={16} /><span className="chip-words"><b>{picture.name}</b><small>{picture.path}</small></span>

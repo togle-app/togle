@@ -12,15 +12,15 @@
 // A conversation has one program at a time: when Claude Code says it "started a copy", Togle ends the copy and fails the
 // open in words, and never goes on with a second session under the same task.
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
+import { CLAUDE_FOLDER_TRUST_REQUIRED, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
 import type { SessionHandoff } from '@shared/reach'
 import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessions, claudeStep, claudeWrittenAt } from './claude-sessions'
 import { HookServer, type HookTarget } from './claude-hooks'
-import { ClaudeJob, claudeEnv, isJob, rowOf, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
+import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
 import { claudeConfigDir, withoutStoppedAliases, withShells } from './claude-registry'
 import { oneLine } from './claude-requests'
 import { list, rec } from './jsonrpc'
@@ -30,7 +30,7 @@ import { claudeHomes, claudeSessionCost } from './claude-sessions'
 import { claudeUsageFiles, TranscriptUsage } from './transcript-usage'
 import { listProcesses } from './process-tree'
 import { detailOf, diffOf, isFileKey } from './step-detail'
-import { loadPty, type TerminalChunk } from './terminal'
+import { loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
 import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle } from './types'
 
 /** A session Claude Code kept on this computer. */
@@ -60,6 +60,8 @@ export interface ClaudeOptions {
   keep?: string
   /** What a session said last: read from its file when left out. */
   said?: (session: string) => Promise<string>
+  /** Accepted prompts, read from the session history by default. */
+  input?: JobContext['input']
   /** A session's conversation, for the Chat view: read from its file when left out. */
   conversation?: (session: string, all: boolean) => Promise<TaskHistory | null>
   /** How long a task that Togle runs may do nothing before it is put to rest, in milliseconds: a day when left out. */
@@ -181,8 +183,8 @@ const alive = (pid: number): boolean => {
 }
 
 /** The words for a start Claude Code refused, in the person's terms. */
-function refusal(text: string, folder: string): string {
-  if (/workspace not trusted/i.test(text)) return `Claude Code has not been opened in ${folder} yet, and it asks once whether to trust a folder. Run claude there, say yes, and start the task again.`
+function refusal(text: string): string {
+  if (/workspace not trusted/i.test(text)) return CLAUDE_FOLDER_TRUST_REQUIRED
   const said = firstLine(text.replace(/^error:\s*/i, ''))
   return `Claude Code could not start the task in the background${said ? `: ${said.slice(0, 200)}` : '.'}`
 }
@@ -204,6 +206,7 @@ export class ClaudeBackend implements Backend {
   private loaded?: Promise<void>
   private resolved?: Promise<JobContext>
   private background?: Promise<string | undefined>
+  private folderNeedingReview?: string
 
   constructor(private readonly options: ClaudeOptions) {
     this.costs = new SessionCosts(options.keep && path.join(options.keep, 'api-usage.json'))
@@ -225,6 +228,10 @@ export class ClaudeBackend implements Backend {
       run: (args, cwd) => this.run(command, args, cwd),
       look: () => this.look(),
       said: (session) => (this.options.said ?? claudeLastSaid)(session),
+      input: this.options.input ?? (async session => {
+        const history = await this.history(session, false)
+        return { queued: history?.queued ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
+      }),
       over: (job) => void this.finished(job),
       openElsewhere: async (session) => {
         const open = (await this.rows(0, true).catch(() => [] as AgentRow[])).find((row) => row.sessionId === session && row.kind !== 'background' && row.pid)
@@ -394,8 +401,12 @@ export class ClaudeBackend implements Backend {
       job = (await this.backgrounded(context, ['--bg', '--settings', hook.settings, ...(title ? [`--name=${title}`] : []), ...(options.prompt ? ['--', options.prompt] : [])], options.folder)).job
     } catch (error) {
       await this.hooks.forget(hook.key)
+      if (!options.checkAccess && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+        this.folderNeedingReview = options.folder
+      }
       throw error
     }
+    if (this.folderNeedingReview === options.folder) this.folderNeedingReview = undefined
     const row = await this.appears(job)
     const task = this.make(context, row, { key: hook.key, title, folder: options.folder })
     this.hooks.retarget(hook.key, task)
@@ -405,6 +416,17 @@ export class ClaudeBackend implements Backend {
     // A screen that cannot open does not undo the task: it goes on, and its screen says why it is closed.
     await task.show().catch(() => undefined)
     return task
+  }
+
+  async reviewFolder(folder: string, output?: (chunk: TerminalChunk) => void): Promise<TaskHandle> {
+    if (folder !== this.folderNeedingReview) throw new Error('Start a Claude Code task in this folder first.')
+    const [pty, context] = await Promise.all([loadPty(), this.context()])
+    if (!pty) throw new Error('Togle cannot open the Claude Code terminal on this computer.')
+    const [program, ...args] = context.command
+    // Claude Code shows and records its own decision. The composer keeps the draft until a normal start succeeds.
+    const terminal = openTerminal(pty, program, args, folder, screenEnv(context.env))
+    return new TerminalTask('claude', randomUUID(), 'Review folder trust', folder, 'Claude Code', terminal, undefined,
+      output ?? (() => undefined), () => undefined)
   }
 
   async resume(id: string, options: ResumeOptions = {}): Promise<TaskHandle> {
@@ -581,7 +603,7 @@ export class ClaudeBackend implements Backend {
   private async backgrounded(context: JobContext, args: string[], folder: string): Promise<{ job: string; copy: boolean }> {
     const out = await context.run(args, folder)
     const job = BACKGROUNDED.exec(out.text)?.[1]
-    if (!out.ok || !job) throw new Error(refusal(out.text, folder))
+    if (!out.ok || !job) throw new Error(refusal(out.text))
     const copy = COPY.exec(out.text)?.[1]
     return { job: copy ?? job, copy: !!copy }
   }

@@ -69,6 +69,11 @@ function claude(options = {}) {
     keep,
     every: { busy: 100, idle: 300 },
     said: async () => '',
+    input: async session => {
+      const files = readdirSync(path.join(home, 'jobs')).filter(name => name.endsWith('.json'))
+      const matching = files.map(file => job(home, file.slice(0, -5))).find(row => row.sessionId === session)
+      return { queued: [], said: matching?.heard ?? [] }
+    },
     ...(options.backend ?? {})
   })
   return { backend, home, keep, chunks, text: (key) => strip(chunks.filter((chunk) => chunk.key === key).map((chunk) => chunk.data).join('')).replace(/\s+/g, ' ') }
@@ -456,14 +461,29 @@ test('a task changes files in the folder it was started in: its settings tell Cl
   }
 })
 
-test('a folder Claude Code has not been opened in is told in words, and nothing is left behind', { timeout: 40_000 }, async () => {
+test('an untrusted folder shows Claude Code’s prompt before the draft starts in the background', { timeout: 40_000 }, async () => {
   const dir = scratch()
-  const { backend, keep } = claude({ env: { FAKE_UNTRUSTED: '1' } })
+  const { backend, keep, home } = claude({ env: { FAKE_UNTRUSTED: '1' } })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  const draft = { runner: 'claude', folder: dir, prompt: 'Read my note\n\nAttached files:\n' + JSON.stringify([path.join(dir, 'note.html')]) }
   try {
-    await assert.rejects(() => backend.start({ folder: dir, prompt: 'hello', title: 'New folder' }), /has not been opened in .* yet.*Run claude there, say yes, and start the task again/s)
+    await assert.rejects(() => hub.reviewClaudeFolder(dir), /Start a Claude Code task/)
+    await assert.rejects(() => hub.start(draft), /Review this folder in Claude Code/)
     assert.deepEqual(readdirSync(path.join(keep, 'hooks')), [], 'the settings made for it are gone')
+    const first = await hub.reviewClaudeFolder(dir)
+    await until(() => hub.terminalRead(first).text.includes('Trust this folder?'), 'the native trust question')
+    assert.ok(!hub.terminalRead(first).text.includes('Read my note'))
+    await hub.closeFolderReview(first)
+    await assert.rejects(() => hub.start(draft), /Review this folder in Claude Code/)
+    const approved = await hub.reviewClaudeFolder(dir)
+    await until(() => hub.terminalRead(approved).text.includes('Trust this folder?'), 'the native trust question again')
+    hub.terminalWrite(approved, 'y')
+    await until(() => hub.terminalRead(approved).text.includes('Folder approved'), 'Claude Code to persist its decision')
+    await hub.closeFolderReview(approved)
+    await hub.start(draft)
+    assert.equal(readdirSync(path.join(home, 'jobs')).filter(name => name.endsWith('.json')).length, 1)
   } finally {
-    await backend.close()
+    await hub.dispose()
   }
 })
 
@@ -660,6 +680,24 @@ test('a reply from the cards view is typed in with Enter, and opens a closed scr
     await until(() => text(otherKey).includes('fine, while closed'), 'the reply to be answered on the screen that opened')
   } finally {
     await backend.close()
+  }
+})
+
+test('a short Claude chat reply waits for Enter readiness and a repeated reply needs new confirmation', { timeout: 20_000 }, async () => {
+  const { backend, home } = claude({ env: { FAKE_CLAUDE_SUBMIT_AFTER_MS: '460', FAKE_CLAUDE_DELAY_ECHO_MS: '520', FAKE_CLAUDE_DROP_AFTER: '1' } })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: '', title: 'Slow terminal reply' })
+    await connected(task)
+    const key = `claude:${task.id}`
+    await hub.open(key)
+    assert.equal(await hub.sendFromPhone(key, 'ok'), 'sent')
+    assert.deepEqual(job(home, task.screen.job).heard, ['ok'])
+    await assert.rejects(() => hub.sendFromPhone(key, 'ok'), /did not confirm the reply/)
+    assert.deepEqual(job(home, task.screen.job).heard, ['ok'], 'stale transcript text cannot confirm another send')
+    assert.deepEqual((await hub.detail(key)).log.filter(entry => entry.text === 'ok').map(entry => entry.delivery), ['delivered'])
+  } finally {
+    await hub.dispose()
   }
 })
 

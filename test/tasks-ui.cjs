@@ -4209,7 +4209,8 @@ async function checkF8Attachment(T, agent) {
 }
 
 async function checkFilesAndUsage(T, agent) {
-  const files = ['a recording.m4a', 'build output.log', 'clip.mp4', 'frame.png'].map(name => path.join(data, name))
+  const longName = 'A long attachment name with several words and a file extension that should fit the composer.html'
+  const files = ['a recording.m4a', longName, 'clip.mp4', 'frame.png'].map(name => path.join(data, name))
   for (const file of files) fs.writeFileSync(file, file.endsWith('.png') ? nativeImage.createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 }).toPNG() : 'fixture')
   const select = async (ui, selector, chosen) => {
     const debug = debuggerOf(ui)
@@ -4242,6 +4243,23 @@ async function checkFilesAndUsage(T, agent) {
   await ui.evaluate("document.querySelector('.task-reply input[type=file]').addEventListener('change', e => { window.__diskFiles = Array.from(e.target.files) }, {capture:true,once:true})")
   await select(ui, '.task-reply input[type=file]', files)
   await ui.wait("document.querySelectorAll('.reply-chip').length===4")
+  for (const width of [1024, 400]) {
+    ui.window.setContentSize(width, 660)
+    await ui.wait('innerWidth===' + width)
+    const layout = await ui.evaluate(`(() => {
+      const chip = [...document.querySelectorAll('.reply-chip')].find(item => item.querySelector('b').textContent === ${JSON.stringify(longName)})
+      const bounds = chip.getBoundingClientRect()
+      const close = chip.querySelector('.chip-remove').getBoundingClientRect()
+      const name = chip.querySelector('b')
+      const path = chip.querySelector('small')
+      return { path: path.textContent, truncated: name.scrollWidth > name.clientWidth && path.scrollWidth > path.clientWidth,
+        contained: close.right <= bounds.right && close.top >= bounds.top &&
+          name.getBoundingClientRect().right <= close.left && path.getBoundingClientRect().right <= close.left && bounds.right <= innerWidth }
+    })()`)
+    assert.deepEqual(layout, { path: files[1], truncated: true, contained: true }, `long file chip at ${width}px`)
+  }
+  ui.window.setContentSize(1024, 660)
+  await ui.wait('innerWidth===1024')
   await ui.click('.reply-chip .chip-remove', 'Remove clip.mp4')
   await ui.wait("document.querySelectorAll('.reply-chip').length===3")
   await ui.evaluate("(()=>{const data = new DataTransfer(); for(const file of window.__diskFiles) data.items.add(file); document.querySelector('.task-panel').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:data})); return true})()")
@@ -4314,6 +4332,41 @@ async function checkFilesAndUsage(T, agent) {
   await box.evaluate(previousChoice === null ? "localStorage.removeItem('togle.taskbox')" : "localStorage.setItem('togle.taskbox'," + JSON.stringify(previousChoice) + ")")
   assert.deepEqual(box.errors, [])
   box.window.destroy()
+}
+
+async function checkTaskBoxFolderTrust(T, agent) {
+  const ui = await open(T, agent, 600, 'taskbox', { folderTrust: true })
+  await ui.wait("!!document.querySelector('.taskbox-field input[type=file]')")
+  const file = path.join(data, 'Trust prompt attachment.html')
+  fs.writeFileSync(file, 'fixture')
+  const debug = debuggerOf(ui)
+  const { root } = await debug.sendCommand('DOM.getDocument')
+  const { nodeId } = await debug.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '.taskbox-field input[type=file]' })
+  await debug.sendCommand('DOM.setFileInputFiles', { nodeId, files: [file] })
+  await ui.wait("document.querySelector('.reply-chip b')?.textContent === 'Trust prompt attachment.html'")
+  await ui.fill('.taskbox textarea', 'Review the attachment')
+  await ui.click('.taskbox-field button', 'Start')
+  await ui.wait("[...document.querySelectorAll('button')].some(button => button.textContent === 'Review folder')")
+  assert.equal((await ui.calls('closeTaskBox')).length, 0)
+
+  await ui.click('.taskbox-signin button', 'Review folder')
+  await ui.wait("!!document.querySelector('.taskbox-trust-terminal .xterm-helper-textarea')")
+  assert.deepEqual(await ui.calls('terminalWrite'), [])
+  await ui.click('.taskbox-trust-actions button', 'Back to draft')
+  await ui.wait("document.querySelector('.taskbox textarea')?.value === 'Review the attachment'")
+  assert.deepEqual(await texts(ui, '.reply-chip b'), ['Trust prompt attachment.html'])
+
+  await ui.click('.taskbox-signin button', 'Review folder')
+  await ui.wait("!!document.querySelector('.taskbox-trust-terminal .xterm-helper-textarea')")
+  await ui.evaluate("window.togle.terminalWrite('claude:fixture-folder-review', 'y')")
+  await ui.click('.taskbox-trust-actions button', 'Start task')
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'closeTaskBox')")
+  const starts = (await ui.calls('startRunnerTask')).map(call => call.args[0])
+  assert.equal(starts.length, 2)
+  assert.deepEqual(starts[1], starts[0], 'the same task is retried after Claude Code approves the folder')
+  assert.deepEqual(T.splitPictures(starts[1].prompt), { words: 'Review the attachment', files: [file] })
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
 }
 
 async function checkUserMessageFormatting(T, agent) {
@@ -4952,6 +5005,7 @@ app.whenReady().then(async () => {
     await go(checkTerminalParity)
     await go(checkWorkingHandoff)
     await go(checkFilesAndUsage)
+    await go(checkTaskBoxFolderTrust)
     await go(checkF8Attachment)
     await go(checkUsageNavigation)
     await go(checkChatLinksAndAgentUsage)

@@ -43,6 +43,7 @@ export interface RunnerDeps {
   /** `ipcMain.handle`, without the event the window's message came with. */
   handle(channel: string, listener: (...args: unknown[]) => unknown): void
   send(channel: string, payload: unknown): void
+  folderReviewOutput?(chunk: TerminalChunk): void
   titles: TitleStore
   /** Which tasks Togle started, for the agents that cannot list their own. */
   records?: RecordStore
@@ -226,6 +227,8 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:end-commands', (key) => hub.endCommands(word(key, 'The task')))
   handle('runners:close', (key) => hub.close(word(key, 'The task')))
   handle('runners:pick-folder', () => deps.pickFolder())
+  handle('runners:review-claude-folder', folder => hub.reviewClaudeFolder(word(folder, 'The folder'), deps.folderReviewOutput))
+  handle('runners:close-folder-review', key => hub.closeFolderReview(word(key, 'The review')))
   // A task in a terminal of Togle's own: what it printed, the keys the person types, its size, and its words typed in.
   handle('runners:terminal-read', (key) => hub.terminalRead(word(key, 'The task')))
   handle('runners:terminal-write', (key, data) => {

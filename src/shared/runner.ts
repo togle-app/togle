@@ -3,6 +3,8 @@
 
 import type { TodoRef } from './todo'
 
+export const CLAUDE_FOLDER_TRUST_REQUIRED = 'Review this folder in Claude Code before starting the task.'
+
 /** An agent, by its id in task keys: one Togle knows (`codex`, `claude`, `hermes`), or one the person added (`acp-…`). */
 export type RunnerKind = string
 

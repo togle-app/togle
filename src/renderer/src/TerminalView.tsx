@@ -484,7 +484,11 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       }
       else void api.terminalResize(taskKey, term.cols, term.rows).catch(() => undefined)
     }
-    const observer = new ResizeObserver(() => size())
+    let fitFrame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(fitFrame)
+      fitFrame = requestAnimationFrame(size)
+    })
     observer.observe(element)
     size()
     if (inView.current) term.focus()
@@ -499,6 +503,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       windowTheme.removeEventListener('change', recolor)
       element.removeEventListener('paste', pasted, true)
       typed.dispose()
+      cancelAnimationFrame(fitFrame)
       observer.disconnect()
       if (screen.current === term) screen.current = null
       const buffer = term.buffer.active
