@@ -145,7 +145,7 @@ test('hosted beta shares only the selected folder, with remote actions off until
 })
 
 test('paired controllers read and steer only the opted-in Linux host sessions', async t => {
-  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, desktopActivity: true })
+  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, desktopActivity: true, timing: () => {} })
   await controller.connectAccount()
   await until(() => controller.state().standing === 'member', 'the managing computer')
   const phone = await device('Headless group phone', 'phone')
@@ -228,7 +228,18 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   await until(() => phoneSnapshot()?.phoneReports && desktopSnapshot()?.desktopReports, 'scoped host reports')
   assert.deepEqual(desktopSnapshot().tasks.map(item => item.key), [task.key])
   assert.deepEqual(phoneSnapshot().tasks.map(item => item.key), [task.key])
-  assert.equal((await controller.readSession(hostId, task.key)).activity[0].text, 'Linux check complete')
+  const reading = Promise.withResolvers(), reply = Promise.withResolvers()
+  const detail = tasks.phone.detail
+  tasks.phone.detail = async key => { reading.resolve(); await reply.promise; return detail(key) }
+  let receivedAt
+  const pending = controller.readSession(hostId, task.key, undefined, at => { receivedAt = at })
+  await reading.promise
+  assert.equal(receivedAt, undefined)
+  const releasedAt = performance.timeOrigin + performance.now()
+  reply.resolve()
+  assert.equal((await pending).activity[0].text, 'Linux check complete')
+  assert.ok(receivedAt >= releasedAt && receivedAt <= performance.timeOrigin + performance.now())
+  tasks.phone.detail = detail
   await assert.rejects(controller.readSession(hostId, 'outside'), /not sharing/)
   await assert.rejects(send(phone, 'a'), /doesn’t take answers/)
 

@@ -580,7 +580,7 @@ module.exports = function install(fixture) {
       }
       return { lease: terminalLease, data: output.slice(request.from), next: output.length, end: output.length }
     }
-    api.reachSession = async (device, key, older) => {
+    const readSession = async (device, key, older) => {
       record('reachSession', older ? [device, key, older] : [device, key])
       const host = remote.find(item => item.device === device && item.desktopReports)
       const task = host?.tasks.find(item => item.key === key)
@@ -614,6 +614,13 @@ module.exports = function install(fixture) {
       return clone({ kind: 'session', task: key, model: 'GPT 6.2 Sol · high · Fast', activity,
         usage: { readings: ['480 tokens'], limits: [{ label: 'weekly', usedPercent: 32, resetsAt: Date.now() + 4 * 86_400_000 + 5 * 3_600_000 }] } })
     }
+    api.reachSession = async (...args) => {
+      const report = await readSession(...args)
+      if (!fixture.reachTiming || args[2]) return { report }
+      await new Promise(resolve => setTimeout(resolve, 100))
+      return { report, receivedAt: performance.timeOrigin + performance.now() - 15 }
+    }
+    api.reachConversationTiming = async timing => { record('reachConversationTiming', [timing]) }
     api.reachAct = async (device, act) => {
       record('reachAct', [device, act])
       const task = remote.find(item => item.device === device)?.tasks.find(item => item.key === act.task)

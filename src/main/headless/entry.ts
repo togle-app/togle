@@ -15,6 +15,7 @@ import { HermesBackend } from '../runners/hermes'
 import { RunnerHub } from '../runners/hub'
 import { widenSearchPath } from '../runners/search-path'
 import { hostStorage, hostTaskGroups, hostTaskRecords } from './storage'
+import { logReachTiming } from '../reach/timing'
 
 declare const __TOGLE_HEADLESS_DEV__: boolean
 const localTest = typeof __TOGLE_HEADLESS_DEV__ !== 'undefined' && __TOGLE_HEADLESS_DEV__
@@ -285,6 +286,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     const host: Reach = reach = new Reach({
       courier,
       cloudflareOnly: !localTest,
+      timing: logReachTiming,
       name: () => os.hostname().slice(0, 60),
       store: storage,
       kind: 'server',

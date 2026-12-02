@@ -2323,7 +2323,7 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
     ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
   const takeOverToken = handoff?.token
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
-  const { report, retry, loadEarlier } = useSharedConversation(device.device, task.key, task.updatedAt, shared, connected && device.online)
+  const { report, retry, loadEarlier } = useSharedConversation(device.device, task.key, task.updatedAt, shared, connected && device.online, !showTerminal)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))

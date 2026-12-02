@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PhoneActivity, PhoneSessionReport, PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
+import { reachTime } from '@shared/reach-timing'
 import type { LogEntry, TaskState } from '@shared/runner'
 import { SharedUsageValue, UsageLimits } from './AgentUsage'
 import { Icon } from './Icon'
@@ -13,6 +14,7 @@ type Reading = {
   revision?: number
   readAt?: number
   pending?: Promise<PhoneSessionReport>
+  timing?: { receivedAt: number; rendererAt: number }
   expanded?: boolean
   scroll?: { top: number; latest: boolean }
 }
@@ -41,9 +43,11 @@ function readConversation(device: string, task: string, revision: number, maxAge
   if (reading.pending) return reading.pending
   if (reading.report && reading.revision === revision && Date.now() - (reading.readAt ?? 0) < maxAge)
     return Promise.resolve(reading.report)
-  reading.pending = window.togle.reachSession(device, task).then(report => {
+  reading.pending = window.togle.reachSession(device, task).then(({ report, receivedAt }) => {
+    const timing = receivedAt === undefined ? undefined : { receivedAt, rendererAt: reachTime() }
     if (readings.get(key) !== reading) throw new Error('The conversation is unavailable.')
     const previous = reading.report
+    reading.timing = previous ? undefined : timing
     // A short live log may be available while the agent's saved record is being reopened or written.
     const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
       ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
@@ -74,10 +78,11 @@ async function readEarlier(device: string, task: string): Promise<void> {
   const history = current?.history
   if (!reading || readings.get(key) !== reading || !current || !history?.earlier) return
   const before = history.earlier
-  reading.pending = window.togle.reachSession(device, task, { session: history.session, recorded: history.recorded, before }).then(page => {
+  reading.pending = window.togle.reachSession(device, task, { session: history.session, recorded: history.recorded, before }).then(({ report: page }) => {
     if (readings.get(key) !== reading || !sameHistory(history, page.history) || page.history?.before !== before)
       throw new Error('Earlier messages are unavailable.')
     reading.expanded = true
+    reading.timing = undefined
     return reading.report = { ...current, activity: [...page.activity, ...current.activity], history: { ...history, earlier: page.history.earlier } }
   }).finally(() => { reading.pending = undefined })
   await reading.pending
@@ -101,11 +106,12 @@ export function refreshCachedConversations(devices: DeviceTasks[]): void {
 }
 
 /** Render the last reading first. Refresh it while this session is open or its summary changes. */
-export function useSharedConversation(device: string, task: string, revision: number, shared: boolean, online: boolean) {
+export function useSharedConversation(device: string, task: string, revision: number, shared: boolean, online: boolean, visible: boolean) {
   const key = readingKey(device, task)
   const [, draw] = useState(0)
   const [unavailable, setUnavailable] = useState(false)
   const request = useRef<() => void>(undefined)
+  const openedAt = useRef(0)
   const revisionNow = useRef(revision)
   revisionNow.current = revision
   useEffect(() => {
@@ -153,6 +159,30 @@ export function useSharedConversation(device: string, task: string, revision: nu
     if (readings.get(key)?.revision !== revision && !readings.get(key)?.pending) request.current?.()
   }, [key, revision])
   const report = shared ? readings.get(key)?.report ?? (unavailable ? null : undefined) : undefined
+  useLayoutEffect(() => { openedAt.current = reachTime() }, [key, visible])
+  useLayoutEffect(() => {
+    const reading = readings.get(key)
+    const timing = reading?.timing
+    if (!visible || !reading || !report || reading.report !== report || !timing || timing.rendererAt < openedAt.current || document.hidden) return
+    const committedAt = reachTime()
+    let nextFrame: number | undefined
+    // The second animation frame runs after the browser has had a chance to paint this commit.
+    const frame = requestAnimationFrame(() => {
+      nextFrame = requestAnimationFrame(() => {
+        if (document.hidden || reading.report !== report || reading.timing !== timing) return
+        reading.timing = undefined
+        void window.togle.reachConversationTiming({
+          receivedToRendererMs: Math.max(0, Math.round(timing.rendererAt - timing.receivedAt)),
+          rendererToCommitMs: Math.round(committedAt - timing.rendererAt),
+          commitToFrameMs: Math.round(reachTime() - committedAt)
+        }).catch(() => undefined)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      if (nextFrame !== undefined) cancelAnimationFrame(nextFrame)
+    }
+  }, [key, report, visible])
   return { report, retry: () => request.current?.(), loadEarlier: online && report?.history?.earlier ? async () => {
     await readEarlier(device, task)
     draw(value => value + 1)

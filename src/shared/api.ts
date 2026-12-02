@@ -289,7 +289,8 @@ export interface TogleApi {
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
   reachShareSubfolders(on: boolean): Promise<import('./reach').ReachState>
   /** Recent conversation shared by an opted-in computer. */
-  reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor): Promise<import('./phone-report').PhoneSessionReport>
+  reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor): Promise<import('./reach-timing').SessionReadResult>
+  reachConversationTiming(timing: import('./reach-timing').ConversationTiming): Promise<void>
   reachPicture(device: string, task: string, picture: string): Promise<string | null>
   reachTerminalFiles(device: string, task: string, files: import('./remote-attachments').FileInput[]): Promise<string[]>
   reachAgentUsage(device: string): Promise<import('./phone-report').PhoneUsageReport>

@@ -1,9 +1,10 @@
-// Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on, tried again after it drops (a
-// second, then longer, up to a minute). It says hello with this device's public keys and signs the courier's challenge
+// Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on and tried again after it drops.
+// It says hello with this device's public keys and signs the courier's challenge
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 
@@ -26,7 +27,7 @@ export interface LinkEvents {
   state: [LinkState]
   welcome: [Welcome]
   refused: [Refused]
-  box: [Box, number]
+  box: [Box, number, number?]
   online: [string, boolean]
   presence: [DeviceSeen[]]
   'room-peer': [string]
@@ -49,12 +50,24 @@ export interface LinkOptions {
   delays?: number[]
   /** Timing for checking the relay and reconciling missed presence updates. */
   presence?: { every: number; timeout: number }
+  timing?: (sample: ConnectionTiming) => void
 }
 
 const DELAYS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
+const CLOUDFLARE_DELAYS = [250, ...DELAYS.slice(1)]
 const PRESENCE = { every: 20_000, timeout: 12_000 }
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version', 'account', 'recovery']
+
+type ConnectionAttempt = {
+  started: number
+  attempt: number
+  retryWaitMs?: number
+  admitted?: number
+  opened?: number
+  challenged?: number
+  finished?: boolean
+}
 
 export class CourierLink extends EventEmitter<LinkEvents> {
   state: LinkState = 'off'
@@ -66,6 +79,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
+  private retryStarted?: number
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
   private signIn?: { account: string; pairOnly?: boolean; recovery?: string; previous?: RecoveryKey }
@@ -107,6 +121,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.welcome = undefined
     this.wanted = false
     clearTimeout(this.retry)
+    this.retryStarted = undefined
     clearTimeout(this.presenceTimer)
     const old = this.socket
     this.socket = undefined
@@ -146,16 +161,21 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (!this.wanted || this.socket || this.pendingAdmission) return
     this.set('connecting')
     const admission = this.options.admission
-    if (!admission) return this.openSocket()
+    const timing: ConnectionAttempt | undefined = this.options.timing ? { started: performance.now(), attempt: this.tries + 1 } : undefined
+    if (timing && this.retryStarted !== undefined) timing.retryWaitMs = Math.round(timing.started - this.retryStarted)
+    this.retryStarted = undefined
+    if (!admission) return this.openSocket(undefined, timing)
     const attempt = new AbortController()
     this.pendingAdmission = attempt
     void admission(attempt.signal).then(token => {
       if (this.pendingAdmission !== attempt) return
-      this.openSocket(token)
+      if (timing) timing.admitted = performance.now()
+      this.openSocket(token, timing)
       this.pendingAdmission = undefined
     }).catch(() => {
       if (this.pendingAdmission !== attempt) return
       this.pendingAdmission = undefined
+      this.finishTiming(timing, timing?.admitted === undefined ? 'admission-failed' : 'socket-closed')
       this.retryLater()
     })
   }
@@ -165,7 +185,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.pendingAdmission = undefined
   }
 
-  private openSocket(token?: string): void {
+  private openSocket(token?: string, timing?: ConnectionAttempt): void {
     const { identity, kind } = this.options
     let url = this.options.url
     const headers = token ? { Authorization: 'Bearer ' + token } : undefined
@@ -180,15 +200,28 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.socket = socket
     const handshake = token ? setTimeout(() => socket.terminate(), 15_000) : undefined
     handshake?.unref?.()
-    if (!token) socket.on('open', () => socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind })))
+    socket.on('open', () => {
+      if (timing) timing.opened = performance.now()
+      if (!token) socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
+    })
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
+      const receivedAt = this.options.timing && kind === 'computer' ? reachTime() : undefined
       let frame: Down
       try { frame = JSON.parse(String(data)) as Down } catch { return }
-      if (frame.t === 'welcome') clearTimeout(handshake)
-      this.receive(socket, frame)
+      if (frame.t === 'challenge' && timing) timing.challenged ??= performance.now()
+      if (frame.t === 'welcome') {
+        clearTimeout(handshake)
+        this.finishTiming(timing, 'welcome')
+      }
+      if (frame.t === 'refused') this.finishTiming(timing, 'refused')
+      this.receive(socket, frame, receivedAt)
     })
-    socket.on('close', () => { clearTimeout(handshake); this.closed(socket) })
+    socket.on('close', () => {
+      clearTimeout(handshake)
+      this.finishTiming(timing, 'socket-closed')
+      this.closed(socket)
+    })
     socket.on('error', () => { /* close follows */ })
   }
 
@@ -216,7 +249,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     }))
   }
 
-  private receive(socket: WebSocket, frame: Down): void {
+  private receive(socket: WebSocket, frame: Down, receivedAt?: number): void {
     switch (frame.t) {
       case 'challenge': {
         void this.prove(socket, frame.nonce).catch(() => socket.close())
@@ -256,7 +289,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         waiter.reject(new CourierError(frame.code, frame.message, true))
         return
       }
-      case 'box': this.emit('box', frame.box, frame.at); return
+      case 'box': this.emit('box', frame.box, frame.at, receivedAt); return
       case 'online': this.presenceRevision++; this.emit('online', frame.device, frame.online); return
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
@@ -272,16 +305,30 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     clearTimeout(this.presenceTimer)
     this.failWaiting()
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
-    this.retryLater()
+    this.retryLater(this.state === 'member' || this.state === 'guest')
   }
 
-  private retryLater(): void {
+  private retryLater(wasConnected = false): void {
     this.set('connecting')
-    const delays = this.options.delays ?? DELAYS
+    const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_DELAYS : DELAYS)
     const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
     this.tries++
+    if (this.options.timing) this.retryStarted = performance.now()
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)
     this.retry.unref?.()
+  }
+
+  private finishTiming(timing: ConnectionAttempt | undefined, outcome: ConnectionTiming['outcome']): void {
+    if (!timing || timing.finished) return
+    timing.finished = true
+    const end = performance.now()
+    const { started, admitted, opened, challenged, retryWaitMs, attempt } = timing
+    this.options.timing?.({ kind: 'connection', device: this.options.kind, attempt, outcome, retryWaitMs,
+      elapsedMs: Math.round(end - started),
+      ...(admitted !== undefined || outcome === 'admission-failed' ? { admissionMs: Math.round((admitted ?? end) - started) } : {}),
+      ...(opened !== undefined ? { upgradeMs: Math.round(opened - (admitted ?? started)) } : {}),
+      ...(opened !== undefined && challenged !== undefined ? { challengeMs: Math.round(challenged - opened) } : {}),
+      ...(challenged !== undefined ? { proofMs: Math.round(end - challenged) } : {}) })
   }
 
   private checkPresenceLater(socket: WebSocket): void {

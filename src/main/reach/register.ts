@@ -7,11 +7,13 @@ import type { ReachState, RemoteAct } from '@shared/reach'
 import type { RemoteGroupChange } from '@shared/reach'
 import { terminalRequest } from '@shared/remote-terminal'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
+import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing'
 import { readSecret, writeSecret } from '../storage'
 import { Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
+import { logReachTiming } from './timing'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
   if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay, hostedBeta: true } : undefined
@@ -91,6 +93,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   const reach = new Reach({
     courier: config.courier,
     cloudflareOnly: config.hostedBeta === true,
+    timing: logReachTiming,
     cloudflareRelay: config.hostedBeta ? undefined : cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY ?? ''),
     hostedBeta: config.hostedBeta,
     approveDeviceChange,
@@ -121,7 +124,18 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setDeviceNotifications(text(device, 'The device', 22), on)
   })
   handle('reach:change-group', (device, change) => reach.changeRemoteGroups(text(device, 'The host', 22), change as RemoteGroupChange))
-  handle('reach:session', (device, task, older) => reach.readSession(text(device, 'The device', 40), text(task, 'The task'), older))
+  handle('reach:session', async (device, task, older): Promise<SessionReadResult> => {
+    let receivedAt: number | undefined
+    const report = await reach.readSession(text(device, 'The device', 40), text(task, 'The task'), older,
+      logReachTiming && older === undefined ? at => { receivedAt = at } : undefined)
+    return { report, ...(receivedAt !== undefined ? { receivedAt } : {}) }
+  })
+  handle('reach:conversation-timing', value => {
+    if (!logReachTiming || !value || typeof value !== 'object') return
+    const { receivedToRendererMs, rendererToCommitMs, commitToFrameMs } = value as ConversationTiming
+    if (![receivedToRendererMs, rendererToCommitMs, commitToFrameMs].every(ms => Number.isFinite(ms) && ms >= 0 && ms <= 60_000)) return
+    logReachTiming({ kind: 'conversation', receivedToRendererMs, rendererToCommitMs, commitToFrameMs })
+  })
   handle('reach:picture', (device, task, picture) => reach.readPicture(text(device, 'The device', 22), text(task, 'The task'), text(picture, 'The picture', 43)))
   handle('reach:terminal-files', (device, task, files) => reach.terminalFiles(text(device, 'The device', 22), text(task, 'The task'), files as FileInput[]))
   handle('reach:send-files', (device, act, files) => reach.sendFiles(text(device, 'The device', 22), remoteMessage(act, true), files as FileInput[]))

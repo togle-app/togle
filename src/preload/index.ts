@@ -182,6 +182,7 @@ const api: TogleApi = {
   reachChangeGroup: (device, change) => ipcRenderer.invoke('reach:change-group', device, change),
   reachShareSubfolders: on => ipcRenderer.invoke('reach:share-subfolders', on),
   reachSession: (device, task, older) => ipcRenderer.invoke('reach:session', device, task, older),
+  reachConversationTiming: timing => ipcRenderer.invoke('reach:conversation-timing', timing),
   reachPicture: (device, task, picture) => ipcRenderer.invoke('reach:picture', device, task, picture),
   reachTerminalFiles: (device, task, files) => ipcRenderer.invoke('reach:terminal-files', device, task, files),
   reachAgentUsage: device => ipcRenderer.invoke('reach:agent-usage', device),

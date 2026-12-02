@@ -100,6 +100,12 @@ The parts are in `src/main/reach/`:
 
 The messages between Togle and the courier are in [`src/shared/courier-protocol.ts`](../src/shared/courier-protocol.ts). The hosted Togle Pro service uses that public format. Other implementations can use it too. Each destination device verifies the message and decides whether the action may run.
 
+## Timing a relay connection
+
+Start the desktop app or the Linux host with `TOGLE_REACH_TIMINGS=1` to log local connection timings. Look for `[reach timing]` in the desktop process output or the host's `host.log`. Connection entries show actual retry wait, admission, WebSocket upgrade, challenge, and proof durations. After an open Cloudflare connection drops, the first retry uses about 250 ms with jitter and later retries back off.
+
+A fresh, visible desktop conversation also records the time from receipt on the desktop connection to arrival in the renderer, the React commit, and the next frame after a paint opportunity. These timings contain durations and outcomes without session content or device identifiers.
+
 ## Tests
 
 - `test/reach-crypto.test.mjs`: keys, codes, locks, passes and proofs.

@@ -92,6 +92,7 @@ export interface ReachOptions {
   open?: LinkOptions['open']
   delays?: number[]
   presence?: LinkOptions['presence']
+  timing?: LinkOptions['timing']
 }
 
 /** What passes between two devices, inside a locked box. */
@@ -199,6 +200,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     device: string
     task: string
     older?: HistoryCursor
+    received?: (at: number) => void
     resolve: (report: PhoneSessionReport) => void
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
@@ -295,6 +297,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     this.link = new CourierLink({
       url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays, presence: this.options.presence,
+      timing: this.options.timing,
       admission: this.options.cloudflareOnly ? signal => this.admitCloudflareMember(signal) : undefined,
       accountToken: async () => {
         if (!this.boundAccount && !this.legacyBinding) return undefined
@@ -1103,14 +1106,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
   }
 
-  async readSession(device: string, task: string, older?: unknown): Promise<PhoneSessionReport> {
+  async readSession(device: string, task: string, older?: unknown, received?: (at: number) => void): Promise<PhoneSessionReport> {
     if (!this.canReadSession(device, task)) throw new Error('This device is not sharing that conversation.')
     if (older !== undefined && !isHistoryCursor(older)) throw new Error('The earlier history request is invalid.')
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
-      this.sessionReads.set(n, { device, task, older, resolve, reject, timer })
+      this.sessionReads.set(n, { device, task, older, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now, query: { kind: 'session', task, view: 'chat', ...(older ? { older } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
@@ -1155,14 +1158,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.online.has(device) && this.book?.trusted(device, this.now)?.role === role
   }
 
-  private finishSessionRead(n: string, report?: unknown): void {
+  private finishSessionRead(n: string, report?: unknown, receivedAt?: number): void {
     const read = this.sessionReads.get(n)
     if (!read) return
     this.sessionReads.delete(n)
     clearTimeout(read.timer)
     if (isSessionReport(report, read.task) && this.canReadSession(read.device, read.task) &&
       (read.older ? report.history?.before === read.older.before && report.history.session === read.older.session &&
-        report.history.recorded === read.older.recorded && report.history.earlier !== read.older.before : report.history?.before === undefined)) read.resolve(report)
+        report.history.recorded === read.older.recorded && report.history.earlier !== read.older.before : report.history?.before === undefined)) {
+      if (receivedAt !== undefined) read.received?.(receivedAt)
+      read.resolve(report)
+    }
     else read.reject(new Error('The conversation is unavailable.'))
   }
 
@@ -1441,7 +1447,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.emit('changed')
       }
     })
-    link.on('box', (box) => void this.received(box).catch(() => undefined))
+    link.on('box', (box, _at, receivedAt) => void this.received(box, receivedAt).catch(() => undefined))
     // Removed at a computer of the person's, or their devices started again from another computer.
     link.on('forgotten', () => { if (!this.options.cloudflareOnly) this.letGo() })
     link.on('room-peer', (room) => {
@@ -1662,6 +1668,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const fast = new CourierLink({
       url: relay, identity, kind: this.options.kind, open: this.options.open,
       delays: this.options.delays ?? [500, 1_000, 2_000, 5_000, 15_000],
+      timing: this.options.timing,
       admission: async signal => {
         const claim = this.cloudflareClaim()
         if (!claim) throw new Error('The device group has no Cloudflare admission.')
@@ -1684,8 +1691,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       if (online) this.cloudflareOnline.add(device)
       else this.cloudflareOnline.delete(device)
     })
-    fast.on('box', box => {
-      if (fast.state === 'member' && this.canUseCloudflare(box.from)) void this.received(box).catch(() => undefined)
+    fast.on('box', (box, _at, receivedAt) => {
+      if (fast.state === 'member' && this.canUseCloudflare(box.from)) void this.received(box, receivedAt).catch(() => undefined)
     })
     fast.start()
   }
@@ -1865,7 +1872,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.emit('changed')
   }
 
-  private async received(box: Box): Promise<void> {
+  private async received(box: Box, receivedAt?: number): Promise<void> {
     if (this.accountPaused() || this.legacyBinding) return
     if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
     if (this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
@@ -1930,7 +1937,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         await this.reportTo(pass, note)
         return
       case 'phone-report':
-        if (this.sessionReads.get(note.n)?.device === pass.device) this.finishSessionRead(note.n, note.report)
+        if (this.sessionReads.get(note.n)?.device === pass.device) this.finishSessionRead(note.n, note.report, receivedAt)
         if (this.usageReads.get(note.n)?.device === pass.device) this.finishUsageRead(note.n, note.report)
         return
       case 'terminal-request':

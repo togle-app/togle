@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createPublicKey, randomBytes, verify } from 'node:crypto'
 import { createServer } from 'node:http'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import os from 'node:os'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -77,6 +77,53 @@ test('forbidden Cloudflare admission backs off and cancels when the link stops',
   status = 503
   await assert.rejects(requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, new AbortController().signal),
     /could not admit/)
+})
+
+test('Cloudflare measures held connection stages and retries a dropped socket in 250 ms', async t => {
+  const sockets = [], admissions = [], timings = []
+  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'server',
+    admission: () => { const gate = Promise.withResolvers(); admissions.push(gate); return gate.promise },
+    open: () => {
+      const socket = Object.assign(new EventEmitter(), { readyState: 1, send() {}, close() {}, terminate() {} })
+      sockets.push(socket)
+      return socket
+    }, timing: sample => timings.push(sample) })
+  t.after(() => link.stop())
+  link.start()
+  assert.equal(sockets.length, 0)
+  await wait(35)
+  admissions[0].resolve('fixture-admission')
+  await until(() => sockets.length === 1, 'the held admission to finish')
+  const socket = sockets[0]
+  await wait(35)
+  socket.emit('open')
+  await wait(35)
+  socket.emit('message', JSON.stringify({ t: 'challenge', nonce: 'fixture-nonce' }), false)
+  await wait(35)
+  assert.deepEqual(timings, [])
+  socket.emit('message', JSON.stringify({ t: 'welcome', member: true, online: [] }), false)
+  assert.equal(link.state, 'member')
+  assert.equal(timings[0].outcome, 'welcome')
+  for (const stage of ['admissionMs', 'upgradeMs', 'challengeMs', 'proofMs']) assert.ok(timings[0][stage] >= 25, stage)
+  assert.ok(timings[0].elapsedMs >= 100)
+  assert.doesNotMatch(JSON.stringify(timings), /fixture|example/)
+
+  t.mock.method(Math, 'random', () => 0.5)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  socket.emit('close')
+  t.mock.timers.tick(249)
+  assert.equal(admissions.length, 1)
+  t.mock.timers.tick(1)
+  assert.equal(admissions.length, 2)
+  admissions[1].reject(new Error('fixture-admission-error'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(timings[1].outcome, 'admission-failed')
+  assert.equal(timings[1].attempt, 2)
+  assert.ok(timings[1].retryWaitMs >= 0)
+  t.mock.timers.tick(1_999)
+  assert.equal(admissions.length, 2)
+  t.mock.timers.tick(1)
+  assert.equal(admissions.length, 3, 'continued failures use the existing backoff')
 })
 
 async function fastCourier() {

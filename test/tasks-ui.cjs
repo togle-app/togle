@@ -4406,12 +4406,17 @@ async function checkPushTerminal(T, agent) {
 }
 
 async function checkRemoteEarlierHistory(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true })
   const earlier = '.task-earlier-turns'
   const thread = 'document.querySelector(".task-log")'
   await ui.click('.workspace-nav button', 'Agents')
   await ui.task('Write the nightly report')
   await ui.wait(`${thread}?.textContent.includes('Saved message 49') && !!document.querySelector('${earlier}')`)
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachConversationTiming')")
+  const [timing] = (await ui.calls('reachConversationTiming'))[0].args
+  assert.ok(timing.receivedToRendererMs >= 10)
+  assert.ok(timing.rendererToCommitMs >= 0)
+  assert.ok(timing.commitToFrameMs > 0)
   assert.equal(await ui.evaluate(`${thread}.textContent.includes('Saved message 25')`), false)
   await ui.evaluate(`${thread}.scrollTop = 0`)
   const firstTurn = `${thread}.querySelector('[data-turn="49"]').getBoundingClientRect().top`
@@ -4423,6 +4428,7 @@ async function checkRemoteEarlierHistory(T, agent) {
   await ui.evaluate("window.togleUITest.setRemoteTask('hermes:report', { updatedAt: Date.now() + 10000 })")
   await ui.wait(`window.togleUITest.calls().filter(call => call.name === 'reachSession').length > ${reads}`)
   assert.equal(await ui.evaluate(`${thread}.textContent.includes('Saved message 25')`), true, 'background refresh retains earlier messages')
+  assert.equal((await ui.calls('reachConversationTiming')).length, 1, 'history and refreshes do not count as fresh opens')
   await ui.task('Apply the staging plan')
   await ui.task('Write the nightly report')
   await ui.wait(`${thread}?.textContent.includes('Saved message 25')`)
