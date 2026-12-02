@@ -161,7 +161,7 @@ fi
 echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
 
-find_legacy_process() {
+find_host_process() {
   profile="${TOGLE_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/togle-beta/host}"
   install_dir=$(cd "$dir" && pwd -P) || return 1
   for process in /proc/[0-9]*; do
@@ -175,10 +175,10 @@ find_legacy_process() {
   return 1
 }
 
-legacy_tasks_idle() {
-  "$stage/togle/node" - "$host" <<'CHECK_TASKS'
+host_tasks_idle() {
+  "$stage/togle/node" - "$host" "$remote_control" <<'CHECK_TASKS'
 const { execFileSync } = require('node:child_process')
-const launcher = process.argv[2]
+const [, , launcher, remoteControl] = process.argv
 const read = (...args) => execFileSync(launcher, args, {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 6000
 })
@@ -190,12 +190,17 @@ try {
   // The legacy API returns at most 60 rows. A full list might hide active tasks.
   if (rows.length >= 60) process.exit(1)
   for (const row of rows) {
-    const [key, state] = row.split('\t')
-    if (!key || !idle(state)) process.exit(1)
+    const [key] = row.split('\t')
+    if (!key) process.exit(1)
     const { task } = JSON.parse(read('show', key))
-    if (task.key !== key || !idle(task.state) || task.commandsRunning !== false || task.pending?.length !== 0) {
+    if (task.key !== key || typeof task.mine !== 'boolean') process.exit(1)
+    // Sessions started independently of Togle keep running when its service restarts.
+    if (!task.mine) continue
+    if (!idle(task.state) || task.commandsRunning !== false || task.pending?.length !== 0) {
       process.exit(1)
     }
+    // The running host can only receive remote actions on sessions it manages.
+    if (remoteControl === 'on') process.exit(2)
   }
 } catch {
   process.exit(1)
@@ -227,17 +232,23 @@ if [ "$mode" = host ]; then
   [ -x "$host" ] && [ -x "$stage/togle/node" ] || die 'The signed Togle Beta host is missing its launcher or runtime.'
   setup_command=''
   previous_host=''
-  if host_status=$("$host" status 2>/dev/null); then
-    setup_hint=$("$host" setup </dev/null) || die 'Could not check the running Togle service. Try the install command again.'
-    case "$setup_hint" in
-      'The previous Togle service is still running.'*)
-        # Legacy services cannot coordinate a restart with incoming remote commands.
-        if printf '%s\n' "$host_status" | grep -Fxq 'Remote control: on'; then
-          die 'The previous Togle service has remote control enabled. Turn it off, then run the install command again to upgrade.'
+  if host_status=$("$host" status 2>/dev/null) && [ -n "$host_status" ]; then
+    find_host_process || die 'Could not identify the running Togle service. The installer left it running.'
+    case "$runtime" in
+      "$install_dir"/host-"$version".*/togle/node)
+        host="${runtime%/node}/togle-beta"
+        ;;
+      *)
+        remote_control=off
+        if printf '%s\n' "$host_status" | grep -Fxq 'Remote control: on'; then remote_control=on; fi
+        if host_tasks_idle; then
+          previous_host="${runtime%/node}/togle-beta"
+        else
+          if [ "$?" = 2 ]; then
+            die 'Pause remote control on the host, then run the install command again to upgrade.'
+          fi
+          die 'Could not confirm that all Togle tasks are idle. Run the install command again when the host is idle.'
         fi
-        find_legacy_process || die 'Could not identify the previous Togle service. The installer left it running.'
-        legacy_tasks_idle || die 'Could not confirm that all Togle tasks are idle. Run the install command again when the host is idle.'
-        previous_host="${runtime%/node}/togle-beta"
         printf '%s\n' 'Restarting the Togle service to finish the upgrade...'
         "$host" shutdown >/dev/null || die 'Could not shut down the previous Togle service. Try the install command again.'
         for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -253,7 +264,7 @@ if [ "$mode" = host ]; then
     if [ -n "$previous_host" ]; then "$previous_host" start >/dev/null 2>&1 || true; fi
     die 'Togle Beta was downloaded, but its background host could not start.'
   fi
-  stage=''
+  if [ "$host" = "$stage/togle/togle-beta" ]; then stage=''; fi
   ln -sfnT "$host" "$launcher"
   rmdir "$lock"
   lock=''

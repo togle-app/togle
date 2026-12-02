@@ -83,8 +83,11 @@ else if (command === 'agents') {
   }
   if (process.env.FAKE_UNTRUSTED) { console.error(`Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.`); process.exit(1) }
   const running = resume ? all().find((rec) => rec.sessionId === resume && alive(rec.pid)) : undefined
-  const sessionId = resume && !running ? resume : randomUUID()
-  const job = resume && !running ? resume.replace(/[^0-9a-f]/g, '').slice(0, 8).padEnd(8, '0') : sessionId.slice(0, 8)
+  const savedOptions = resume && process.env.FAKE_CLAUDE_SAVED_OPTIONS && settings
+    ? all().find((rec) => rec.sessionId === resume) : undefined
+  const original = running || savedOptions
+  const sessionId = resume && !original ? resume : randomUUID()
+  const job = resume && !original ? resume.replace(/[^0-9a-f]/g, '').slice(0, 8).padEnd(8, '0') : sessionId.slice(0, 8)
   const rec = { job, sessionId, cwd: process.cwd(), settings, args: rest, ...(name ? { name } : {}), startedAt: Date.now(), status: 'idle', first: words.join(' ') || undefined }
   fs.writeFileSync(jobFile(job), JSON.stringify(rec))
   start(rec)
@@ -94,6 +97,7 @@ else if (command === 'agents') {
   out(`backgrounded · ${job}${name ? ` · ${name}` : ''} (${words.length ? 'working' : 'idle — send a prompt to start'})`)
   out(`  claude attach ${job}   open in this terminal`)
   if (running) out(`note: session ${running.job} is already running in the background, so this started a copy as ${job}. \`claude attach ${running.job}\` opens the original.`)
+  else if (savedOptions) out(`note: background session ${savedOptions.job} keeps its own saved options, so the flags you passed started a copy as ${job}.`)
 } else if (command === 'attach') {
   // (tests) a screen that cannot be opened: it says so in a line and ends
   if (process.env.FAKE_ATTACH_FAILS) { console.error('Cannot attach to this session.'); process.exit(1) }

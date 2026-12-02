@@ -2,11 +2,14 @@
 // backends (codex.ts, claude.ts) know how to talk to their agent; this joins them: the tasks they keep on this computer,
 // the ones Togle runs (with what happened in each, so the window can show it), and the actions on a task by its key.
 import { promises as fs } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
-import { isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
+import type { AgentSetupIssue } from '@shared/runner'
+import { hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
 import { PhoneMessageNotDispatched, queueRevision } from '../reach/phone-report'
+import type { HostedTerminal } from '../reach/terminal'
 import { phoneChoices } from '../reach/share'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
 import { codexQuestionReplies } from '@shared/codex-questions'
@@ -17,7 +20,7 @@ import { askedLine } from './claude-sessions'
 import { endTree, listProcesses } from './process-tree'
 import type { SortTask } from './subjects'
 import { refuseCommand } from './terminal'
-import type { Backend, Detected, TaskHandle } from './types'
+import type { Backend, Detected, TaskHandle, TerminalSide } from './types'
 
 /** The agents Togle knows by name; an added agent is named by its backend. */
 export const RUNNER_NAMES: Readonly<Record<RunnerKind, string>> = KNOWN_AGENTS
@@ -68,7 +71,7 @@ export interface HubOptions {
   /** How long quitting waits for the commands of stopped tasks to end, in milliseconds. */
   quitWaitMs?: number
   /** A task was started here, from whichever place: told with what it was started from. */
-  started?: (task: TaskView, request: StartRequest) => void
+  started?: (task: TaskView, request: StartRequest, remote: boolean) => void
   /** Adds to where agents are looked for what the person's terminal would see; true when that added anything. */
   widenPath?: () => Promise<boolean>
 }
@@ -85,6 +88,7 @@ interface Owned {
   problem?: string
   /** What the agent's program said of that error, apart from the agent's own words: what tells that it is signed out. */
   fault?: string
+  setup?: AgentSetupIssue
   /** An error the agent told just now: it explains the program stopping, when that comes right after. */
   justSaid?: string
   /** Why the agent's program stopped, when it stopped by itself. */
@@ -137,6 +141,8 @@ export class RunnerHub {
   private readonly limitTimer?: NodeJS.Timeout
   private readonly owned = new Map<string, Owned>()
   private readonly resuming = new Map<string, Promise<TaskView>>()
+  private readonly terminalLeases = new Map<string, symbol>()
+  private readonly terminalReaders = new WeakMap<TerminalSide, string>()
   /** The model and effort each task was last read with, and when (see `model`). */
   private readonly models = new Map<string, { at: number; info: ModelInfo | null; running?: Promise<ModelInfo | null> }>()
   private cache: { at: number; infos: TaskInfo[] } | null = null
@@ -355,7 +361,7 @@ export class RunnerHub {
     return { task, log: [...(this.owned.get(key)?.log ?? [])] }
   }
 
-  async start(request: StartRequest): Promise<TaskView> {
+  async start(request: StartRequest, checkAccess?: () => void): Promise<TaskView> {
     const backend = this.backend(request.runner)
     const prompt = request.prompt.trim()
     if (!prompt) throw new Error('Say what the task is.')
@@ -367,12 +373,13 @@ export class RunnerHub {
     // A task of an agent that has its own screen follows the person's own settings there, as in their terminal; any other
     // task started here asks before every command and every edit.
     // A task asks every time unless its agent's screen follows the person's own settings; a request can only make it stricter.
-    const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens })
+    checkAccess?.()
+    const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens, ...(checkAccess ? { checkAccess } : {}) })
     const owned = await this.adopt(handle, prompt)
     this.options.titles?.set(owned.key, title)
     this.fresh()
     const view = this.viewOfOwned(owned, undefined)
-    this.options.started?.(view, request)
+    this.options.started?.(view, request, !!checkAccess)
     return view
   }
 
@@ -415,6 +422,8 @@ export class RunnerHub {
     const owned = this.mine(key)
     const screen = owned.handle.screen
     if (!screen) throw new Error('Only a task that is the agent’s own screen can be handed back.')
+    owned.handle.setYolo?.()
+    this.terminalLeases.delete(key)
     const command = screen.line
     const folder = owned.handle.folder
     await screen.hide()
@@ -462,6 +471,22 @@ export class RunnerHub {
     }
   }
 
+  async takeOverFromDevice(task: TaskView, token: string, allowed: () => boolean): Promise<void> {
+    const { key } = task
+    if (this.owned.has(key) || this.resuming.has(key)) throw new Error('This session is already being opened in Togle.')
+    const backend = this.backend(task.runner)
+    const takeOver = backend.takeOverSession
+    if (!takeOver) throw new Error('This agent cannot be taken over from another device.')
+    const resumed = (async () => {
+      const handle = await takeOver.call(backend, task, token, allowed)
+      const owned = await this.adopt(handle)
+      this.fresh()
+      return this.viewOfOwned(owned, task)
+    })()
+    this.resuming.set(key, resumed)
+    try { await resumed } finally { this.resuming.delete(key) }
+  }
+
   /** Explicitly give work to an existing conversation, using the same delivery and queue as a reply in Chat. */
   async giveToTask(key: string, text: string): Promise<void> {
     if (!text.trim()) throw new Error('Say what to send.')
@@ -483,6 +508,7 @@ export class RunnerHub {
     const owned = this.mine(key)
     const message = text.trim()
     if (!message) return
+    this.terminalLeases.delete(key)
     const replies = owned.handle.runner === 'codex' ? codexQuestionReplies(message) : null
     const said = this.log(owned, 'you', replies ? replies.map(reply => withQuote(reply.question, reply.answer)).join('\n\n') : message)
     said.delivery = 'sent'
@@ -528,6 +554,7 @@ export class RunnerHub {
 
   async sendFromPhone(key: string, text: string, quote?: string): Promise<PhoneDelivery> {
     const owned = this.mine(key)
+    if (this.terminalLeases.has(key)) throw new PhoneMessageNotDispatched('A desktop is using this terminal. Try again after it closes Terminal.')
     const words = text.trim()
     if (!words) throw new Error('Enter a message.')
     refuseCommand(words)
@@ -566,7 +593,8 @@ export class RunnerHub {
   }
 
   private phoneMustWait(owned: Owned): boolean {
-    return owned.handle.state === 'waiting' || !!owned.handle.waitingFor || !!owned.handle.pending.length || this.takesNoWords(owned)
+    return this.terminalLeases.has(owned.key) || owned.handle.state === 'waiting' || !!owned.handle.waitingFor ||
+      !!owned.handle.pending.length || this.takesNoWords(owned)
   }
 
   private holdMessage(owned: Owned, message: string): void {
@@ -625,7 +653,7 @@ export class RunnerHub {
   /** Whether a task's agent is at work or asks something: what an interrupt would stop. One that only waits on a monitor has no turn to stop. */
   private atWork(owned: Owned): boolean {
     const { handle } = owned
-    return (handle.state === 'working' && !handle.turnOver) || handle.state === 'waiting' || !!handle.waitingFor
+    return hasActiveTurn(handle) || !!handle.waitingFor
   }
 
   /**
@@ -724,7 +752,7 @@ export class RunnerHub {
   /** What waits goes in, as one message: by itself once the turn has ended, or when the person sends it. */
   private async deliverHeld(owned: Owned, asked: boolean): Promise<void> {
     if (this.disposed || this.owned.get(owned.key) !== owned || !owned.held?.length) return
-    if (!asked && (owned.heldPaused || !this.takesHeld(owned.handle))) return
+    if (!asked && (owned.heldPaused || this.terminalLeases.has(owned.key) || !this.takesHeld(owned.handle))) return
     const batch = this.dropHeld(owned)
     try {
       await this.send(owned.key, batch.join('\n\n'))
@@ -746,6 +774,27 @@ export class RunnerHub {
       if (!request || !request.always || this.withMark(request).danger) throw new Error('This one can only be allowed once.')
     }
     this.mine(key).handle.answer(requestId, decision)
+  }
+
+  /** Approve only the live request matching the one reviewed on the other device. */
+  approveFromDevice(key: string, requestId: string, matches: (request: ViewRequest) => boolean): void {
+    const handle = this.mine(key).handle
+    const request = handle.pending.find(item => item.id === requestId)
+    if (!request || request.kind === 'question' || !matches(this.withMark(request)))
+      throw new Error('That permission request changed or was answered. Check the current request.')
+    handle.answer(request.id, 'allow-once')
+  }
+
+  setYolo(key: string, enabled: boolean, version: string, allowed: () => boolean = () => true): void {
+    const owned = this.mine(key)
+    const { handle } = owned
+    const mode = handle.yolo
+    if (this.disposed || !handle.setYolo || !mode || mode.version !== version || !allowed())
+      throw new Error('The session’s YOLO setting changed or is unavailable. Check the session and try again.')
+    if (enabled === mode.enabled) return
+    handle.setYolo(enabled ? allowed : undefined)
+    this.log(owned, 'note', enabled ? 'YOLO mode is on.' : 'YOLO mode is off.')
+    this.fresh()
   }
 
   reply(key: string, requestId: string, text: string): void {
@@ -773,6 +822,8 @@ export class RunnerHub {
 
   async stop(key: string): Promise<void> {
     const owned = this.mine(key)
+    this.terminalLeases.delete(key)
+    owned.handle.setYolo?.()
     // Stopped, what waits does not go in by itself: that would start the agent again. It waits for the person.
     if (owned.held?.length) owned.heldPaused = true
     await owned.handle.stop()
@@ -782,6 +833,7 @@ export class RunnerHub {
 
   async endCommands(key: string): Promise<number> {
     const owned = this.mine(key)
+    owned.handle.setYolo?.()
     const ended = await owned.handle.endCommands()
     if (ended) this.log(owned, 'note', owned.handle.terminal ? 'Ended it.' : ended === 1 ? 'Ended the command that was running.' : `Ended ${ended} commands that were running.`)
     this.fresh()
@@ -790,20 +842,68 @@ export class RunnerHub {
 
   // A task that runs in a terminal of Togle's own: what it printed, and what the person types and how big it is shown.
   terminalRead(key: string): { text: string; end: number } {
-    return this.terminalOf(key).read()
+    const terminal = this.terminalOf(key)
+    if (!this.terminalReaders.has(terminal)) this.terminalReaders.set(terminal, randomBytes(16).toString('base64url'))
+    const { text, end } = terminal.read()
+    return { text, end }
   }
 
   terminalWrite(key: string, data: string): void {
+    if (data) this.terminalLeases.delete(key)
     this.terminalOf(key).write(data)
   }
 
   terminalResize(key: string, cols: number, rows: number): void {
+    if (this.terminalLeases.has(key)) return
     this.terminalOf(key).resize(cols, rows)
+  }
+
+  async acquireRemoteTerminal(key: string, folder: string): Promise<HostedTerminal> {
+    const owned = this.mine(key)
+    const { handle } = owned
+    if (handle.folder !== folder || this.disposed || this.terminalLeases.has(key)) throw new Error('This terminal is unavailable.')
+    const lease = Symbol()
+    this.terminalLeases.set(key, lease)
+    const close = () => { if (this.terminalLeases.get(key) === lease) this.terminalLeases.delete(key) }
+    try {
+      if (!handle.terminal && handle.state !== 'stopped' && (handle.state !== 'failed' || owned.setup === 'model-provider'))
+        await handle.screen?.show()
+      const terminal = handle.terminal
+      if (!terminal || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned || handle.folder !== folder)
+        throw new Error('This agent has no open terminal.')
+      const knownStream = this.terminalReaders.get(terminal)
+      const stream = knownStream ?? randomBytes(16).toString('base64url')
+      this.terminalReaders.set(terminal, stream)
+      if (owned.held?.length) {
+        owned.heldPaused = true
+        this.fresh()
+      }
+      const active = () => this.terminalLeases.get(key) === lease && this.owned.get(key) === owned &&
+        handle.terminal === terminal && handle.folder === folder && !this.disposed
+      const current = () => {
+        if (!active()) throw new Error('Terminal control ended on the host.')
+        return terminal
+      }
+      return {
+        firstReader: !knownStream,
+        stream,
+        active,
+        read: () => current().read(),
+        ...(terminal.onOutput ? { onOutput: (listener: () => void) => current().onOutput!(listener) } : {}),
+        write: data => current().write(data),
+        resize: (cols, rows) => current().resize(cols, rows),
+        close
+      }
+    } catch (error) {
+      close()
+      throw error
+    }
   }
 
   /** Types the words the task was given into its terminal, without Enter. */
   typeWords(key: string): void {
     const owned = this.mine(key)
+    this.terminalLeases.delete(key)
     this.terminalOf(key).typeWords()
     this.touch(owned)
     this.changedSoon()
@@ -817,6 +917,7 @@ export class RunnerHub {
 
   /** Lets go of a task Togle runs. It stays on this computer. A task in the background goes on, and Togle goes on hearing it: only its screen closes. */
   async close(key: string): Promise<void> {
+    this.terminalLeases.delete(key)
     const owned = this.owned.get(key)
     if (!owned) return
     if (owned.handle.screen) {
@@ -824,6 +925,7 @@ export class RunnerHub {
       this.fresh()
       return
     }
+    owned.handle.setYolo?.()
     this.owned.delete(key)
     owned.off()
     await owned.handle.close()
@@ -886,7 +988,7 @@ export class RunnerHub {
   attention(): TaskAttention[] {
     const mine = [...this.owned.values()].map((owned) => {
       const view = this.viewOfOwned(owned, undefined)
-      return { key: owned.key, runner: view.runner, agent: this.nameOf(view.runner), title: view.title, folder: view.folder, state: view.state, pending: view.pending, line: view.line, log: owned.log, ...(view.signedOut ? { signedOut: true } : {}), ...(view.fix ? { fix: view.fix } : {}), ...(view.terminal ? { terminal: true } : {}), ...(view.waitingFor ? { waitingFor: view.waitingFor } : {}) }
+      return { key: owned.key, runner: view.runner, agent: this.nameOf(view.runner), title: view.title, folder: view.folder, state: view.state, pending: view.pending, line: view.line, log: owned.log, ...(view.signedOut ? { signedOut: true } : {}), ...(view.fix ? { fix: view.fix } : {}), ...(view.terminal ? { terminal: true } : {}), ...(view.waitingFor ? { waitingFor: view.waitingFor } : {}), ...(view.yolo ? { yolo: view.yolo } : {}) }
     })
     return mine
   }
@@ -910,6 +1012,8 @@ export class RunnerHub {
    * again, with what it asks; one that asks later is taken up then.
    */
   async restore(): Promise<void> {
+    await this.options.widenPath?.().catch(() => false)
+    if (this.disposed) return
     await Promise.all(this.options.backends.map((backend) => this.restoreOf(backend)))
   }
 
@@ -935,6 +1039,7 @@ export class RunnerHub {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     const owned = [...this.owned.values()]
+    for (const task of owned) task.handle.setYolo?.()
     // A task still at work is stopped as the Stop button stops it. Closing the agent's program is not enough: Hermes
     // leaves the command it was running behind, running with nobody watching. A task in the background goes on: only its
     // screen closes.
@@ -1035,7 +1140,10 @@ export class RunnerHub {
     // one in the background is listed by its agent.
     if (!handle.terminal && !handle.screen) this.options.records?.add({ runner: handle.runner, id: handle.id, title: this.titleOf(key, handle.title), folder: handle.folder, at: Date.now() })
     // What the agent said while it started comes after the words it was given, though it is heard all at once below.
-    if (first) this.log(owned, 'you', first)
+    if (first) {
+      const message = this.log(owned, 'you', first)
+      if (handle.runner === 'hermes') message.delivery = 'sent'
+    }
     owned.off = handle.on((event) => {
       this.record(owned, event)
       if (event.type === 'state') this.heldMayGo(owned)
@@ -1061,6 +1169,9 @@ export class RunnerHub {
     const justSaid = owned.justSaid
     if (event.type !== 'state') owned.justSaid = undefined
     switch (event.type) {
+      case 'state':
+        if (event.state === 'working') owned.setup = undefined
+        break
       case 'message':
         this.log(owned, 'agent', event.text)
         break
@@ -1081,27 +1192,36 @@ export class RunnerHub {
         this.log(owned, 'asked', event.request.kind === 'question' ? (event.request.questions?.[0]?.text ?? 'A question') : event.request.command ?? `Change ${event.request.files?.join(', ') ?? 'a file'}`)
         break
       case 'request-ended':
-        this.log(owned, 'note', event.outcome === 'allowed' ? 'You allowed it.' : event.outcome === 'always' ? 'You allowed it, and the agent keeps that choice.' : event.outcome === 'refused' ? 'You refused it.' : event.outcome === 'answered' ? 'You answered.' : 'It was not needed any more.')
+        this.log(owned, 'note', event.automatic ? 'YOLO mode allowed it.' : event.outcome === 'allowed' ? 'You allowed it.' : event.outcome === 'always' ? 'You allowed it, and the agent keeps that choice.' : event.outcome === 'refused' ? 'You refused it.' : event.outcome === 'answered' ? 'You answered.' : 'It was not needed any more.')
         break
       case 'title':
         this.options.titles?.set(owned.key, event.title)
         break
+      case 'first-message-delivered': {
+        const first = owned.log.find(entry => entry.kind === 'you')
+        if (first) first.delivery = 'delivered'
+        break
+      }
       case 'turn-ended':
         if (event.outcome === 'interrupted') this.log(owned, 'note', 'Stopped.')
+        if (event.outcome === 'failed') owned.handle.setYolo?.()
         // A turn that ended with an error stops the task until the person replies; a turn that ended well clears it.
         owned.problem = event.outcome === 'failed' ? event.error || 'The turn ended with an error.' : undefined
         owned.fault = event.outcome === 'failed' ? (event.fault ?? event.error ?? undefined) : undefined
+        owned.setup = event.outcome === 'failed' ? event.setup : undefined
         break
       case 'error':
         this.log(owned, 'note', event.message)
         owned.justSaid = event.message
         break
       case 'cleared':
+        owned.handle.setYolo?.()
         // The agent emptied the conversation, as its own terminal would empty the screen: the task goes on from nothing.
         owned.log.length = 0
         owned.running = 0
         owned.problem = undefined
         owned.fault = undefined
+        owned.setup = undefined
         break
       case 'ended':
         if (event.reason === 'crashed') owned.crash = justSaid ?? 'The agent program stopped.'
@@ -1151,6 +1271,7 @@ export class RunnerHub {
     // Stopped by itself (a turn that ended with an error, or a program that stopped), it waits for a reply and says why.
     const why = handle.state === 'failed' ? (owned.crash ?? owned.problem) : handle.state === 'idle' ? owned.problem : undefined
     const state: TaskState = why ? 'failed' : handle.state
+    const yolo = state === 'stopped' || state === 'failed' ? undefined : handle.yolo
     // Signed out is told from what the agent's program said, never from what the agent wrote in the task.
     const signedOut = !!why && !!owned.fault && isSignedOut(owned.fault)
     const fix = signedOut ? SIGN_IN_COMMANDS[handle.runner] : undefined
@@ -1181,9 +1302,11 @@ export class RunnerHub {
       mine: true,
       line,
       pending,
+      ...(yolo ? { yolo } : {}),
       commandsRunning: owned.running > 0,
       ...(signedOut ? { signedOut: true } : {}),
       ...(fix ? { fix } : {}),
+      ...(state === 'failed' && owned.setup ? { setup: owned.setup } : {}),
       ...(handle.terminal ? { terminal: true, ...(handle.terminal.words ? { words: handle.terminal.words } : {}) } : {}),
       ...(handle.waitingFor ? { waitingFor: handle.waitingFor } : {}),
       ...(handle.shells?.length ? { shells: handle.shells.map((shell) => ({ ...shell })) } : {}),

@@ -81,6 +81,11 @@ export class HookServer {
     return this.taken
   }
 
+  /** Whether this job's approval requests can currently reach this Togle process. */
+  hears(key: string): boolean {
+    return this.server?.listening === true && this.targets.has(key)
+  }
+
   /**
    * The settings file Claude Code is started with (`--settings`) so it asks this task's address about permission, and
    * changes files in the task's own folder. With `key`, a task Togle knew before: the same address, and its settings file
@@ -90,7 +95,6 @@ export class HookServer {
     const port = await this.listen()
     const id = key ?? randomBytes(8).toString('hex')
     if (!/^[0-9a-f]{16}$/.test(id)) throw new Error('That is not a task key.')
-    this.targets.set(id, target)
     const settings = path.join(await this.where(), `${id}.json`)
     const at = `http://127.0.0.1:${port}/hook/${this.secret}/${id}/permission`
     const content = {
@@ -99,6 +103,7 @@ export class HookServer {
       ...(asks ? { permissions: { ask: ASKING } } : {})
     }
     await fs.writeFile(settings, JSON.stringify(content), { mode: 0o600 })
+    this.targets.set(id, target)
     return { key: id, settings }
   }
 

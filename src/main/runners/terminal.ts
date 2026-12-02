@@ -241,6 +241,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
   protected releases = false
   private output = ''
   private printed = 0
+  private readonly outputListeners = new Set<() => void>()
   // The modes the program had set where what is kept begins (what went before it is not kept, and the program sets them once).
   private readonly modesBefore = new TerminalModes()
   // The modes the program has set now (all it printed is read for them): whether it asked that a paste is marked as one.
@@ -324,6 +325,12 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     const chunk: TerminalChunk = { key: `${this.runner}:${this.id}`, at: this.unsentAt, data: this.unsent, ...(this.tag ? { screen: this.tag } : {}) }
     this.unsent = ''
     this.told(chunk)
+    for (const listener of this.outputListeners) listener()
+  }
+
+  onOutput(listener: () => void): () => void {
+    this.outputListeners.add(listener)
+    return () => { this.outputListeners.delete(listener) }
   }
 
   protected exited(code: number, signal?: number): void {
@@ -359,9 +366,9 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    * What it printed, for a window that opens the screen: the last part (see KEEP), preceded by the modes the program had set where that
    * part begins, so that the screen asks of the window what it asked at its start (the other screen, the mouse, bracketed paste).
    */
-  read(): { text: string; end: number } {
+  read(): { text: string; end: number; start: number } {
     const gone = this.printed > this.output.length
-    return { text: (gone ? this.modesBefore.restore() : '') + this.output, end: this.printed }
+    return { text: (gone ? this.modesBefore.restore() : '') + this.output, end: this.printed, start: this.printed - this.output.length }
   }
 
   write(data: string): void {
@@ -516,6 +523,7 @@ export class TerminalBackend implements Backend {
     const args = shim ? withoutTaskWords(rest) : rest.map((word) => word.split(TASK_WORDS).join(words))
     const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } as Record<string, string>
     const size = { name: 'xterm-256color', cols: 120, rows: 32, cwd: options.folder, env }
+    options.checkAccess?.()
     let term: IPty
     try {
       term = shim

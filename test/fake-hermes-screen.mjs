@@ -106,6 +106,13 @@ function fail(words) {
 
 function screen() {
   if (process.env.FAKE_HERMES_ARGS) appendFileSync(process.env.FAKE_HERMES_ARGS, `${JSON.stringify(argv)}\n`)
+  if (process.env.FAKE_HERMES_BUILD_FAILED) {
+    setTimeout(() => {
+      console.error('TUI build failed.\nerror: Failed to create output directory: mkdir /usr/local/lib/hermes-agent/ui-tui/dist: permission denied')
+      process.exit(1)
+    }, 200)
+    return
+  }
   const resume = valueOf('--resume')
   const dir = valueOf('--in') ?? process.cwd()
   let name = valueOf('-c') ?? ''
@@ -150,6 +157,11 @@ function screen() {
   const turn = (text) => {
     busy = true
     title('⏳')
+    if (text === 'missing provider') return setTimeout(() => end('Error: No inference provider configured. Run hermes model.'), 400)
+    if (text === 'late provider error') return setTimeout(() => {
+      end('')
+      setTimeout(() => process.stdout.write('Error: No inference provider configured. Run hermes model.\r\n'), 200)
+    }, 400)
     // Hermes keeps the session of a first turn that failed, with no folder in its list.
     if (/^fail/.test(text)) return setTimeout(() => end('Your request was not processed. Send it again if you still want me to carry it out.', ''), 400)
     if (/^ask/.test(text)) {

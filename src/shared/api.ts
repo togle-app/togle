@@ -249,6 +249,7 @@ export interface TogleApi {
   runnerPicture(key: string, picture: string): Promise<string | null>
   /** Allows or refuses one command or edit a task waits to do. Allowing is once only. */
   answerRunnerTask(key: string, requestId: string, decision: Decision): Promise<void>
+  setRunnerYolo(key: string, enabled: boolean, version: string): Promise<void>
   replyRunnerTask(key: string, requestId: string, text: string): Promise<void>
   /**
    * Lets go of a task that is the agent's own screen here: its program ends, and the line to go on in a terminal comes back,
@@ -284,8 +285,14 @@ export interface TogleApi {
   onReachChanged(cb: () => void): Unsubscribe
   /** The tasks the person's other devices share, by device. */
   reachRemoteTasks(): Promise<import('./reach').DeviceTasks[]>
+  reachDeviceNotifications(device: string, on: boolean): Promise<void>
+  reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
+  reachShareSubfolders(on: boolean): Promise<import('./reach').ReachState>
   /** Recent conversation shared by an opted-in computer. */
-  reachSession(device: string, task: string): Promise<import('./phone-report').PhoneSessionReport>
+  reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor): Promise<import('./phone-report').PhoneSessionReport>
+  reachPicture(device: string, task: string, picture: string): Promise<string | null>
+  reachTerminalFiles(device: string, task: string, files: import('./remote-attachments').FileInput[]): Promise<string[]>
+  reachAgentUsage(device: string): Promise<import('./phone-report').PhoneUsageReport>
   /** Emails a code for signing in to a Togle account. */
   reachSendCode(email: string): Promise<void>
   /** Connects this computer to the signed-in account after explicit enrollment. */
@@ -307,8 +314,12 @@ export interface TogleApi {
   /** Whether other devices may act on this computer. */
   reachActOnThis(on: boolean): Promise<import('./reach').ReachState>
   reachShareFolder(choose: boolean): Promise<import('./reach').ReachState>
+  reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
+  reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
+  onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */
   reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./phone-report').PhoneDelivery | undefined>
+  reachSendFiles(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>, files: import('./remote-attachments').FileInput[]): Promise<import('./phone-report').PhoneDelivery | undefined>
   /** The small notice window is told what to show: a task that waits or finished, or null for nothing. */
   onTaskNotice(cb: (notice: TaskNotice | null) => void): Unsubscribe
   /** The notice window is this tall, in pixels, so the window is no taller. */
@@ -348,6 +359,8 @@ export interface TogleApi {
   openTaskBox(opening: import('./runner').TaskBoxOpen): Promise<void>
   /** What the task box is open with now, asked by its page when it loads. */
   taskBoxOpening(): Promise<import('./runner').TaskBoxOpen | null>
+  assignRemoteTask(request: import('./reach').RemoteAssignment, files?: import('./remote-attachments').FileInput[]): Promise<{ todoProblem?: string }>
+  taskBoxRemoteFolders(device: string, token: string, folder: string, offset: number): Promise<import('./reach').RemoteFolders>
   /** Puts the task box away. */
   closeTaskBox(): void
   /** The task box's window, as tall as what is in it. */

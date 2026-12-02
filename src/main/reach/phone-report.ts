@@ -1,14 +1,18 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
+import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
+import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
 import type { PhoneActivity, PhoneQuery, PhoneQueue, PhoneReport, PhoneUsage } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
+import type { PictureSource } from './attachments'
 
 export interface PhoneReportSources {
   detail(key: string): Promise<TaskDetail>
-  history(key: string): Promise<TaskHistory | null>
+  history(key: string, all?: boolean): Promise<TaskHistory | null>
+  picture?(key: string, id: string): Promise<{ type: string; data: string } | null>
   model(key: string): Promise<ModelInfo | null>
   usage(runner: string, sessionId?: string): Promise<RunnerUsage>
   limits(runner: string): UsageWindow[]
@@ -54,73 +58,100 @@ function readings(value: RunnerUsage): string[] {
   return value.kind === 'cost' ? [cost(value)] : []
 }
 
-async function usage(source: PhoneReportSources, runner: string, accountUsage: boolean, sessionId?: string): Promise<PhoneUsage> {
+async function usage(source: PhoneReportSources, runner: string, accountUsage: boolean, sessionId?: string, desktop = false): Promise<PhoneUsage> {
   const value = await source.usage(runner, sessionId).catch((): RunnerUsage => ({ kind: 'unavailable', reason: 'temporary' }))
   const scoped = value.kind === 'cost' ? value.scope === 'session'
     : (value.kind === 'tokens' || value.kind === 'providers') && value.period === 'session'
   if (!accountUsage && (!sessionId || !scoped)) return { readings: [], limits: [] }
-  const visible = !accountUsage && value.kind === 'tokens' && value.period === 'session' && value.trackedApi?.scope !== 'session'
-    ? { ...value, trackedApi: undefined } : value
+  const visible: RunnerUsage = sessionId && !scoped ? { kind: 'unavailable', reason: 'unsupported' }
+    : sessionId && value.kind === 'tokens' && value.period === 'session' && value.trackedApi?.scope !== 'session'
+      ? { ...value, trackedApi: undefined } : value
   const limits = (accountUsage ? source.limits(runner) : [])
     .filter(window => Number.isFinite(window.usedPercent) && window.usedPercent >= 0)
     .slice(0, 12)
     .map(window => ({
-      label: text([window.provider, window.label].filter(Boolean).join(' '), 80) || 'Account limit',
+      label: text(desktop ? window.label : [window.provider, window.label].filter(Boolean).join(' '), 80) || 'Account limit',
+      ...(desktop && window.provider ? { provider: text(window.provider, 80) } : {}),
       usedPercent: window.usedPercent,
       ...(typeof window.resetsAt === 'number' && Number.isFinite(window.resetsAt) && window.resetsAt > 0 ? { resetsAt: window.resetsAt } : {}),
     }))
-  return { readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits }
+  const measured = visible.kind === 'providers' ? {
+    ...visible, sources: visible.sources.slice(0, 20).map(source => ({ ...source, provider: text(source.provider, 80) || 'Provider' }))
+  } : visible
+  return { readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop ? { measured } : {}) }
 }
 
-/** Keep recent messages and work summaries together without forwarding commands or file contents. */
-function activity(log: LogEntry[], chat: boolean): PhoneActivity[] {
-  const result: PhoneActivity[] = []
+const historyBoundary = (entry: LogEntry): string => createHash('sha256').update(JSON.stringify([entry.id, entry.at, entry.kind])).digest('base64url')
+
+/** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
+function activity(log: LogEntry[], chat: boolean, more: boolean, picture?: (source: PictureSource) => string): { entries: PhoneActivity[]; earlier?: string } {
+  const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
   const max = chat ? 6_000 : 800
-  const add = (kind: PhoneActivity['kind'], raw: string, from: LogEntry) => {
+  const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
+    let attachments: ChatAttachment[] = []
+    if (kind === 'you' && picture) {
+      const said = splitPictures(from.images?.some(id => id.startsWith('image:')) ? raw.replace(/\[Image #\d+\]\s*/g, '') : raw)
+      raw = said.words
+      attachments = [
+        ...(from.images ?? []).map((value, index) => ({ name: `Picture ${index + 1}`, picture: picture({ kind: 'record', value }) })),
+        ...said.files.map(value => {
+          const name = attachmentName(hideSecrets(value.split(/[\\/]/).at(-1) ?? 'Attachment'))
+          return { name, ...(isChatPicture(value) || isReceivedPicture(value)
+            ? { picture: picture({ kind: 'file', value }) } : {}) }
+        })
+      ].slice(0, ATTACHMENT_COUNT)
+    }
     const words = hideSecrets(raw.trim())
-    if (!words) return
+    if (!words && !attachments.length) return
     const message = words.length > max ? words.slice(0, max - 1) + '…' : words
-    result.push({ kind, text: message,
+    return { kind, text: message,
+      ...(attachments.length ? { attachments } : {}),
       ...(chat && Number.isSafeInteger(from.id) ? { id: from.id } : {}),
       ...(chat && from.at > 0 && from.at < 8.64e15 ? { at: from.at } : {}),
       ...(chat && kind === 'you' ? {
         delivery: from.delivery ?? 'delivered',
         ...(from.replyTo ? { replyTo: from.replyTo } : {})
       } : {})
-    })
+    }
   }
   let work: LogEntry[] = []
   const finishWork = () => {
     const summary = stepsLine(work)
-    if (summary) add('work', summary, work[0])
+    if (summary) rows.push({ kind: 'work', raw: summary, from: work[0] })
     work = []
   }
   for (const entry of log) {
     if (entry.kind === 'you' || entry.kind === 'agent') {
       finishWork()
-      add(entry.kind, entry.text, entry)
+      rows.push({ kind: entry.kind, raw: entry.text, from: entry })
     } else work.push(entry)
   }
   finishWork()
   const shown: PhoneActivity[] = []
   let bytes = 0
-  for (const entry of result.slice(-24).reverse()) {
+  let first: LogEntry | undefined
+  let index = rows.length - 1
+  for (; index >= 0 && shown.length < 24; index--) {
+    const entry = item(rows[index])
+    if (!entry) continue
     bytes += Buffer.byteLength(JSON.stringify(entry)) + 1
     // Allow room for usage and the relay's encrypted envelope and encoding.
     if (bytes > 115 * 1024) break
     shown.push(entry)
+    first = rows[index].from
   }
-  return shown.reverse()
+  return { entries: shown.reverse(), ...(first && (more || index >= 0) ? { earlier: historyBoundary(first) } : {}) }
 }
 
-export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false): Promise<PhoneReport | undefined> {
+export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<PhoneReport | undefined> {
   if (query.kind === 'usage') {
     if (!accountUsage) return { kind: 'usage', agents: [] }
     const active = new Map(tasks.map(task => [task.runner, task.agent || task.runner]))
+    for (const agent of installed) active.set(agent.runner, agent.name)
     const agents = await Promise.all([...active.entries()].slice(0, 20).map(async ([runner, name]) => ({
       runner: text(runner, 80),
       name: text(name, 80),
-      usage: await usage(source, runner, true),
+      usage: await usage(source, runner, true, undefined, desktop),
     })))
     const shown: typeof agents = []
     let bytes = 0
@@ -133,19 +164,28 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
     return { kind: 'usage', agents: shown }
   }
   const task = tasks.find(item => item.key === query.task)
-  if (!task) return
+  if (!task || (!task.mine && !includeTerminalHistory)) return
   const detail = await source.detail(task.key)
-  if (!detail.task.mine || detail.task.key !== task.key || path.resolve(detail.task.folder) !== path.resolve(task.folder)) return
-  // Hermes keeps its replies in its session history. Togle's live log can contain just the messages it sent.
-  const history = task.runner === 'hermes' || !detail.log.length ? await source.history(task.key).catch(() => null) : null
-  const log = history?.entries.length ? history.entries : detail.log
-  const [measured, model] = await Promise.all([
-    usage(source, task.runner, accountUsage, detail.task.sessionId ?? detail.task.id),
-    source.model(task.key).catch(() => null),
+  if (detail.task.mine !== task.mine || detail.task.key !== task.key || path.resolve(detail.task.folder) !== path.resolve(task.folder)) return
+  // The live log can start with the first message after a handoff. Chat reads the agent's conversation across that handoff.
+  const session = createHash('sha256').update(detail.task.sessionId ?? detail.task.id).digest('base64url')
+  const older = query.older
+  if (older && (!desktop || older.session !== session)) return
+  const [history, measured, model] = await Promise.all([
+    (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
+      ? source.history(task.key, !!older).catch(() => null) : null,
+    older ? { readings: [], limits: [] } : usage(source, task.runner, accountUsage, detail.task.sessionId ?? detail.task.id, desktop),
+    older ? null : source.model(task.key).catch(() => null),
   ])
+  const recorded = !!history?.entries.length
+  const log = recorded ? history!.entries : detail.log
+  const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
+  if (older && (older.recorded !== recorded || boundary < 0)) return
+  const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true, picture)
   const name = text(modelLine(model), 140)
-  const queue = includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
-  return { kind: 'session', task: task.key, activity: activity(log, query.view === 'chat'), usage: measured, ...(name ? { model: name } : {}),
+  const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
+  return { kind: 'session', task: task.key, activity: page.entries, usage: measured, ...(name ? { model: name } : {}),
+    ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded, ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}) } } : {}),
     ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
       messages: queue.messages.slice(0, 20).map(message => {
         const words = hideSecrets(message.trim())

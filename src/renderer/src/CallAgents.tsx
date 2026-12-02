@@ -8,6 +8,7 @@ import { useKeptState } from './kept'
 import { Menu } from './Menu'
 import { openTaskFrom } from './open-task'
 import { RequestCard } from './RequestCard'
+import { canAssign, useAssignmentDevices } from './AssignmentDevices'
 
 const api = window.togle
 const errorText = (error: unknown): string => (error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -268,6 +269,8 @@ export function GivePanel({ call, mode, connected, onClose, onChanged, onGiven }
   onGiven?: (results: GiveResult[], line: string) => void
 }) {
   const { tasks, loaded } = useTasks()
+  const devices = useAssignmentDevices()
+  const giveRemotely = mode === 'give' && devices.some(canAssign)
   const [status, setStatus] = useState<RunnerStatus[]>([])
   const [picked, setPicked] = useState<string[]>(connected)
   const [search, setSearch] = useState('')
@@ -390,7 +393,7 @@ export function GivePanel({ call, mode, connected, onClose, onChanged, onGiven }
     window.addEventListener('resize', measure)
     document.addEventListener('scroll', measure, true)
     return () => { window.removeEventListener('resize', measure); document.removeEventListener('scroll', measure, true) }
-  }, [rows.length, creating, error, mode, status.length, searchable])
+  }, [rows.length, creating, error, mode, status.length, searchable, giveRemotely])
   const newTaskRow = (
     <label className="give-row">
       <input type="checkbox" checked={creating} disabled={!status.length} onChange={(event) => setCreating(event.target.checked)} />
@@ -447,6 +450,9 @@ export function GivePanel({ call, mode, connected, onClose, onChanged, onGiven }
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row">
         {mode === 'connect' && <button className="primary small" disabled={busy || !ready}>{busy ? (creating ? 'Starting…' : 'Adding…') : creating ? 'Start and add' : 'Done'}</button>}
+        {giveRemotely && <button type="button" className="small" disabled={busy} onClick={() => {
+          void api.openTaskBox({ remoteCall: call, prompt: words }).then(onClose, failure => setError(errorText(failure)))
+        }}>Other device</button>}
         <button type="button" className={mode === 'give' ? 'quiet-action' : 'ghost small'} onClick={onClose}>Cancel</button>
       </div>
     </form>

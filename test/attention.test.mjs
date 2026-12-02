@@ -56,6 +56,25 @@ test('a task in the background that waits on its own screen counts, with a notic
   assert.equal(attention.look([waiting]).notices.length, 1, 'it waits again: a new notice')
 })
 
+test('YOLO sends action notifications only for questions that need an answer', () => {
+  const attention = new T.Attention(clock())
+  const yolo = { enabled: true, version: 'yolo-test' }
+  const approval = task('claude:approval', 'waiting', [request('edit', 'edit'), request('cmd', 'command')], { yolo })
+  const screenApproval = task('claude:screen', 'waiting', [], { waitingFor: 'permission prompt', yolo })
+  assert.deepEqual(attention.look([approval, screenApproval]), { waiting: 0, notices: [], finished: [] })
+
+  const mixed = task('claude:mixed', 'waiting', [request('cmd', 'command'), request('choose', 'question', {
+    questions: [{ id: '0', text: 'Which theme?', options: ['Light', 'Dark'], free: false, secret: false }]
+  })], { yolo })
+  const onScreen = task('codex:screen', 'waiting', [], { waitingFor: 'an answer', yolo })
+  const { waiting, notices } = attention.look([approval, screenApproval, mixed, onScreen])
+  assert.equal(waiting, 2)
+  assert.deepEqual(notices.map(({ id, detail, canAllow }) => [id, detail, canAllow]), [
+    ['claude:mixed#choose', 'Which theme?', false], ['codex:screen#screen', 'an answer', false]
+  ])
+  assert.equal(attention.look([{ ...screenApproval, yolo: { ...yolo, enabled: false } }]).notices.length, 1)
+})
+
 test('Allow once is offered only when everything asked is shown and nothing looks dangerous', () => {
   const attention = new T.Attention(clock())
   const long = `npm run build -- ${'--flag '.repeat(60)}`

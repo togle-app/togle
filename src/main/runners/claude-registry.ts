@@ -16,7 +16,7 @@ import path from 'node:path'
 import type { BackgroundShell } from '@shared/runner'
 import { isJob, type AgentRow } from './claude-job'
 import { oneLine } from './claude-requests'
-import { withoutSecrets } from './claude-sessions'
+import { claudeTitleOnlySessions, withoutSecrets } from './claude-sessions'
 import { list, rec, text } from './jsonrpc'
 
 /** Where Claude Code keeps its own files: where its program is told to (CLAUDE_CONFIG_DIR), else ~/.claude. */
@@ -29,6 +29,22 @@ async function readObject(file: string): Promise<Record<string, unknown> | null>
   } catch {
     return null
   }
+}
+
+/** Hide the old job record once its original conversation is available on its own. */
+export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>): Promise<AgentRow[]> {
+  const running = new Set(rows.filter(row => row.pid).map(row => row.sessionId))
+  const aliases = (await Promise.all(rows.map(async row => {
+    if (row.pid || row.state !== 'stopped' || !row.sessionId || !isJob(row) || saved.has(row.sessionId) || running.has(row.sessionId)) return
+    const job = await readObject(path.join(home, 'jobs', row.id, 'state.json'))
+    const resumed = text(job?.resumeSessionId)
+    if (job?.state === 'stopped' && job.interactiveLineage === true && job.sessionId === row.sessionId &&
+      resumed && resumed !== row.sessionId && (running.has(resumed) || saved.has(resumed))) return { row, session: row.sessionId }
+  }))).filter(row => row !== undefined)
+  if (!aliases.length) return rows
+  const titles = await claudeTitleOnlySessions(home, new Set(aliases.map(alias => alias.session)))
+  const hidden = new Set<AgentRow>(aliases.flatMap(({ row, session }) => titles.has(session) ? [row] : []))
+  return rows.filter(row => !hidden.has(row))
 }
 
 /** What a job's state file lists of one kind that still runs: `shell` (a command) or `monitor` (a watch that tells its agent when there is something). */

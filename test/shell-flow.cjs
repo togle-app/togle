@@ -819,7 +819,7 @@ async function checkNoAgents(T, agent) {
     ? ['irm https://claude.ai/install.ps1 | iex', 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"', 'iex (irm https://hermes-agent.nousresearch.com/install.ps1)']
     : ['curl -fsSL https://claude.ai/install.sh | bash', 'curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'], 'the line for this system')
   assert.ok((await ui.evaluate("document.querySelector('.no-agents p').textContent")).includes(windows ? 'Paste one line into PowerShell' : 'Paste one line into a terminal'))
-  assert.equal(await ui.evaluate("document.querySelector('.tasks-head .primary').disabled"), true, 'no task can start without an agent')
+  assert.equal(await ui.evaluate("document.querySelector('.tasks-head-actions .primary').disabled"), true, 'no task can start without an agent')
   // The computer's own clipboard is left alone: the page's is a stand-in here.
   await ui.evaluate("Object.defineProperty(navigator.clipboard,'writeText',{value:async text=>{window.__copied=text}})")
   await ui.evaluate("[...document.querySelectorAll('.no-agents-row')][1].querySelector('button.small').click()")

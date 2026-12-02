@@ -477,12 +477,12 @@ function DeviceCard({
                         <SessionUpdated at={item.updatedAt} />
                         {stackStatus && (
                           <View style={styles.stackedStatus}>
-                            <StatusPill state={item.state} active={active} />
+                            <StatusPill state={item.state} setup={item.setup} active={active} />
                           </View>
                         )}
                       </View>
                       {!stackStatus && (
-                        <StatusPill state={item.state} active={active} />
+                        <StatusPill state={item.state} setup={item.setup} active={active} />
                       )}
                       {!compact && (
                         <Icon name="right" color={colors.muted} size={15} />

@@ -3,6 +3,7 @@ import { isFresh, needsYou, taskHandoffProblem, type RunnerStatus, type TaskView
 import { canAllowHere, shownPart } from '@shared/runner-command'
 import { projectFolderOf } from '@shared/task-groups'
 import type { TodoItem, TodoList } from '@shared/todo'
+import { remoteTaskKey } from '@shared/reach'
 import type { CallOffer, TodoOffer } from '@shared/call-todo'
 import { meetingTitle } from './MeetingsPage'
 import { AGENTS_FOUND, keepAnswer, keptAnswer, TASKS_LISTED, useKeptState } from './kept'
@@ -10,6 +11,7 @@ import { AgentLead, agentOf } from './AgentMark'
 import { StateMark, type MarkKind } from './StateMark'
 import { MeetingTodo } from './MeetingTodo'
 import { Icon } from './Icon'
+import { canAssign, useAssignmentDevices } from './AssignmentDevices'
 
 const api = window.togle
 
@@ -23,7 +25,7 @@ const baseName = (folder: string): string => folder.replace(/[\\/]+$/, '').split
 const TONE_MARK: Record<'work' | 'wait' | 'done' | 'fail' | 'gone', MarkKind> = { work: 'working', wait: 'waiting', done: 'done', fail: 'failed', gone: 'stopped' }
 
 /** What the task an item was given to is doing, as a short chip: its agent's mark, then these words. */
-function chipOf(task: TaskView | undefined): { words: string; tone: 'work' | 'wait' | 'done' | 'fail' | 'gone' } {
+function chipOf(task: Pick<TaskView, 'state' | 'fresh' | 'signedOut'> | undefined): { words: string; tone: 'work' | 'wait' | 'done' | 'fail' | 'gone' } {
   if (!task) return { words: 'Task not found', tone: 'gone' }
   switch (task.state) {
     case 'working':
@@ -66,6 +68,7 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
   const [offers, setOffers] = useState<{ calls: CallOffer[]; items: TodoOffer[] }>(() => keptAnswer<{ calls: CallOffer[]; items: TodoOffer[] }>(KEPT_OFFERS) ?? { calls: [], items: [] })
   const [tasks, setTasks] = useState<TaskView[]>(() => keptAnswer<TaskView[]>(TASKS_LISTED) ?? [])
   const [status, setStatus] = useState<RunnerStatus[]>(() => keptAnswer<RunnerStatus[]>(AGENTS_FOUND) ?? [])
+  const devices = useAssignmentDevices()
   const [keys, setKeys] = useState(() => keptAnswer<string>(KEPT_KEYS) ?? 'F9')
   // What is typed for a new item stays when the window shows another place and the list again.
   const [draft, setDraft] = useKeptState('todo.draft', '')
@@ -194,7 +197,8 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
     api.openTaskBox({ prompt: item.text, todo: { line: item.line, text: item.text } }).catch((caught) => setError(errorText(caught)))
   }
 
-  const canGive = status.some(agent => agent.installed) || tasks.some(task => !taskHandoffProblem(task))
+  const canGive = status.some(agent => agent.installed) || tasks.some(task => !taskHandoffProblem(task)) || devices.some(canAssign)
+  const shared = new Map(devices.flatMap(device => device.tasks.map(task => [remoteTaskKey(device.device, task.key), { device, task }] as const)))
   const waiting = tasks.filter(needsYou)
   const items = list?.items ?? []
   const linkedTasks = new Set(items.map(item => item.task))
@@ -210,7 +214,8 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
 
   const row = (item: TodoItem): ReactNode => {
     const task = item.task ? tasks.find((candidate) => candidate.key === item.task) : undefined
-    const chip = item.task ? chipOf(task) : null
+    const remote = item.task ? shared.get(item.task) : undefined
+    const chip = item.task ? chipOf(task ?? remote?.task) : null
     const isEditing = editing?.line === item.line
     return (
       <div key={item.line} className={`todo-item ${item.done ? 'done' : ''}`}>
@@ -236,9 +241,12 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
             </button>
           )}
           {chip && (
-            <button className={`todo-chip ${chip.tone}`} title="Open the task" disabled={!task} onClick={() => task && onOpenTask(task.key)}>
-              {task && <StateMark kind={TONE_MARK[chip.tone]} still />}
-              {task ? <AgentLead runner={task.runner} name={agentOf(task)} rest={chip.words} /> : chip.words}
+            <button className={`todo-chip ${chip.tone}`} title={remote ? `Open the task on ${remote.device.name}` : 'Open the task'}
+              disabled={!task && !remote} onClick={() => item.task && onOpenTask(item.task)}>
+              {(task || remote) && <StateMark kind={TONE_MARK[chip.tone]} still />}
+              {task ? <AgentLead runner={task.runner} name={agentOf(task)} rest={chip.words} /> : remote
+                ? `${remote.task.agent} · ${remote.device.online ? chip.words : 'offline'}`
+                : item.task?.startsWith('remote:') ? 'Remote task unavailable' : chip.words}
             </button>
           )}
           {!item.done && !item.task && canGive && (

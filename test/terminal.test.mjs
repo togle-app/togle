@@ -90,6 +90,29 @@ test('without {task} the words wait, and are typed in on the person\'s click, wi
   }
 })
 
+test('the host keyboard reclaims a real terminal from a remote desktop without restarting its agent', async () => {
+  const { hub } = hubWith()
+  try {
+    const folder = scratch()
+    const task = await hub.start({ runner: 'term-fake', folder, prompt: 'Test remote keys' })
+    const remote = await hub.acquireRemoteTerminal(task.key, folder)
+    await until(() => plain(remote.read().text).includes('ready>'), 'the terminal to accept keys')
+    await assert.rejects(hub.acquireRemoteTerminal(task.key, folder), /unavailable/)
+    remote.resize(92, 26)
+    remote.write('from remote\r')
+    await until(() => plain(remote.read().text).includes('heard: from remote'), 'the remote reply')
+    hub.terminalWrite(task.key, 'from host\r')
+    assert.equal(remote.active(), false)
+    assert.throws(() => remote.write('stale\r'), /ended on the host/)
+    await until(() => plain(hub.terminalRead(task.key).text).includes('heard: from host'), 'the local reply')
+    const next = await hub.acquireRemoteTerminal(task.key, folder)
+    assert.ok(plain(next.read().text).includes('heard: from remote'))
+    next.close()
+  } finally {
+    await hub.dispose()
+  }
+})
+
 test('a reply to a screen nobody looks at waits for it to be drawn, is typed as one line with Enter, and is never a command of the agent’s own', async () => {
   const told = []
   const backend = new T.TerminalBackend({ runner: 'term-fake', name: 'Fake', command: command() }, (chunk) => told.push(chunk))

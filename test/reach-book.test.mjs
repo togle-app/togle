@@ -197,4 +197,7 @@ test('what a computer shares about a task: the command whole, keys and passwords
   assert.equal(hideSecrets('AKIAABCDEFGHIJKLMNOP and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ'), '•••• and ••••')
   assert.equal(hideSecrets('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----'), '••••')
   assert.equal(hideSecrets('Run the tests in api-server'), 'Run the tests in api-server', 'ordinary words stay')
+  assert.equal(hideSecrets('All five specs pass (129 tests).'), 'All five specs pass (129 tests).')
+  assert.equal(hideSecrets('The suites pass 1024 tests and pass through the same checks.'), 'The suites pass 1024 tests and pass through the same checks.')
+  assert.equal(hideSecrets('pass: demo-1234, pass=1234, --pass demo-1234'), 'pass: ••••, pass=••••, --pass ••••')
 })

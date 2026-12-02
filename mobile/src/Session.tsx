@@ -80,9 +80,11 @@ export function SessionUpdated({ at }: { at?: number }) {
 
 export function StatusPill({
   state,
+  setup,
   active = true,
 }: {
   state: Task['state'];
+  setup?: Task['setup'];
   active?: boolean;
 }) {
   const { colors, s } = useTheme();
@@ -117,7 +119,7 @@ export function StatusPill({
       ) : (
         <View style={[styles.dot, mark]} />
       )}
-      <Text style={[s.tiny, { color: ink }]}>{statuses[state]}</Text>
+      <Text style={[s.tiny, { color: ink }]}>{setup ? 'Setup needed' : statuses[state]}</Text>
     </View>
   );
 }
@@ -197,7 +199,7 @@ function SessionHeader({
           {title}
         </Text>
         <View testID="session-identity" style={styles.identity}>
-          {task && <StatusPill state={task.state} active={active} />}
+          {task && <StatusPill state={task.state} setup={task.setup} active={active} />}
           <View style={styles.agent}>
             <AgentMark agent={agent} size={19} bare />
             <Text style={[s.small, { color: colors.ink }]}>{agent}</Text>
@@ -827,9 +829,20 @@ export function Session({
                       )}
                     </Appear>
                   )}
+                  {task?.setup && (
+                    <View testID="session-agent-setup" style={card} accessibilityRole="alert">
+                      <Text style={[s.h2, styles.questionTitle]}>Agent setup needed</Text>
+                      <Text style={s.secondary}>
+                        {task.setup === 'model-provider'
+                          ? `Run hermes model on ${host.name} to connect a model provider, then send your request again.`
+                          : `Hermes could not build its terminal on ${host.name}. Install Hermes with a prebuilt terminal, then start a new task.`}
+                      </Text>
+                    </View>
+                  )}
                   {currentSnapshot &&
                     task &&
                     task.state !== 'waiting' &&
+                    !task.setup &&
                     !loading &&
                     !unread &&
                     !activity.length &&

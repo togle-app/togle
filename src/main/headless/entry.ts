@@ -10,12 +10,12 @@ import { ChannelServer } from '../channel/server'
 import { betaRelay } from '../release-channel'
 import { cloudflareRelayUrl } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
-import { ClaudeBackend } from '../runners/claude'
+import { ClaudeBackend, claudeHandoffOffer } from '../runners/claude'
 import { CodexBackend } from '../runners/codex'
 import { HermesBackend } from '../runners/hermes'
 import { RunnerHub } from '../runners/hub'
 import { widenSearchPath } from '../runners/search-path'
-import { hostStorage, hostTaskRecords } from './storage'
+import { hostStorage, hostTaskGroups, hostTaskRecords } from './storage'
 
 declare const __TOGLE_HEADLESS_DEV__: boolean
 
@@ -60,7 +60,10 @@ function statusOf(host: Reach) {
     online: state.link === 'member' && state.connection === 'on',
     connection: state.connection,
     folder: state.sharedFolder,
+    shareSubfolders: state.shareSubfolders === true,
     shareTerminalSessions: state.shareTerminalSessions,
+    shareTerminalHistory: state.shareTerminalHistory === true,
+    terminalSetup: host.terminalSetup(),
     canAct: state.actOnThis,
     pairing: state.code && { code: state.code.code, expiresAt: state.code.expiresAt },
     setupAvailable: true,
@@ -86,7 +89,7 @@ async function serve(shutdown: AbortController): Promise<void> {
   let hub: RunnerHub | undefined
   let reach: Reach | undefined
   let ready = false
-  let refreshTerminalSessions: ReturnType<typeof setInterval> | undefined
+  let refreshSharedTasks: ReturnType<typeof setInterval> | undefined
   const running = () => {
     if (!ready || !hub || !reach || signal.aborted) throw new Error('Togle is starting or stopping. Try again in a moment.')
     return { hub, reach }
@@ -137,20 +140,53 @@ async function serve(shutdown: AbortController): Promise<void> {
       'host-share': async (body) => {
         const given = request(body)
         if (given.includeTerminal !== undefined && typeof given.includeTerminal !== 'boolean') throw new Error('Choose whether to share terminal sessions.')
+        if (given.includeTerminalHistory !== undefined && typeof given.includeTerminalHistory !== 'boolean') throw new Error('Choose whether to share terminal conversation history.')
+        if (given.includeTerminalHistory === true && given.includeTerminal !== true) throw new Error('Include terminal sessions to share their conversation history.')
+        if (given.includeSubfolders !== undefined && typeof given.includeSubfolders !== 'boolean') throw new Error('Choose whether to share subfolders.')
         await changeSetting(async () => {
           const folder = given.folder === null ? null : await folderAt(given.folder)
-          await running().reach.setSharedFolder(folder, { includeTerminal: given.includeTerminal === true })
+          await running().reach.setSharedFolder(folder, {
+            includeSubfolders: given.includeSubfolders === true,
+            includeTerminal: given.includeTerminal === true,
+            includeTerminalHistory: given.includeTerminalHistory === true
+          })
         })
         return statusOf(running().reach)
       },
+      'host-terminal-access': async (body) => {
+        const { on, device } = request(body)
+        if (on !== undefined) {
+          if (typeof on !== 'boolean' || (device !== undefined && typeof device !== 'string')) throw new Error('Choose a paired desktop.')
+          await changeSetting(() => running().reach.setTerminalAccess(device, on))
+        }
+        const state = running().reach.state()
+        return state.devices.filter(peer => peer.role === 'computer').map(peer => ({
+          id: peer.device, name: peer.name, allowed: state.terminalPeers?.includes(peer.device) === true
+        }))
+      },
       'host-setup': async (body) => {
-        const { folder, actions } = request(body)
+        const { folder, actions, includeSubfolders, includeTerminalHistory, terminalAccess } = request(body)
         if (typeof actions !== 'boolean') throw new Error('Choose whether to allow remote control.')
+        if (includeSubfolders !== undefined && typeof includeSubfolders !== 'boolean') throw new Error('Choose whether to share subfolders.')
+        if (includeTerminalHistory !== undefined && typeof includeTerminalHistory !== 'boolean') throw new Error('Choose whether to share terminal conversation history.')
+        let managingTerminal: { device: string; on: boolean } | undefined
+        if (terminalAccess !== undefined) {
+          const access = terminalAccess as { device?: unknown; on?: unknown } | null
+          if (!actions || typeof access?.device !== 'string' || typeof access.on !== 'boolean')
+            throw new Error('Choose whether to allow remote Terminal for the managing desktop.')
+          managingTerminal = { device: access.device, on: access.on }
+        }
         await changeSetting(async () => {
           const project = await folderAt(folder)
           const host = running().reach
           if (host.state().standing !== 'member') throw new Error('Approve this server on your managing computer first.')
-          await host.setSharedFolder(project, { includeTerminal: true, actOnThis: actions })
+          await host.setSharedFolder(project, {
+            includeSubfolders: includeSubfolders === true,
+            includeTerminal: true,
+            includeTerminalHistory: includeTerminalHistory === true,
+            actOnThis: actions,
+            managingTerminal
+          })
         })
         return statusOf(running().reach)
       },
@@ -222,6 +258,7 @@ async function serve(shutdown: AbortController): Promise<void> {
   try {
     if (signal.aborted) return
     taskRecords = await hostTaskRecords(storage)
+    const groups = await hostTaskGroups(storage)
     const keep = path.join(dataFolder, 'agents')
     const told = () => undefined
     const hostHub = hub = new RunnerHub({
@@ -232,6 +269,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         new HermesBackend({ told, keep: path.join(keep, 'hermes') })
       ],
       changed: () => reach?.tasksChanged(),
+      limitsChanged: () => undefined,
       widenPath: widenSearchPath
     })
     const host: Reach = reach = new Reach({
@@ -241,27 +279,39 @@ async function serve(shutdown: AbortController): Promise<void> {
       store: storage,
       kind: 'server',
       hostedBeta: true,
+      attachmentFolder: dataFolder,
       phonePilot: true,
       phoneActivity: true,
       phoneMessages: true,
       desktopActivity: true,
       tasks: {
+        groups,
+        status: () => hostHub.status(),
+        start: (request, checkAccess) => hostHub.start(request, checkAccess),
         list: async () => {
           const folder = host.state().sharedFolder
           return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list() : []
         },
         answer: (key, id, decision) => hostHub.answer(key, id, decision),
+        approve: (key, id, matches) => hostHub.approveFromDevice(key, id, matches),
+        setYolo: (key, enabled, version, allowed) => hostHub.setYolo(key, enabled, version, allowed),
+        terminal: (key, folder) => hostHub.acquireRemoteTerminal(key, folder),
         replyChoice: (key, id, choice) => hostHub.replyChoice(key, id, choice),
         stop: key => hostHub.stop(key),
         endCommands: key => hostHub.endCommands(key),
         phoneMessage: (key, words, quote) => hostHub.sendFromPhone(key, words, quote),
         phoneQueue: (key, revision, action, index) => hostHub.changePhoneQueue(key, revision, action, index),
+        terminalHandoff: {
+          offer: task => claudeHandoffOffer(task),
+          takeOver: (task, token, allowed) => hostHub.takeOverFromDevice(task, token, allowed)
+        },
         phone: {
           detail: key => hostHub.detail(key),
-          history: key => hostHub.history(key, false),
+          history: (key, all = false) => hostHub.history(key, all),
+          picture: (key, id) => hostHub.picture(key, id),
           model: key => hostHub.model(key),
           usage: (runner, session) => hostHub.usage(runner, session),
-          limits: () => [],
+          limits: runner => hostHub.limits(runner),
           queue: key => hostHub.phoneQueue(key)
         }
       }
@@ -270,14 +320,15 @@ async function serve(shutdown: AbortController): Promise<void> {
     if (signal.aborted) return
     ready = true
     void hostHub.restore()
-    refreshTerminalSessions = setInterval(() => {
-      if (host.state().shareTerminalSessions) host.tasksChanged()
+    refreshSharedTasks = setInterval(() => {
+      const { shareSubfolders, shareTerminalSessions } = host.state()
+      if (shareSubfolders || shareTerminalSessions) host.tasksChanged()
     }, 10_000)
-    refreshTerminalSessions.unref()
+    refreshSharedTasks.unref()
     await stopped
   } finally {
     ready = false
-    clearInterval(refreshTerminalSessions)
+    clearInterval(refreshSharedTasks)
     reach?.cancelCode()
     reach?.stop()
     await channel.close()

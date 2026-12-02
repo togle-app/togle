@@ -16,6 +16,11 @@ module.exports = function install(fixture) {
   const transcript = clone(fixture.transcript ?? [])
   let rejectAuto = false, rejectSettings = false, rejectStart = fixture.scenario === 'start-failure'
   let holdClear = false, releaseClear
+  let finishSharedRecord = () => {}
+  let setReachLink = () => {}
+  let setRemoteTask = () => {}
+  let releaseRemoteReply = () => {}
+  let recordRemoteReply = () => {}
   const apiConnections = []
   const emit = (name, value) => {
     if (name === 'onTranscript') transcript.push(clone(value))
@@ -335,6 +340,7 @@ module.exports = function install(fixture) {
     task('codex:t9', { title: 'Port the settings screen', folder: 'C:\\work\\mobile-app', updatedAt: Date.now() - 72 * hour })
   ]
   const runnerView = ({ log, history, ...view }) => view
+  if (fixture.yolo) runnerTasks[0].yolo = { enabled: false, version: 'local-mode' }
   const runnerFind = key => { const found = runnerTasks.find(item => item.key === key); if (!found) throw new Error('That task is gone.'); return found }
   const runnerRank = item => item.state === 'waiting' ? 0 : item.state === 'working' ? 1 : 2
   const runnerChanged = () => emit('onRunnersChanged')
@@ -436,24 +442,175 @@ module.exports = function install(fixture) {
     }
     const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:apply', title: 'Apply the staging plan', agent: 'Codex', folder: 'infra', state: 'waiting', line: 'The plan is ready. 3 resources change and none are destroyed.', pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', danger: 'It changes what runs in a live environment.' }], mine: true, commandsRunning: false, updatedAt: Date.now() },
-      { key: 'hermes:report', title: 'Write the nightly report', agent: 'Hermes', folder: 'reports', state: 'working', line: 'Reading the logs', pending: [], mine: true, canSend: true, commandsRunning: false, updatedAt: Date.now() }
+      { key: 'hermes:report', title: 'Write the nightly report', agent: 'Hermes', folder: 'reports', state: 'working', line: 'Reading the logs', pending: [], mine: true, canSend: true, remoteTerminal: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'mac', name: 'MacBook', role: 'computer', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:color', title: 'Set the chart color', agent: 'Codex', folder: 'website', state: 'waiting', line: 'Asks: Which color should I use?', pending: [{ id: 'live-color', kind: 'question', question: 'Which color should I use?', choices: ['Blue', 'Green'] }], mine: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'travel', name: 'Travel laptop', role: 'computer', online: false, at: 0, tasks: [] }]
+    if (fixture.remoteAssignment) {
+      remote[0].start = { token: 'b'.repeat(43), folder: 'shared-project', browseFolders: true, agents: [{ runner: 'hermes', name: 'Hermes' }] }
+      remote[0].fileActions = true
+      remote[1].attachments = true
+      remote[0].groups = [{ id: 'g'.repeat(43), name: 'Nightly reports', kind: 'made', tasks: ['hermes:report'], startIn: 'shared-project' }]
+      remote[1].tasks[0].canSend = true
+      api.taskBoxRemoteFolders = async (device, token, path, offset) => {
+        record('taskBoxRemoteFolders', [device, token, path, offset])
+        return { path, names: path ? [] : ['Reports'] }
+      }
+      api.reachChangeGroup = async (device, change) => {
+        record('reachChangeGroup', [device, change])
+        if (device !== 'srv' || change.kind !== 'make') throw new Error('That group change is unavailable.')
+        remote[0].groups.push({ id: change.id, name: change.name, kind: 'made', tasks: [], startIn: remote[0].start.folder })
+        reachChanged()
+      }
+    }
+    if (fixture.remoteUsage) {
+      remote[0].agentUsage = true
+      api.reachAgentUsage = async device => {
+        record('reachAgentUsage', [device])
+        return { kind: 'usage', agents: [{ runner: 'hermes', name: 'Hermes', usage: { readings: [], limits: [{ label: 'weekly', provider: 'OpenAI', usedPercent: 35 }],
+          measured: { kind: 'providers', period: 'all', sources: [{ provider: 'Kimi', billing: 'api', tokens: 145, cost: { amount: 0.42, currency: 'USD' } }] } } }] }
+      }
+    }
+    if (fixture.remoteApproval) Object.assign(remote[0].tasks[0].pending[0], { approval: 'a'.repeat(43), folder: '/work/infra' })
+    if (fixture.agentSetup) Object.assign(remote[0].tasks[1], { state: 'failed', setup: 'model-provider', line: 'Hermes needs a model provider.' })
+    if (fixture.yolo) remote[0].tasks[1].yolo = { enabled: false, token: 'y'.repeat(43) }
+    if (fixture.remoteTerminalWait) {
+      Object.assign(remote[0].tasks[1], { agent: 'Claude Code', state: 'waiting', waitingFor: 'permission prompt', yolo: { enabled: true, token: 'y'.repeat(43) } })
+      remote[0].tasks.push({ ...remote[0].tasks[1], key: 'claude:theme', title: 'Choose a theme', waitingFor: undefined,
+        pending: [{ id: 'theme', kind: 'question', question: 'Which theme should I use?' }] })
+    }
+    if (fixture.workingHandoff) remote[0].tasks.push({
+      key: 'claude:working', title: 'Review the changelog', agent: 'Claude Code', folder: 'reports',
+      state: 'working', line: '', mine: false, terminal: true, canRead: true, commandsRunning: false,
+      pending: [], updatedAt: Date.now(), handoff: { kind: 'terminal', token: 'h'.repeat(43), interrupts: true }
+    })
     const reachChanged = () => emit('onReachChanged')
+    setReachLink = link => { reach = { ...reach, link }; reachChanged() }
+    setRemoteTask = (key, change) => {
+      const task = remote.flatMap(device => device.tasks).find(task => task.key === key)
+      if (!task) throw new Error('No remote task ' + key)
+      Object.assign(task, change)
+      reachChanged()
+    }
+    const recordedReplies = []
+    if (fixture.remoteFiles) {
+      remote[0].attachments = true
+      recordedReplies.push({ id: 5, at: Date.now(), kind: 'you', text: 'Look at this screenshot.', delivery: 'delivered',
+        attachments: [{ name: 'existing.png', picture: 'p'.repeat(43) }] })
+      api.reachPicture = async (device, task, picture) => {
+        record('reachPicture', [device, task, picture])
+        return api.pastedPicture('sample.png')
+      }
+      api.reachSendFiles = async (device, action, files) => {
+        record('reachSendFiles', [device, action, files.map(file => [file.name, file.bytes.length])])
+        const task = remote[0].tasks.find(item => item.key === action.task)
+        await new Promise(resolve => { releaseRemoteReply = resolve })
+        recordedReplies.push({ id: 10 + recordedReplies.length, at: ++task.updatedAt, kind: 'you', text: action.text, delivery: 'delivered',
+          attachments: files.map(file => ({ name: file.name, ...(file.name.endsWith('.png') ? { picture: 'd'.repeat(43) } : {}) })) })
+        reachChanged()
+        return 'sent'
+      }
+    }
+    recordRemoteReply = text => {
+      const task = remote[0].tasks.find(item => item.key === 'hermes:report')
+      recordedReplies.push({ id: 10 + recordedReplies.length, at: ++task.updatedAt, kind: 'you', text, delivery: 'delivered' })
+      reachChanged()
+    }
+    let sharedReply
+    let writingSharedRecord = false
+    finishSharedRecord = () => {
+      const task = remote[0].tasks.find(item => item.key === 'claude:working')
+      if (!task) return
+      writingSharedRecord = false
+      task.updatedAt++
+      reachChanged()
+    }
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
-    api.reachSession = async (device, key) => {
-      record('reachSession', [device, key])
+    const terminalLease = 'x'.repeat(22)
+    const terminalStream = 's'.repeat(22)
+    if (fixture.terminalFiles) {
+      remote[0].fileActions = true
+      api.reachTerminalFiles = async (device, task, files) => {
+        record('reachTerminalFiles', [device, task, files.map(file => [file.name, file.bytes.length])])
+        return files.map(file => `/received/${file.name}`)
+      }
+    }
+    let output = 'Hermes remote ready> '
+    let unblockRead
+    let unblockInput
+    let pausedRead = false
+    let streamFrom
+    const pushOutput = () => {
+      if (streamFrom === undefined || streamFrom === output.length) return
+      const frame = { lease: terminalLease, data: output.slice(streamFrom), next: output.length, end: output.length }
+      streamFrom = output.length
+      emit('onReachTerminalOutput', { device: 'srv', frame })
+    }
+    api.reachTerminal = async (device, request) => {
+      record('reachTerminal', [device, request])
+      if (request.op === 'open') {
+        const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
+        return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}), data: output.slice(from ?? 0),
+          next: output.length, end: output.length, ...(from === undefined ? { reset: true } : {}) }
+      }
+      if (request.op === 'close') { streamFrom = undefined; return }
+      if (request.op === 'watch') {
+        streamFrom = request.from
+        output += '\r\nOutput sent by the VPS'
+        queueMicrotask(pushOutput)
+      }
+      if (fixture.liveTerminal) {
+        if (request.input) {
+          output += '\r\nheard: ' + request.input
+          queueMicrotask(pushOutput)
+        }
+        return { lease: terminalLease, data: '', next: request.from, end: request.from }
+      }
+      if (request.op === 'read' && !pausedRead) {
+        pausedRead = true
+        await new Promise(resolve => { unblockRead = resolve })
+        record('remoteReadReturned', [])
+      }
+      if (request.input) {
+        output += '\r\nheard: ' + request.input
+        unblockRead?.()
+        if (request.input === 'hello') await new Promise(resolve => { unblockInput = resolve })
+        else unblockInput?.()
+      }
+      return { lease: terminalLease, data: output.slice(request.from), next: output.length, end: output.length }
+    }
+    api.reachSession = async (device, key, older) => {
+      record('reachSession', older ? [device, key, older] : [device, key])
       const host = remote.find(item => item.device === device && item.desktopReports)
       const task = host?.tasks.find(item => item.key === key)
       if (!task) throw new Error('The conversation is unavailable.')
       const at = task.updatedAt
+      if (fixture.remoteHistory && key === 'hermes:report') {
+        const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : 49
+        const activity = Array.from({ length: 24 }, (_, index) => ({ id: first + index, at: 1_790_000_000_000 + first + index,
+          kind: index % 2 ? 'agent' : 'you', text: `Saved message ${first + index}` }))
+        return clone({ kind: 'session', task: key, activity, usage: { readings: [], limits: [] },
+          history: { session: 's'.repeat(43), recorded: true, ...(older ? { before: older.before } : {}),
+            ...(first > 1 ? { earlier: (older ? 'b' : 'a').repeat(43) } : {}) } })
+      }
       const activity = [
         { id: 1, at, kind: 'you', text: 'Use the chart colors from the design.', delivery: 'delivered' },
         { id: 2, at, kind: 'agent', text: 'I reviewed the **chart** colors.' }
       ]
       if (!task.pending.length) activity.push({ id: 3, at, kind: 'agent', text: task.line })
+      if (key === 'hermes:report') {
+        if (fixture.agentSetup) activity.push({ id: 8, at: Date.now(), kind: 'you', text: 'Write the nightly report', delivery: 'delivered' })
+        activity.push(...recordedReplies)
+      }
+      if (key === 'claude:working') {
+        if (sharedReply) activity.push({ id: 4, at, kind: 'you', text: sharedReply, delivery: 'delivered' })
+        if (writingSharedRecord) record('sharedRecordWriting', [])
+        return clone({ kind: 'session', task: key,
+          history: { session: 's'.repeat(43), recorded: !writingSharedRecord },
+          activity: writingSharedRecord ? activity.slice(-1) : activity.filter(entry => entry.text),
+          usage: { readings: [], limits: [] } })
+      }
       return clone({ kind: 'session', task: key, model: 'GPT 6.2 Sol · high · Fast', activity,
         usage: { readings: ['480 tokens'], limits: [{ label: 'weekly', usedPercent: 32, resetsAt: Date.now() + 4 * 86_400_000 + 5 * 3_600_000 }] } })
     }
@@ -461,14 +618,39 @@ module.exports = function install(fixture) {
       record('reachAct', [device, act])
       const task = remote.find(item => item.device === device)?.tasks.find(item => item.key === act.task)
       if (!task) throw new Error('That task is gone.')
+      if (fixture.holdRemoteReplies && act.what === 'send-message') {
+        await new Promise((resolve, reject) => {
+          releaseRemoteReply = error => error ? reject(new Error(error)) : resolve()
+        })
+      }
       if (act.what === 'refuse') task.pending = task.pending.filter(item => item.id !== act.request)
+      if (act.what === 'set-yolo') {
+        if (act.token !== task.yolo?.token) throw new Error('The setting changed.')
+        task.yolo = { enabled: act.enabled, token: (act.enabled ? 'n' : 'y').repeat(43) }
+      }
+      if (act.what === 'allow-once') {
+        if (!task.pending.some(item => item.id === act.request && item.approval === act.token)) throw new Error('That request has changed.')
+        task.pending = task.pending.filter(item => item.id !== act.request)
+        task.state = 'working'
+      }
       if (act.what === 'stop') task.state = 'stopped'
+      if (act.what === 'take-over') {
+        task.mine = true
+        task.terminal = false
+        task.canSend = true
+        task.state = 'idle'
+        task.handoff = undefined
+      }
       if (act.what === 'reply-choice') {
         const request = task.pending.find(item => item.id === act.request)
         if (!request?.choices?.[act.choice]) throw new Error('That question is no longer available.')
         task.line = 'Selected ' + request.choices[act.choice]
         task.state = 'working'
         task.pending = []
+      }
+      if (act.what === 'send-message' && task.key === 'claude:working') {
+        sharedReply = act.text
+        writingSharedRecord = true
       }
       reachChanged()
       if (act.what === 'send-message') return 'queued'
@@ -619,6 +801,13 @@ module.exports = function install(fixture) {
     if (!found.pending.length) { found.state = 'working'; found.line = 'Working…' }
     runnerChanged()
   }
+  api.setRunnerYolo = async (key, enabled, version) => {
+    record('setRunnerYolo', [key, enabled, version])
+    const task = runnerFind(key)
+    task.yolo = { enabled, version: enabled ? 'local-on' : 'local-off' }
+    if (enabled) task.pending = task.pending.filter(request => request.kind === 'question')
+    runnerChanged()
+  }
   api.replyRunnerTask = async (key, requestId, text) => { record('replyRunnerTask', [key, requestId, text]); runnerFind(key).pending = []; runnerChanged() }
   // What an agent offers for the reply box, in the words Claude Code 2.1.323 tells them; Codex tells none.
   api.runnerOffers = async key => {
@@ -658,7 +847,7 @@ module.exports = function install(fixture) {
     return 'C:\\Users\\someone\\AppData\\Roaming\\Togle\\pasted\\paste-20261118-120000.png'
   }
   // A picture kept that way, read back: a small one for any file, and none for a file named "gone" (a week has passed).
-  api.pastedPicture = async file => { record('pastedPicture', [file]); return /gone/.test(file) ? null : 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' }
+  api.pastedPicture = async file => { record('pastedPicture', [file]); return /gone|other-profile/.test(file) ? null : 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' }
   api.typeTerminalWords = async key => { record('typeTerminalWords', [key]); delete runnerFind(key).words; runnerChanged() }
   // The window's own buttons: maximized or not, as main tells it.
   let maximized = false
@@ -667,6 +856,10 @@ module.exports = function install(fixture) {
   api.pickRunnerFolder = async () => { record('pickRunnerFolder', []); return 'C:\\work\\picked' }
   api.pickTaskBoxFolder = async () => { record('pickTaskBoxFolder', []); return 'C:\\work\\chosen-for-box' }
   api.openTaskBox = async opening => { record('openTaskBox', [opening]) }
+  api.assignRemoteTask = async (request, files) => {
+    record('assignRemoteTask', files ? [request, files.map(file => [file.name, file.bytes.length])] : [request])
+    return {}
+  }
   // What the box was opened with before its page listened (its first opening), when a test gives it one.
   api.taskBoxOpening = async () => clone(fixture.taskBoxOpening ?? null)
   // What the corner notices showed before their pages listened, when a test gives it.
@@ -740,6 +933,11 @@ module.exports = function install(fixture) {
   const noiseReport = () => ({ analyzedMs: 600000, speechMs: 180000, quietMs: 360000, noisyMs: 162000, bursts: 41, floorDb: -47, peakDb: -38, speechDb: -24, snrDb: 23, verdict: 'noisy', sample: new Float32Array(1600) })
   contextBridge.exposeInMainWorld('togleDev', { silentAudio: !['audio', 'start-failure'].includes(fixture.scenario), ...(fixture.scenario === 'noisy-call' ? { noiseReport } : {}) })
   contextBridge.exposeInMainWorld('togleUITest', {
+    finishSharedRecord: () => finishSharedRecord(),
+    setReachLink: link => setReachLink(link),
+    setRemoteTask: (key, change) => setRemoteTask(key, change),
+    releaseRemoteReply: error => releaseRemoteReply(error),
+    recordRemoteReply: text => recordRemoteReply(text),
     setExtraTokens: n => { extraTokens = n },
     changeNativeSession: (key, id) => { runnerFind(key).sessionId = id; runnerChanged() },
     publishWeeklyLimit: n => { codexWindows[0].usedPercent = n; emit('onRunnerLimitsChanged', { runner: 'codex', windows: clone(codexWindows) }) },

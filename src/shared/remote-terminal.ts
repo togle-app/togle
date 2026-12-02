@@ -1,0 +1,62 @@
+/** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
+export type RemoteTerminalRequest =
+  | { op: 'open'; task: string; cursor?: TerminalCursor }
+  | { op: 'read'; lease: string; from: number }
+  | { op: 'watch'; lease: string; from: number }
+  | { op: 'keep'; lease: string; from: number }
+  | { op: 'sync'; lease: string; sequence: number; from: number; input?: string; size?: { cols: number; rows: number } }
+  | { op: 'close'; lease: string }
+
+export interface RemoteTerminalFrame {
+  lease: string
+  data: string
+  next: number
+  end: number
+  reset?: true
+  reply?: true
+  /** Opens an independent output read while keyboard input is in flight. */
+  read?: true
+  /** Accepts several ordered keyboard batches before acknowledging them. */
+  pipelined?: true
+  /** The host can push screen output while the lease is open. */
+  streaming?: true
+  stream?: string
+}
+
+export type TerminalCursor = { stream: string; from: number }
+
+// Also leave space for JSON escaping and the relay's encrypted envelope.
+export const TERMINAL_CHUNK = 12_000
+export const TERMINAL_INPUT = 12_000
+export const TERMINAL_INPUT_WINDOW = 6
+export const TERMINAL_LEASE_MS = 9_000
+const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const dimension = (value: unknown): value is number => counter(value) && value >= 2 && value <= 500
+export const terminalId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value)
+
+export function terminalRequest(value: unknown): value is RemoteTerminalRequest {
+  if (!value || typeof value !== 'object') return false
+  const given = value as Record<string, unknown>
+  if (given.op === 'open') {
+    const cursor = given.cursor as Partial<TerminalCursor> | null | undefined
+    return typeof given.task === 'string' && given.task.length > 0 && given.task.length <= 200 &&
+      (cursor === undefined || (!!cursor && terminalId(cursor.stream) && counter(cursor.from)))
+  }
+  if (!terminalId(given.lease)) return false
+  if (given.op === 'close') return true
+  if (given.op === 'read' || given.op === 'watch' || given.op === 'keep') return counter(given.from)
+  if (given.op !== 'sync' || !counter(given.sequence) || !counter(given.from) ||
+    (given.input !== undefined && (typeof given.input !== 'string' || given.input.length > TERMINAL_INPUT))) return false
+  const size = given.size as { cols?: unknown; rows?: unknown } | undefined
+  return size === undefined || (typeof size === 'object' && size !== null && dimension(size.cols) && dimension(size.rows))
+}
+
+export function terminalFrame(value: unknown): value is RemoteTerminalFrame {
+  if (!value || typeof value !== 'object') return false
+  const frame = value as Partial<RemoteTerminalFrame>
+  return terminalId(frame.lease) && typeof frame.data === 'string' && frame.data.length <= TERMINAL_CHUNK + 256 &&
+    counter(frame.next) && counter(frame.end) && frame.end >= frame.next &&
+    (frame.reset === undefined || frame.reset === true) && (frame.reply === undefined || frame.reply === true) &&
+    (frame.read === undefined || frame.read === true) && (frame.pipelined === undefined || frame.pipelined === true) &&
+    (frame.streaming === undefined || frame.streaming === true) && (frame.stream === undefined || terminalId(frame.stream))
+}

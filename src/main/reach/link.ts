@@ -3,7 +3,7 @@
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
-import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 
@@ -28,6 +28,7 @@ export interface LinkEvents {
   refused: [Refused]
   box: [Box, number]
   online: [string, boolean]
+  presence: [DeviceSeen[]]
   'room-peer': [string]
   'room-say': [string, string]
   'room-closed': [string, 'closed' | 'expired' | 'left']
@@ -46,9 +47,12 @@ export interface LinkOptions {
   open?: (url: string, headers?: Record<string, string>) => WebSocket
   /** How long to wait before each try after a drop. */
   delays?: number[]
+  /** Timing for checking the relay and reconciling missed presence updates. */
+  presence?: { every: number; timeout: number }
 }
 
 const DELAYS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
+const PRESENCE = { every: 20_000, timeout: 12_000 }
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version', 'account', 'recovery']
 
@@ -62,6 +66,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
+  private presenceTimer?: ReturnType<typeof setTimeout>
+  private presenceRevision = 0
   private signIn?: { account: string; pairOnly?: boolean; recovery?: string; previous?: RecoveryKey }
   private ids = 0
   private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -87,6 +93,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.refusal = undefined
     const old = this.socket
     this.socket = undefined
+    clearTimeout(this.presenceTimer)
     old?.removeAllListeners()
     old?.on('error', () => {})
     old?.close()
@@ -100,6 +107,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.welcome = undefined
     this.wanted = false
     clearTimeout(this.retry)
+    clearTimeout(this.presenceTimer)
     const old = this.socket
     this.socket = undefined
     old?.removeAllListeners()
@@ -219,9 +227,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.signIn = undefined
         this.tries = 0
         this.welcome = frame
+        this.presenceRevision++
         this.refusal = undefined
         this.set(frame.member ? 'member' : 'guest')
         this.emit('welcome', frame)
+        this.checkPresenceLater(socket)
         return
       case 'refused':
         this.refusal = frame
@@ -246,7 +256,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       }
       case 'box': this.emit('box', frame.box, frame.at); return
-      case 'online': this.emit('online', frame.device, frame.online); return
+      case 'online': this.presenceRevision++; this.emit('online', frame.device, frame.online); return
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
       case 'room-closed': this.emit('room-closed', frame.room, frame.reason); return
@@ -258,6 +268,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private closed(socket: WebSocket): void {
     if (socket !== this.socket) return
     this.socket = undefined
+    clearTimeout(this.presenceTimer)
     this.failWaiting()
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.retryLater()
@@ -270,6 +281,28 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.tries++
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)
     this.retry.unref?.()
+  }
+
+  private checkPresenceLater(socket: WebSocket): void {
+    clearTimeout(this.presenceTimer)
+    const welcome = this.welcome
+    if (this.state !== 'member' || welcome?.connection !== 'on') return
+    const { every, timeout } = this.options.presence ?? PRESENCE
+    const current = () => socket === this.socket && welcome === this.welcome && this.state === 'member'
+    this.presenceTimer = setTimeout(async () => {
+      if (!current()) return
+      const before = this.presenceRevision
+      try {
+        const reply = await this.request({ t: 'devices' }, timeout)
+        if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) this.emit('presence', reply.devices)
+      } catch (error) {
+        // A socket can look open long after the relay stopped answering it.
+        if (current() && error instanceof CourierError && error.code === 'later') socket.terminate()
+      } finally {
+        if (current()) this.checkPresenceLater(socket)
+      }
+    }, every)
+    this.presenceTimer.unref?.()
   }
 
   private failWaiting(): void {

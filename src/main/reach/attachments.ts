@@ -1,0 +1,98 @@
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { isChatPicture } from '@shared/pasted-pictures'
+import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, attachmentPictureType, type FileOffer } from '@shared/remote-attachments'
+
+export type PictureSource = { kind: 'record' | 'file'; value: string }
+export type PictureData = { type: string; bytes: Buffer }
+export const fileDigest = (contents: Uint8Array): string => createHash('sha256').update(contents).digest('base64url')
+
+const inside = (root: string, file: string): boolean => {
+  const relative = path.relative(root, file)
+  return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
+}
+
+/** Used only for a picture named by the actual conversation. Older local profiles may share the same agent history. */
+export async function readAttachmentPicture(file: string, profile: string, olderProfiles = false): Promise<PictureData | null> {
+  if (!path.isAbsolute(file)) return null
+  const wanted = path.resolve(file)
+  const type = attachmentPictureType(wanted)
+  if (!type) return null
+  const received = path.join(profile, 'received-attachments')
+  const picture = isChatPicture(wanted)
+  const own = picture && !path.relative(profile, path.dirname(path.dirname(wanted)))
+  if (!own && !inside(received, wanted) && !(olderProfiles && picture && inside(os.homedir(), wanted))) return null
+  try {
+    const real = await fs.realpath(wanted)
+    if (path.relative(wanted, real)) return null
+    const stat = await fs.lstat(real)
+    if (!stat.isFile() || !stat.size || stat.size > ATTACHMENT_BYTES) return null
+    const bytes = await fs.readFile(real)
+    return bytes.length && bytes.length <= ATTACHMENT_BYTES ? { type, bytes } : null
+  } catch { return null }
+}
+
+type Upload = { files: { offer: FileOffer; bytes: Buffer; written: number }[]; expires: number; task: string; revision: number }
+const TRANSFER_MS = 10 * 60_000
+
+/** Incomplete uploads stay in memory. Only complete verified files are written for the agent. */
+export class AttachmentInbox {
+  private readonly uploads = new Map<string, Upload>()
+
+  begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): void {
+    for (const [key, upload] of this.uploads) if (upload.expires <= now) this.uploads.delete(key)
+    const key = `${device}:${id}`
+    this.uploads.delete(key)
+    const totals = [...this.uploads.values()].flatMap(upload => upload.files).reduce((sum, file) => sum + file.bytes.length, 0)
+    const size = offers.reduce((sum, file) => sum + file.size, 0)
+    if (this.uploads.size >= 8 || totals + size > ATTACHMENT_BYTES * 3) throw new Error('This device is receiving other files. Try again in a moment.')
+    this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, files: offers.map(offer => ({ offer, bytes: Buffer.alloc(offer.size), written: 0 })) })
+  }
+
+  chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string, now: number): void {
+    const upload = this.find(device, id, task, revision, now)
+    const file = upload.files[index]
+    if (!file || file.written !== offset || typeof data !== 'string' || !data.length || data.length > ATTACHMENT_CHUNK * 4 / 3 ||
+        !/^[A-Za-z0-9_-]+$/.test(data)) throw new Error('The attachment transfer was interrupted. Try again.')
+    const bytes = Buffer.from(data, 'base64url')
+    if (!bytes.length || file.written + bytes.length > file.bytes.length) throw new Error('The attachment transfer was interrupted. Try again.')
+    bytes.copy(file.bytes, file.written)
+    file.written += bytes.length
+    upload.expires = now + TRANSFER_MS
+  }
+
+  async save(profile: string, device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): Promise<string[]> {
+    const upload = this.find(device, id, task, revision, now)
+    if (offers.length !== upload.files.length || upload.files.some(({ offer, bytes, written }, index) => {
+      const expected = offers[index]
+      return written !== bytes.length || offer.name !== expected.name || offer.size !== expected.size ||
+        offer.digest !== expected.digest || fileDigest(bytes) !== expected.digest
+    })) throw new Error('The files did not reach the device intact. Try again.')
+    const root = path.join(profile, 'received-attachments', device, id)
+    const paths: string[] = []
+    for (const [index, { bytes, offer }] of upload.files.entries()) {
+      const directory = path.join(root, String(index + 1))
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+      if (path.relative(directory, await fs.realpath(directory))) throw new Error('The attachment folder is unavailable.')
+      const file = path.join(directory, offer.name)
+      try {
+        await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        const stat = await fs.lstat(file)
+        if (!stat.isFile() || stat.size !== bytes.length || fileDigest(await fs.readFile(file)) !== offer.digest) throw new Error('This name is already taken on the receiving device.')
+      }
+      paths.push(file)
+    }
+    if (this.uploads.get(`${device}:${id}`) === upload) this.uploads.delete(`${device}:${id}`)
+    return paths
+  }
+
+  private find(device: string, id: string, task: string, revision: number, now: number): Upload {
+    const upload = this.uploads.get(`${device}:${id}`)
+    if (!upload || upload.task !== task || upload.revision !== revision || upload.expires <= now) throw new Error('The attachment transfer expired. Try again.')
+    return upload
+  }
+}

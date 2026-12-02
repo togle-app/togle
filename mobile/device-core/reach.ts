@@ -500,7 +500,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (this.options.kind !== 'phone' || this.standing !== 'member' || this.link?.state !== 'member' ||
       this.link.welcome?.connection !== 'on' || (role !== 'computer' && role !== 'server') || !this.online.has(device)) return false
     const snapshot = this.remote.get(device)
-    return !!snapshot?.phoneReports && (query.kind === 'usage' || snapshot.tasks.some(task => task.key === query.task && task.mine))
+    return !!snapshot?.phoneReports && (query.kind === 'usage' || snapshot.tasks.some(task =>
+      task.key === query.task && (task.mine || (role === 'server' && task.canRead === true))))
   }
 
   private finishPhoneRead(n: string, report?: PhoneReport): void {

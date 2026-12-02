@@ -3,7 +3,7 @@
 // on this computer; what it does is described at its top.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -90,6 +90,161 @@ const watch = (task) => {
   return events
 }
 const type = (task, words) => task.terminal.write(`${words}\r`)
+
+test('a confirmed remote handoff keeps the saved Claude conversation and requires local approvals', {
+  skip: process.platform !== 'linux', timeout: 45_000
+}, async () => {
+  const folder = scratch()
+  const saved = { id: '8df56bf8-bf58-4814-aa5f-684efa9d755c', title: 'Disposable terminal session', cwd: folder, updatedAt: Date.now() }
+  const { backend, home, chunks } = claude({ backend: { stored: async () => [saved], written: async () => saved.updatedAt } })
+  const original = spawn(process.execPath, ['-e', `
+    process.title = 'claude'
+    const helper = require('node:child_process').spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] })
+    helper.on('error', () => process.exit(1))
+    setInterval(() => {}, 1000)
+  `], { cwd: folder, stdio: 'ignore' })
+  const registry = path.join(home, 'interactive.json')
+  const writeRegistry = (status) => writeFileSync(registry, JSON.stringify([{ sessionId: saved.id, cwd: folder, pid: original.pid, status }]))
+  const closed = new Promise(resolve => original.once('exit', (_code, signal) => {
+    writeFileSync(registry, '[]')
+    resolve(signal)
+  }))
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  try {
+    writeRegistry('idle')
+    const task = await until(async () => {
+      const view = (await hub.list()).find(item => item.id === saved.id)
+      return view && T.claudeHandoffOffer(view)?.token ? view : undefined
+    }, 'the disposable terminal to be identified')
+    const { token } = T.claudeHandoffOffer(task)
+    await assert.rejects(hub.takeOverFromDevice(task, token, () => false), /session changed/)
+    writeRegistry('busy')
+    await assert.rejects(hub.takeOverFromDevice(task, token, () => true), /session changed/)
+    assert.equal(alive(original.pid), true)
+    const working = await until(async () => {
+      const view = (await hub.list()).find(item => item.id === saved.id)
+      return view?.state === 'working' ? view : undefined
+    }, 'the current turn')
+    const interrupt = T.claudeHandoffOffer(working)
+    assert.equal(interrupt.interrupts, true)
+    assert.ok(interrupt.token && interrupt.token !== token)
+    assert.equal(T.claudeHandoffOffer({ ...working, updatedAt: working.updatedAt + 1 }).token, interrupt.token)
+    await hub.takeOverFromDevice(working, interrupt.token, () => true)
+    assert.equal(await closed, 'SIGTERM')
+    const adopted = (await hub.detail(task.key)).task
+    assert.equal(adopted.id, saved.id)
+    assert.equal(adopted.mine, true)
+    const resumed = job(home, adopted.job)
+    assert.equal(resumed.sessionId, saved.id)
+    assert.deepEqual(resumed.args.slice(-2), ['--permission-mode', 'default'])
+    assert.ok(JSON.parse(readFileSync(resumed.settings, 'utf8')).permissions.ask.includes('Bash'))
+    await hub.sendFromPhone(task.key, 'continue this conversation')
+    await until(() => strip(chunks.map(chunk => chunk.data).join('')).includes('fine, continue this conversation'),
+      'the resumed session to receive the reply', 5_000)
+  } finally {
+    original.kill()
+    await hub.dispose()
+  }
+})
+
+test('remote handoff recognizes a native Claude background worker with a rewritten process title', { skip: process.platform !== 'linux' }, async () => {
+  const folder = scratch()
+  const versions = path.join(folder, 'claude', 'versions')
+  mkdirSync(versions, { recursive: true })
+  const binary = path.join(versions, '2.1.333')
+  copyFileSync(process.execPath, binary)
+  const info = { runner: 'claude', id: '720db2c5-4a89-4d90-8e77-2da692d4d994', folder,
+    job: '720db2c5', state: 'idle', updatedAt: Date.now() }
+  for (const executable of [binary, process.execPath]) {
+    const proc = spawn(executable, ['-e', "process.title='claude bg-spare'; console.log('ready'); setInterval(()=>{}, 10_000)"], { cwd: folder })
+    try {
+      await new Promise((resolve, reject) => {
+        proc.stdout.once('data', resolve)
+        proc.once('error', reject)
+        proc.once('exit', code => reject(new Error('Worker exited with ' + code)))
+      })
+      const offer = T.claudeHandoffOffer({ ...info, jobPid: proc.pid })
+      if (executable === binary) {
+        assert.equal(offer?.kind, 'background')
+        assert.ok(offer.token)
+      } else assert.equal(offer, undefined)
+    } finally {
+      proc.kill()
+      if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => proc.once('exit', resolve))
+    }
+  }
+})
+
+test('remote handoff resumes saved, idle and working background Claude sessions', {
+  skip: process.platform !== 'linux', timeout: 45_000
+}, async () => {
+  const folder = scratch()
+  const saved = { id: '720db2c5-4a89-4d90-8e77-2da692d4d994', title: 'Saved conversation', cwd: folder, updatedAt: Date.now() }
+  const external = claude()
+  const existing = await external.backend.start({ folder, prompt: '' })
+  const stopped = await external.backend.start({ folder, prompt: '' })
+  const running = await external.backend.start({ folder, prompt: 'long' })
+  await until(() => job(external.home, running.screen.job).status === 'busy', 'the background turn to start')
+  await connected(stopped)
+  await external.backend.close()
+  execFileSync(process.execPath, [fakeBg, 'stop', stopped.screen.job], { env: { ...process.env, FAKE_CLAUDE_HOME: external.home } })
+  await until(() => !alive(job(external.home, stopped.screen.job).pid), 'the stopped Claude worker to exit')
+  const idlePid = job(external.home, existing.screen.job).pid
+  const { backend, home } = claude({
+    home: external.home,
+    env: { FAKE_CLAUDE_SAVED_OPTIONS: '1' },
+    backend: { stored: async () => [
+      saved,
+      { ...saved, id: existing.id, title: 'Idle background conversation' },
+      { ...saved, id: stopped.id, title: 'Stopped background conversation' },
+      { ...saved, id: running.id, title: 'Working background conversation' }
+    ] }
+  })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  try {
+    const savedTask = (await hub.list()).find(task => task.id === saved.id)
+    const continuation = T.claudeHandoffOffer(savedTask)
+    assert.equal(continuation.kind, 'saved')
+    await hub.takeOverFromDevice(savedTask, continuation.token, () => true)
+    const first = (await hub.detail(savedTask.key)).task
+    assert.equal(first.mine, true)
+    assert.ok(JSON.parse(readFileSync(job(home, first.job).settings, 'utf8')).permissions.ask.includes('Bash'))
+
+    const stoppedTask = (await hub.list()).find(task => task.id === stopped.id)
+    const stoppedOffer = T.claudeHandoffOffer(stoppedTask)
+    assert.equal(stoppedOffer.kind, 'saved')
+    assert.equal(stoppedOffer.needsTerminal, true)
+    await hub.takeOverFromDevice(stoppedTask, stoppedOffer.token, () => true)
+    assert.equal((await hub.detail(stoppedTask.key)).task.job, stopped.screen.job)
+    await until(() => alive(job(home, stopped.screen.job).pid), 'the original stopped job to resume')
+
+    const background = (await hub.list()).find(task => task.id === existing.id)
+    const offer = T.claudeHandoffOffer(background)
+    assert.equal(offer.kind, 'background')
+    assert.ok(offer.token)
+    const workingOffer = T.claudeHandoffOffer({ ...background, state: 'working' })
+    assert.equal(workingOffer?.interrupts, true)
+    assert.ok(workingOffer?.token && workingOffer.token !== offer.token)
+    assert.deepEqual(T.claudeHandoffOffer({ ...background, shells: [{ id: 'build', label: 'Test command' }] }), { kind: 'background', needsTerminal: true })
+    await hub.takeOverFromDevice(background, offer.token, () => true)
+    const resumed = (await hub.detail(background.key)).task
+    assert.equal(resumed.id, existing.id)
+    assert.equal(resumed.mine, true)
+    assert.equal(job(home, resumed.job).pid, idlePid, 'the existing idle worker keeps running')
+    assert.equal(resumed.yolo, undefined, 'Togle approval controls require its own permission hook')
+
+    const active = (await hub.list()).find(task => task.id === running.id)
+    const interrupted = T.claudeHandoffOffer(active)
+    assert.equal(active.state, 'working')
+    assert.equal(interrupted.interrupts, true)
+    await hub.takeOverFromDevice(active, interrupted.token, () => true)
+    assert.equal((await hub.detail(active.key)).task.mine, true)
+    assert.equal(readdirSync(path.join(home, 'jobs')).length, 4, 'all handoffs kept the original session')
+  } finally {
+    await hub.dispose()
+  }
+})
+
 /**
  * Waits until the task's screen is connected to the session. The screen's own program (`claude attach`) takes a moment to start and look at the session; one
  * that looks after the session was ended finds it stopped and brings it back, as Claude Code does when a stopped session is opened. So a test that ends a
@@ -335,11 +490,14 @@ test('a command that asks is a request in Togle, answered once, and what the per
     assert.equal(task.state, 'waiting')
     assert.equal(task.pending[0].kind, 'command')
     assert.equal(task.pending[0].command, 'echo x > a.txt')
+    const approvalId = task.pending[0].remoteApprovalId
+    assert.match(approvalId, /^[0-9a-f-]{36}$/)
     task.answer(task.pending[0].id, 'allow-once')
     await until(() => text(key).includes('ran a'), 'the command to run')
     await until(() => task.pending.length === 0 && task.state === 'idle', 'the turn to end')
     type(task, 'run b')
     await until(() => task.pending.length === 1, 'the second request')
+    assert.notEqual(task.pending[0].remoteApprovalId, approvalId, 'each Claude approval is bound to a new instance')
     task.answer(task.pending[0].id, 'refuse')
     await until(() => text(key).includes('refused b'), 'the refusal to reach it')
     assert.deepEqual(events.filter((event) => event.type === 'request-ended').map((event) => event.outcome), ['allowed', 'refused'])
@@ -1032,9 +1190,11 @@ test('a turn that runs while a monitor watches is stopped by Esc as any; after i
     state(jobId, [{ id: 'bmon00001', kind: 'monitor', label: 'Watch the CI runs', startedAt: Date.now() }], 'active')
     type(task, 'long')
     await until(() => task.state === 'working' && task.monitors.length === 1 && !task.turnOver, 'a turn at work with a monitor beside it')
+    const events = watch(task)
     // A turn runs: Stop ends it, as it ends any (Esc on its screen), and the monitor goes on.
     await task.stop()
     await until(() => task.turnOver, 'the turn to end, and only the monitor to keep the task working')
+    assert.ok(events.some(event => event.type === 'shells'), 'the ended turn updates its status even with the same monitor')
     assert.equal(job(home, jobId).escapes, 1, 'one Esc reached the session')
     assert.equal(task.state, 'working', 'it still waits on the monitor')
     assert.equal(alive(pid), true, 'the same program runs')
@@ -1214,6 +1374,68 @@ test('quitting Togle leaves the session running, and a new Togle takes it up and
   }
 })
 
+test('opening a known Claude job restores YOLO approval even when startup restoration was missed', { timeout: 40_000 }, async () => {
+  const folder = scratch()
+  const { backend: first, home, keep } = claude()
+  const session = await first.start({ folder, title: 'Approval test', prompt: '', asks: true })
+  const settings = job(home, session.screen.job).settings
+  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  await first.close()
+  const { backend } = claude({ home, keep })
+  try {
+    const task = await backend.resume(session.id)
+    assert.equal(task.id, session.id)
+    assert.equal(task.yolo?.enabled, false)
+    const approval = (tool_name, tool_input) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: task.id, tool_name, tool_input }), signal: AbortSignal.timeout(5_000) }).then(reply => reply.json())
+    const command = 'printf ready\nprintf finished'
+    const monitor = { command, description: 'Watch the build' }
+    const pending = approval('Monitor', monitor)
+    await until(() => task.pending.length === 1, 'a pending Monitor approval')
+    const shared = T.shareTask({ key: `claude:${task.id}`, title: task.title, folder, agent: 'Claude Code', state: 'waiting',
+      line: '', pending: [...task.pending], mine: true, screen: true }, false, false,
+    { device: 'controller', revision: 1, approve: true, yolo: true })
+    assert.equal(shared.pending[0].command, command, 'Chat can show the complete monitor command')
+    assert.match(shared.pending[0].approval, /^[\w-]{43}$/, 'Chat can approve the Monitor request')
+    const decision = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
+    task.answer(task.pending[0].id, 'allow-once')
+    assert.deepEqual(await pending, decision)
+    const beforeYolo = approval('Monitor', monitor)
+    await until(() => task.pending.length === 1, 'a Monitor request to be waiting when YOLO is enabled')
+    let allowed = true
+    task.setYolo(() => allowed)
+    assert.deepEqual(await beforeYolo, decision)
+    const exposed = []
+    const stopWatching = task.on(event => { if (event.type === 'request') exposed.push(task.pending.map(request => request.kind)) })
+    assert.deepEqual(await approval('Monitor', monitor), decision)
+    assert.deepEqual(await approval('PowerShell', { command: 'Write-Output ready' }), decision)
+    assert.deepEqual(await approval('Edit', { file_path: path.join(folder, 'fixture.txt') }), decision)
+    assert.ok(exposed.length >= 3 && exposed.every(requests => requests.length === 0), 'automatic approvals are logged without appearing as pending')
+    stopWatching()
+    const watch = approval('Monitor', { url: 'wss://example.test/events', description: 'Watch the event stream' })
+    await until(() => task.pending.length === 1, 'a Monitor without a shell command to wait for explicit approval')
+    assert.equal(task.pending[0].remoteApprovalId, undefined)
+    task.answer(task.pending[0].id, 'refuse')
+    assert.equal((await watch).hookSpecificOutput.decision.behavior, 'deny')
+    const questions = [{ question: 'Which theme?', options: [{ label: 'Light' }, { label: 'Dark' }] }]
+    const choice = approval('AskUserQuestion', { questions })
+    await until(() => task.pending[0]?.kind === 'question', 'the question to wait for the user while YOLO is enabled')
+    assert.deepEqual(task.pending[0].questions[0].options, ['Light', 'Dark'])
+    task.reply(task.pending[0].id, 'Dark')
+    assert.deepEqual(await choice, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: {
+      behavior: 'allow', updatedInput: { questions, answers: { 'Which theme?': 'Dark' } }
+    } } })
+    allowed = false
+    assert.equal(task.yolo.enabled, false)
+    const manual = approval('Bash', { command: 'printf confirmed' })
+    await until(() => task.pending.length === 1, 'a manual approval after revocation')
+    task.answer(task.pending[0].id, 'allow-once')
+    assert.deepEqual(await manual, decision)
+  } finally {
+    await backend.close()
+  }
+})
+
 test('a task that was removed meanwhile is forgotten, with its settings', { timeout: 40_000 }, async () => {
   const home = scratch()
   const keep = scratch()
@@ -1326,7 +1548,7 @@ test('a copy Claude Code starts instead of going on is ended, and the open fails
   const task = await real.backend.start({ folder: dir, prompt: '', title: 'Original' })
   const hidden = claude({ home: real.home, backend: { live: async () => [], stored: async () => [{ id: task.id, title: 'Original', cwd: dir, updatedAt: 1 }] } })
   try {
-    await assert.rejects(() => hidden.backend.resume(task.id, { folder: dir }), /started a copy of that conversation.*nothing was changed/s)
+    await assert.rejects(() => hidden.backend.resume(task.id, { folder: dir }), /could not reopen the original conversation/)
     await sleep(2500)
     assert.deepEqual(readdirSync(path.join(real.home, 'jobs')), [`${task.screen.job}.json`], 'the copy is gone')
     assert.ok(alive(job(real.home, task.screen.job).pid), 'the original goes on')
@@ -1378,6 +1600,40 @@ test('a session a terminal has open and a stopped background session that has it
   } finally {
     await backend.close()
   }
+})
+
+test('the stopped job from a continued interactive Claude session is hidden without losing separate conversations', async () => {
+  const home = scratch()
+  const folder = scratch()
+  const project = path.join(home, 'projects', 'project')
+  mkdirSync(project, { recursive: true })
+  const id = (short) => `${short}-0000-4000-8000-000000000000`
+  const current = id('12345678')
+  const make = (short, resumed, { lineage = true, words = false, pid } = {}) => {
+    const sessionId = id(short)
+    const state = pid ? 'blocked' : 'stopped'
+    const jobDir = path.join(home, 'jobs', short)
+    mkdirSync(jobDir, { recursive: true })
+    writeFileSync(path.join(jobDir, 'state.json'), JSON.stringify({ sessionId, resumeSessionId: resumed, state, interactiveLineage: lineage }))
+    const lines = [{ type: 'agent-name', sessionId, agentName: 'Accessibility' }, { type: 'ai-title', sessionId, aiTitle: 'Accessibility' }]
+    if (words) lines.push({ type: 'user', sessionId, cwd: folder, message: { role: 'user', content: 'Review the other project' } })
+    writeFileSync(path.join(project, sessionId + '.jsonl'), lines.map(line => JSON.stringify(line)).join('\n') + '\n')
+    return { id: short, sessionId, name: 'Accessibility', cwd: folder, kind: 'background', state, ...(pid ? { pid, status: 'waiting' } : {}) }
+  }
+  const rows = [
+    make('11223344', current),
+    make('12345678', current, { pid: process.pid }),
+    make('55667788', current, { words: true }),
+    make('aabbccdd', current, { lineage: false }),
+    make('12341234', id('00110011'))
+  ]
+  const { backend } = claude({ env: { CLAUDE_CONFIG_DIR: home }, backend: { live: async () => rows } })
+  try {
+    const listed = await backend.list()
+    assert.deepEqual(listed.map(row => row.id).sort(), rows.slice(1).map(row => row.sessionId).sort())
+    assert.equal(listed.find(row => row.id === current)?.state, 'waiting')
+    assert.ok(existsSync(path.join(project, id('11223344') + '.jsonl')), 'the Claude record stays on disk')
+  } finally { await backend.close() }
 })
 
 test('a session that was removed is gone when it is opened', async () => {

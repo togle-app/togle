@@ -3,11 +3,13 @@
 // the other computer and not the server, Refuse and Stop from another device are done and recorded, and a removed
 // device is let go. Also Togle's sign-in to Studio and its connection, against stand-ins.
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, codeFromDeviceLink, deviceLinkStep, CourierLink, PhoneMessageNotDispatched, Reach, StudioAccount, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, deviceLinkStep, CourierLink, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -99,7 +101,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -120,6 +122,7 @@ async function add(computer, newDevice) {
 test('hosted beta shares only the selected folder, with remote actions off until enabled', async () => {
   const tasks = new Tasks()
   for (const task of tasks.tasks) task.folder = path.resolve(task.folder)
+  tasks.tasks.push({ ...tasks.tasks[0], key: 'nested', folder: path.join(tasks.tasks[0].folder, 'nested') })
   const store = memoryStore()
   const host = await device('Beta PC', 'computer', {
     account: signedIn('token-beta'), tasks, store, hostedBeta: true, phonePilot: true, desktopActivity: true
@@ -140,7 +143,7 @@ test('hosted beta shares only the selected folder, with remote actions off until
   await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
 })
 
-test('paired controllers read and steer only the opted-in Linux host sessions', async () => {
+test('paired controllers read and steer only the opted-in Linux host sessions', async t => {
   const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, desktopActivity: true })
   await controller.connectAccount()
   await until(() => controller.state().standing === 'member', 'the managing computer')
@@ -156,12 +159,28 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
 
   const tasks = new Tasks()
   const task = tasks.tasks[0]
-  task.folder = path.resolve(task.folder)
+  const scratch = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-workspace-')))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  task.folder = path.join(scratch, 'project')
+  const nested = path.join(task.folder, 'packages', 'app')
+  const outside = path.join(scratch, 'project-private')
+  const escape = path.join(task.folder, 'escape')
+  await mkdir(nested, { recursive: true })
+  await mkdir(outside)
+  await symlink(outside, escape, 'junction')
   tasks.tasks.push({ ...task, key: 'observed', mine: false })
-  tasks.tasks.push({ ...task, key: 'outside', folder: path.join(task.folder, 'outside') })
+  tasks.tasks.push(
+    { ...task, key: 'nested', folder: nested },
+    { ...task, key: 'nested-terminal', folder: nested, mine: false },
+    { ...task, key: 'outside', folder: outside },
+    { ...task, key: 'escaped', folder: escape },
+    { ...task, key: 'missing-folder', folder: path.join(task.folder, 'missing') }
+  )
   tasks.phone = {
-    detail: async () => ({ task, log: [{ id: 1, kind: 'agent', at: Date.now(), text: 'Linux check complete' }] }),
-    history: async () => null,
+    detail: async key => ({ task: tasks.tasks.find(item => item.key === key), log: [{ id: 1, kind: 'agent', at: Date.now(), text: 'Linux check complete' }] }),
+    history: async key => key === 'nested-terminal'
+      ? { entries: [{ id: 2, kind: 'agent', at: Date.now(), text: 'Saved terminal reply' }] }
+      : null,
     model: async () => null,
     usage: async () => ({ kind: 'unavailable', reason: 'temporary' }),
     limits: () => []
@@ -257,6 +276,73 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   await assert.rejects(controller.act(hostId, { what: 'stop', task: 'observed' }), /answered where it runs/)
   await assert.rejects(send(phone, 'c', 'observed'), /Continue this conversation/)
 
+  await host.setSharedFolder(task.folder, { includeSubfolders: true, includeTerminal: true })
+  const expected = [task.key, 'nested', 'nested-terminal', 'observed'].sort()
+  for (const snapshot of [desktopSnapshot, phoneSnapshot]) {
+    await until(() => snapshot()?.tasks.some(item => item.key === 'nested-terminal'), 'sessions in the shared subfolder')
+    assert.deepEqual(snapshot().tasks.map(item => item.key).sort(), expected)
+    const terminal = snapshot().tasks.find(item => item.key === 'nested-terminal')
+    assert.equal(terminal.mine, false)
+    assert.equal(terminal.canSend, undefined)
+  }
+  assert.equal(store.files.get('reach-settings').shareSubfolders, true)
+  assert.equal((await controller.readSession(hostId, 'nested')).task, 'nested')
+  assert.equal(await send(controller, 'd', 'nested'), 'queued')
+  for (const key of ['outside', 'escaped', 'nested-terminal']) {
+    await assert.rejects(controller.readSession(hostId, key), /not sharing/)
+  }
+  await assert.rejects(send(controller, 'e', 'escaped'), /Continue this conversation/)
+  const token = 'h'.repeat(43)
+  const former = tasks.tasks.find(item => item.key === 'nested-terminal')
+  former.state = 'working'
+  let needsTerminal = true
+  tasks.terminalHandoff = {
+    offer: item => !item.mine && ['nested-terminal', 'escaped'].includes(item.key)
+      ? { kind: 'terminal', token, interrupts: true, ...(needsTerminal ? { needsTerminal: true } : {}) } : undefined,
+    takeOver: async (item, confirmation, allowed) => {
+      assert.equal(confirmation, token)
+      assert.equal(allowed(), true)
+      assert.equal(item.key, 'nested-terminal')
+      former.mine = true
+    }
+  }
+  await assert.rejects(controller.act(hostId, { what: 'take-over', task: former.key, token, interrupt: true }), /needs Terminal access/)
+  needsTerminal = false
+  host.tasksChanged()
+  await until(() => desktopSnapshot()?.tasks.some(item => item.handoff?.token === token && item.handoff.interrupts && !item.takeOverToken), 'the managing computer’s working handoff offer')
+  assert.ok(!phoneSnapshot()?.tasks.some(item => item.handoff))
+  await assert.rejects(phone.act(hostId, { what: 'take-over', task: former.key, token }), /only select/)
+  await assert.rejects(controller.act(hostId, { what: 'take-over', task: 'escaped', token }), /no longer available/)
+  await assert.rejects(controller.act(hostId, { what: 'take-over', task: former.key, token: 's'.repeat(43) }), /session changed/)
+  await assert.rejects(controller.act(hostId, { what: 'take-over', task: former.key, token }), /Confirm/)
+  assert.equal(former.mine, false)
+  await host.setSharedFolder(task.folder, { includeSubfolders: true, includeTerminal: true, includeTerminalHistory: true })
+  for (const snapshot of [desktopSnapshot, phoneSnapshot]) {
+    const terminal = await until(() => snapshot()?.tasks.find(item => item.key === 'nested-terminal' && item.canRead), 'terminal conversation permission')
+    assert.equal(terminal.mine, false)
+    assert.equal(terminal.canSend, undefined)
+  }
+  const terminalHistory = await controller.readSession(hostId, 'nested-terminal')
+  assert.equal(terminalHistory.activity[0].text, 'Saved terminal reply')
+  assert.equal(terminalHistory.queue, undefined)
+  await assert.rejects(send(controller, 'f', 'nested-terminal'), /Continue this conversation/)
+  await assert.rejects(controller.readSession(hostId, 'escaped'), /not sharing/)
+  await host.setSharedFolder(task.folder, { includeSubfolders: true, includeTerminal: true })
+  await until(() => desktopSnapshot()?.tasks.some(item => item.key === 'nested-terminal' && !item.canRead), 'conversation access to be withdrawn')
+  await assert.rejects(controller.readSession(hostId, 'nested-terminal'), /not sharing/)
+  await controller.act(hostId, { what: 'take-over', task: former.key, token, interrupt: true })
+  await until(() => desktopSnapshot()?.tasks.some(item => item.key === former.key && item.mine && item.canSend && !item.takeOverToken), 'the transferred session to accept desktop replies')
+  assert.equal(await send(controller, '1', former.key), 'queued')
+  const afterHandoff = await controller.readSession(hostId, former.key)
+  assert.deepEqual(afterHandoff.activity.map(entry => entry.text), ['Saved terminal reply'])
+  assert.equal(afterHandoff.history.recorded, true, 'the desktop keeps reading the same record even when the managed session has a live log')
+  assert.equal(afterHandoff.history.session, terminalHistory.history.session)
+  await host.setSharedFolder(task.folder, { includeTerminal: true })
+  await until(() => desktopSnapshot()?.tasks.length === 2 && phoneSnapshot()?.tasks.length === 2, 'subfolder sharing to be disabled')
+  assert.equal(store.files.get('reach-settings').shareSubfolders, undefined)
+  assert.equal(store.files.get('reach-settings').shareTerminalHistory, undefined)
+  await assert.rejects(controller.readSession(hostId, 'nested'), /not sharing/)
+
   await host.setSharedFolder(null)
   assert.equal(store.files.get('reach-settings').shareTerminalSessions, undefined)
   assert.equal(host.state().actOnThis, false)
@@ -299,6 +385,400 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
     finishListing()
     controller.off('changed', collect)
   }
+})
+
+test('a remote terminal is opt-in for each desktop, has one controller and rejects replayed keys after revocation', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-terminal-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[2], folder: root, state: 'idle', pending: [] }
+  tasks.tasks = [task, { ...task, key: 'not-owned', mine: false }, { ...task, key: 'other-folder', folder: path.dirname(root) }]
+  let output = '\x1b[2Jready> ' + 'x'.repeat(15_000)
+  let end = output.length
+  let start = 0
+  const writes = []
+  const sizes = []
+  tasks.terminal = async (key, folder) => {
+    assert.equal(key, task.key)
+    assert.equal(folder, root)
+    let active = true
+    return {
+      stream: 's'.repeat(22),
+      active: () => active,
+      read: () => ({ text: output, start, end }),
+      write: input => { writes.push(input); output += 'echo'; end += 4 },
+      resize: (cols, rows) => sizes.push([cols, rows]),
+      close: () => { active = false }
+    }
+  }
+  const owner = await device('Terminal controller', 'computer', { account: signedIn('token-terminal'), hostedBeta: true })
+  await owner.connectAccount()
+  await until(() => owner.state().standing === 'member', 'the terminal group')
+  const desktop = await device('Second desktop')
+  const phone = await device('Terminal phone', 'phone')
+  const host = await device('Terminal host', 'server', { tasks, hostedBeta: true })
+  for (const peer of [desktop, phone, host]) await add(owner, peer)
+  const id = host.state().me.device
+  await host.setSharedFolder(root, { includeTerminal: true })
+  await until(() => owner.remoteTasks().find(item => item.device === id)?.tasks.length === 2, 'the two shared summaries')
+  assert.ok(owner.remoteTasks().find(item => item.device === id).tasks.every(item => !item.remoteTerminal))
+  await assert.rejects(host.setTerminalAccess(undefined, true), /enable remote control/)
+  await assert.rejects(host.setSharedFolder(root, {
+    includeTerminal: true, actOnThis: true, managingTerminal: { device: desktop.state().me.device, on: true }
+  }), /managing desktop changed/)
+  assert.equal(host.terminalSetup().allowed, false)
+  await assert.rejects(host.setTerminalAccess(undefined, true), /enable remote control/)
+  await assert.rejects(host.setTerminalAccess(phone.state().me.device, true), /paired desktop/)
+  await host.setSharedFolder(root, {
+    includeTerminal: true, actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true }
+  })
+  assert.equal(host.terminalSetup().allowed, true)
+  const offered = (viewer) => viewer.remoteTasks().find(item => item.device === id)?.tasks.filter(item => item.remoteTerminal).map(item => item.key)
+  await until(() => offered(owner)?.[0] === task.key, 'the granted terminal')
+  assert.deepEqual(offered(owner), [task.key])
+  await assert.rejects(desktop.remoteTerminal(id, { op: 'open', task: task.key }), /not shared/)
+  await assert.rejects(phone.remoteTerminal(id, { op: 'open', task: task.key }), /unavailable/)
+  await host.setTerminalAccess(desktop.state().me.device, true)
+  await until(() => offered(desktop)?.[0] === task.key, 'the independently granted desktop')
+  const first = await owner.remoteTerminal(id, { op: 'open', task: task.key })
+  assert.equal(first.reset, true)
+  assert.equal(first.read, true)
+  assert.equal(first.pipelined, true)
+  assert.equal(first.data, output.slice(0, first.next))
+  assert.ok(first.next < first.end, 'large snapshots are paged')
+  await assert.rejects(desktop.remoteTerminal(id, { op: 'open', task: task.key }), /already using/)
+  const input = { op: 'sync', lease: first.lease, sequence: 1, from: first.next, input: 'hello\r', size: { cols: 90, rows: 24 } }
+  const second = await owner.remoteTerminal(id, input)
+  assert.equal(second.data, output.slice(first.next))
+  assert.deepEqual(sizes, [[90, 24]])
+  assert.deepEqual(writes, ['hello\r'])
+  const blank = await owner.remoteTerminal(id, { op: 'read', lease: first.lease, from: second.next })
+  assert.equal(blank.data, '')
+  await assert.rejects(owner.remoteTerminal(id, input), /lost its place/)
+  assert.deepEqual(writes, ['hello\r'])
+  const late = { ...input, size: undefined, sequence: 3, input: 'third' }
+  const third = owner.remoteTerminal(id, late)
+  await assert.rejects(owner.remoteTerminal(id, late), /lost its place/)
+  assert.deepEqual(writes, ['hello\r'], 'a later batch waits for the missing keys')
+  const earlier = owner.remoteTerminal(id, { ...late, sequence: 2, input: 'second' })
+  await Promise.all([third, earlier])
+  assert.deepEqual(writes, ['hello\r', 'second', 'third'])
+  start = end
+  output = '\x1b[?1049hnew screen'
+  end += 'new screen'.length
+  const reset = await owner.remoteTerminal(id, { op: 'sync', lease: first.lease, sequence: 4, from: first.next })
+  assert.equal(reset.reset, true)
+  assert.equal(reset.data, output, 'the retained terminal modes accompany a reset')
+  assert.equal(reset.next, end)
+  const closing = { ...late, sequence: 6, from: reset.next, input: 'discard on close' }
+  const cancelled = assert.rejects(owner.remoteTerminal(id, closing), /disconnected/)
+  await assert.rejects(owner.remoteTerminal(id, closing), /lost its place/)
+  await owner.remoteTerminal(id, { op: 'close', lease: first.lease })
+  await cancelled
+  const resumed = await owner.remoteTerminal(id, { op: 'open', task: task.key, cursor: { stream: first.stream, from: reset.next } })
+  assert.equal(resumed.reset, undefined)
+  assert.equal(resumed.data, '')
+  const queued = { ...late, lease: resumed.lease, from: resumed.next, sequence: 2, input: 'never written' }
+  const waiting = assert.rejects(owner.remoteTerminal(id, queued), /access ended/)
+  await assert.rejects(owner.remoteTerminal(id, queued), /lost its place/)
+  await host.setTerminalAccess(undefined, false)
+  await waiting
+  await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: resumed.lease, from: resumed.next }), /has not allowed/)
+  assert.deepEqual(writes, ['hello\r', 'second', 'third'])
+  const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key })
+  await host.setActOnThis(false)
+  await assert.rejects(desktop.remoteTerminal(id, { op: 'sync', lease: held.lease, sequence: 1, from: held.next }), /has not allowed/)
+})
+
+test('remote approval needs a Terminal grant and the current reviewable request', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-approval-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tasks = new Tasks()
+  const request = { id: 'r1', remoteApprovalId: 'first', kind: 'command', command: 'printf first', raw: 'printf first', folder: root, offersAlways: true }
+  const secret = { ...request, id: 'private', command: 'TOKEN=secret-value', raw: 'TOKEN=secret-value' }
+  const edit = { id: 'edit', remoteApprovalId: 'an-edit', kind: 'edit', folder: root, files: [path.join(root, 'src', 'index.ts')], offersAlways: false }
+  const task = { ...tasks.tasks[2], folder: root, pending: [request, secret, edit] }
+  tasks.tasks = [task]
+  tasks.terminal = async () => { throw new Error('Chat approval does not need to open a terminal') }
+  tasks.approve = (key, id, matches) => {
+    const live = task.pending.find(item => item.id === id)
+    if (!live || !matches(live)) throw new Error('That request changed or was answered.')
+    tasks.answer(key, id, 'allow-once')
+  }
+  const owner = await device('Approval owner', 'computer', { account: signedIn('token-approval'), hostedBeta: true })
+  await owner.connectAccount()
+  await until(() => owner.state().standing === 'member', 'the approval group')
+  const desktop = await device('Another approval desktop')
+  const host = await device('Approval host', 'server', { tasks, hostedBeta: true })
+  for (const peer of [desktop, host]) await add(owner, peer)
+  const id = host.state().me.device
+  const offered = viewer => viewer.remoteTasks().find(item => item.device === id)?.tasks[0]?.pending
+  await host.setSharedFolder(root, { actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true } })
+  const first = await until(() => offered(owner)?.find(item => item.approval), 'a reviewable approval')
+  assert.equal(first.folder, root)
+  assert.equal(first.command, request.raw)
+  assert.equal(offered(owner).find(item => item.id === 'private').approval, undefined, 'redacted command details cannot be approved')
+  assert.deepEqual(offered(owner).find(item => item.id === 'edit').files, edit.files)
+  assert.ok(offered(owner).find(item => item.id === 'edit').approval)
+  await until(() => offered(desktop)?.length === 3, 'the other desktop to see requests')
+  assert.ok(offered(desktop).every(item => !item.approval))
+  const allow = { what: 'allow-once', task: task.key, request: request.id, token: first.approval }
+  await assert.rejects(desktop.act(id, allow), /not granted approval access/)
+  task.pending[0] = { ...request, remoteApprovalId: 'second' }
+  await assert.rejects(owner.act(id, allow), /changed or was answered/)
+  assert.deepEqual(tasks.done, [])
+  host.tasksChanged()
+  const second = await until(() => offered(owner)?.find(item => item.id === request.id && item.approval !== first.approval && item.approval), 'the replacement request')
+  await owner.act(id, { ...allow, token: second.approval })
+  await assert.rejects(owner.act(id, { ...allow, token: second.approval }), /changed or was answered/)
+  assert.deepEqual(tasks.done, [['answer', task.key, request.id, 'allow-once']])
+  assert.match(host.state().acted[0].what, /Allowed a request once/)
+  task.pending[0] = { ...request, remoteApprovalId: 'third' }
+  host.tasksChanged()
+  const third = await until(() => offered(owner)?.find(item => item.id === request.id && item.approval !== second.approval && item.approval), 'another approval')
+  await host.setTerminalAccess(undefined, false)
+  await assert.rejects(owner.act(id, { ...allow, token: third.approval }), /not granted approval access/)
+  assert.equal(tasks.done.length, 1)
+})
+
+test('a paired desktop sees when the Claude turn ends while its monitors continue', async () => {
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[2], state: 'working', pending: [],
+    monitors: [{ id: 'm1', label: 'Watch the checks' }, { id: 'm2', label: 'Watch the deploy' }],
+    shells: [{ id: 's1', label: 'check-deploy --token=sample-credential' }] }
+  tasks.tasks = [task]
+  const host = await device('Monitoring host', 'computer', { account: signedIn('token-monitoring'), tasks })
+  await host.connectAccount()
+  await host.setActOnThis(true)
+  const desktop = await device('Monitoring desktop')
+  await add(host, desktop)
+  const id = host.state().me.device
+  const received = () => desktop.remoteTasks().find(peer => peer.device === id)?.tasks.find(row => row.key === task.key)
+  const working = await until(received, 'the task summary')
+  assert.deepEqual(working.monitors, [{ label: 'Watch the checks' }, { label: 'Watch the deploy' }])
+  assert.deepEqual(working.shells, [{ label: 'check-deploy --token=••••' }])
+  assert.equal(working.turnOver, undefined)
+  task.turnOver = true
+  host.tasksChanged()
+  const watching = await until(() => received()?.turnOver && received(), 'the ended turn with the same monitors')
+  assert.equal(watching.state, 'working')
+  assert.deepEqual(watching.monitors, working.monitors)
+  await assert.rejects(desktop.act(id, { what: 'stop', task: task.key }), /turn has already ended/)
+  assert.deepEqual(tasks.done, [])
+  Object.assign(task, { state: 'idle', turnOver: false, monitors: [], shells: [] })
+  host.tasksChanged()
+  const idle = await until(() => received()?.state === 'idle' && received(), 'the finished background work')
+  assert.equal(idle.monitors, undefined)
+  assert.equal(idle.shells, undefined)
+  assert.equal(idle.turnOver, undefined)
+})
+
+test('only Terminal access can start a new task on the host, in its current shared folder', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-remote-start-')))
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-outside-shared-root-')))
+  t.after(async () => { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }) })
+  const nested = path.join(root, 'Projects', 'Backend')
+  await mkdir(nested, { recursive: true })
+  await symlink(outside, path.join(root, 'Outside'), process.platform === 'win32' ? 'junction' : 'dir')
+  const tasks = new Tasks()
+  tasks.tasks = []
+  let groups = cleanGroups(null)
+  tasks.groups = { get: () => groups, change: change => { groups = applyGroupChange(groups, change) } }
+  tasks.terminal = async () => { throw new Error('Starting does not need an open terminal') }
+  tasks.status = async () => [{ runner: 'codex', name: 'Codex', installed: true }, { runner: 'claude', name: 'Claude Code', installed: false }]
+  let authorize
+  tasks.start = async (request, checkAccess) => {
+    if (request.prompt === 'Check after revocation') await new Promise(resolve => { authorize = resolve })
+    checkAccess()
+    tasks.done.push(request)
+    const task = { key: 'codex:created', runner: 'codex', agent: 'Codex', title: request.prompt, folder: request.folder, state: 'idle',
+      updatedAt: Date.now(), mine: true, commandsRunning: false, line: '', pending: [] }
+    tasks.tasks.push(task)
+    return task
+  }
+  const managerStore = memoryStore()
+  const owner = await device('Starting desktop', 'computer', { account: signedIn('token-start'), hostedBeta: true, store: managerStore })
+  await owner.connectAccount()
+  const host = await device('Start host', 'computer', { tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true })
+  tasks.phone = {
+    usage: async () => ({ kind: 'tokens', period: '7d', total: 1234 }),
+    limits: () => [{ label: 'weekly', provider: 'OpenAI', usedPercent: 29 }]
+  }
+  tasks.phoneMessage = async () => 'sent'
+  const viewer = await device('View desktop')
+  const phone = await device('View phone', 'phone')
+  for (const peer of [host, viewer, phone]) await add(owner, peer)
+  const id = host.state().me.device
+  const report = from => from.remoteTasks().find(peer => peer.device === id)
+  await host.setSharedFolder(root, { actOnThis: true, includeSubfolders: true })
+  await until(() => report(owner)?.canAct, 'remote actions to be enabled')
+  assert.equal(report(owner).start, undefined)
+  await host.setTerminalAccess(owner.state().me.device, true)
+  const offer = await until(() => report(owner)?.start, 'the Terminal desktop to see installed agents')
+  assert.deepEqual(offer.agents, [{ runner: 'codex', name: 'Codex' }])
+  assert.equal(offer.folder, path.basename(root))
+  assert.equal(offer.browseFolders, true)
+  assert.deepEqual(await owner.readRemoteFolders(id, offer.token, '', 0), { path: '', names: ['Projects'] })
+  assert.deepEqual(await owner.readRemoteFolders(id, offer.token, 'Projects', 0), { path: 'Projects', names: ['Backend'] })
+  await assert.rejects(owner.readRemoteFolders(id, offer.token, '..', 0), /Choose a folder shared/)
+  await assert.rejects(owner.readRemoteFolders(id, offer.token, 'Outside', 0), /unavailable/)
+  await assert.rejects(viewer.act(id, { what: 'list-folders', token: offer.token, folder: '', offset: 0 }), /Terminal access changed/)
+  assert.equal(report(viewer)?.start, undefined)
+  assert.equal(report(phone)?.start, undefined)
+  assert.equal(report(owner).agentUsage, true)
+  assert.equal(report(viewer)?.agentUsage, undefined)
+  const usage = await owner.readAgentUsage(id)
+  assert.deepEqual(usage.agents[0].usage.measured, { kind: 'tokens', period: '7d', total: 1234 })
+  assert.deepEqual(usage.agents[0].usage.limits, [{ label: 'weekly', provider: 'OpenAI', usedPercent: 29 }])
+  await assert.rejects(viewer.readAgentUsage(id), /sharing agent usage/)
+  await owner.changeRemoteGroups(id, { kind: 'make', id: 'reports-9', name: 'Release checks' })
+  const group = await until(() => report(owner)?.groups?.find(row => row.name === 'Release checks'), 'the host to share the new group')
+  assert.equal(group.startIn, path.basename(root))
+  assert.equal(groups.made[0].workspace, root)
+  assert.ok(!JSON.stringify(group).includes(root), 'the shared group lets the host resolve the real directory')
+  const request = { what: 'start-task', id: 'a'.repeat(24), token: offer.token, runner: 'codex', text: 'Check the build', group: group.id, folder: 'Projects/Backend' }
+  await assert.rejects(viewer.act(id, request), /not granted Terminal access/)
+  await assert.rejects(phone.act(id, request), /phone can only/)
+  await assert.rejects(owner.startRemoteTask(id, { ...request, id: 'b'.repeat(24), runner: 'claude' }), /agent is unavailable/)
+  await assert.rejects(owner.startRemoteTask(id, { ...request, id: 'e'.repeat(24), folder: 'Outside' }), /unavailable/)
+  assert.deepEqual(await Promise.all([owner.startRemoteTask(id, request), owner.startRemoteTask(id, request)]), ['codex:created', 'codex:created'])
+  assert.deepEqual(tasks.done, [{ folder: nested, runner: 'codex', prompt: request.text, asks: true }])
+  assert.equal(groups.placed['codex:created']?.group, 'made:reports-9')
+  await until(() => report(viewer)?.tasks.some(task => task.key === 'codex:created' && task.canSend), 'the task to accept messages from a desktop')
+  assert.equal(await viewer.act(id, { what: 'send-message', task: 'codex:created', id: 'c'.repeat(24), text: 'Give me the result' }), 'sent')
+  tasks.tasks[0].state = 'waiting'
+  tasks.tasks[0].pending = [{ id: 'approve-1', kind: 'command', command: 'npm test', offersAlways: false }]
+  host.tasksChanged()
+  const notices = () => remoteWaitingNotices(owner.notificationTasks())
+  const notice = await until(() => notices().find(item => item.online), 'the managing PC to get an approval alert')
+  assert.equal(notice.key, `remote:${id}:codex:created`)
+  assert.equal(notice.canAllow, false)
+  assert.match(taskNotificationText([notice], true).title, /^Start host · Codex needs input/)
+  assert.equal(remoteWaitingNotices(viewer.notificationTasks()).length, 0)
+  await owner.setDeviceNotifications(id, false)
+  assert.equal(owner.state().devices.find(device => device.device === id).notifications, false)
+  assert.deepEqual(await managerStore.read('reach-muted-notifications'), [id])
+  assert.equal(notices().length, 0)
+  await owner.setDeviceNotifications(id, true)
+  assert.equal(notices().length, 1)
+  tasks.tasks[0].pending = []
+  tasks.tasks[0].waitingFor = 'permission prompt'
+  tasks.tasks[0].screen = true
+  host.tasksChanged()
+  const terminalNotice = await until(() => notices().find(item => item.id.endsWith('#screen')), 'a native Terminal approval alert')
+  assert.equal(terminalNotice.key, notice.key)
+  assert.equal(terminalNotice.canAllow, false)
+  assert.match(taskNotificationText([terminalNotice], true).title, /^Start host · Codex needs input/)
+  assert.equal(remoteWaitingNotices(viewer.notificationTasks()).length, 0)
+  await owner.setDeviceNotifications(id, false)
+  assert.equal(notices().length, 0)
+  await owner.setDeviceNotifications(id, true)
+  assert.equal(notices()[0].id, terminalNotice.id)
+  tasks.tasks[0].yolo = { enabled: true, version: 'fixture-yolo' }
+  host.tasksChanged()
+  await until(() => report(owner).tasks[0]?.yolo?.enabled, 'YOLO mode to reach the managing PC')
+  assert.equal(notices().length, 0, 'the ordinary Terminal permission prompt is quiet during YOLO')
+  tasks.tasks[0].waitingFor = 'an answer'
+  host.tasksChanged()
+  await until(() => notices().find(item => item.detail === 'an answer'), 'a native question still alerts in YOLO')
+  tasks.tasks[0].waitingFor = undefined
+  tasks.tasks[0].pending = [
+    { id: 'approve-2', kind: 'command', command: 'npm test', offersAlways: false },
+    { id: 'ask-1', kind: 'question', questions: [{ id: '0', text: 'Which theme?', options: ['Light', 'Dark'], free: false, secret: false }], offersAlways: false }
+  ]
+  host.tasksChanged()
+  await until(() => notices().some(item => item.detail === 'Which theme?'), 'the real question to reach the managing PC')
+  assert.deepEqual(notices().map(item => item.detailKind), ['question'])
+  tasks.tasks[0].state = 'idle'
+  host.tasksChanged()
+  await until(() => notices().length === 0, 'the terminal approval notification to clear')
+  const inFlight = assert.rejects(owner.startRemoteTask(id, { ...request, id: 'd'.repeat(24), text: 'Check after revocation' }), /Terminal access changed/)
+  await until(() => authorize, 'the start to reach the runner')
+  await host.setTerminalAccess(owner.state().me.device, false)
+  authorize()
+  await inFlight
+  await until(() => !report(owner)?.start, 'the grant to disappear')
+  assert.equal(tasks.done.length, 1)
+})
+
+test('a paired desktop reads scoped pictures and sends actual file bytes to the agent on a headless host', async t => {
+  const profile = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-attachments-')))
+  t.after(() => rm(profile, { recursive: true, force: true }))
+  const folder = path.join(profile, 'workspace')
+  await mkdir(folder)
+  await mkdir(path.join(profile, 'pasted'))
+  const previousPicture = path.join(profile, 'pasted', 'paste-legacy.png')
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(230_000, 0x6c)])
+  await writeFile(previousPicture, png)
+  const task = { key: 'codex:files', id: 'files', runner: 'codex', agent: 'Codex', title: 'Read screenshots', folder, state: 'idle',
+    updatedAt: Date.now(), mine: true, screen: true, commandsRunning: false, line: '', pending: [] }
+  const log = [{ id: 1, kind: 'you', at: Date.now(), text: `Picture: "${previousPicture}"` }]
+  const tasks = new Tasks()
+  tasks.tasks = [task]
+  tasks.terminal = async () => { throw new Error('Staging files does not send terminal input') }
+  tasks.status = async () => [{ runner: 'codex', name: 'Codex', installed: true }]
+  tasks.start = async request => { tasks.done.push(request); return { ...task, key: 'codex:new-files' } }
+  tasks.phone = { detail: async () => ({ task, log }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] }
+  tasks.phoneMessage = async (key, words) => {
+    assert.equal(key, task.key)
+    log.push({ id: log.length + 1, kind: 'you', at: Date.now(), text: words })
+    return 'sent'
+  }
+  const owner = await device('Attachment desktop', 'computer', { account: signedIn('token-attachments'), hostedBeta: true })
+  await owner.connectAccount()
+  const host = await device('Attachment host', 'server', { tasks, hostedBeta: true, attachmentFolder: profile,
+    phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true })
+  await add(owner, host)
+  const id = host.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true } })
+  const hostReport = () => owner.remoteTasks().find(item => item.device === id)
+  await until(() => hostReport()?.tasks.some(row => row.canSend), 'the conversation to become writable')
+  assert.equal(hostReport().attachments, true)
+  assert.equal(hostReport().fileActions, true)
+  const report = await owner.readSession(id, task.key)
+  assert.ok(!JSON.stringify(report).includes(profile), 'the report contains a reference rather than a host filename')
+  const previous = report.activity[0].attachments[0]
+  assert.equal(previous.name, 'paste-legacy.png')
+  assert.equal(await owner.readPicture(id, task.key, previous.picture), 'data:image/png;base64,' + png.toString('base64'))
+  assert.equal(await owner.readPicture(id, 'codex:someone-else', previous.picture), null)
+  assert.equal(await owner.readPicture(id, task.key, 'z'.repeat(43)), null)
+
+  const files = [{ name: 'screenshot.png', bytes: png }, { name: '../ notes.txt', bytes: Buffer.from('Some notes') }, { name: 'COM¹.txt', bytes: Buffer.from('Device logs') }]
+  const reply = { what: 'send-message', task: task.key, id: 'f'.repeat(24), createdAt: Date.now(), text: '' }
+  assert.equal(await owner.sendFiles(id, reply, files), 'sent')
+  assert.equal(await owner.sendFiles(id, reply, files), 'sent', 'retry the same message without dispatching it twice')
+  assert.equal(log.length, 2)
+  const installed = log.at(-1).text.split('\n').slice(1)
+  assert.ok(installed.every(file => file.startsWith(path.join(profile, 'received-attachments') + path.sep)))
+  assert.deepEqual(await readFile(installed[0]), png)
+  assert.equal(await readFile(installed[1], 'utf8'), 'Some notes')
+  assert.equal(await readFile(installed[2], 'utf8'), 'Device logs')
+  const sent = (await owner.readSession(id, task.key)).activity.at(-1)
+  assert.equal(sent.text, '')
+  assert.deepEqual(sent.attachments.map(file => file.name), ['screenshot.png', '.._ notes.txt', '_COM¹.txt'])
+  assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
+
+  const terminalFiles = await owner.terminalFiles(id, task.key, files)
+  assert.deepEqual(await readFile(terminalFiles[0]), png)
+  assert.equal(log.length, 2, 'Terminal upload does not send a Chat message')
+  const offer = hostReport().start
+  const start = { what: 'start-task', id: 'd'.repeat(24), token: offer.token, runner: 'codex', text: 'Check the screenshot' }
+  assert.equal(await owner.startRemoteTask(id, start, files), 'codex:new-files')
+  assert.equal(await owner.startRemoteTask(id, start, files), 'codex:new-files')
+  assert.equal(tasks.done.length, 1)
+  const startedWith = tasks.done[0].prompt.split('\n')
+  assert.equal(startedWith[0], start.text)
+  assert.deepEqual(await readFile(startedWith[3]), png)
+  await host.setTerminalAccess(owner.state().me.device, false)
+  await until(() => hostReport()?.desktopReports && !hostReport()?.fileActions && !hostReport()?.start, 'upload permissions to be withdrawn')
+  await assert.rejects(owner.terminalFiles(id, task.key, files), /(?:isn.t|is not) accepting files/)
+  await assert.rejects(owner.startRemoteTask(id, start, files), /Terminal access changed/)
+
+  await host.setSharedFolder(null)
+  await until(() => !owner.remoteTasks().find(item => item.device === id)?.desktopReports, 'the host to stop sharing conversations')
+  assert.equal(await owner.readPicture(id, task.key, previous.picture), null)
+  await assert.rejects(owner.sendFiles(id, reply, files), /isn.t accepting attachments/)
 })
 
 let pc, laptop, server, pcTasks
@@ -617,7 +1097,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   const log = [
     { id: 1, at, kind: 'you', text: 'Check the new layout', delivery: 'delivered' },
     { id: 2, at, kind: 'command', text: 'Private command output' },
-    { id: 3, at, kind: 'agent', text: 'The **checks** passed. password=demo-secret-123' }
+    { id: 3, at, kind: 'agent', text: 'All five specs pass (129 tests). password=demo-secret-123' }
   ]
   const details = []
   tasks.phone = {
@@ -648,15 +1128,44 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.deepEqual(report.activity, [
     { kind: 'you', text: 'Check the new layout', id: 1, at, delivery: 'delivered' },
     { kind: 'work', text: '1 step: ran 1 command', id: 2, at },
-    { kind: 'agent', text: 'The **checks** passed. password=••••', id: 3, at }
+    { kind: 'agent', text: 'All five specs pass (129 tests). password=••••', id: 3, at }
   ])
   assert.equal(report.model, 'GPT 6.2 Sol · high · Fast')
-  assert.deepEqual(report.usage, { readings: ['305 tokens'], limits: [] }, 'sharing this session alone keeps broader cost and limits private')
   assert.deepEqual(details, [task.key])
+  const transcript = Array.from({ length: 75 }, (_, index) => ({
+    id: index + 1, at: at + index, kind: index % 2 ? 'agent' : 'you', text: `Message ${index + 1}`
+  }))
+  const fullReads = []
+  tasks.phone.history = async (_key, all) => {
+    fullReads.push(all)
+    return { entries: all ? transcript : transcript.slice(-16), more: !all }
+  }
+  const tail = await other.readSession(hostId, task.key)
+  assert.deepEqual(tail.activity.map(entry => entry.id), transcript.slice(-16).map(entry => entry.id))
+  assert.deepEqual(fullReads, [false], 'opening a conversation reads only its recent history')
+  let page = tail
+  let loaded = tail.activity
+  while (page.history.earlier) {
+    const { session, recorded, earlier: before } = page.history
+    page = await other.readSession(hostId, task.key, { session, recorded, before })
+    assert.equal(page.history.before, before)
+    assert.ok(page.activity.length <= 24)
+    loaded = [...page.activity, ...loaded]
+  }
+  assert.deepEqual(loaded.map(entry => entry.id), transcript.map(entry => entry.id), 'each older message arrives once')
+  assert.equal(fullReads.length, 4)
+  task.sessionId = 'different-native-session'
+  await assert.rejects(other.readSession(hostId, task.key, { session: tail.history.session, recorded: true, before: tail.history.earlier }), /unavailable/)
+  assert.deepEqual(report.usage, {
+    readings: ['305 tokens'],
+    limits: [],
+    measured: { kind: 'tokens', period: 'session', total: 305 }
+  }, 'sharing this session alone keeps broader cost and limits private')
+  const readsBeforeScopeChange = details.length
   // The host still checks the scope when a session changes between listing and opening it.
   task.folder = outside.folder
   await assert.rejects(other.readSession(hostId, task.key), /conversation is unavailable/)
-  assert.deepEqual(details, [task.key])
+  assert.equal(details.length, readsBeforeScopeChange)
   await host.remove(other.state().me.device)
   await until(() => other.state().standing === 'removed', 'the reader to be removed')
   await assert.rejects(other.readSession(hostId, task.key), /not sharing/)
@@ -924,6 +1433,36 @@ test('a stored Togle session stays bound to its service and a revoked refresh to
   await assert.rejects(expired.waitlist(user.id, 'join'), /Sign in/)
   assert.equal(changed, 1)
   assert.equal(await kept.read('s'), null)
+})
+
+test('a fresh directory fixes stale presence and a silent connection reconnects itself', async () => {
+  const owner = await device('Presence desktop', 'computer', { account: signedIn('token-presence'), presence: { every: 180, timeout: 180 } })
+  await owner.connectAccount()
+  await until(() => owner.state().standing === 'member', 'the presence group')
+  const host = await device('Presence VPS', 'server')
+  await add(owner, host)
+  const self = owner.state().me.device
+  const peer = host.state().me.device
+  const online = () => owner.remoteTasks().find(item => item.device === peer)?.online
+  await until(online, 'the peer to be online')
+  const original = courier.online.get(self)
+  const wentOffline = new Promise(resolve => {
+    const see = () => {
+      if (online() !== false) return
+      owner.off('changed', see)
+      resolve()
+    }
+    owner.on('changed', see)
+  })
+  original.send({ t: 'online', device: peer, online: false })
+  await wentOffline
+  await until(online, 'the roster to restore presence without a new online notice')
+  assert.equal(courier.online.get(self), original)
+
+  courier.beforeDirectory.set(self, () => false)
+  await until(() => courier.online.get(self) && courier.online.get(self) !== original && online(), 'a stalled socket to reconnect and restore presence')
+  assert.equal(host.state().link, 'member', 'the VPS stayed connected while the desktop recovered')
+  owner.stop()
 })
 
 test('the connection to the courier: a refused device is not tried again', async () => {

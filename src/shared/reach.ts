@@ -1,7 +1,9 @@
 // Reach in Togle's window: this device among the person's devices, adding one by its code, and the tasks on the others.
 // Reach is part of Togle Studio and stays out of every release until an outside review has tried to break it.
 import type { Connection, DeviceKind } from './courier-protocol'
-import type { TaskState } from './runner'
+import type { AgentSetupIssue, BackgroundShell, TaskState } from './runner'
+import type { TodoRef } from './todo'
+import type { FileOffer } from './remote-attachments'
 
 /** A device of the person's, as Togle's settings list it. */
 export interface ReachDevice {
@@ -11,6 +13,8 @@ export interface ReachDevice {
   /** This device. */
   me: boolean
   online: boolean
+  /** Whether this managing computer shows approval notifications for the paired host. */
+  notifications?: boolean
   /** A phone may type to agents and start tasks (set when it was added). */
   starts?: boolean
 }
@@ -21,6 +25,10 @@ export interface RemoteRequest {
   kind: 'command' | 'edit' | 'question'
   command?: string
   files?: string[]
+  /** Where the command runs or the change applies, when offered for remote approval. */
+  folder?: string
+  /** Binds Allow once to the exact request shared with this desktop. */
+  approval?: string
   /** A question's words, with text that looks like a key or a password hidden. */
   question?: string
   /** The listed answers to a live Codex question this device may answer. */
@@ -37,22 +45,89 @@ export interface RemoteTask {
   /** The folder's own name ("infra"), not its whole path. */
   folder: string
   state: TaskState
+  setup?: AgentSetupIssue
   /** What it is doing or waiting for, in one line, with text that looks like a key or a password hidden. */
   line: string
   pending: RemoteRequest[]
+  /** What a managed agent needs answered in its own terminal. */
+  waitingFor?: string
+  /** Background work reported by the host, with labels safe to show on another device. */
+  monitors?: Pick<BackgroundShell, 'label'>[]
+  shells?: Pick<BackgroundShell, 'label'>[]
+  /** The conversation can accept the next message while its background work continues. */
+  turnOver?: boolean
   /** Togle runs it there, so it can be refused and stopped from here. */
   mine: boolean
   /** It runs in a terminal there: it is watched from here and answered only there. */
   terminal?: boolean
   /** A command may still run after Stop, so a second press is offered. */
   commandsRunning: boolean
+  /** The host shares read-only conversation history for this observed session. */
+  canRead?: boolean
+  handoff?: SessionHandoff
+  /** Older desktops can confirm a handoff of an idle terminal process. */
+  takeOverToken?: string
+  /** This desktop can open the live terminal of the session. */
+  remoteTerminal?: boolean
+  /** The host’s session mode. A token is present for desktops allowed to change it. */
+  yolo?: { enabled: boolean; token?: string }
   /** The recipient can send text to, or stop, this managed session. */
   canSend?: boolean
   canStop?: boolean
   updatedAt: number
 }
 
+export type SessionHandoff = {
+  kind: 'terminal' | 'background' | 'saved'
+  interrupts?: true
+  /** Reopening a registered background job uses the agent's saved options. */
+  needsTerminal?: true
+  /** Present when the session can be handed off now. */
+  token?: string
+}
+
 /** One device's tasks, as it last shared them. */
+export interface RemoteStartOffer {
+  token: string
+  folder: string
+  agents: { runner: string; name: string }[]
+  browseFolders?: true
+}
+
+/** A page of directories directly inside a shared-folder-relative path. */
+export interface RemoteFolders {
+  path: string
+  names: string[]
+  next?: number
+}
+
+export const remoteFolderName = (value: unknown): value is string => typeof value === 'string' &&
+  value.length > 0 && value.length <= 255 && value !== '.' && value !== '..' && !/[\\/\x00-\x1f\x7f]/.test(value)
+export const remoteFolderPath = (value: unknown): value is string => typeof value === 'string' &&
+  value.length <= 2_000 && (value === '' || value.split('/').every(remoteFolderName))
+
+export interface RemoteTaskGroup {
+  id: string
+  name: string
+  kind: 'made' | 'project' | 'everyday' | 'scheduled'
+  tasks: string[]
+  /** Display name of a folder eligible for starting a task in this group. */
+  startIn?: string
+  startFolder?: string
+  where?: string
+}
+
+export type RemoteGroupChange = { kind: 'make'; id: string; name: string } |
+  { kind: 'rename'; group: string; name: string } |
+  { kind: 'place'; task: string; group: string } |
+  { kind: 'remove'; group: string }
+
+export type RemoteAssignment = { device: string; id: string; prompt: string; context?: { todo?: TodoRef; remoteCall?: string } } & (
+  { kind: 'existing'; task: string } | { kind: 'new'; runner: string; token: string; group?: string; folder?: string }
+)
+
+export const remoteTaskKey = (device: string, task: string): string => `remote:${device}:${task}`
+
 export interface DeviceTasks {
   device: string
   name: string
@@ -64,19 +139,33 @@ export interface DeviceTasks {
   phoneReports?: boolean
   /** An opted-in host shares recent conversations with paired computers. */
   desktopReports?: boolean
+  attachments?: boolean
+  fileActions?: boolean
+  /** This host shares provider-wide usage with the managing desktop. */
+  agentUsage?: boolean
+  /** New work starts in the host's shared project, with a host-installed agent. */
+  start?: RemoteStartOffer
+  groups?: RemoteTaskGroup[]
   tasks: RemoteTask[]
   /** When the host shared its tasks, or zero while awaiting its first report. */
   at: number
 }
 
-/** What another device may ask a computer to do with one of its tasks without proof that the person is there. */
+/** What another device may ask a computer to do with one of its tasks. */
 export type RemoteAct = {
   what: 'refuse' | 'stop' | 'end-commands'
   task: string
   request?: string
 } | { what: 'reply-choice'; task: string; request: string; choice: number }
-  | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string }
+  | { what: 'allow-once'; task: string; request: string; token: string }
+  | { what: 'set-yolo'; task: string; enabled: boolean; token: string }
+  | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string; attachments?: FileOffer[] }
   | { what: 'manage-queue'; task: string; revision: string; action: 'send' | 'remove'; index?: number }
+  | { what: 'take-over'; task: string; token: string; interrupt?: true }
+
+export type RemoteStart = { what: 'start-task'; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
+export type RemoteFolderRead = { what: 'list-folders'; folder: string; offset: number; token: string }
+export type RemoteGroupAction = { what: 'task-group'; token: string; change: RemoteGroupChange }
 
 /** Something another device did on this computer, for the record this computer keeps. */
 export interface ActedHere {
@@ -92,7 +181,10 @@ export interface ReachState {
   available: boolean
   hostedBeta?: boolean
   sharedFolder?: string
+  shareSubfolders?: boolean
   shareTerminalSessions?: boolean
+  shareTerminalHistory?: boolean
+  terminalPeers?: string[]
   /** This development host allows paired phones and computers to answer eligible Codex questions. */
   phonePilot?: boolean
   /** Signed in to Togle Studio on this computer. */

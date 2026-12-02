@@ -12,14 +12,16 @@
 // A conversation has one program at a time: when Claude Code says it "started a copy", Togle ends the copy and fails the
 // open in words, and never goes on with a second session under the same task.
 import { execFile } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { promises as fs, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
+import type { SessionHandoff } from '@shared/reach'
 import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessions, claudeStep, claudeWrittenAt } from './claude-sessions'
 import { HookServer, type HookTarget } from './claude-hooks'
 import { ClaudeJob, claudeEnv, isJob, rowOf, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
-import { claudeConfigDir, withShells } from './claude-registry'
+import { claudeConfigDir, withoutStoppedAliases, withShells } from './claude-registry'
 import { oneLine } from './claude-requests'
 import { list, rec } from './jsonrpc'
 import type { RunnerUsage } from '@shared/runner-usage'
@@ -78,6 +80,53 @@ const exec = (file: string, args: string[], options: { cwd?: string; env?: NodeJ
 const exists = (file: string): Promise<boolean> => fs.access(file).then(() => true, () => false)
 
 const firstLine = (text: string): string => text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
+
+function processIdentity(pid: number, folder: string, interactive: boolean): string[] | undefined {
+  if (!Number.isSafeInteger(pid) || pid < 2) return
+  const proc = `/proc/${pid}`
+  try {
+    if (statSync(proc).uid !== process.getuid?.()) return
+    const argv0 = readFileSync(`${proc}/cmdline`, 'utf8').split('\0', 1)[0]
+    const executable = realpathSync(`${proc}/exe`)
+    const program = path.basename(argv0)
+    const versions = path.dirname(executable)
+    // Native Claude retitles a background worker; the argv title alone does not identify its executable.
+    const nativeWorker = program === 'claude bg-spare' && path.basename(versions) === 'versions' &&
+      path.basename(path.dirname(versions)) === 'claude' && /^\d+\.\d+\.\d+$/.test(path.basename(executable))
+    if ((interactive ? program !== 'claude' : program !== path.basename(executable) && program !== 'claude' && !nativeWorker) ||
+      realpathSync(`${proc}/cwd`) !== folder) return
+    const status = readFileSync(`${proc}/stat`, 'utf8')
+    const fields = status.slice(status.lastIndexOf(') ') + 2).split(' ')
+    // Linux supplies the process start time in field 22, even if the PID has been reused.
+    const started = fields[19]
+    if (fields[0] === 'Z' || !/^\d+$/.test(started ?? '')) return
+    return [started, executable]
+  } catch {
+    return
+  }
+}
+
+/** Bind the confirmation to the shared Claude session and, where applicable, its running process. */
+export function claudeHandoffOffer(info: TaskInfo): SessionHandoff | undefined {
+  if (process.platform !== 'linux' || info.runner !== 'claude' || !path.isAbsolute(info.folder) ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(info.id)) return
+  const kind = info.pid ? 'terminal' : info.jobPid ? 'background' : 'saved'
+  const savedOptions = info.job ? { needsTerminal: true as const } : {}
+  const interrupts = info.state === 'working'
+  if (info.state === 'waiting' || info.waitingFor || info.shells?.length || info.monitors?.length ||
+    (interrupts && kind === 'saved')) return { kind, ...savedOptions }
+  if (info.state === 'failed' && kind !== 'saved' || info.pid && info.jobPid) return
+  try {
+    const folder = realpathSync(info.folder)
+    const pid = info.pid ?? info.jobPid
+    const identity = pid && processIdentity(pid, folder, kind === 'terminal')
+    if (pid && !identity) return
+    const token = createHash('sha256').update(JSON.stringify([info.id, kind, info.job, pid, identity, folder, interrupts ? 'working' : info.updatedAt])).digest('base64url')
+    return { kind, token, ...savedOptions, ...(interrupts ? { interrupts: true } : {}) }
+  } catch {
+    return
+  }
+}
 
 /** The program that starts Claude Code, or null when it is not on this computer. `TOGLE_CLAUDE_PATH` names it by hand. */
 export async function findClaude(): Promise<string | null> {
@@ -285,8 +334,9 @@ export class ClaudeBackend implements Backend {
 
   async list(): Promise<TaskInfo[]> {
     await this.ready()
-    const rows = await this.rows(1_500).catch(() => [] as AgentRow[])
+    const reported = await this.rows(1_500).catch(() => [] as AgentRow[])
     const stored = await (this.options.stored ?? storedSessions)().catch(() => [] as StoredSession[])
+    const rows = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, new Set(stored.map(session => session.id)))
     const found = new Map<string, TaskInfo>()
     for (const session of stored) found.set(session.id, { id: session.id, runner: 'claude', title: session.title, ...(session.asked ? { asked: session.asked } : {}), folder: session.cwd, state: 'idle', updatedAt: session.updatedAt })
     // One session can be listed twice: as a background session that was stopped, and as the program in a terminal that has
@@ -308,6 +358,7 @@ export class ClaudeBackend implements Backend {
         // A task in the background has no program of its own to take over: its screen is opened.
         ...(row.pid && !job ? { pid: row.pid } : {}),
         ...(job ? { job: row.id } : before?.job ? { job: before.job } : {}),
+        ...(job && row.pid ? { jobPid: row.pid } : before?.jobPid ? { jobPid: before.jobPid } : {}),
         ...(row.status === 'waiting' && row.waitingFor ? { waitingFor: row.waitingFor } : {}),
         ...(row.shells?.length ? { shells: row.shells } : {}),
         ...(row.monitors?.length ? { monitors: row.monitors } : {}),
@@ -339,6 +390,7 @@ export class ClaudeBackend implements Backend {
     const hook = await this.hooks.attach(this.waiting(), asks)
     let job: string
     try {
+      options.checkAccess?.()
       job = (await this.backgrounded(context, ['--bg', '--settings', hook.settings, ...(title ? [`--name=${title}`] : []), ...(options.prompt ? ['--', options.prompt] : [])], options.folder)).job
     } catch (error) {
       await this.hooks.forget(hook.key)
@@ -367,7 +419,10 @@ export class ClaudeBackend implements Backend {
     const open = rows.find((candidate) => candidate.sessionId === (row?.sessionId ?? id) && candidate.kind !== 'background' && candidate.pid)
     if (open?.pid && alive(open.pid)) throw new Error(STILL_OPEN)
     let task = row ? this.jobs.get(row.id) : undefined
-    if (row && !task) task = this.take(context, row, options.folder)
+    if (row && !task) {
+      await this.prepareHook(row.id)
+      task = this.take(context, row, options.folder)
+    }
     task ??= await this.begin(context, id, options)
     await task.show()
     return task
@@ -384,6 +439,85 @@ export class ClaudeBackend implements Backend {
     // A session that has had no message has no conversation to open: it was left as it is, and can be used where it is.
     const kept = this.options.stored ? (await this.options.stored().catch(() => [])).some((session) => session.id === id) : await claudeHasSession(id)
     return kept ? undefined : 'This Claude Code has not had a message yet, so there is no conversation to open here. It was left as it is.'
+  }
+
+  /** A confirmed remote handoff or continuation of a shared Claude session. */
+  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean): Promise<TaskHandle> {
+    const changed = () => new Error('This Claude session changed. Check it and confirm the handoff again.')
+    const offer = claudeHandoffOffer(info)
+    if (offer?.token !== token || !allowed()) throw changed()
+    const folder = await fs.realpath(info.folder)
+    await this.ready()
+    const context = await this.context()
+    const problem = await this.screenProblem(info.id)
+    if (problem) throw new Error(problem)
+    const original = (rows: AgentRow[]): JobRow | undefined => info.job
+      ? rows.filter(isJob).find(row => row.id === info.job && row.sessionId === info.id && row.cwd === info.folder)
+      : undefined
+    const current = await this.rows(0, true)
+    const active = current.filter(row => row.sessionId === info.id && row.pid && alive(row.pid))
+    const [row] = active
+    const pid = info.pid ?? info.jobPid
+    if (!pid ? active.length !== 0 : (active.length !== 1 || row.pid !== pid || row.status !== (offer.interrupts ? 'busy' : 'idle') || row.waitingFor ||
+      row.shells?.length || row.monitors?.length || row.cwd !== info.folder ||
+      (offer.kind === 'background' ? !isJob(row) || row.id !== info.job : row.kind === 'background'))) throw changed()
+    if (info.job && !original(current)) throw changed()
+    if (!offer.interrupts) {
+      const written = await (this.options.written ?? claudeWrittenAt)(info.id)
+      if (written !== undefined && written > info.updatedAt) throw changed()
+    }
+    if (!allowed() || claudeHandoffOffer(info)?.token !== token) throw changed()
+    // Opening an idle background session can use its existing worker. A confirmed interrupt still stops the turn.
+    const closed = !!pid && (offer.kind === 'terminal' || offer.interrupts === true)
+    if (pid && closed) {
+      if (offer.kind === 'background') {
+        const stopped = await context.run(['stop', info.job!], folder)
+        if (!stopped.ok) throw new Error('Claude could not pause this background session. Try again once it is idle.')
+      } else {
+        // Claude reports active commands and monitors. Signal Claude itself so it can close its connections normally.
+        try { process.kill(pid, 'SIGTERM') }
+        catch { throw changed() }
+      }
+      for (let waited = 0; alive(pid) && waited < 5_000; waited += 100) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      if (alive(pid)) throw new Error('Claude did not exit. Check the session on the server before trying again.')
+    }
+    try {
+      if (!allowed()) throw new Error('Remote control was turned off during the handoff.')
+      const remaining = await this.rows(0, true)
+      const expectedPid = closed ? undefined : pid
+      if (remaining.some(item => item.sessionId === info.id && item.pid && item.pid !== expectedPid && alive(item.pid))) throw changed()
+      const checkAccess = (): void => {
+        if (!allowed() || realpathSync(info.folder) !== folder ||
+          (expectedPid && claudeHandoffOffer(info)?.token !== token)) throw changed()
+      }
+      checkAccess()
+      if (info.job) {
+        const existing = original(remaining)
+        if (!existing || (expectedPid && existing.pid !== expectedPid)) throw changed()
+        await this.prepareHook(existing.id)
+        checkAccess()
+        const opened = this.jobs.get(existing.id)
+        const task = opened ?? this.make(context, existing, { id: info.id, key: this.listeningKey(existing), title: info.title, folder })
+        try {
+          // Claude keeps the background job's launch settings. Passing new flags to --bg would fork the conversation.
+          await task.show(checkAccess)
+          return task
+        } catch (error) {
+          if (!opened && this.jobs.get(existing.id) === task) this.jobs.delete(existing.id)
+          throw error
+        }
+      }
+      const task = await this.begin(context, info.id, { folder, asks: true, flags: ['--permission-mode', 'default'], checkAccess })
+      await task.show(checkAccess).catch(() => undefined)
+      checkAccess()
+      return task
+    } catch (error) {
+      if (!closed) throw error
+      const command = info.job ? `claude attach ${info.job}` : `claude --resume ${info.id}`
+      throw new Error(`${(error as Error).message} You can reopen the conversation on the server with ${command}.`, { cause: error })
+    }
   }
 
   /** A session's conversation as its file keeps it: what the Chat view shows, also of what was said before Togle opened it. */
@@ -414,20 +548,24 @@ export class ClaudeBackend implements Backend {
     // A session id is a UUID: anything else could be read as a flag.
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('That is not a session Claude Code knows.')
     const info = (await this.list()).find((task) => task.id === id)
+    if (info?.job) throw new Error('Claude has a background job for this conversation now. Refresh Agents and reopen the session.')
+    const previousJobs = new Set((this.rowsAt?.rows ?? []).filter(isJob).map(row => row.id))
     const folder = options.folder ?? info?.folder ?? os.homedir()
-    const hook = await this.hooks.attach(this.waiting(), false)
+    const asks = options.asks === true
+    const hook = await this.hooks.attach(this.waiting(), asks)
     let started: { job: string; copy: boolean }
     try {
+      options.checkAccess?.()
       started = await this.backgrounded(context, ['--bg', '--resume', id, '--settings', hook.settings, ...(options.flags ?? [])], folder)
     } catch (error) {
       await this.hooks.forget(hook.key)
       throw error
     }
-    // The same session, or none: a second session under the one task would split the conversation in two.
+    // A job that was already there may own the original conversation or a worktree.
     const copied = async (): Promise<never> => {
-      await this.discard(context, started.job, folder)
+      if (started.job !== id.slice(0, 8) && !previousJobs.has(started.job)) await this.discard(context, started.job, folder)
       await this.hooks.forget(hook.key)
-      throw new Error('Claude Code started a copy of that conversation instead of going on with it, so the copy was ended and nothing was changed.')
+      throw new Error('Claude could not reopen the original conversation. Refresh Agents and try opening the session again.')
     }
     if (started.copy) return copied()
     const row = await this.appears(started.job)
@@ -435,7 +573,7 @@ export class ClaudeBackend implements Backend {
     const title = info?.title ?? ''
     const task = this.make(context, row, { key: hook.key, title, folder })
     this.hooks.retarget(hook.key, task)
-    await this.remember({ job: started.job, id, key: hook.key, folder, title, asks: false })
+    await this.remember({ job: started.job, id, key: hook.key, folder, title, asks })
     return task
   }
 
@@ -495,7 +633,21 @@ export class ClaudeBackend implements Backend {
   private take(context: JobContext, row: JobRow, folder?: string): ClaudeJob {
     const known = this.known.get(row.id)
     const named = row.name && row.name !== row.id && !/^[0-9a-f]{8}$/.test(row.name) ? row.name : ''
-    return this.make(context, row, { key: known?.key, title: known?.title || named || path.basename(row.cwd ?? folder ?? '') || 'Claude Code task', folder: row.cwd ?? known?.folder ?? folder ?? os.homedir(), id: known?.id })
+    return this.make(context, row, { key: this.listeningKey(row), title: known?.title || named || path.basename(row.cwd ?? folder ?? '') || 'Claude Code task', folder: row.cwd ?? known?.folder ?? folder ?? os.homedir(), id: known?.id })
+  }
+
+  private async prepareHook(job: string): Promise<void> {
+    const known = this.known.get(job)
+    if (known?.key && !this.hooks.hears(known.key)) {
+      // The host may have missed its first look at agents. Reopening a known job restores its saved callback.
+      await this.hooks.attach(this.slot(job), known.asks, known.key).catch(() => undefined)
+    }
+  }
+
+  private listeningKey(row: JobRow): string | undefined {
+    const key = this.known.get(row.id)?.key
+    // A worker already running still has the originally configured port.
+    if (key && this.hooks.hears(key) && (!row.pid || !this.hooks.portMoved)) return key
   }
 
   private make(context: JobContext, row: JobRow, task: { key?: string; title: string; folder: string; id?: string }): ClaudeJob {
@@ -510,6 +662,7 @@ export class ClaudeBackend implements Backend {
   async restore(adopt: (task: TaskHandle) => void): Promise<void> {
     this.adopt = adopt
     await this.ready()
+    for (const known of this.known.values()) await this.prepareHook(known.job)
     let rows: AgentRow[]
     try {
       rows = await this.rows(0)
@@ -525,8 +678,6 @@ export class ClaudeBackend implements Backend {
         await this.dismiss(known)
         continue
       }
-      // The same address, its settings file written again: a session that comes back from a stop reads it once more.
-      if (known.key) await this.hooks.attach(this.slot(known.job), known.asks, known.key)
       if (row.pid) adopt(this.take(context, row))
     }
     this.ticking()

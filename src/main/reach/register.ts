@@ -2,7 +2,11 @@
 // and when it is enabled. Installed beta builds use the account-restricted hosted relay.
 import { app, BrowserWindow, clipboard, dialog, safeStorage, systemPreferences } from 'electron'
 import os from 'node:os'
+import { realpath } from 'node:fs/promises'
 import type { ReachState, RemoteAct } from '@shared/reach'
+import type { RemoteGroupChange } from '@shared/reach'
+import { terminalRequest } from '@shared/remote-terminal'
+import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import { readSecret, writeSecret } from '../storage'
 import { Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
@@ -46,6 +50,16 @@ const text = (value: unknown, what: string, max = 200): string => {
   return value
 }
 
+function remoteMessage(value: unknown, withFiles = false): Extract<RemoteAct, { what: 'send-message' }> {
+  const given = value as Partial<Extract<RemoteAct, { what: 'send-message' }>> | undefined
+  if (given?.what !== 'send-message' || !attachmentId(given.id) || typeof given.createdAt !== 'number' || !Number.isSafeInteger(given.createdAt))
+    throw new Error('This message could not be identified. Compose it again.')
+  const task = text(given.task, 'The task')
+  if (typeof given.text !== 'string' || given.text.length > 4_000 || (!withFiles && !given.text.trim()) ||
+      (given.quote !== undefined && (typeof given.quote !== 'string' || given.quote.length > 500))) throw new Error('Enter a message of up to 4,000 characters.')
+  return { what: 'send-message', task, id: given.id, createdAt: given.createdAt, text: given.text, ...(given.quote ? { quote: given.quote } : {}) }
+}
+
 const DEVICE_CHANGE = {
   enable: { title: 'Enable remote access?', detail: 'This computer will manage a private group. You can add devices to it in Togle.', action: 'Enable' },
   recover: { title: 'Recover remote access?', detail: 'Your old device group will disconnect. Pair the devices you still use after recovery.', action: 'Recover' },
@@ -87,19 +101,30 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     pilotFolder: config.hostedBeta ? undefined : process.env.TOGLE_PHONE_PILOT_FOLDER,
     store,
     kind: 'computer',
+    attachmentFolder: app.getPath('userData'),
     // Two Togles tried on one computer would share its name: a development run can give each its own.
     name: () => (!config.hostedBeta && process.env.TOGLE_DEVICE_NAME) || os.hostname(),
     account,
     tasks: deps.tasks
   })
   reach.on('changed', () => deps.send('reach:changed', null))
+  reach.on('terminalOutput', (device, frame) => deps.send('reach:terminal-output', { device, frame }))
   reach.on('acted', (record) => deps.acted?.(record.what, record.name))
   void account?.load().then(() => reach.start()).catch((error: Error) => console.warn('[reach]', error.message))
   if (!account) void reach.start().catch((error: Error) => console.warn('[reach]', error.message))
 
   handle('reach:state', () => reach.state())
   handle('reach:remote-tasks', () => reach.remoteTasks())
-  handle('reach:session', (device, task) => reach.readSession(text(device, 'The device', 40), text(task, 'The task')))
+  handle('reach:device-notifications', async (device, on) => {
+    if (typeof on !== 'boolean') throw new Error('Choose whether to show notifications for this device.')
+    await reach.setDeviceNotifications(text(device, 'The device', 22), on)
+  })
+  handle('reach:change-group', (device, change) => reach.changeRemoteGroups(text(device, 'The host', 22), change as RemoteGroupChange))
+  handle('reach:session', (device, task, older) => reach.readSession(text(device, 'The device', 40), text(task, 'The task'), older))
+  handle('reach:picture', (device, task, picture) => reach.readPicture(text(device, 'The device', 22), text(task, 'The task'), text(picture, 'The picture', 43)))
+  handle('reach:terminal-files', (device, task, files) => reach.terminalFiles(text(device, 'The device', 22), text(task, 'The task'), files as FileInput[]))
+  handle('reach:send-files', (device, act, files) => reach.sendFiles(text(device, 'The device', 22), remoteMessage(act, true), files as FileInput[]))
+  handle('reach:agent-usage', device => reach.readAgentUsage(text(device, 'The device', 22)))
   handle('reach:send-code', async (email) => {
     if (!account) throw new Error('Togle account sign-in isn’t set up in this build.')
     await account.sendCode(text(email, 'The email address'))
@@ -122,6 +147,27 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })
   handle('reach:remove', async (device) => { await reach.remove(text(device, 'The device', 40)); return reach.state() })
   handle('reach:act-on-this', async (on) => { await reach.setActOnThis(on === true); return reach.state() })
+  handle('reach:terminal-access', async (device, allow) => {
+    const target = text(device, 'The desktop', 40)
+    const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
+    if (!peer || typeof allow !== 'boolean') throw new Error('Choose a paired desktop.')
+    if (allow) {
+      const options = {
+        type: 'warning' as const, title: 'Allow remote Terminal?', message: `Allow remote Terminal from ${peer.name}?`,
+        detail: 'This desktop can type into shared agent terminals, run commands and answer approval prompts as your user on this computer.',
+        buttons: ['Cancel', 'Allow Terminal'], defaultId: 0, cancelId: 0, noLink: true
+      }
+      const parent = BrowserWindow.getFocusedWindow()
+      const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+      if (answer.response !== 1) return reach.state()
+    }
+    await reach.setTerminalAccess(target, allow)
+    return reach.state()
+  })
+  handle('reach:terminal', (device, request) => {
+    if (!terminalRequest(request)) throw new Error('Invalid terminal request.')
+    return reach.remoteTerminal(text(device, 'The host', 40), request)
+  })
   handle('reach:share-folder', async (choose) => {
     if (!config.hostedBeta) throw new Error('Choose a shared folder in Togle Beta.')
     if (choose === false) await reach.setSharedFolder(null)
@@ -129,26 +175,61 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       const options = { title: 'Choose a folder to share with your paired devices', properties: ['openDirectory'] as ['openDirectory'] }
       const parent = BrowserWindow.getFocusedWindow()
       const selected = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options))
-      if (!selected.canceled && selected.filePaths[0]) await reach.setSharedFolder(selected.filePaths[0])
+      if (!selected.canceled && selected.filePaths[0]) await reach.setSharedFolder(await realpath(selected.filePaths[0]))
     }
+    return reach.state()
+  })
+  handle('reach:share-subfolders', async on => {
+    const folder = reach.state().sharedFolder
+    if (typeof on !== 'boolean' || !folder) throw new Error('Choose a shared folder first.')
+    await reach.setSharedFolder(folder, { includeSubfolders: on })
     return reach.state()
   })
   handle('reach:act', async (device, act) => {
     const given = (act ?? {}) as Record<string, unknown>
     const what = given.what
     const target = text(device, 'The device', 40)
-    if (what === 'send-message') {
+    if (what === 'take-over') {
       const task = text(given.task, 'The task')
-      const message = text(given.text, 'The message', 4_000)
-      const id = text(given.id, 'The message ID', 24)
-      const createdAt = given.createdAt
-      if (!/^[a-f0-9]{24}$/.test(id) || typeof createdAt !== 'number' || !Number.isSafeInteger(createdAt))
-        throw new Error('This message could not be identified. Compose it again.')
+      const token = text(given.token, 'The handoff', 43)
       const host = reach.remoteTasks().find(item => item.device === target)
-      if (host?.role !== 'server' || !host.online || host.canAct !== true || host.desktopReports !== true ||
-        !host.tasks.some(item => item.key === task && item.mine && item.canSend === true))
+      const session = host?.tasks.find(item => item.key === task)
+      const offer = session?.handoff ?? (session?.takeOverToken ? { kind: 'terminal', token: session.takeOverToken } : undefined)
+      if (!reach.state().canManageDevices || host?.role !== 'server' || !host.online || host.canAct !== true ||
+        !session || session.mine || !/^[A-Za-z0-9_-]{43}$/.test(token) || offer?.token !== token)
+        throw new Error('This session changed. Check its status and try again.')
+      if (offer.kind === 'saved') {
+        await reach.act(target, { what, task, token })
+        return
+      }
+      const options = {
+        type: 'question' as const, title: 'Take control of this Claude session?', message: 'Take control of this Claude session?',
+        detail: `Togle will ${offer.kind === 'background' ? 'restart this idle background session' : 'close the original Claude process'} on ${host.name} and resume the same conversation.`,
+        buttons: ['Cancel', 'Take control'], defaultId: 0, cancelId: 0, noLink: true
+      }
+      const parent = BrowserWindow.getFocusedWindow()
+      const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+      if (result.response === 1) await reach.act(target, { what, task, token })
+      return
+    }
+    if (what === 'send-message') {
+      const message = remoteMessage(given)
+      const host = reach.remoteTasks().find(item => item.device === target)
+      if (!host || host.role === 'phone' || !host.online || host.canAct !== true || host.desktopReports !== true ||
+        !host.tasks.some(item => item.key === message.task && item.mine && item.canSend === true))
         throw new Error('This device is not accepting messages for that session.')
-      return reach.act(target, { what, task, id, createdAt, text: message })
+      return reach.act(target, message)
+    }
+    if (what === 'allow-once') {
+      const task = text(given.task, 'The task')
+      const request = text(given.request, 'The permission request')
+      const token = text(given.token, 'The approval', 43)
+      const host = reach.remoteTasks().find(item => item.device === target)
+      if (!host?.online || host.canAct !== true || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+        !host.tasks.some(item => item.key === task && item.mine && item.pending.some(offer => offer.id === request && offer.approval === token)))
+        throw new Error('That permission request changed or was answered. Check the current request.')
+      await reach.act(target, { what, task, request, token })
+      return
     }
     if (what === 'reply-choice') {
       const choice = given.choice
@@ -156,6 +237,16 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       await reach.act(target, {
         what, task: text(given.task, 'The task'), request: text(given.request, 'The question'), choice
       })
+      return
+    }
+    if (what === 'set-yolo') {
+      const task = text(given.task, 'The task')
+      const token = text(given.token, 'The YOLO setting', 43)
+      const host = reach.remoteTasks().find(item => item.device === target)
+      if (typeof given.enabled !== 'boolean' || !host?.online || host.canAct !== true || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+        !host.tasks.some(item => item.key === task && item.mine && item.yolo?.token === token))
+        throw new Error('The session’s YOLO setting changed or is unavailable. Check the session and try again.')
+      await reach.act(target, { what, task, enabled: given.enabled, token })
       return
     }
     if (what !== 'refuse' && what !== 'stop' && what !== 'end-commands') throw new Error('That action is not available from another device.')

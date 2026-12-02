@@ -57,7 +57,8 @@ export function usePhoneReportState(
   const previous = useRef({ revision, immediateRevision });
   const confirmed = host.online && !host.tasksPending;
   const revoked = confirmed && (host.phoneReports !== true ||
-    (session !== undefined && !host.tasks.some(task => task.key === session && task.mine)));
+    (session !== undefined && !host.tasks.some(task =>
+      task.key === session && (task.mine || (host.role === 'server' && task.canRead === true)))));
   const share = confirmed && !revoked;
   const device = host.device;
   useEffect(() => {

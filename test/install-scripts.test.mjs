@@ -316,8 +316,7 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
   fs.writeFileSync(path.join(staging, 'togle-beta'), [
     '#!/bin/sh',
     'printf "%s\\n" "${1:-setup}" >> "$HOME/calls"',
-    'if [ "${TOGLE_TEST_LEGACY:-}" = 1 ] && [ "${1:-}" = status ]; then echo "Remote control: on"; fi',
-    'if [ "${TOGLE_TEST_LEGACY:-}" = 1 ] && [ "${1:-}" = setup ]; then echo "The previous Togle service is still running."; fi',
+    'if [ "${TOGLE_TEST_UNKNOWN_HOST:-}" = 1 ] && [ "${1:-}" = status ]; then echo "Togle is running."; fi',
     'if [ "$#" = 0 ]; then echo "https://togle.app/connect/#1234-ABCD"; fi',
     'if [ "$#" = 0 ] && [ -t 0 ]; then echo "Setup can read the terminal."; fi',
     '',
@@ -350,13 +349,13 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
   assert.match(installed.out, /setup in your terminal to continue/)
   assert.doesNotMatch(installed.out, /connect\/#/)
   assert.doesNotMatch(installed.out, /applications menu/)
-  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'status\nsetup\nstart\n')
+  assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'status\nstart\n')
   const launcher = path.join(home, '.local/bin/togle-beta')
   assert.equal((await run(launcher, ['status'], env)).code, 0)
   const current = fs.readlinkSync(launcher)
-  const blocked = await run(shell, [script], { ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_LEGACY: '1' })
+  const blocked = await run(shell, [script], { ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_UNKNOWN_HOST: '1' })
   assert.equal(blocked.code, 1)
-  assert.match(blocked.out, /previous Togle service has remote control enabled/)
+  assert.match(blocked.out, /Could not identify the running Togle service/)
   assert.equal(fs.readlinkSync(launcher), current)
   assert.doesNotMatch(fs.readFileSync(path.join(home, 'calls'), 'utf8'), /shutdown/)
 

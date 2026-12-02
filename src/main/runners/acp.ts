@@ -111,6 +111,7 @@ const filesOf = (call: Record<string, unknown>): string[] => list(call.locations
 
 class AcpTask extends TaskBase {
   readonly runner: string
+  protected override readonly supportsYolo = true
   private stopped = false
   /** Turns asked for whose end has not been told. */
   private open = 0
@@ -350,7 +351,8 @@ class AcpTask extends TaskBase {
     const request: PendingRequest = edit
       ? { id: String(rpcId), kind: 'edit', folder: this.folder, files: filesOf(call).length ? filesOf(call) : [oneLine(text(call.title))], offersAlways: !!alwaysOption }
       : { id: String(rpcId), kind: 'command', command, raw: command, folder: this.folder, offersAlways: !!alwaysOption, ...(alwaysOption ? { always: `${oneLine(text(alwaysOption.name)) || 'Always allow'} (${this.server.name} keeps it)` } : {}) }
-    const answer = await this.ask(request)
+    const canAutoApprove = (edit || call.kind === 'execute') && options.some(option => option.kind === 'allow_once')
+    const answer = await this.ask(request, false, canAutoApprove)
     const choose = (kind: string): unknown => {
       const option = options.find((o) => text(o.kind) === kind)
       return option ? { outcome: { outcome: 'selected', optionId: text(option.optionId) } } : null
@@ -570,6 +572,7 @@ export class AcpBackend implements Backend {
 
   async start(options: StartOptions): Promise<TaskHandle> {
     const server = await this.connect()
+    options.checkAccess?.()
     const created = rec(await server.peer.request('session/new', { cwd: options.folder, mcpServers: [] }, 120_000).catch((error: unknown) => { throw this.signInProblem(server, error) ?? error }))
     const id = text(created.sessionId)
     if (!id) throw new Error(`${this.name} did not start the task.`)

@@ -171,7 +171,7 @@ export async function fakeCourier({ tokens = new Map(), connection = () => 'on' 
       case 'devices': {
         const before = beforeDirectory.get(conn.device)
         beforeDirectory.delete(conn.device)
-        before?.()
+        if (before?.() === false) return
         if (conn.state !== 'member' || connection(conn.user) !== 'on') return fail('connection', 'Remote access is paused.')
         return answer({ devices: [...records].filter(([device]) => ownerOf(device) === conn.owner)
           .map(([device, record]) => ({ device, kind: record.kind, online: online.get(device)?.state === 'member' })) })

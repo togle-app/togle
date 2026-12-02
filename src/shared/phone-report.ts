@@ -1,5 +1,9 @@
+import type { RunnerUsage, UsageWindow } from './runner-usage'
+import { chatAttachments, type ChatAttachment } from './remote-attachments'
+
 /** Read-only reports inside the encrypted channel between paired devices. */
-export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat' } | { kind: 'usage' }
+export type HistoryCursor = { session: string; recorded: boolean; before: string }
+export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor } | { kind: 'usage' }
 
 export type PhoneActivity = {
   kind: 'you' | 'agent' | 'work'
@@ -8,11 +12,13 @@ export type PhoneActivity = {
   at?: number
   replyTo?: string
   delivery?: 'sent' | 'delivered'
+  attachments?: ChatAttachment[]
 }
 
 export type PhoneUsage = {
   readings: string[]
-  limits: { label: string; usedPercent: number; resetsAt?: number }[]
+  limits: UsageWindow[]
+  measured?: RunnerUsage
 }
 
 export type PhoneDelivery = 'sent' | 'queued'
@@ -27,10 +33,13 @@ export type PhoneQueue = {
 export type PhoneSessionReport = {
   kind: 'session'
   task: string
+  runner?: string
   model?: string
   activity: PhoneActivity[]
   usage: PhoneUsage
   queue?: PhoneQueue
+  /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
+  history?: { session: string; recorded: boolean; earlier?: string; before?: string }
 }
 
 export type PhoneUsageReport = {
@@ -44,11 +53,18 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
   if (!value || typeof value !== 'object') return false
   const query = value as Record<string, unknown>
   return query.kind === 'usage' || (query.kind === 'session' && typeof query.task === 'string' &&
-    query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat'))
+    query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
+    (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
+
+const historyId = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{43}$/.test(value)
+
+export function isHistoryCursor(value: unknown): value is HistoryCursor {
+  return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && historyId(value.before)
+}
 
 const words = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
@@ -56,19 +72,54 @@ const words = (value: unknown, max: number): value is string =>
 const timestamp = (value: unknown): value is number =>
   typeof value === 'number' && value > 0 && value < 8.64e15
 
-/** A reply can open only the conversation the controller asked for. */
-export function isSessionReport(value: unknown, task: string): value is PhoneSessionReport {
-  if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !record(value.usage)) return false
-  const { readings, limits } = value.usage
-  return (value.model === undefined || words(value.model, 140)) &&
-    Array.isArray(readings) && readings.length <= 24 && readings.every(line => words(line, 180)) &&
+const amount = (value: unknown): boolean => typeof value === 'number' && Number.isFinite(value) && value >= 0
+const money = (value: unknown): boolean =>
+  record(value) && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency) && amount(value.amount)
+const cost = (value: unknown): boolean =>
+  record(value) && value.kind === 'cost' && ['api-tasks', 'agent-sessions', 'hermes-history', 'session'].includes(String(value.scope)) &&
+  Array.isArray(value.amounts) && value.amounts.length <= 12 && value.amounts.every(money)
+
+function isMeasurement(value: unknown): boolean {
+  if (!record(value)) return false
+  if (value.kind === 'unavailable') return ['signed-out', 'unsupported', 'temporary'].includes(String(value.reason))
+  if (value.kind === 'cost') return cost(value)
+  if (value.kind === 'tokens') return amount(value.total) && ['7d', 'session', 'all'].includes(String(value.period)) &&
+    (value.apiEstimate === undefined || money(value.apiEstimate)) && (value.trackedApi === undefined || cost(value.trackedApi))
+  return value.kind === 'providers' && (value.period === 'all' || value.period === 'session') &&
+    Array.isArray(value.sources) && value.sources.length <= 20 && value.sources.every(source =>
+      record(source) && words(source.provider, 80) && ['subscription', 'api', 'unknown'].includes(String(source.billing)) &&
+      amount(source.tokens) && (source.cost === undefined || money(source.cost)))
+}
+
+function isUsage(value: unknown): value is PhoneUsage {
+  if (!record(value)) return false
+  const { readings, limits } = value
+  return Array.isArray(readings) && readings.length <= 24 && readings.every(line => words(line, 180)) &&
+    (value.measured === undefined || isMeasurement(value.measured)) &&
     Array.isArray(limits) && limits.length <= 12 && limits.every(limit =>
       record(limit) && words(limit.label, 80) && typeof limit.usedPercent === 'number' &&
       Number.isFinite(limit.usedPercent) && limit.usedPercent >= 0 &&
-      (limit.resetsAt === undefined || timestamp(limit.resetsAt))) &&
+      (limit.provider === undefined || words(limit.provider, 80)) &&
+      (limit.resetsAt === undefined || timestamp(limit.resetsAt)))
+}
+
+export function isUsageReport(value: unknown): value is PhoneUsageReport {
+  return record(value) && value.kind === 'usage' && Array.isArray(value.agents) && value.agents.length <= 20 &&
+    value.agents.every(agent => record(agent) && words(agent.runner, 80) && words(agent.name, 80) && isUsage(agent.usage))
+}
+
+/** A reply can open only the conversation the controller asked for. */
+export function isSessionReport(value: unknown, task: string): value is PhoneSessionReport {
+  if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage)) return false
+  return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
+    (value.history === undefined || (record(value.history) && historyId(value.history.session) && typeof value.history.recorded === 'boolean' &&
+      (value.history.earlier === undefined || historyId(value.history.earlier)) &&
+      (value.history.before === undefined || historyId(value.history.before)))) &&
     Array.isArray(value.activity) && value.activity.length <= 24 && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
-      words(entry.text, 6_000) && (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
+      (words(entry.text, 6_000) || (entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
+      (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
+      (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
       (entry.at === undefined || timestamp(entry.at)) &&
       (entry.replyTo === undefined || (entry.kind === 'you' && words(entry.replyTo, 200))) &&
       (entry.delivery === undefined || (entry.kind === 'you' && (entry.delivery === 'sent' || entry.delivery === 'delivered'))))

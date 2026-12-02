@@ -145,6 +145,7 @@ test('a task starts as Hermes\u2019s own screen with its words in, works, ends, 
     await until(() => backend.text(task).includes(`HERMES SCREEN ${task.id}`), 'the screen to print')
     await until(() => events.some((e) => e.type === 'turn-ended'), 'the turn to end')
     assert.deepEqual(events.find((e) => e.type === 'turn-ended'), { type: 'turn-ended', outcome: 'completed', error: null })
+    assert.equal(events.filter((e) => e.type === 'first-message-delivered').length, 1)
     assert.equal(task.state, 'idle')
     // Hermes's list shows the session once it has a message: its id is taken, and it is named as the words.
     await until(() => task.screen.job.startsWith('local-'), 'the session to be found')
@@ -153,6 +154,53 @@ test('a task starts as Hermes\u2019s own screen with its words in, works, ends, 
     const listed = await backend.list()
     assert.equal(listed.filter((row) => row.id === task.id || row.id === task.screen.job).length, 1, 'a session a task runs is one row, not two')
     assert.equal(listed.find((row) => row.id === task.id).job, task.screen.job)
+  } finally {
+    await backend.close()
+  }
+})
+
+test('a Hermes terminal build failure stops the task and rejects a reply without a delivery receipt', { timeout: 15_000 }, async () => {
+  const backend = hermes({ env: { FAKE_HERMES_BUILD_FAILED: '1' }, backend: { loadMs: 1_000 } })
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok' })
+    const events = watch(task)
+    await assert.rejects(task.send('Follow up'), /Hermes could not build its terminal/)
+    assert.equal(task.state, 'failed')
+    assert.equal(task.screen.open, false)
+    assert.equal(events.some(event => event.type === 'first-message-delivered'), false)
+    const ended = events.find(event => event.type === 'turn-ended' && event.outcome === 'failed')
+    assert.equal(ended?.setup, 'terminal-build')
+    assert.match(ended?.error ?? '', /writable or prebuilt terminal bundle/)
+  } finally {
+    await backend.close()
+  }
+})
+
+test('Hermes explains a missing provider when it returns to an idle prompt', { timeout: 15_000 }, async () => {
+  const backend = hermes()
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => {} })
+  try {
+    const started = await hub.start({ runner: 'hermes', folder: scratch(), prompt: 'missing provider' })
+    await until(async () => (await hub.detail(started.key)).task.setup === 'model-provider', 'the provider failure')
+    const { task, log } = await hub.detail(started.key)
+    assert.equal(task.state, 'failed')
+    assert.equal(task.terminal, true)
+    assert.match(task.line, /Run hermes model/)
+    assert.equal(log[0].text, 'missing provider', 'the original request is still available')
+    assert.equal(T.shareTask(task).setup, 'model-provider')
+  } finally {
+    await hub.dispose()
+  }
+})
+
+test('Hermes reports the provider error even when it draws it after the idle title', { timeout: 15_000 }, async () => {
+  const backend = hermes()
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'late provider error' })
+    const events = watch(task)
+    const ended = await until(() => events.find(event => event.type === 'turn-ended' && event.outcome === 'failed'), 'the late provider failure')
+    assert.equal(task.state, 'failed')
+    assert.match(ended.error, /Run hermes model/)
   } finally {
     await backend.close()
   }

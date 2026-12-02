@@ -113,7 +113,8 @@ export function taskNotificationText(items: readonly TaskNotice[], previews: boo
   const first = items[0]
   if (items.length === 1) {
     if (first.kind === 'waiting') return {
-      title: previews ? identity(first, ' needs input') : 'An agent needs your input',
+      title: previews ? [first.deviceName && fit(clean(first.deviceName), 30), identity(first, ' needs input')].filter(Boolean).join(' · ')
+        : 'An agent needs your input',
       body: previews ? requestText(first) : privateRequest[first.detailKind]
     }
     return {

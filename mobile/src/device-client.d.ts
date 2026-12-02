@@ -13,8 +13,10 @@ export type Task = {
   agent: string;
   folder: string;
   state: 'working' | 'waiting' | 'stopped' | 'idle' | 'failed';
+  setup?: 'model-provider' | 'terminal-build';
   line: string;
   mine: boolean;
+  canRead?: boolean;
   canSend?: boolean;
   canStop?: boolean;
   updatedAt?: number;

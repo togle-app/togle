@@ -384,7 +384,9 @@ button.attach-files { width: 36px; }
    for a project, the folder it is in; the numbers say what waits, works and is new in it, in the colors of the dots. Its
    tasks are its contents: they have no box of their own until the pointer is on one or it is open. The head folds the box,
    and its menu (beside it, on the pointer or the keys) renames it. A box lights up where a dragged task would go. */
-.tasks-head-actions { display: flex; align-items: stretch; gap: 4px; }
+.tasks-head-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tasks-head-actions button { display: inline-flex; align-items: center; justify-content: center; min-height: 33px; gap: 6px; white-space: nowrap; }
+.tasks-head-actions button svg { flex: none; }
 .task-groups { display: flex; flex-direction: column; gap: 12px; }
 .task-project { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--raised) 55%, transparent); }
 .task-project.drop { border-color: var(--togle); background: color-mix(in srgb, var(--togle-soft) 60%, transparent); }
@@ -499,9 +501,10 @@ button.attach-files { width: 36px; }
 .av .agent-glyph { width: 14px; height: 14px; }
 /* The window hidden in the tray or minimized: nothing on its page moves until it is back. */
 :root[data-away] *, :root[data-away] *::before, :root[data-away] *::after { animation-play-state: paused !important; }
-.task-copy { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.task-copy strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-copy { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 5px; flex: 1; min-width: 0; }
+.task-copy strong { grid-column: 1 / -1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-copy span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-row-age { align-self: center; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .task-earlier { display: flex; flex-direction: column; gap: 6px; }
 .tasks-list button.task-earlier-toggle { align-self: flex-start; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 400; text-decoration: none; }
 .tasks-list button.task-earlier-toggle:hover { color: var(--ink); text-decoration: underline; }
@@ -541,16 +544,16 @@ button.attach-files { width: 36px; }
 .crumb-gap svg { transform: rotate(-90deg); }
 /* The agent that does it, after how it stands; what comes right after it is set apart by a dot. */
 .task-agent-name { color: var(--muted); font-size: 12px; }
-.task-agent-name + .hint:not(:has(+ .view-switch)) { margin-left: -5px; }
-.task-agent-name + .hint:not(:has(+ .view-switch))::before { content: '·'; }
+.task-agent-name + .hint:not(:has(+ .task-status-controls:not(:empty))) { margin-left: -5px; }
+.task-agent-name + .hint:not(:has(+ .task-status-controls:not(:empty)))::before { content: '·'; }
 .task-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
 .task-actions:empty { display: none; }
 /* How it stands, at the start of its line, and what else runs (the shells it started) right after it. The switch between its two views is at
    the line's end, with how many files changed before it, as the design draws them: always, whatever else the line says. Without a switch, the
    files are said right after how it stands. */
 .task-status { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 4px 10px; }
-.task-status .files-hint:has(+ .view-switch) { margin-left: auto; }
-.task-status .files-hint + .view-switch { margin-left: 0; }
+.task-status .files-hint:has(+ .task-status-controls:not(:empty)) { margin-left: auto; }
+.task-status .files-hint + .task-status-controls { margin-left: 0; }
 .task-status .hint { display: inline-flex; align-items: center; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
 .task-status button.link { margin: 0; padding: 0; color: var(--muted); font-size: 12px; }
 .task-status button.link:hover { color: var(--ink); }
@@ -560,7 +563,10 @@ button.attach-files { width: 36px; }
 .task-status .status-model { margin-left: -5px; white-space: nowrap; }
 .task-status .status-model::before { content: '·'; }
 /* The switch between a task's two views, on the line that says how it stands. */
-.task-status .view-switch { margin-left: auto; flex: none; }
+.task-status-controls { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+.task-status-controls:empty { display: none; }
+.task-status-controls .yolo-control { flex: none; width: auto; margin: 0; white-space: nowrap; }
+.task-status .view-switch { flex: none; }
 .view-switch button { flex: none; padding: 3px 11px; font-size: 12px; }
 .state-chip[data-state='waiting'] { background: var(--wait-soft); color: var(--wait); }
 .state-chip[data-state='working'] { background: var(--togle-soft); color: var(--togle); }
@@ -588,7 +594,6 @@ button.attach-files { width: 36px; }
    read lit, a tip beside the tick the pointer or the keys are on. The conversation keeps its room (7px, then the rail's 22px), and the
    rail sits between it and the bar. */
 .task-log.thread.has-rail { padding-right: 29px; }
-.shared-work { margin: 0; padding-left: 10px; border-left: 2px solid var(--line); overflow-wrap: anywhere; }
 .thread-rail { position: absolute; top: 0; right: 8px; bottom: calc(14px + var(--dock-h, 0px)); z-index: 5; width: 22px; pointer-events: none; }
 /* Only the ticks take the pointer: the rest of the strip is the conversation's, and a tip never stays for a pointer that is not on a tick. */
 .rail-ticks { display: flex; flex-direction: column; height: 100%; overflow-y: auto; overscroll-behavior: contain; pointer-events: none; scrollbar-width: none; }
@@ -820,6 +825,7 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 .task-request.danger .task-command { color: var(--danger); }
 .task-files { margin: 0; padding-left: 18px; font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; }
 .task-why { color: var(--danger); font-size: 12px; }
+.task-request-folder, .task-files li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .codex-questions { max-height: min(40vh, 22rem); overflow-y: auto; }
 .codex-questions input { width: 100%; }
@@ -925,19 +931,25 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .task-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--muted); font-size: 12px; }
 .task-banner > span:not(.row) { min-width: 0; overflow-wrap: anywhere; }
 .task-banner .row { display: flex; gap: 6px; }
-.task-banner.signed-out { border-color: var(--wait); background: var(--wait-soft); color: var(--ink); }
+.task-banner.signed-out, .task-banner.agent-setup { border-color: var(--wait); background: var(--wait-soft); color: var(--ink); }
 .task-banner.task-words { color: var(--ink); }
 .task-banner.task-words q { color: var(--ink); font-style: italic; overflow-wrap: anywhere; }
 .task-banner code { padding: 0; background: none; color: var(--ink); font: 12px var(--font-mono); }
 .task-terminal { position: relative; display: flex; flex-direction: column; flex: 1; gap: 8px; min-height: 0; }
 .task-terminal > .attach-files { align-self: flex-start; }
-/* Over the top of the agent's screen, so that the screen keeps its size and its prompt stays in view: what Togle kept off it, and what to do instead. */
-.terminal-note { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--wait); border-radius: 10px; background: var(--wait-soft); color: var(--ink); font-size: 12px; box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.6); }
+/* Terminal feedback sits over the output and leaves the prompt's rows in place. */
+.terminal-notices { position: absolute; z-index: 4; top: 12px; inset-inline: 12px; display: grid; gap: 6px; max-height: calc(100% - 46px); overflow: auto; pointer-events: none; }
+.terminal-notices > * { pointer-events: auto; }
+.terminal-reconnect { justify-self: end; max-width: min(100%, 26rem); }
+.terminal-reconnect > button { flex: none; }
+.terminal-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--wait); border-radius: 10px; background: var(--wait-soft); color: var(--ink); font-size: 12px; }
 .terminal-note > span { min-width: 0; overflow-wrap: anywhere; }
 .terminal-note b { display: block; margin-bottom: 2px; font-weight: 600; }
 .terminal-note button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: 0; padding: 0; }
-.terminal-view { flex: 1; min-height: 0; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+/* xterm fits to the parent's computed size, which must exclude the frame and padding. */
+.terminal-view { flex: 1; min-height: 0; box-sizing: content-box; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
 .terminal-view .xterm { height: 100%; }
+.terminal-view .xterm .xterm-viewport { background-color: var(--bg); }
 .no-agents { display: flex; flex-direction: column; gap: 12px; padding: 2px 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .no-agents p { margin: 0; }
 .no-agents-row { display: flex; flex-direction: column; gap: 5px; }
@@ -946,10 +958,15 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .no-agents-line code { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: 11.5px/1.45 var(--font-mono); overflow-wrap: anywhere; }
 /* Other devices (Togle Studio): their tasks under their names, and the one mention at the end of the list. */
 .task-device { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.task-remote-device { border-top: 1px solid var(--line); padding-top: 10px; }
+.task-device > .tasks-head { min-width: 0; padding: 0 2px; }
+.device-task-content:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
+.task-project-head .group-new-task { flex: none; width: 25px; height: 25px; }
 .device-fold[aria-expanded="false"] .fold-chevron { transform: rotate(-90deg); }
 .task-request .remote-choices > button { height: auto; min-height: 30px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .remote-answer { margin: 0; }
 .task-device .empty { margin: 0; }
+.reach-notifications { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .task-devices-mention { align-items: flex-start; gap: 4px; padding: 0; }
 .task-devices-mention p { margin: 0; color: var(--ink); font-size: 12.5px; }
 .task-devices-mention button { margin-top: 2px; }
@@ -1302,6 +1319,13 @@ button.person-chip:hover:not(:disabled) { border-color: var(--ink); color: var(-
 .form-backdrop { position: fixed; inset: 36px 0 0; z-index: 80; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box; padding: min(14vh, 120px) 16px 16px; overflow: auto; background: rgba(8, 10, 14, 0.82); font-weight: 400; cursor: default; }
 .settings .setting-detail.over { flex: none; box-sizing: border-box; width: 100%; max-width: 36rem; margin: 0; padding: 14px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
 .form-backdrop .meeting-consent { width: 100%; max-width: 30rem; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
+.form-backdrop :is(.yolo-confirmation, .group-name-dialog) { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 25rem; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
+.yolo-confirmation h3, .yolo-confirmation p, .group-name-dialog h3, .group-name-dialog p { margin: 0; }
+.yolo-confirmation p { color: var(--muted); }
+.yolo-confirmation .row, .group-name-dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
+.yolo-confirmation button.danger { width: auto; margin: 0; }
+.group-name-dialog label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.group-name-dialog select { width: 100%; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--bg); }
 .meeting-consent h2 { margin: 0 0 10px; font-size: 17px; }
 .meeting-consent p { margin: 0 0 12px; }
 .meeting-consent .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -1406,11 +1430,17 @@ body.taskbox-surface { background: transparent; color: var(--ink); overflow: hid
 .taskbox-pick { display: flex; flex-wrap: wrap; gap: 6px; }
 .taskbox > .taskbox-destination { grid-column: 1; grid-row: 1; align-self: start; }
 .taskbox > .taskbox-pick { grid-column: 2; grid-row: 1; align-items: center; min-width: 0; }
+.taskbox > .taskbox-device { grid-row: 1; min-width: 0; }
+.taskbox:has(.taskbox-device) > :is(.taskbox-destination, .taskbox-pick) { grid-row: 2; }
+.taskbox-device .pick-chip { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.taskbox-group .pick-chip { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.taskbox-device svg { flex: none; }
+.taskbox-context, .taskbox-pick small { margin: 0; color: var(--muted); font-size: 12px; }
 .taskbox-recipient { align-items: center; }
-.taskbox-recipient .menu-anchor { max-width: 100%; }
-.taskbox-recipient .pick-chip { display: flex; align-items: center; gap: 4px; max-width: 100%; }
-.taskbox-recipient .pick-chip .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.taskbox-recipient .pick-chip svg { flex: none; }
+.taskbox-pick .menu-anchor { max-width: 100%; min-width: 0; }
+.taskbox-pick .pick-chip { display: flex; align-items: center; gap: 4px; max-width: 100%; }
+.taskbox-pick .pick-chip .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbox-pick .pick-chip svg { flex: none; }
 .taskbox-recipient small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .pick-chip { padding: 2px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600; }
 .taskbox-field { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }

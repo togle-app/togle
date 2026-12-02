@@ -1,6 +1,6 @@
 // Which tasks need the person, as small notices: a command, a change or a question waits, or a turn ended. This only
 // decides what to say and what has been said. The window that shows a notice and the mark on the tray are elsewhere.
-import { isWork, needsYou, stepsLine, type TaskAttention, type TaskNotice, type ViewRequest } from '@shared/runner'
+import { isScreenQuestion, isWork, needsYou, stepsLine, type TaskAttention, type TaskNotice, type ViewRequest } from '@shared/runner'
 import { canAllowHere, shownPart as shown } from '@shared/runner-command'
 import { projectFolderOf } from '@shared/task-groups'
 import { RUNNER_NAMES } from './hub'
@@ -59,9 +59,11 @@ export class Attention {
     const now = this.clock()
     const live = new Set<string>()
     const requests: { task: TaskAttention; request: ViewRequest; at: number }[] = []
-    const waitingTasks = tasks.filter(needsYou)
+    const waitingTasks = tasks.filter(task => needsYou(task) && (!task.yolo?.enabled ||
+      task.pending.some(request => request.kind === 'question') || (!task.pending.length && isScreenQuestion(task.waitingFor))))
     for (const task of waitingTasks) {
       for (const request of task.pending) {
+        if (task.yolo?.enabled && request.kind !== 'question') continue
         const id = `${task.key}#${request.id}`
         live.add(id)
         if (!this.firstSeen.has(id)) this.firstSeen.set(id, now)

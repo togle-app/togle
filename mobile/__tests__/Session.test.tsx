@@ -13,6 +13,51 @@ import type { Device, Request, Task } from '../src/device-client';
 import type { PhoneSessionReport } from '../src/phone-report';
 import { Session } from '../src/Session';
 
+test('a remote setup problem names the host and keeps the original request in Chat', async () => {
+  const task: Task = {
+    key: 'hermes:nightly',
+    title: 'Nightly report',
+    agent: 'Hermes',
+    state: 'failed',
+    setup: 'model-provider',
+    folder: 'reports',
+    line: '',
+    mine: true,
+    pending: [],
+  };
+  const host: Device = {
+    device: 'desktop',
+    name: 'Build server',
+    role: 'server',
+    online: true,
+    canAct: true,
+    phoneReports: true,
+    tasks: [task],
+  };
+  const loadReport = jest.fn().mockResolvedValue({
+    kind: 'session',
+    task: task.key,
+    activity: [{ kind: 'you', text: 'Write the report', delivery: 'sent' }],
+    usage: { readings: [], limits: [] },
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<Session host={host} task={task} title={task.title}
+      agent={task.agent} answers={[]} active canReply={false} loadReport={loadReport}
+      onBack={jest.fn()} onReply={jest.fn()} />);
+  });
+  try {
+    const text = tree.root.findAllByType(Text).map(node => node.props.children).flat(Infinity);
+    expect(text).toEqual(expect.arrayContaining([
+      'Setup needed',
+      'Run hermes model on Build server to connect a model provider, then send your request again.',
+      'Write the report',
+    ]));
+  } finally {
+    await Renderer.act(async () => tree.unmount());
+  }
+});
+
 test('shows Fast inline with the agent and keeps a phone answer in conversation order', async () => {
   const task: Task = {
     key: 's',

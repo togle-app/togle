@@ -5,7 +5,7 @@
 /** A group's key: a made group is `made:<id>`, a project `project:<its folder, as projectKey gives it>`, and `everyday`, `scheduled`. */
 export interface TaskGroups {
   /** The groups the person made, in the order they made them. */
-  made: { id: string; name: string }[]
+  made: { id: string; name: string; workspace?: string }[]
   /** Names the person gave Togle's own groups, by key. A made group's name is on it. */
   names: Record<string, string>
   /** The tasks the person moved, by task key: the group they put each in, and the subject there when they dropped it on one. */
@@ -20,7 +20,7 @@ export interface TaskGroups {
 }
 
 export type GroupChange =
-  | { kind: 'make'; id: string; name: string }
+  | { kind: 'make'; id: string; name: string; workspace?: string }
   /** An empty name gives a group of Togle's back its own name; a made group keeps the one it had. */
   | { kind: 'rename'; group: string; name: string }
   /** A made group goes, and the tasks in it go back to where Togle puts them. */
@@ -87,7 +87,8 @@ export function applyGroupChange(groups: TaskGroups, change: GroupChange): TaskG
     case 'make': {
       const name = nameOf(change.name)
       if (!ID.test(String(change.id)) || !name || groups.made.length >= MOST_MADE || groups.made.some((group) => group.id === change.id)) return groups
-      return { ...groups, made: [...groups.made, { id: change.id, name }] }
+      const workspace = keyOf(change.workspace)
+      return { ...groups, made: [...groups.made, { id: change.id, name, ...(workspace ? { workspace } : {}) }] }
     }
     case 'rename': {
       const group = keyOf(change.group)
@@ -169,10 +170,10 @@ export function applyGroupChange(groups: TaskGroups, change: GroupChange): TaskG
 export function cleanGroups(value: unknown): TaskGroups {
   const given = (value ?? {}) as Partial<Record<keyof TaskGroups, unknown>>
   const made = (Array.isArray(given.made) ? given.made : [])
-    .map((item) => item as { id?: unknown; name?: unknown })
+    .map((item) => item as { id?: unknown; name?: unknown; workspace?: unknown })
     .filter((item) => ID.test(String(item?.id)) && !!nameOf(item?.name))
     .slice(0, MOST_MADE)
-    .map((item) => ({ id: String(item.id), name: nameOf(item.name) }))
+    .map((item) => ({ id: String(item.id), name: nameOf(item.name), ...(keyOf(item.workspace) ? { workspace: keyOf(item.workspace) } : {}) }))
   const names = Object.fromEntries(
     Object.entries(given.names && typeof given.names === 'object' ? (given.names as Record<string, unknown>) : {})
       .filter(([key, name]) => !!keyOf(key) && !!nameOf(name))

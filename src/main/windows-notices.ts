@@ -7,6 +7,7 @@ import type { AttentionLook } from './runners/attention'
 import { readJson, writeJson } from './storage'
 import { DevNotification, registerDevNotifications } from './windows-dev-notifications'
 import { taskNotificationText } from './task-notification-text'
+import type { RemoteNotice } from './reach/notices'
 
 // Windows retains activation arguments after our process exits. Task routing uses only an opaque ID.
 const HISTORY = 'windows-notice-targets.json'
@@ -77,9 +78,10 @@ export class WindowsNotices {
     this.acceptCall(call.app)
   }
 
-  refresh(look: AttentionLook, options: { front: boolean; meeting: boolean; notices: boolean; finished: boolean; notificationPreviews: boolean }, unread: (key: string) => boolean): void {
+  refresh(look: AttentionLook, options: { front: boolean; meeting: boolean; notices: boolean; finished: boolean; notificationPreviews: boolean; shown?: string | null },
+    unread: (key: string) => boolean, remote: RemoteNotice[] = []): void {
     if (!this.supported || this.stopped) return
-    const waiting = new Set(look.notices.map(item => item.id))
+    const waiting = new Set([...look.notices, ...remote].map(item => item.id))
     let resolved = false
     for (const id of this.announced) {
       if (waiting.has(id) && options.notices) continue
@@ -89,22 +91,23 @@ export class WindowsNotices {
     }
     if (resolved) this.save()
     const liveTags = new Set([...waiting].map(idFor))
+    const offlineTags = new Set(remote.filter(item => !item.online).map(item => idFor(item.id)))
     for (const [id, entry] of this.active) {
-      if (entry.waiting ? !options.notices || !liveTags.has(id) : !options.finished || !entry.keys.some(unread)) this.withdraw(id)
+      if (entry.waiting ? !options.notices || !liveTags.has(id) || offlineTags.has(id) : !options.finished || !entry.keys.some(unread)) this.withdraw(id)
     }
     if (!options.finished) this.afterMeeting.clear()
     if (options.meeting) {
       if (options.finished) for (const item of look.finished) this.afterMeeting.set(item.key, item)
       return
     }
-    if (options.front) return
-    if (options.notices) for (const item of look.notices) {
+    const show = [...(options.front ? [] : look.notices), ...remote.filter(item => item.online && (!options.front || item.key !== options.shown))]
+    if (options.notices) for (const item of show) {
       if (this.announced.has(item.id)) continue
       this.announced.add(item.id)
       const id = idFor(item.id)
       if (!this.targets.some(target => target.id === id && target.waiting)) this.post(id, [item], options.notificationPreviews)
     }
-    if (!options.finished) return
+    if (options.front || !options.finished) return
     for (const item of look.finished) this.afterMeeting.set(item.key, item)
     const results = [...this.afterMeeting.values()].filter(item => unread(item.key))
     this.afterMeeting.clear()

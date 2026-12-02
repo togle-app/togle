@@ -246,6 +246,8 @@ class HermesScreen extends TerminalTask {
 
 /** How long a task started with words is shown as working before its screen says it is not: the screen takes a moment to begin. */
 const BEGIN_MS = 25_000
+const PROVIDER_MISSING = 'Hermes has no model provider on this device. Run hermes model on the device to connect one.'
+const needsProvider = (output: string): boolean => /\bError:\s*No inference provider configured\b|Hermes needs a model provider before the TUI can start a session/i.test(output)
 /** How long Stop waits for a screen it had to open to say whether the session works. */
 const SAYS_MS = 20_000
 
@@ -285,6 +287,8 @@ class HermesTask extends TaskBase implements ScreenSide {
   private searching = false
   /** The marker of the last window title, to tell a change from a title set again. */
   private lastMarker: Marker | undefined
+  private firstTurnPending: boolean
+  private checkedOutput = 0
   /** The id Hermes gave the session, once it shows in its list: the task is first known by the name it was started with. */
   real: string | null = null
   closed: string | undefined
@@ -301,6 +305,7 @@ class HermesTask extends TaskBase implements ScreenSide {
     this.id = id
     this.title = title
     this.folder = folder
+    this.firstTurnPending = !!starting
     this.setBase(starting ? 'working' : 'idle')
     if (starting) this.holdUntil = Date.now() + BEGIN_MS
   }
@@ -340,14 +345,17 @@ class HermesTask extends TaskBase implements ScreenSide {
     return this.job
   }
 
-  async show(): Promise<void> {
+  async show(checkAccess?: () => void): Promise<void> {
     if (this.screenTask) return
     const pty = await loadPty()
     if (!pty) {
       this.closed = 'Togle cannot open a terminal on this computer.'
       throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
     }
+    checkAccess?.()
     this.closed = undefined
+    this.lastMarker = undefined
+    this.checkedOutput = 0
     const [program, ...rest] = this.context.command
     // The first screen of a new session starts it; any later one opens it again.
     const args = this.starting
@@ -370,6 +378,32 @@ class HermesTask extends TaskBase implements ScreenSide {
       (marker) => this.marked(marker)
     )
     this.screenTask = task
+    // The terminal can draw an error after it has already changed its title back to idle.
+    task.onOutput(() => {
+      if (this.screenTask !== task || this.stopped || this.state === 'failed') return
+      const frame = task.read()
+      const from = Math.max(frame.start, this.checkedOutput - 256)
+      const output = cleanWords(frame.text.slice(frame.text.length - (frame.end - from)))
+      this.checkedOutput = frame.end
+      if (!needsProvider(output)) return
+      this.turnOpen = false
+      this.emit({ type: 'turn-ended', outcome: 'failed', error: PROVIDER_MISSING, setup: 'model-provider' })
+      this.setBase('failed')
+      this.context.look()
+    })
+    if (this.firstTurnPending) {
+      // Some versions create a session before submitting the first prompt, then stay idle without a turn marker.
+      setTimeout(() => {
+        if (this.screenTask !== task || !this.firstTurnPending || this.state === 'stopped' || this.state === 'failed') return
+        const output = cleanWords(task.read().text)
+        const missingProvider = needsProvider(output)
+        const error = missingProvider ? PROVIDER_MISSING
+          : 'Hermes did not start the first request. Open Terminal to see what is waiting.'
+        this.emit({ type: 'turn-ended', outcome: 'failed', error, ...(missingProvider ? { setup: 'model-provider' } : {}) })
+        this.setBase('failed')
+        this.context.look()
+      }, BEGIN_MS).unref?.()
+    }
     this.emit({ type: 'screen', shown: true })
     this.context.look()
     this.search()
@@ -381,6 +415,7 @@ class HermesTask extends TaskBase implements ScreenSide {
     this.screenTask = null
     this.waitingFor = undefined
     this.turnOpen = false
+    this.firstTurnPending = false
     // What the session does from here on is not told: the task rests until its screen is opened again.
     if (this.state !== 'stopped') this.setBase('idle')
     this.emit({ type: 'screen', shown: false })
@@ -392,11 +427,27 @@ class HermesTask extends TaskBase implements ScreenSide {
     if (this.screenTask !== task) return
     this.screenTask = null
     this.waitingFor = undefined
+    const activeTurn = this.turnOpen || this.firstTurnPending
     this.turnOpen = false
+    this.firstTurnPending = false
     const said = cleanWords(task.read().text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-    // A screen Hermes refused prints what it refused and ends with an error; one the person left ends well.
-    if (task.code !== 0 && task.code !== 130 && said.length > 0) this.closed = said.slice(-3).join(' ').slice(0, 240)
-    if (this.state !== 'stopped') this.setBase('idle')
+    const exitedWithError = task.code !== 0 && task.code !== 130
+    const buildFailed = exitedWithError && said.some(line => /^TUI build failed\.?$/i.test(line))
+    if (buildFailed) {
+      this.closed = said.some(line => /permission denied|\bEACCES\b/i.test(line))
+        ? 'Hermes could not build its terminal. The Hermes installation on this device needs a writable or prebuilt terminal bundle.'
+        : 'Hermes could not build its terminal. Open Terminal for details.'
+    } else if (exitedWithError) {
+      this.closed = said.slice(-3).join(' ').slice(0, 240) || 'The Hermes terminal stopped. Open Terminal for details.'
+    }
+    if (this.state !== 'stopped') {
+      if (this.closed && (buildFailed || activeTurn)) {
+        const reason = buildFailed ? this.closed : 'The Hermes terminal stopped while opening or running this task. Open Terminal for details.'
+        this.holdUntil = 0
+        this.emit({ type: 'turn-ended', outcome: 'failed', error: reason, ...(buildFailed ? { setup: 'terminal-build' } : {}) })
+        this.setBase('failed')
+      } else this.setBase('idle')
+    }
     this.emit({ type: 'screen', shown: false })
     this.context.look()
   }
@@ -412,7 +463,13 @@ class HermesTask extends TaskBase implements ScreenSide {
     const changed = marker !== this.lastMarker
     this.lastMarker = marker
     if (changed && !this.real) this.searches = Math.min(this.searches, 6)
-    if (marker === 'busy' || marker === 'waiting') this.busyMarks++
+    if (marker === 'busy' || marker === 'waiting') {
+      this.busyMarks++
+      if (this.firstTurnPending) {
+        this.firstTurnPending = false
+        this.emit({ type: 'first-message-delivered' })
+      }
+    }
     if (marker === 'busy') {
       this.sawBusy = true
       this.turnOpen = true
@@ -432,8 +489,14 @@ class HermesTask extends TaskBase implements ScreenSide {
       if (!this.sawBusy && Date.now() < this.holdUntil) return
       const ended = this.turnOpen
       this.turnOpen = false
-      this.setBase(this.stopped ? 'stopped' : 'idle')
-      if (ended) this.emit({ type: 'turn-ended', outcome: this.stopped ? 'interrupted' : 'completed', error: null })
+      if (!ended && this.state === 'failed') return
+      const frame = this.screenTask?.read()
+      const output = frame && cleanWords(frame.text.slice(frame.text.length - (frame.end - Math.max(frame.start, this.checkedOutput))))
+      this.checkedOutput = frame?.end ?? 0
+      const error = ended && !this.stopped && output && needsProvider(output) ? PROVIDER_MISSING : null
+      this.setBase(this.stopped ? 'stopped' : error ? 'failed' : 'idle')
+      if (ended) this.emit({ type: 'turn-ended', outcome: this.stopped ? 'interrupted' : error ? 'failed' : 'completed', error,
+        ...(error ? { setup: 'model-provider' } : {}) })
       // The session shows in Hermes's list once it has a message: its id and a name of the person's own are taken then.
       this.search()
     }
@@ -469,23 +532,36 @@ class HermesTask extends TaskBase implements ScreenSide {
     if (opened) await this.show()
     const screen = this.screenTask
     if (!screen) throw new Error(this.closed ?? 'Its screen could not be opened.')
-    // A screen just opened loads the session before it takes words, for some seconds, and says by its window title what the session does:
-    // it may work, as the turn began before (on another screen, or before this one was closed: a task whose screen is closed rests as idle
-    // here). It is given time for both, and the title is read after. A screen at work does not go quiet, so it is not waited on to settle.
+    const checkScreen = (): void => {
+      if (this.screenTask !== screen) throw new Error(this.closed ?? 'The Hermes terminal closed before taking this reply.')
+    }
+    // A fresh screen may print installer output before Hermes can take a line. Wait for a title that shows Hermes is running.
+    if (opened || !this.lastMarker) {
+      const deadline = Date.now() + Math.max(8_000, this.context.loadMs)
+      while (this.screenTask === screen && !this.lastMarker && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 50))
+      checkScreen()
+      if (!this.lastMarker) throw new Error('Hermes has not opened its terminal yet. Open Terminal for details or try again.')
+    }
     if (opened || this.state === 'working') await screen.drawn(this.context.loadMs, Math.max(25_000, this.context.loadMs))
+    checkScreen()
     if (asks()) throw new Error('It waits for you on its screen. Reply when that is answered.')
     if (this.state !== 'working') {
       // A screen that was just opened prints with long pauses: it is given a longer quiet than a program that draws at once.
       await screen.settled(1_500, 20_000)
+      checkScreen()
       if (asks()) throw new Error('It waits for you on its screen. Reply when that is answered.')
     }
     if (this.state === 'working') {
       // No turn begins that its title could show: the words steer the turn that works, and it goes on.
       await screen.submit(words)
+      checkScreen()
       return
     }
     const before = this.busyMarks
+    this.checkedOutput = screen.read().end
     await screen.submit(words)
+    checkScreen()
     // At work from now: the idle screen that shows first is not the end of this turn.
     this.sawBusy = false
     this.turnOpen = false
@@ -494,7 +570,10 @@ class HermesTask extends TaskBase implements ScreenSide {
     this.setBase('working')
     // Hermes sets its window title to busy when a turn starts. A reply it did not take (its prompt was not ready for Enter) is
     // pressed again, twice at most, and told in words when it is still not taken: its words are on its screen.
-    for (let press = 0; !(await this.took(before)); press++) {
+    for (let press = 0; ; press++) {
+      const took = await this.took(screen, before)
+      checkScreen()
+      if (took) return
       if (press >= 2) {
         this.holdUntil = 0
         if (this.screenTask === screen) this.setBase(this.stopped ? 'stopped' : 'idle')
@@ -505,8 +584,8 @@ class HermesTask extends TaskBase implements ScreenSide {
   }
 
   /** Whether a turn began since `before`: the window title went to busy. Waits a while for it to. */
-  private async took(before: number): Promise<boolean> {
-    for (let waited = 0; waited < this.context.takeMs; waited += 50) {
+  private async took(screen: HermesScreen, before: number): Promise<boolean> {
+    for (let waited = 0; this.screenTask === screen && waited < this.context.takeMs; waited += 50) {
       if (this.busyMarks > before) return true
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
@@ -837,13 +916,14 @@ export class HermesBackend implements Backend {
     if (this.closed) throw new Error('Hermes is closed.')
     if (options.prompt.length > MOST_WORDS) throw new Error('That is too long to start a task with. Put the words in a file, and ask the task to read it.')
     const context = await this.context()
+    options.checkAccess?.()
     // A name of its own: Hermes would open a session that already has the name instead of starting one.
     const name = `togle-${randomBytes(4).toString('hex')}`
     const title = options.title?.trim() || options.prompt.replace(/\s+/g, ' ').trim().slice(0, 90)
     const task = new HermesTask(context, name, title, options.folder, { words: options.prompt })
     this.tasks.add(task)
     try {
-      await task.show()
+      await task.show(options.checkAccess)
     } catch (error) {
       this.tasks.delete(task)
       throw error

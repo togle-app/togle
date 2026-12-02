@@ -79,7 +79,8 @@ function prune<T>(kept: Map<string, T>, devices: Device[]) {
       host &&
       (!host.online || host.tasksPending ||
         (host.phoneReports === true &&
-          (!session || host.tasks.some(task => task.key === session && task.mine))));
+          (!session || host.tasks.some(task =>
+            task.key === session && (task.mine || (host.role === 'server' && task.canRead === true))))));
     if (!shared) kept.delete(key);
   }
 }
@@ -482,7 +483,8 @@ export function Workspace({
   // the page opens. One kept already is read again by the page itself.
   const peek = useCallback(
     (device: Device, next: Task) => {
-      if (!device.online || device.phoneReports !== true || !next.mine) return;
+      if (!device.online || device.phoneReports !== true ||
+        (!next.mine && !(device.role === 'server' && next.canRead === true))) return;
       const place = reportKey(device.device, next.key);
       if (kept.has(place) || prefetches.has(place)) return;
       const pendingRead = Symbol();

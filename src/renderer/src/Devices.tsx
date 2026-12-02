@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ReachDevice, ReachState } from '@shared/reach'
 import { Field, FormOver, Row, Section, Toggle, useOneOpen } from './Rows'
+import { keepAnswer, keptAnswer } from './kept'
 
 // Settings → Devices: view and manage the devices connected through Togle Pro.
 
@@ -20,10 +21,18 @@ const JOINS_AS: Record<ReachDevice['role'], string> = {
 
 /** Reach's state, kept current. */
 export function useReach(): ReachState | null {
-  const [state, setState] = useState<ReachState | null>(null)
+  const [state, setState] = useState<ReachState | null>(() => keptAnswer('reach.state') ?? null)
   useEffect(() => {
     let live = true
-    const read = (): void => { void api.reachState().then((value) => { if (live) setState(value) }, () => undefined) }
+    let generation = 0
+    const read = (): void => {
+      const request = ++generation
+      void api.reachState().then(value => {
+        if (!live || request !== generation) return
+        keepAnswer('reach.state', value)
+        setState(value)
+      }, () => undefined)
+    }
     read()
     const off = api.onReachChanged(read)
     // A code's time left, and devices coming and going, without a message for each second.
@@ -135,8 +144,29 @@ function Member({ reach, busy, run }: PartProps) {
           </div>
         </Row>
       )}
+      {reach.hostedBeta && reach.sharedFolder && <Toggle name="Include subfolders"
+        note="Share agent sessions and let desktops with Terminal access choose a folder inside this project."
+        checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : `${ROLE_WORDS[device.role]}${device.online ? '' : ' · offline'}`}>
+          {device.notifications !== undefined && (
+            <label className="reach-notifications" title="Show approval requests and questions from this device on this computer.">
+              <span>Notifications</span>
+              <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
+                checked={device.notifications} disabled={!!busy}
+                onChange={event => {
+                  const on = event.target.checked
+                  void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
+                }} />
+            </label>
+          )}
+          {!device.me && device.role === 'computer' && reach.terminalPeers && (
+            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!reach.actOnThis || !reach.sharedFolder))}
+              title="Lets this desktop start tasks in the shared folder, use agent terminals, and approve supported requests."
+              onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !reach.terminalPeers?.includes(device.device)))}>
+              {reach.terminalPeers.includes(device.device) ? 'Revoke Terminal access' : 'Allow remote Terminal'}
+            </button>
+          )}
           {!device.me && manages && (
             <button className="quiet-action" aria-label={`Remove ${device.name}`} disabled={!!busy} onClick={() => void run(`remove-${device.device}`, () => api.reachRemove(device.device))}>
               {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}

@@ -14,6 +14,8 @@ export interface StartOptions {
    * follows the person's own settings (Claude Code); on for a task that starts from another device.
    */
   asks?: boolean
+  /** Recheck host authorization after preparing the agent and before starting the task. */
+  checkAccess?: () => void
 }
 
 export interface ResumeOptions {
@@ -24,6 +26,8 @@ export interface ResumeOptions {
   job?: string
   /** With a task that is not in the background yet: the flags its program was started with that decide what it does (its model, effort, permission mode), so that it goes on the same way. */
   flags?: string[]
+  /** Recheck host authorization immediately before reopening the session. */
+  checkAccess?: () => void
 }
 
 export interface Detected {
@@ -36,7 +40,8 @@ export interface Detected {
 /** A task that runs in a terminal of Togle's own: what it printed, and what the person types into it. */
 export interface TerminalSide {
   /** What it printed so far (the last part, when it printed a lot), and where that ends among all it ever printed. */
-  read(): { text: string; end: number }
+  read(): { text: string; end: number; start?: number }
+  onOutput?(listener: () => void): () => void
   /** What the person types, as their keys send it. */
   write(data: string): void
   resize(cols: number, rows: number): void
@@ -82,6 +87,8 @@ export interface TaskHandle {
   readonly state: TaskState
   /** What it waits for now. */
   readonly pending: readonly PendingRequest[]
+  readonly yolo?: import('@shared/runner').SessionYolo
+  setYolo?(allowed?: () => boolean): void
   /** Hears what the task does, starting with what already happened (up to the last 500 events). */
   on(listener: (event: TaskEvent) => void): () => void
   /** The next thing it is asked: the first request of a task, or a reply to what it said. */
@@ -140,6 +147,7 @@ export interface Backend {
   start(options: StartOptions): Promise<TaskHandle>
   /** Picks up a task that was started earlier, here or in the agent's own app. */
   resume(id: string, options?: ResumeOptions): Promise<TaskHandle>
+  takeOverSession?(info: TaskInfo, token: string, allowed: () => boolean): Promise<TaskHandle>
   /**
    * Picks up the tasks Togle ran before and that went on without it, and hands each to `adopt` as it appears: now, and later
    * whenever one of them asks something. Only for an agent whose tasks outlive Togle.

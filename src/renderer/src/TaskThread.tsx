@@ -5,6 +5,7 @@ import { splitQuote } from '@shared/quote'
 import { userMessageMarkdown } from '@shared/rich-text'
 import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
+import { isReceivedPicture } from '@shared/remote-attachments'
 import type { Delivery } from '@shared/sent-messages'
 import { useKeptState } from './kept'
 import { Markdown } from './Markdown'
@@ -41,11 +42,13 @@ function keepReading(key: string, history: TaskHistory | null): void {
  * before the last ones. A conversation read before shows at once (`loaded`) while it is read again; a read that fails keeps
  * what is shown.
  */
-export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 'runner'>, on: boolean): { history: TaskHistory | null; loaded: boolean; all: boolean; showAll: () => void } {
+export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 'runner' | 'sessionId'>, on: boolean): { history: TaskHistory | null; loaded: boolean; all: boolean; showAll: () => void } {
   // Earlier turns, once asked for, stay in view when the person leaves the task and comes back.
   const [all, setAll] = useKeptState(`open:all:${task.key}`, false)
-  const reading = `${task.key}${all ? ' all' : ''}`
-  const [read, setRead] = useState<{ reading: string; history: TaskHistory | null } | null>(() => (readBefore.has(reading) ? { reading, history: readBefore.get(reading) ?? null } : null))
+  const session = JSON.stringify([task.key, task.sessionId])
+  const reading = `${session}${all ? ' all' : ''}`
+  const [read, setRead] = useState<{ session: string; reading: string; history: TaskHistory | null } | null>(() =>
+    readBefore.has(reading) ? { session, reading, history: readBefore.get(reading) ?? null } : null)
   // Not while it waits for you: nothing is being said then.
   const working = task.state === 'working'
   useEffect(() => {
@@ -56,13 +59,15 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
         (found) => {
           if (!live) return
           const history = found && Array.isArray(found.entries) ? found : null
+          if (!history?.entries.length && readBefore.get(reading)?.entries.length) return
           keepReading(reading, history)
-          setRead({ reading, history })
+          setRead(previous => !history?.entries.length && previous?.session === session && previous.history?.entries.length
+            ? previous : { session, reading, history })
         },
         () => {
           // Kept as it is: what was read before stays, and with nothing read before, there is nothing to show.
           if (!live) return
-          setRead((was) => was ?? { reading, history: null })
+          setRead(was => was?.session === session ? was : { session, reading, history: null })
         }
       )
     }
@@ -72,9 +77,9 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
       live = false
       if (timer) clearInterval(timer)
     }
-  }, [task.key, task.runner, task.updatedAt, all, working, on, reading])
+  }, [task.key, task.runner, task.updatedAt, all, working, on, reading, session])
   // Asked for all of it: the turns shown stay until all of it is read, unless all of it was read before.
-  const shown = read?.reading === reading ? read : readBefore.has(reading) ? { reading, history: readBefore.get(reading) ?? null } : read
+  const shown = read?.reading === reading ? read : readBefore.has(reading) ? { reading, history: readBefore.get(reading) ?? null } : read?.session === session ? read : null
   return { history: shown?.history ?? null, loaded: !!shown, all, showAll: () => setAll(true) }
 }
 
@@ -142,7 +147,7 @@ function stepTime(ms: number): string | undefined {
 }
 
 /** A clock that runs: "0:42", "12:05", "1:02:10". */
-export function clock(ms: number): string {
+function clock(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   const two = (value: number): string => String(value).padStart(2, '0')
   const hours = Math.floor(seconds / 3600)
@@ -169,14 +174,6 @@ export function When({ at }: { at: number }): ReactNode {
   )
 }
 
-/** When the turn a conversation is at began: when the person last said something, if its time is known. */
-export function turnStart(entries: readonly LogEntry[]): number | undefined {
-  for (let at = entries.length - 1; at >= 0; at--) {
-    if (entries[at].kind === 'you') return realTime(entries[at].at) ? entries[at].at : undefined
-  }
-  return undefined
-}
-
 /** The time, again every second while `on`. */
 function useNow(on: boolean): number {
   const [now, setNow] = useState(Date.now)
@@ -187,6 +184,15 @@ function useNow(on: boolean): number {
     return () => clearInterval(timer)
   }, [on])
   return now
+}
+
+function WorkingIndicator({ since }: { since?: number }) {
+  const now = useNow(since !== undefined)
+  return <div className="task-now">
+    <span className="now-mark" aria-hidden="true" />
+    <span className="now-words">Working…</span>
+    {since !== undefined && now >= since && <span className="now-clock" aria-hidden="true">{clock(now - since)}</span>}
+  </div>
 }
 
 // ---- What a step holds ----
@@ -661,10 +667,10 @@ function Fold({ keep, clauses, label, live = false, ticker, fresh, children }: {
 }
 
 /** Something the agent said, as it wrote it. */
-function Said({ entry, fresh }: { entry: LogEntry; fresh?: boolean }): ReactNode {
+function Said({ entry, fresh, remote }: { entry: LogEntry; fresh?: boolean; remote?: boolean }): ReactNode {
   return (
     <div className={fresh ? 'task-agent fresh' : 'task-agent'} data-quotable="" data-copy-text={entry.text}>
-      <Markdown text={entry.text} localFiles />
+      <Markdown text={entry.text} localFiles={!remote} />
     </div>
   )
 }
@@ -732,12 +738,12 @@ function RunView({ run, taskKey, live, fresh, flat = false }: { run: LogEntry[];
 }
 
 /** Parts as they are drawn: what the agent said in the open, each stretch of work as its line (or its rows, `flat`). */
-function PartsView({ parts, taskKey, live, isNew, flat = false }: { parts: Part[]; taskKey: string; live: boolean; isNew: (id: number) => boolean; flat?: boolean }): ReactNode {
+function PartsView({ parts, taskKey, live, isNew, flat = false, remote }: { parts: Part[]; taskKey: string; live: boolean; isNew: (id: number) => boolean; flat?: boolean; remote?: boolean }): ReactNode {
   return (
     <>
       {parts.map((part, index) =>
         part.said ? (
-          <Said key={part.key} entry={part.said} fresh={isNew(part.said.id)} />
+          <Said key={part.key} entry={part.said} fresh={isNew(part.said.id)} remote={remote} />
         ) : (
           <RunView key={part.key} run={part.run ?? []} taskKey={taskKey} live={live && index === parts.length - 1} fresh={isNew((part.run ?? [])[0]?.id ?? -1)} flat={flat} />
         )
@@ -776,19 +782,36 @@ function pictureOf(taskKey: string, picture: string): Promise<string | null> {
 
 /** The pictures pasted into a reply that were read so far, by file: a picture shown again is not asked for again. */
 const pastedRead = new Map<string, Promise<string | null>>()
-function pastedOf(file: string): Promise<string | null> {
-  let found = pastedRead.get(file)
+function pastedOf(taskKey: string, file: string): Promise<string | null> {
+  const key = JSON.stringify([taskKey, file])
+  let found = pastedRead.get(key)
   if (!found) {
     // One that could not be read is asked for again the next time it is shown.
     const forget = (): null => {
-      pastedRead.delete(file)
+      pastedRead.delete(key)
       return null
     }
-    found = api.pastedPicture(file).then((src) => src ?? forget(), forget)
-    pastedRead.set(file, found)
+    found = api.pastedPicture(file).catch(() => null).then(src => src ?? api.runnerPicture(taskKey, file)).then(src => src ?? forget(), forget)
+    pastedRead.set(key, found)
     while (pastedRead.size > 30) pastedRead.delete(pastedRead.keys().next().value as string)
   }
   return found
+}
+
+const sharedPictures = new Map<string, Promise<string | null>>()
+type PictureReader = (picture: string) => Promise<string | null>
+
+function sharedPicture(taskKey: string, picture: string, read: PictureReader): Promise<string | null> {
+  const key = JSON.stringify([taskKey, picture])
+  const found = sharedPictures.get(key)
+  if (found) return found
+  const reading = read(picture).catch(() => null).then(src => {
+    if (!src) sharedPictures.delete(key)
+    return src
+  })
+  sharedPictures.set(key, reading)
+  while (sharedPictures.size > 6) sharedPictures.delete(sharedPictures.keys().next().value!)
+  return reading
 }
 
 /**
@@ -796,23 +819,34 @@ function pastedOf(file: string): Promise<string | null> {
  * place of a size of its own before it comes; pressed, it opens whole over the window. One no longer kept says so. `pasted`: `picture` is the file of one pasted into the
  * reply box (Togle keeps it a week), not the key of one in the agent's record.
  */
-function Picture({ taskKey, picture, index, pasted }: { taskKey: string; picture: string; index: number; pasted?: boolean }): ReactNode {
+function Picture({ taskKey, picture, index, pasted, read, name }: { taskKey: string; picture: string; index: number; pasted?: boolean; read?: PictureReader; name?: string }): ReactNode {
   const [src, setSrc] = useState<string | null | undefined>(undefined)
   const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     let live = true
-    void (pasted ? pastedOf(picture) : pictureOf(taskKey, picture)).then((found) => {
+    const load = (): void => { void (read ? sharedPicture(taskKey, picture, read) : pasted ? pastedOf(taskKey, picture) : pictureOf(taskKey, picture)).then(found => {
       if (live) setSrc(found)
+    }) }
+    const target = button.current
+    const observer = read && target && new IntersectionObserver(([entry], watch) => {
+      if (!entry.isIntersecting) return
+      watch.disconnect()
+      load()
     })
+    if (observer && target) observer.observe(target)
+    else load()
     return () => {
       live = false
+      if (observer) observer.disconnect()
     }
-  }, [taskKey, picture, pasted])
-  const label = `Picture ${index + 1}`
-  if (src === null) return <span className="you-picture gone">The picture is no longer kept</span>
+  }, [taskKey, picture, pasted, read])
+  const label = name ?? `Picture ${index + 1}`
+  if (src === null) return <span className="you-picture gone">{read ? `${label} · Preview unavailable` : 'The picture is no longer kept'}</span>
   return (
     <>
       <button
+        ref={button}
         type="button"
         className={src ? 'you-picture' : 'you-picture waiting'}
         aria-label={`${label}: open it`}
@@ -837,14 +871,18 @@ function Picture({ taskKey, picture, index, pasted }: { taskKey: string; picture
  * ones before scroll away with their turns. A long one shows its first lines, fading out, and opens to all of it (and then it
  * scrolls away like the rest).
  */
-function YouCard({ entry, at, fresh, pinned, taskKey, sending }: { entry: LogEntry; at?: number; fresh?: boolean; pinned: boolean; taskKey: string; sending?: Sending }): ReactNode {
+function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPicture }: { entry: LogEntry; at?: number; fresh?: boolean; pinned: boolean; taskKey: string; sending?: Sending; remote?: boolean; readPicture?: PictureReader }): ReactNode {
   const box = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   // "Show all" on a long message stays pressed when the person leaves the task and comes back.
   const [whole, setWhole] = useKeptState(`open:you:${taskKey}:${entry.id}`, false)
-  const pictures = entry.images ?? []
-  const files = youFiles(entry)
+  const pictures = remote ? [] : entry.images ?? []
+  const files = remote ? [] : youFiles(entry)
+  const attachments = entry.attachments ?? []
+  const hasFiles = pictures.length + files.length + attachments.length > 0
   const words = youWords(entry)
+  const delivery = sending?.delivery ?? (remote && entry.delivery === 'sent' ? 'sent' : 'taken')
+  const deliveryLabel = remote && delivery === 'taken' ? 'Delivered to agent' : remote && delivery === 'sent' ? 'Sent to host' : undefined
   // A reply that quotes a part of a message is drawn as that part over the reply.
   const quoted = splitQuote(words)
   const body = quoted?.reply ?? words
@@ -862,15 +900,15 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending }: { entry: LogEnt
     return () => watch.disconnect()
   }, [entry.text, whole])
   return (
-    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} data-delivery={sending?.delivery ?? 'taken'}>
+    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} data-delivery={delivery}>
       <div className="you-head">
         <span className="you-label">You</span>
         {at !== undefined && <When at={at} />}
         {/* Every message of the person's has its ticks: two in the accent when the agent took it in (all that its record holds), and while a
             message just sent is on its way, how far it got. */}
-        <Ticks state={sending?.delivery ?? 'taken'} />
+        <Ticks state={delivery} label={deliveryLabel} />
       </div>
-      {(words || !(pictures.length || files.length)) && (
+      {(words || !hasFiles) && (
         <div
           ref={box}
           className={`task-you${long && !whole ? ' clamped' : ''}${whole ? ' whole' : ''}`}
@@ -879,15 +917,18 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending }: { entry: LogEnt
           onFocusCapture={() => { if (long && !whole) setWhole(true) }}
         >
           {quoted && <QuoteBlock text={quoted.quote} />}
-          {body && <Markdown text={markdown} localFiles />}
+          {body && <Markdown text={markdown} localFiles={!remote} />}
         </div>
       )}
-      {!!(pictures.length || files.length) && (
+      {hasFiles && (
         <div className="you-pictures">
           {pictures.map((picture, index) => <Picture key={picture} taskKey={taskKey} picture={picture} index={index} />)}
-          {files.map((file, index) => isChatPicture(file)
+          {files.map((file, index) => isChatPicture(file) || isReceivedPicture(file)
             ? <Picture key={file} taskKey={taskKey} picture={file} index={pictures.length + index} pasted />
             : <span key={file} className="sent-file" title={file}><Icon name="file" size={14} />{file.split(/[\\/]/).pop()}</span>)}
+          {attachments.map(({ name, picture }, index) => picture && readPicture
+            ? <Picture key={`${picture}:${index}`} taskKey={taskKey} picture={picture} index={index} name={name} read={readPicture} />
+            : <span key={`${name}:${index}`} className="sent-file"><Icon name="file" size={14} />{name}</span>)}
         </div>
       )}
       {sending?.delivery === 'failed' && (
@@ -940,8 +981,7 @@ function turnsOf(entries: readonly LogEntry[]): Turn[] {
 
 /** The turn a conversation is at, by what it starts with: to tell a new turn from the one that was there. */
 export function lastTurnKey(entries: readonly LogEntry[]): number | undefined {
-  const turns = turnsOf(entries)
-  return turns[turns.length - 1]?.key
+  return entries.findLast(entry => entry.kind === 'you')?.id ?? entries[0]?.id
 }
 
 const isPlan = (entry: LogEntry): boolean => entry.kind === 'step' && entry.step === 'plan'
@@ -990,20 +1030,40 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
  * the agent says in the open and each stretch of work as its line; the stretch it is at says what it does now, and its step ticks
  * under it. Of a long turn only the latest parts are in the open. The agent's checklist is by the reply box (`PlanCard`).
  *
- * `settled` is the turn that was the last one when the task last stood still. A reply makes the task work at once, and the
- * agent's record has the reply a moment later: until then the turn that was over is drawn as over, so nothing unfolds and folds
- * again. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
+ * A reply makes the task work at once. `confirmedEntries` holds the agent's record so an older turn stays folded and the
+ * timer waits for the new turn to appear. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
  * what was there when the task opened does not move.)
  */
-export function Thread({ entries, state, settled, taskKey, known = null, stepsRun = state === 'working' || state === 'waiting', sending }: { entries: LogEntry[]; state: TaskState; settled?: number; taskKey: string; known?: ReadonlySet<number> | null; stepsRun?: boolean; sending?: ReadonlyMap<number, Sending> }) {
+export function Thread({ entries, confirmedEntries, state, active = true, taskKey, known = null,
+  stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture }: {
+  entries: LogEntry[]
+  confirmedEntries: readonly LogEntry[]
+  state: TaskState
+  active?: boolean
+  taskKey: string
+  known?: ReadonlySet<number> | null
+  stepsRun?: boolean
+  sending?: ReadonlyMap<number, Sending>
+  remote?: boolean
+  readPicture?: PictureReader
+}) {
   const now = Date.now()
+  const inTurn = state === 'working' || state === 'waiting'
+  const turnBegan = confirmedEntries.findLastIndex(entry => entry.kind === 'you')
+  const prompt = confirmedEntries[turnBegan]
+  const turnKey = prompt?.id ?? confirmedEntries[0]?.id
+  const settledTurn = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!inTurn) settledTurn.current = turnKey
+  }, [inTurn, turnKey])
   const turns = turnsOf(entries.filter((entry) => !isPlan(entry)))
+  const working = active && state === 'working'
   const isNew = (id: number): boolean => !!known && !known.has(id)
   const blocks: ReactNode[] = []
   let day: number | undefined
   turns.forEach((turn, index) => {
     const last = index === turns.length - 1
-    const live = last && (state === 'working' || state === 'waiting') && turn.key !== settled
+    const live = last && inTurn && turn.key !== settledTurn.current
     const asked = turn.you && realTime(turn.you.at) ? turn.you.at : undefined
     // The day, where the conversation goes over one, and at its start when that was not today.
     if (asked !== undefined && !sameDay(asked, day ?? now)) {
@@ -1043,22 +1103,22 @@ export function Thread({ entries, state, settled, taskKey, known = null, stepsRu
         const workParts = partsOf(work)
         inside.push(
           <Fold key={`work-${work[0].id}`} keep={`${taskKey}:work-${work[0].id}`} label={time ? `Worked for ${time}` : undefined} clauses={sentenceOf(work, false, true)} fresh={isNew(work[0].id)}>
-            <PartsView parts={workParts} taskKey={taskKey} live={false} isNew={() => false} flat={workParts.filter((part) => part.run).length <= 1} />
+            <PartsView parts={workParts} taskKey={taskKey} live={false} isNew={() => false} flat={workParts.filter((part) => part.run).length <= 1} remote={remote} />
           </Fold>
         )
       }
-      inside.push(<PartsView key="after" parts={partsOf(after)} taskKey={taskKey} live={false} isNew={isNew} />)
+      inside.push(<PartsView key="after" parts={partsOf(after)} taskKey={taskKey} live={false} isNew={isNew} remote={remote} />)
     } else {
       const parts = partsOf(turn.rest)
       const early = parts.slice(0, Math.max(0, parts.length - PARTS_SHOWN))
       if (early.length) {
         inside.push(
           <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}`} label="Earlier in this turn" clauses={sentenceOf(early.flatMap((part) => part.run ?? []), false)}>
-            <PartsView parts={early} taskKey={taskKey} live={false} isNew={() => false} />
+            <PartsView parts={early} taskKey={taskKey} live={false} isNew={() => false} remote={remote} />
           </Fold>
         )
       }
-      inside.push(<PartsView key="parts" parts={parts.slice(early.length)} taskKey={taskKey} live={live && state === 'working'} isNew={isNew} />)
+      inside.push(<PartsView key="parts" parts={parts.slice(early.length)} taskKey={taskKey} live={live && working} isNew={isNew} remote={remote} />)
     }
     if (answered) {
       const end = answer[answer.length - 1]
@@ -1066,12 +1126,17 @@ export function Thread({ entries, state, settled, taskKey, known = null, stepsRu
     }
     blocks.push(
       <div key={turn.key} className="turn" data-turn={turn.key}>
-        {turn.you && <YouCard entry={turn.you} at={asked} fresh={isNew(turn.you.id)} pinned={last} taskKey={taskKey} sending={sending?.get(turn.you.id)} />}
+        {turn.you && <YouCard entry={turn.you} at={asked} fresh={isNew(turn.you.id)} pinned={last} taskKey={taskKey} sending={sending?.get(turn.you.id)} remote={remote} readPicture={readPicture} />}
         {inside}
       </div>
     )
   })
-  return <StepsRun.Provider value={stepsRun}>{blocks}</StepsRun.Provider>
+  const showWorking = working && !confirmedEntries.some((entry, index) => index > turnBegan && entry.status === 'running')
+  const since = turnKey !== settledTurn.current && prompt && realTime(prompt.at) ? prompt.at : undefined
+  return <StepsRun.Provider value={active && stepsRun}>
+    {blocks}
+    {showWorking && <WorkingIndicator since={since} />}
+  </StepsRun.Provider>
 }
 
 // ---- Beside the thread ----

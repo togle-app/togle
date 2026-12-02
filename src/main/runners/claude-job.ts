@@ -30,6 +30,8 @@ import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type Te
 import { TaskBase } from './task-base'
 import type { ScreenSide, TerminalSide } from './types'
 
+const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
+
 /** A session as `claude agents --json` lists it: one running in a terminal, or one in the background. */
 export interface AgentRow {
   /** What `attach`, `stop` and `logs` take: only a session in the background has one. */
@@ -238,6 +240,7 @@ export async function typeApart(write: (keys: string) => void, keys: string, pie
 const NOTICED_ELSEWHERE = /opened in another window/i
 
 export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
+  protected override readonly supportsYolo: boolean
   readonly runner = 'claude' as const
   /** Its own queue takes a line typed while it works, and takes it in at its next step. */
   readonly takesWordsWhileWorking = true
@@ -271,6 +274,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
    */
   constructor(private readonly context: JobContext, readonly job: string, id: string, title: string, folder: string, readonly key?: string) {
     super()
+    this.supportsYolo = !!key
     this.id = id
     this.current = id
     this.title = title
@@ -332,8 +336,8 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       return
     }
     this.row = row
-    // What it runs in the background changed (a command began, or ended): the window is told, though no state changed to carry it.
-    const shellKey = (row.shells ?? []).map((shell) => shell.id).join(',') + '|' + (row.monitors ?? []).map((monitor) => monitor.id).join(',')
+    // A turn can end with the same monitors running. Both the background work and turn changes need a fresh task snapshot.
+    const shellKey = JSON.stringify([!!row.turnOver, row.shells ?? [], row.monitors ?? []])
     if (shellKey !== this.shellKey) {
       this.shellKey = shellKey
       this.emit({ type: 'shells' })
@@ -443,7 +447,11 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     const id = `claude-${++this.requests}`
     const { request, rule } = requestOf(id, event, this.folder)
     gone.addEventListener('abort', () => this.dropRequest(id, 'cancelled'), { once: true })
-    const asked = this.ask(request)
+    const tool = text(event.tool_name)
+    const input = rec(event.tool_input)
+    // A shell-backed Monitor can be reviewed like Bash. A WebSocket watch has no shell command.
+    const shell = SHELL_PERMISSION_TOOLS.has(tool) && typeof input.command === 'string' && !!input.command.trim()
+    const asked = this.ask(request, request.kind === 'edit' || (request.kind === 'command' && shell))
     this.lastActive = Date.now()
     // Its own wait for the program to say it waits, from the start: what was seen of the one before does not count.
     this.sawWaiting = false
@@ -454,12 +462,12 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     const answer = await asked
     // Dropped (answered on the screen, the task stopped, Togle quit): Claude Code has its answer or decides on its own screen.
     if (answer.kind === 'cancelled') return null
-    return verdictOf(answer, request, rule, rec(event.tool_input), text(event.tool_name)).verdict
+    return verdictOf(answer, request, rule, input, tool).verdict
   }
 
   // ---- The screen ----
 
-  async show(): Promise<void> {
+  async show(checkAccess?: () => void): Promise<void> {
     if (this.screenTask || this.over) return
     // Opening a session that is stopped brings it back, and a conversation goes on in one program at a time: with a terminal
     // that has it open, it would split in two.
@@ -475,6 +483,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       this.closed = 'Togle cannot open a terminal on this computer.'
       throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
     }
+    checkAccess?.()
     this.closed = undefined
     this.lastActive = Date.now()
     const task: AttachScreen = new AttachScreen(

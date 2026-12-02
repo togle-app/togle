@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { RunnerStatus } from '@shared/runner'
+import type { PhoneUsage, PhoneUsageReport } from '@shared/phone-report'
 import { formatAgentMoney, resetCountdown, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { AgentMark } from './AgentMark'
 import { Icon } from './Icon'
@@ -54,6 +55,10 @@ const costScope = { session: 'API cost reported for this session', 'api-tasks': 
 
 export function AgentUsage({ runner, sessionId, hideUnavailable = false }: { runner: string; sessionId?: string; hideUnavailable?: boolean }) {
   const value = useAgentUsage(runner, sessionId)
+  return <AgentUsageValue runner={runner} value={value} hideUnavailable={hideUnavailable} />
+}
+
+function AgentUsageValue({ runner, value, hideUnavailable = false }: { runner: string; value?: RunnerUsage; hideUnavailable?: boolean }) {
   if (!value) return null
   if (value.kind === 'providers') return <span className="usage-sources" aria-label={value.period === 'session' ? 'Providers used in this session' : 'Providers used by this agent'}>
     {value.sources.map(source => <span className="usage-source" key={JSON.stringify([source.provider, source.billing])}>
@@ -96,15 +101,57 @@ export function AccountLimits({ runner, folded = false }: { runner: string; fold
     const stopClock = watchMinute(() => setNow(Date.now()))
     return () => { live = false; off(); stopClock() }
   }, [runner, setWindows])
-  if (!value?.length) return null
-  const windows = value.toSorted((a, b) => Number(b.label === 'weekly') - Number(a.label === 'weekly'))
+  return <UsageLimits windows={value} now={now} fold={folded ? 'agents.limits:' + runner : undefined} />
+}
+
+export function UsageLimits({ windows: supplied, now, fold }: { windows?: UsageWindow[]; now: number; fold?: string }) {
+  if (!supplied?.length) return null
+  const windows = supplied.toSorted((a, b) => Number(b.label === 'weekly') - Number(a.label === 'weekly'))
   const limits = <span className="usage-windows">{windows.map((w, i) =>
     <span className="usage-window" key={w.label + i} title={w.resetsAt ? 'Account limit resets ' + new Date(w.resetsAt).toLocaleString() : undefined}>
       {w.provider && <span>{w.provider}</span>} <span className="window-name">{w.label}</span> <strong>{Number(w.usedPercent.toFixed(1))}% used</strong>
       {w.resetsAt && <small>{resetCountdown(w.resetsAt, now)}</small>}
     </span>)}</span>
-  return folded ? <KeptDetails name={'agents.limits:' + runner} className="usage-account-fold" summary={<>Account limits <Icon name="chevron" size={11} /></>}>{limits}</KeptDetails>
+  return fold ? <KeptDetails name={fold} className="usage-account-fold" summary={<>Account limits <Icon name="chevron" size={11} /></>}>{limits}</KeptDetails>
     : <span className="usage-account" role="group" aria-label="Account limits"><span className="usage-caption"><Icon name="clock" size={13} />Account limits</span>{limits}</span>
+}
+
+export function SharedUsageValue({ usage, runner }: { usage: PhoneUsage; runner: string }) {
+  if (usage.measured) return <AgentUsageValue runner={runner} value={usage.measured} />
+  if (!usage.readings.length) return <span className="usage-empty">Not reported</span>
+  return <span className="usage-value">{usage.readings.map((line, at) => <span key={at}>{line}</span>)}</span>
+}
+
+export function SharedAgentUsageList({ device, available, online, now }: { device: string; available: boolean; online: boolean; now: number }) {
+  const [report, setReport] = useKeptState<PhoneUsageReport | undefined>('device.usage:' + device, undefined)
+  useEffect(() => {
+    if (!available) { setReport(undefined); return }
+    if (!online) return
+    let live = true
+    let pending = false
+    const stop = watchMinute(async () => {
+      if (pending) return
+      pending = true
+      try {
+        const reading = await window.togle.reachAgentUsage(device)
+        if (live) setReport(previous => ({
+          ...reading, agents: reading.agents.map(agent => agent.usage.measured?.kind === 'unavailable' &&
+            agent.usage.measured.reason === 'temporary' ? previous?.agents.find(prior => prior.runner === agent.runner) ?? agent : agent)
+        }))
+      } catch { /* Keep the last measurement during a connection interruption. */ }
+      finally { pending = false }
+    })
+    return () => { live = false; stop() }
+  }, [available, online, device, setReport])
+  if (!available) return null
+  return <KeptDetails name={'agents.usage:' + device} className="agent-usage-list" summary={<><Icon name="usage" size={16} /><span>Agent usage</span><Icon name="chevron" size={14} /></>}>
+    <div className="agent-usage-rows">
+      {report?.agents.length ? report.agents.map(agent => <div className="agent-usage-row" key={agent.runner}>
+        <AgentMark runner={agent.runner} name={agent.name} /><SharedUsageValue usage={agent.usage} runner={agent.runner} />
+        <UsageLimits windows={agent.usage.limits} now={now} fold={`agents.limits:${device}:${agent.runner}`} />
+      </div>) : <p className="hint agent-usage-empty">{online ? 'Usage hasn’t been reported yet.' : 'Usage will appear when the device reconnects.'}</p>}
+    </div>
+  </KeptDetails>
 }
 
 export function AgentUsageList({ agents }: { agents: RunnerStatus[] }) {

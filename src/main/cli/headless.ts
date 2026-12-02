@@ -13,6 +13,7 @@ import { runCli } from './togle'
 const data = path.resolve(process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host'))
 const environment = { ...process.env, TOGLE_DATA: data }
 const say = (line: string) => { process.stdout.write(line + '\n') }
+const desktopName = (name: string) => name.replace(/[\x00-\x1F\x7F]/g, '').trim() || 'your managing desktop'
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 type Pairing = { code: string; expiresAt: number }
@@ -23,7 +24,10 @@ type HostStatus = {
   connection?: 'on' | 'off' | 'needs-pro'
   name: string
   folder?: string
+  shareSubfolders?: boolean
   shareTerminalSessions?: boolean
+  shareTerminalHistory?: boolean
+  terminalSetup?: { device: string; name: string; allowed: boolean }
   canAct: boolean
   pairing?: Pairing
   setupAvailable?: true
@@ -52,8 +56,12 @@ function status(host: HostStatus) {
   }
   say(`Device connection: ${connection}`)
   if (host.folder) say(`Shared folder: ${host.folder}`)
+  if (host.folder && host.shareSubfolders !== undefined) say(`Share subfolders: ${host.shareSubfolders ? 'on' : 'off'}`)
   if (host.folder) say(`Remote control: ${host.canAct ? 'on' : 'off'}`)
-  if (host.shareTerminalSessions) say('Terminal sessions: shared as read-only summaries')
+  if (host.folder && host.canAct && host.terminalSetup)
+    say(`Remote Terminal for ${desktopName(host.terminalSetup.name)}: ${host.terminalSetup.allowed ? 'on' : 'off'}`)
+  if (host.shareTerminalSessions) say(host.shareTerminalHistory
+    ? 'Terminal sessions: shared with read-only conversations' : 'Terminal sessions: shared as read-only summaries')
   if (host.problem) say(host.problem)
 }
 
@@ -177,6 +185,16 @@ async function setup(reconfigure = false): Promise<void> {
     const next = await lines.next()
     return next.done ? undefined : next.value.trim()
   }
+  async function askYesNo(label: string, defaultOn: boolean): Promise<boolean | undefined> {
+    for (;;) {
+      const answer = await ask(`${label} ${defaultOn ? '[Y/n]' : '[y/N]'}: `)
+      if (answer === undefined) return undefined
+      if (answer === '') return defaultOn
+      const choice = answer.toLowerCase()
+      if (/^(yes|no|y|n)$/.test(choice)) return choice.startsWith('y')
+      say('Enter yes or no.')
+    }
+  }
   try {
     let folder: string
     for (;;) {
@@ -191,20 +209,31 @@ async function setup(reconfigure = false): Promise<void> {
       say('Enter an existing project folder.')
     }
 
-    say('Remote control lets paired devices message and stop sessions managed by Togle. Command approvals stay on this server.')
-    const defaultOn = !host.folder || host.canAct
-    for (;;) {
-      const answer = await ask(`Enable remote control? ${defaultOn ? '[Y/n]' : '[y/N]'}: `)
-      if (answer === undefined) return resumeSetup()
-      const choice = answer.toLowerCase()
-      if (choice === '' || /^(yes|no|y|n)$/.test(choice)) {
-        const actions = choice === '' ? defaultOn : choice.startsWith('y')
-        const configured = await request<HostStatus>('host-setup', { folder, actions })
-        say('Setup complete. Open Agents in Togle to see this server.')
-        return status(configured)
-      }
-      say('Enter yes or no.')
+    let includeSubfolders = false
+    if (host.shareSubfolders !== undefined) {
+      const include = await askYesNo('Include sessions in subfolders?', host.shareSubfolders)
+      if (include === undefined) return resumeSetup()
+      includeSubfolders = include
     }
+    let includeTerminalHistory = false
+    if (host.shareTerminalHistory !== undefined) {
+      const include = await askYesNo('Share recent conversations from terminal sessions?', host.shareTerminalHistory)
+      if (include === undefined) return resumeSetup()
+      includeTerminalHistory = include
+    }
+    say('Remote control lets paired devices message and stop sessions managed by Togle.')
+    const actions = await askYesNo('Enable remote control?', !host.folder || host.canAct)
+    if (actions === undefined) return resumeSetup()
+    let terminalAccess: { device: string; on: boolean } | undefined
+    if (actions && host.terminalSetup) {
+      say('Remote Terminal lets this desktop start tasks in the shared project. It can type in shared agent terminals, including commands and approval prompts, and approve supported requests in Chat.')
+      const allow = await askYesNo(`Allow remote Terminal from ${desktopName(host.terminalSetup.name)}?`, !host.folder || host.terminalSetup.allowed)
+      if (allow === undefined) return resumeSetup()
+      terminalAccess = { device: host.terminalSetup.device, on: allow }
+    }
+    const configured = await request<HostStatus>('host-setup', { folder, actions, includeSubfolders, includeTerminalHistory, terminalAccess })
+    say('Setup complete. Open Agents in Togle to see this server.')
+    return status(configured)
   } finally {
     prompt.close()
   }
@@ -229,16 +258,38 @@ async function main([command, ...args]: string[]) {
     say('On your managing computer, open Togle → Settings → Devices → Add a device → Enter a code.')
     return
   }
-  if (command === 'share' && args.length === 1) {
-    return status(await request<HostStatus>('host-share', { folder: args[0] === '--off' ? null : path.resolve(args[0]) }))
-  }
-  if (command === 'share' && args.length === 2 && args[0] === '--include-terminal' && args[1] !== '--off') {
-    return status(await request<HostStatus>('host-share', { folder: path.resolve(args[1]), includeTerminal: true }))
+  if (command === 'share' && args.length) {
+    if (args.length === 1 && args[0] === '--off') return status(await request<HostStatus>('host-share', { folder: null }))
+    const flags = new Set(args.slice(0, -1))
+    const folder = args.at(-1)!
+    if (folder.startsWith('--') || [...flags].some(flag => !['--include-terminal', '--include-terminal-history', '--include-subfolders'].includes(flag))) {
+      throw new Error('Use togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder> or togle-beta share --off.')
+    }
+    const includeSubfolders = flags.has('--include-subfolders')
+    const includeTerminalHistory = flags.has('--include-terminal-history')
+    if (includeSubfolders || includeTerminalHistory) {
+      const current = await request<HostStatus>('host-status')
+      if ((includeSubfolders && current.shareSubfolders === undefined) || (includeTerminalHistory && current.shareTerminalHistory === undefined)) {
+        throw new Error('Update the running Togle service to use these sharing options.')
+      }
+    }
+    return status(await request<HostStatus>('host-share', {
+      folder: path.resolve(folder), includeSubfolders, includeTerminalHistory,
+      includeTerminal: includeTerminalHistory || flags.has('--include-terminal')
+    }))
   }
   if (command === 'actions' && args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     const on = args[0] === 'on'
     await request('host-actions', { on })
     say(on ? 'Paired devices can send messages and stop shared tasks.' : 'Shared tasks are read-only from other devices.')
+    return
+  }
+  if (command === 'terminal-access' && (args.length === 0 || (args.length <= 2 && ['allow', 'revoke'].includes(args[0])))) {
+    const peers = await request<Array<{ id: string; name: string; allowed: boolean }>>('host-terminal-access',
+      args.length ? { on: args[0] === 'allow', device: args[1] } : {})
+    for (const peer of peers) say(`${peer.allowed ? 'Allowed' : 'Off'} · ${desktopName(peer.name)} · ${peer.id}`)
+    if (!peers.length) say('Pair a desktop to grant remote terminal access.')
+    if (!args.length && peers.length) say('Remote Terminal gives a desktop keyboard access to shared agent terminals, including command approvals. Run togle-beta terminal-access allow [device ID] to grant it.')
     return
   }
   if (command === 'tasks' && !args.length) {
@@ -294,9 +345,11 @@ togle-beta status                 Check if Togle is running and paired
 togle-beta shutdown               Shut down the background host
 togle-beta pair                   Get a code for your managing computer
 togle-beta share <folder|--off>   Set the folder available to paired devices
-togle-beta share --include-terminal <folder>
-                                   Also show sessions opened directly in that folder
+togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
+                                   Include terminal summaries or conversations and choose whether to include subfolders
 togle-beta actions on|off         Allow or pause remote actions
+togle-beta terminal-access [allow|revoke] [device ID]
+                                   Manage full terminal access. Omit the ID to choose the managing desktop.
 togle-beta run codex <prompt>     Start an agent in the current folder
 togle-beta tasks                  List tasks and their IDs
 togle-beta show <task>            Read the task and its pending requests

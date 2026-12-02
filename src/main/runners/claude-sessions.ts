@@ -342,6 +342,27 @@ async function filesIn(dir: string, depth: number, match: RegExp): Promise<strin
   return found
 }
 
+/** A stopped interactive job can leave a session file containing only its title and agent name. */
+export async function claudeTitleOnlySessions(home: string, ids: ReadonlySet<string>): Promise<Set<string>> {
+  const titles = new Set<string>()
+  const other = new Set<string>()
+  for (const file of await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)) {
+    const id = path.basename(file, '.jsonl')
+    if (!ids.has(id)) continue
+    const stat = await fs.stat(file).catch(() => null)
+    const transcript = stat && stat.size > 0 && stat.size <= HEAD_BYTES
+      ? await readEnd(file, stat.size, 'head', HEAD_BYTES).catch(() => null) : null
+    const lines = transcript?.lines.filter(line => line.trim())
+    if (lines?.length && lines.every(line => {
+      const row = parse(line)
+      return row?.sessionId === id && (row.type === 'agent-name' || row.type === 'ai-title' || row.type === 'custom-title')
+    })) titles.add(id)
+    else other.add(id)
+  }
+  for (const id of other) titles.delete(id)
+  return titles
+}
+
 /** A folder as it's compared: the same one however its path is written (case, on Windows; a link to it). */
 const pathKey = async (dir: string): Promise<string> => {
   const real = await fs.realpath(dir).catch(() => path.resolve(dir))

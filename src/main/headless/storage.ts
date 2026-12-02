@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { ReachStore } from '../reach/reach'
 import type { RecordStore, TaskRecord, TitleStore } from '../runners/hub'
+import { applyGroupChange, cleanGroups, type GroupChange, type TaskGroups } from '@shared/task-groups'
 
 const absent = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
 
@@ -83,6 +84,24 @@ export async function hostStorage(directory: string): Promise<ReachStore> {
 }
 
 const KEPT_TASKS = 500
+
+export async function hostTaskGroups(store: ReachStore) {
+  let groups = cleanGroups(await store.read<unknown>('runner-groups'))
+  let saving: Promise<unknown> = Promise.resolve()
+  return {
+    get: (): TaskGroups => groups,
+    async change(change: GroupChange): Promise<void> {
+      const update = saving.then(async () => {
+        const next = applyGroupChange(groups, change)
+        if (next === groups) return
+        await store.write('runner-groups', next)
+        groups = next
+      })
+      saving = update.catch(() => undefined)
+      await update
+    }
+  }
+}
 
 /** The same task title and session record interfaces used by the desktop, backed by the server profile. */
 export async function hostTaskRecords(store: ReachStore): Promise<{ titles: TitleStore; records: RecordStore; flush(): Promise<void> }> {

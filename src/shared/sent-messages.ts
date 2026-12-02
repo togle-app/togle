@@ -4,8 +4,9 @@
 // show it), and this decides where each sent message is now: still at the end of the conversation, in what is queued, or in the
 // conversation itself. The same ladder is meant for a message that comes from another device through Studio's courier, with the hops
 // before the computer in front of these (not built: nothing sends words from another device yet).
-import { splitPictures } from './pasted-pictures'
+import { splitPictures, withFilePaths } from './pasted-pictures'
 import type { LogEntry } from './runner'
+import type { ChatAttachment } from './remote-attachments'
 
 /** How far a message has got. `failed`: it could not be sent (the window says why, and offers to send it again). */
 export type Delivery = 'sending' | 'sent' | 'delivered' | 'taken' | 'failed'
@@ -24,6 +25,7 @@ export interface SentMessage {
   id: number
   /** The words and the paths of the pictures, as they were sent. */
   text: string
+  attachments?: ChatAttachment[]
   /** When Send was pressed. */
   at: number
   /**
@@ -75,9 +77,13 @@ export function messageKey(text: string): string {
 }
 
 /** The ids of what the person said in these entries with the words of a message about to be sent: what `SentMessage.known` holds. */
-export function knownWith(entries: readonly LogEntry[], text: string): number[] {
-  const key = messageKey(text)
-  return entries.filter((entry) => entry.kind === 'you' && messageKey(entry.text) === key).map((entry) => entry.id)
+function recordedKey(value: Pick<LogEntry, 'text' | 'attachments'>): string {
+  return messageKey(value.attachments?.length ? withFilePaths(value.text, value.attachments.map(file => `/${file.name}`)) : value.text)
+}
+
+export function knownWith(entries: readonly LogEntry[], text: string, attachments?: ChatAttachment[]): number[] {
+  const key = recordedKey({ text, attachments })
+  return entries.filter((entry) => entry.kind === 'you' && recordedKey(entry) === key).map((entry) => entry.id)
 }
 
 /**
@@ -93,9 +99,9 @@ export function placeSent(sent: readonly SentMessage[], entries: readonly LogEnt
   const claimedHeld = new Set<number>()
   return sent.map((message): Placed => {
     if (message.state === 'failed') return { message, place: 'tail' }
-    const key = messageKey(message.text)
+    const key = recordedKey(message)
     // New since it was sent: not one of the entries that already said these words then (the agent's ids are told apart, not ordered).
-    const entry = said.find((candidate) => !claimedEntries.has(candidate) && !message.known.includes(candidate.id) && messageKey(candidate.text) === key)
+    const entry = said.find((candidate) => !claimedEntries.has(candidate) && !message.known.includes(candidate.id) && recordedKey(candidate) === key)
     if (entry) {
       claimedEntries.add(entry)
       return { message, place: 'thread', entry }

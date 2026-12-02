@@ -144,8 +144,8 @@ class FakeTask extends T.TaskBase {
   say(text) {
     this.emit({ type: 'message', text })
   }
-  want(request) {
-    return this.ask(request)
+  want(request, canAutoApprove = false) {
+    return this.ask(request, false, canAutoApprove)
   }
   done() {
     this.emit({ type: 'turn-ended', outcome: 'completed', error: null })
@@ -239,6 +239,43 @@ const hubOf = (backends, extra = {}) => {
   const hub = new T.RunnerHub({ backends, changed: () => changes.push(Date.now()), titles, cacheMs: 60_000, ...extra })
   return { hub, changes, titles }
 }
+
+test('YOLO approves pending and future permissions for one session, keeps questions, and stops on revocation', async () => {
+  const backend = new FakeBackend('codex')
+  const { hub } = hubOf([backend])
+  try {
+    const { key } = await hub.start({ runner: 'codex', folder: scratch(), prompt: 'Work' })
+    const [task] = backend.started
+    task.supportsYolo = true
+    const command = { id: 'command', kind: 'command', command: 'echo ok', offersAlways: true }
+    const request = task.want(command, true)
+    const question = task.want({ id: 'question', kind: 'question', offersAlways: false }, true)
+    const version = task.yolo.version
+    let allowed = true
+    hub.setYolo(key, true, version, () => allowed)
+    assert.deepEqual(await request, { kind: 'decision', decision: 'allow-once' })
+    assert.deepEqual(await task.want({ id: 'edit', kind: 'edit', offersAlways: false }, true), { kind: 'decision', decision: 'allow-once' })
+    assert.deepEqual(task.pending.map(item => item.id), ['question'])
+    assert.equal((await hub.detail(key)).task.yolo.enabled, true)
+    assert.throws(() => hub.setYolo(key, false, version), /setting changed/)
+    assert.ok((await hub.detail(key)).log.some(line => line.text === 'YOLO mode allowed it.'))
+    hub.reply(key, 'question', 'Answer')
+    assert.deepEqual(await question, { kind: 'text', text: 'Answer' })
+    allowed = false
+    const manual = task.want(command, true)
+    assert.equal((await hub.detail(key)).task.yolo.enabled, false)
+    allowed = true
+    assert.equal(task.yolo.enabled, false, 'a revoked mode is not restored')
+    assert.equal(task.pending[0].id, command.id)
+    hub.answer(key, command.id, 'refuse')
+    assert.deepEqual(await manual, { kind: 'decision', decision: 'refuse' })
+    hub.setYolo(key, true, task.yolo.version)
+    await hub.stop(key)
+    assert.equal(task.yolo.enabled, false)
+  } finally {
+    await hub.dispose()
+  }
+})
 
 test('the list joins every installed agent, waiting first and then working, with the names Togle gave', async () => {
   const claude = new FakeBackend('claude', { tasks: [info('claude', 'a', 'Fix the login redirect', 'idle', 300), info('claude', 'b', 'Port the API', 'waiting', 100, { pid: 77, waitingFor: 'permission prompt' })] })

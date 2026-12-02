@@ -96,6 +96,8 @@ export function addedAgentsFrom(value: unknown): AddedAgent[] {
  */
 export type TaskState = 'working' | 'waiting' | 'idle' | 'stopped' | 'failed'
 
+export type AgentSetupIssue = 'model-provider' | 'terminal-build'
+
 /**
  * A command a task started that still runs in the background (Claude Code calls it a shell): what it runs, and since when. A monitor
  * has the same shape: its description for `label`.
@@ -142,7 +144,7 @@ export interface TaskInfo {
   monitors?: BackgroundShell[]
   /**
    * Set on a Working task whose turn is over and that only waits on its monitors: there is no turn to stop, so the window offers no
-   * Stop or Interrupt, and what is typed goes in as after any turn. It still reads Working, as it goes on by itself.
+   * Stop or Interrupt, and what is typed goes in as after any turn. The UI says what it is waiting on.
    */
   turnOver?: boolean
   /**
@@ -150,6 +152,8 @@ export interface TaskInfo {
    * It goes on without any window, so there is no program to take over: its screen is opened.
    */
   job?: string
+  /** A running background worker, used to match it to the confirmed session. */
+  jobPid?: number
 }
 
 /** The agents Togle can work with, and whether each is on this computer. */
@@ -231,6 +235,7 @@ export interface LogEntry {
   paths?: string[]
   /** The pictures in what the person said (one pasted, a screenshot), by the key each is read with when it is shown. */
   images?: string[]
+  attachments?: import('./remote-attachments').ChatAttachment[]
   /** What a `step` was. */
   step?: StepKind
   /** How long it took, in milliseconds, where the agent's record says so or its times tell. */
@@ -277,6 +282,8 @@ export interface ViewRequest extends PendingRequest {
   danger?: string
 }
 
+export type SessionYolo = { enabled: boolean; version: string }
+
 /** A task as the window shows it. */
 export interface TaskView extends TaskInfo {
   /** The active native conversation when the same task continues in a different session. */
@@ -288,6 +295,8 @@ export interface TaskView extends TaskInfo {
   /** What it is doing or waiting for, in one line. */
   line: string
   pending: ViewRequest[]
+  /** Automatic approval for this running session. Present when the agent supports it. */
+  yolo?: SessionYolo
   /** Whether a command may still be running after Stop (Codex lets one finish), so the second press is offered. */
   commandsRunning: boolean
   /** Its agent's name, as the person reads it ("Codex", or the name given to an added agent). */
@@ -296,6 +305,8 @@ export interface TaskView extends TaskInfo {
   signedOut?: boolean
   /** The command that signs the agent in again, for an agent Togle knows. */
   fix?: string
+  /** A requirement the agent reported while trying to run this task. */
+  setup?: AgentSetupIssue
   /** It runs in a terminal of Togle's own: the person sees it and types into it there. */
   terminal?: boolean
   /** In such a task, the words it was given that its command had no place for: they wait to be typed in. */
@@ -345,6 +356,11 @@ export function taskHandoffProblem(task: TaskView): string | undefined {
 /** A blocked agent reports waiting. Stopped and failed tasks retain their own states. */
 export function needsYou(task: Pick<TaskView, 'state'>): boolean {
   return task.state === 'waiting'
+}
+
+/** A turn can still be active while waiting for a decision. Background monitoring alone is separate. */
+export function hasActiveTurn(task: Pick<TaskInfo, 'state' | 'turnOver'>): boolean {
+  return task.state === 'waiting' || (task.state === 'working' && task.turnOver !== true)
 }
 
 /** A completed, unread turn stays new until its task is opened. */
@@ -482,6 +498,8 @@ export function slashList(text: string, offers: TaskOffers): SlashList | null {
 
 /** What the person types to start a task. */
 export interface StartRequest {
+  /** Place a new local task in an explicit group. */
+  group?: string
   runner: RunnerKind
   folder: string
   prompt: string
@@ -537,6 +555,9 @@ export interface TaskBoxOpen {
   todo?: TodoRef
   runner?: RunnerKind
   folder?: string
+  device?: string
+  remoteCall?: string
+  group?: string
 }
 
 /** One question an agent asks the person, with the answers it suggests. */
@@ -572,6 +593,12 @@ export interface TaskAttention {
   terminal?: boolean
   /** As in TaskView: what a task waits for on its own screen, when Togle has no request of its own for it. */
   waitingFor?: string
+  yolo?: SessionYolo
+}
+
+/** Only reasons that explicitly describe user input identify a terminal question. */
+export function isScreenQuestion(reason: string | undefined): boolean {
+  return reason === 'an answer' || reason === 'a question' || reason === 'user input'
 }
 
 /** A small notice: a task waits for the person, or it finished. */
@@ -583,6 +610,7 @@ export interface TaskNotice {
   key: string
   /** The agent's display name, separate from its project. */
   agent: string
+  deviceName?: string
   title: string
   /** The agent and the folder: "Codex · api-server". */
   where: string
@@ -624,6 +652,8 @@ export interface PendingRequest {
   questions?: AgentQuestion[]
   /** Per-instance identifier issued by the Codex adapter for a live requestUserInput, distinct from its reusable RPC id. */
   codexInputId?: string
+  /** Per-instance ID for a permission request whose details can be reviewed on another device. */
+  remoteApprovalId?: string
   /** The agent also offers "always allow this". It is never passed on to another device. */
   offersAlways: boolean
   /**
@@ -643,12 +673,13 @@ export type TaskEvent =
   | { type: 'title'; title: string }
   | { type: 'message'; text: string }
   | { type: 'request'; request: PendingRequest }
-  | { type: 'request-ended'; id: string; outcome: 'allowed' | 'always' | 'refused' | 'answered' | 'cancelled' }
+  | { type: 'request-ended'; id: string; outcome: 'allowed' | 'always' | 'refused' | 'answered' | 'cancelled'; automatic?: true }
   | { type: 'command'; command: string; status: 'started' | 'finished' | 'declined' | 'failed'; exitCode: number | null }
   | { type: 'files'; paths: string[] }
   // `error` is what to show of a failed turn, which can be the agent's own words; `fault`, when given, is what its program
   // said went wrong, apart from those words (the agent's words never decide that it is signed out).
-  | { type: 'turn-ended'; outcome: 'completed' | 'interrupted' | 'failed'; error: string | null; fault?: string }
+  | { type: 'turn-ended'; outcome: 'completed' | 'interrupted' | 'failed'; error: string | null; fault?: string; setup?: AgentSetupIssue }
+  | { type: 'first-message-delivered' }
   | { type: 'error'; message: string }
   // The agent emptied the conversation ("/clear"): what was said before is not part of the task any more.
   | { type: 'cleared' }

@@ -1,6 +1,9 @@
 // What the window can ask of the agents' tasks: each a message from the window to the hub, and one back when
 // something changed (the window then asks again for what it shows).
 import path from 'node:path'
+import { splitPictures } from '@shared/pasted-pictures'
+import { attachmentPictureType } from '@shared/remote-attachments'
+import { readAttachmentPicture } from '../reach/attachments'
 import { addedAgentProblem, agentIdOf, KNOWN_AGENTS, runsInTerminal, type AddedAgent, type RunnerKind, type RunnerStatus, type StartRequest, type TaskView } from '@shared/runner'
 import type { TodoRef } from '@shared/todo'
 import { AcpBackend, commandIsAcp, commandWords, whereIs } from './acp'
@@ -72,8 +75,8 @@ export interface RunnerDeps {
   /** The agents Togle finds by itself that the person took off its lists, and keeping a changed list. */
   hidden?(): string[]
   saveHidden?(ids: string[]): Promise<void>
-  /** A task was started, from the window, the task box or the togle command (see HubOptions.started). */
-  started?(task: TaskView, request: StartRequest): void
+  /** A task was started locally or by a desktop with Terminal access. */
+  started?(task: TaskView, request: StartRequest, remote: boolean): void
   linkGivenTodo?(item: TodoRef, key: string): Promise<unknown>
 }
 
@@ -170,7 +173,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     const runner = given.runner as RunnerKind
     if (typeof runner !== 'string' || !hub.has(runner)) throw new Error('Pick an agent.')
     const todo = todoOf(given.todo)
-    return hub.start({ runner, folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(given.asks === true ? { asks: true } : {}) })
+    const group = typeof given.group === 'string' && given.group !== 'scheduled' ? word(given.group, 'The group') : undefined
+    const arrangement = deps.groups?.get()
+    if (group?.startsWith('made:') && !arrangement?.made.some(item => `made:${item.id}` === group)) throw new Error('That group is gone.')
+    return hub.start({ runner, folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(group ? { group } : {}), ...(given.asks === true ? { asks: true } : {}) })
   })
   handle('runners:open', (key) => hub.open(word(key, 'The task')))
   handle('runners:give', async (key, text, item): Promise<{ todoProblem?: string }> => {
@@ -195,10 +201,24 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:take-back', (key) => hub.takeBack(word(key, 'The task')))
   handle('runners:held', (key, action, index) => hub.held(word(key, 'The task'), action === 'send' ? 'send' : action === 'interrupt' ? 'interrupt' : 'drop', typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : undefined))
   handle('runners:picture', async (key, picture) => {
-    const found = await hub.picture(word(key, 'The task'), word(picture, 'The picture').slice(0, 200))
+    const task = word(key, 'The task')
+    const source = word(picture, 'The picture')
+    if (path.isAbsolute(source) && deps.keepIn && attachmentPictureType(source)) {
+      if (source.length > 2_000) return null
+      const hasPicture = (entries: readonly import('@shared/runner').LogEntry[]) => entries.some(entry => entry.kind === 'you' && splitPictures(entry.text).files.includes(source))
+      const history = await hub.history(task, true).catch(() => null)
+      if (!hasPicture(history?.entries ?? []) && !hasPicture((await hub.detail(task).catch(() => null))?.log ?? [])) return null
+      const file = await readAttachmentPicture(source, deps.keepIn, true)
+      return file ? `data:${file.type};base64,${file.bytes.toString('base64')}` : null
+    }
+    const found = await hub.picture(task, source.slice(0, 200))
     return found ? `data:${found.type};base64,${found.data}` : null
   })
   handle('runners:answer', (key, requestId, decision) => hub.answer(word(key, 'The task'), word(requestId, 'The request'), decision as 'allow-once' | 'allow-always' | 'refuse'))
+  handle('runners:yolo', (key, enabled, version) => {
+    if (typeof enabled !== 'boolean') throw new Error('Choose whether to enable YOLO.')
+    hub.setYolo(word(key, 'The task'), enabled, word(version, 'The setting'))
+  })
   handle('runners:reply', (key, requestId, text) => hub.reply(word(key, 'The task'), word(requestId, 'The request'), typeof text === 'string' ? text : ''))
   handle('runners:hand-back', (key) => hub.handBack(word(key, 'The task')))
   handle('runners:offers', (key) => hub.offers(word(key, 'The task')))

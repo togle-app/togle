@@ -42,6 +42,10 @@ export class TaskBoxWindow {
     return this.opened ? this.opening : null
   }
 
+  get isOpen(): boolean {
+    return this.opened
+  }
+
   /** Opens it, ready to type in; asked while it is open, it closes. */
   toggle(): void {
     if (this.visible) this.hide()

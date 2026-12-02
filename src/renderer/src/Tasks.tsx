@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { AGENT_INSTALLS, changedFiles, KNOWN_AGENTS, isFresh, needsYou, slashList, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import type { DeviceTasks, RemoteAct, RemoteTask } from '@shared/reach'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { remoteTaskKey, type DeviceTasks, type RemoteAct, type RemoteGroupChange, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
@@ -8,25 +8,27 @@ import { useHotkeys } from './hotkeys'
 import { Icon } from './Icon'
 import { AGENTS_FOUND, keepAnswer, keptAnswer, TASKS_LISTED, useKeptState, WaitLine } from './kept'
 import { AgentLead, AgentMark, agentOf } from './AgentMark'
-import { AccountLimits, AgentUsage, AgentUsageList } from './AgentUsage'
+import { AccountLimits, AgentUsage, AgentUsageList, SharedAgentUsageList } from './AgentUsage'
 import { DETAIL_MIN, LIST_COLLAPSE_BELOW, LIST_MAX, LIST_MIN, setPanes, usePanes } from './panes'
 import { PointMenu, type Point } from './PointMenu'
+import { FormOver } from './Rows'
 import { ResizeHandle } from './ResizeHandle'
 import { applyGroupChange, madeKey, NO_GROUPS, ownGroupOf, projectFolderOf, projectKeyOf, subjectFolded, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { cleanQuote, withQuote, splitQuote } from '@shared/quote'
 import { attachmentCount, splitPictures } from '@shared/pasted-pictures'
+import { attachmentName } from '@shared/remote-attachments'
 import { knownWith, placeSent, SENT_GIVE_UP_MS, tailDelivery, type SentMessage } from '@shared/sent-messages'
 import { messageOf, QuoteBar, QuoteBlock, QuoteFloat, selectionIn, useQuoteSpot, wordsOfMessage } from './Quote'
 import { RequestCard } from './RequestCard'
 import { CodexQuestions } from './CodexQuestions'
-import { AttachButton, PictureChips, attachmentMessage, fileDrop, useAttached } from './ReplyPictures'
+import { AttachButton, PictureChips, attachmentMessage, fileDrop, readSelectedAttachments, useAttached, type Attached } from './ReplyPictures'
 import { StateMark, type MarkKind } from './StateMark'
-import { clock, currentPlan, lastTurnKey, PlanCard, promptsOf, Thread, turnStart, useHistory, useModel, youWords, type Sending } from './TaskThread'
+import { currentPlan, lastTurnKey, PlanCard, promptsOf, Thread, useHistory, useModel, youWords, type Sending } from './TaskThread'
 import { modelLine, modelTitle } from '@shared/model-words'
 import { Ticks } from './Ticks'
-import { SharedConversation, SharedUsage, useSharedConversation } from './SharedConversation'
+import { followSharedConversation, pruneSharedConversations, refreshCachedConversations, SharedConversation, sharedEntries, SharedUsage, sharesConversation, useSharedConversation, warmSharedConversation } from './SharedConversation'
 import { ThreadRail } from './ThreadRail'
-import { TerminalView } from './TerminalView'
+import { pruneRemoteScreens, TerminalView } from './TerminalView'
 
 const api = window.togle
 
@@ -122,7 +124,7 @@ const SLASH_LIST_HEIGHT = 208
 
 // A task on another of the person's devices is picked by its device and its key there.
 const REMOTE = 'remote:'
-const remoteKey = (device: string, key: string): string => `${REMOTE}${device}:${key}`
+const remoteKey = remoteTaskKey
 
 /** A task is shown as its agent's own screen (Terminal), or as its conversation, a card for what it asks and a reply box (Chat). Kept as `session` and `cards`. */
 type View = 'cards' | 'session'
@@ -175,21 +177,36 @@ function useTaskViews(): { of: (key: string) => View; pick: (key: string, view: 
 }
 
 /** The tasks the person's other devices share, kept current. */
-function useRemoteTasks(member: boolean): DeviceTasks[] {
-  const [remote, setRemote] = useState<DeviceTasks[]>([])
+function useRemoteTasks(member: boolean | undefined): DeviceTasks[] | undefined {
+  const [remote, setRemote] = useState<DeviceTasks[] | undefined>(() => keptAnswer('agents.devices'))
   useEffect(() => {
-    if (!member) { setRemote([]); return }
+    if (!member) {
+      if (member === false) {
+        setRemote(undefined)
+        keepAnswer('agents.devices', undefined)
+        pruneSharedConversations([])
+        pruneRemoteScreens([])
+      }
+      return
+    }
     let live = true
     let reading = 0
     const read = (): void => {
       const request = ++reading
-      void api.reachRemoteTasks().then(list => { if (live && request === reading) setRemote(Array.isArray(list) ? list : []) }, () => undefined)
+      void api.reachRemoteTasks().then(list => {
+        if (!live || request !== reading) return
+        const shared = Array.isArray(list) ? list : []
+        pruneSharedConversations(shared)
+        pruneRemoteScreens(shared)
+        keepAnswer('agents.devices', shared)
+        setRemote(shared)
+      }, () => undefined)
     }
     read()
     const off = api.onReachChanged(read)
     return () => { live = false; off() }
   }, [member])
-  return member ? remote : []
+  return member === false ? [] : remote
 }
 
 // ---- How the list is organized: by project, then by what the work is about, then by where each task stands ----
@@ -197,22 +214,39 @@ function useRemoteTasks(member: boolean): DeviceTasks[] {
 /** It finished (or stopped by an error) and the person has not had it on screen since. */
 /** The mark in a chip that says how a task stands, the same as its words (what needs you is said by the panel itself). */
 const chipMark = (state: TaskView['state'], schedule?: string): MarkKind => (state === 'idle' ? (schedule ? 'resting' : 'done') : state)
-/** How a task's mark shows it: what needs you first (it asks, or it stopped with a reply to give), then what it does. A
- *  scheduled job between its runs rests: it is not done. */
-const markOf = (task: TaskView): MarkKind => (needsYou(task) ? 'waiting' : watching(task) ? 'watching' : task.state === 'working' ? 'working' : task.state === 'failed' ? 'failed' : task.state === 'stopped' ? 'stopped' : task.schedule ? 'resting' : 'done')
-/** What a task waits on that it started, in a few words ("1 monitor and 1 shell"): its monitors, then its shells. Nothing when it waits on none. */
-const waitsOn = (task: TaskView): string => {
-  const monitors = task.monitors?.length ?? 0
-  const shells = task.shells?.length ?? 0
-  return [monitors ? `${monitors} ${monitors === 1 ? 'monitor' : 'monitors'}` : '', shells ? `${shells} ${shells === 1 ? 'shell' : 'shells'}` : ''].filter(Boolean).join(' and ')
+
+type TaskStatus = Pick<TaskView, 'state' | 'setup' | 'signedOut' | 'schedule'> & Pick<RemoteTask, 'monitors' | 'shells' | 'turnOver'>
+const backgroundCount = (items: TaskStatus['monitors'], noun: string): string =>
+  Array.isArray(items) && items.length ? `${items.length} ${noun}${items.length === 1 ? '' : 's'}` : ''
+const backgroundLabels = (items: TaskStatus['monitors']): string[] =>
+  Array.isArray(items) ? items.flatMap(item => typeof item?.label === 'string' ? [item.label] : []) : []
+const waitsOn = (task: TaskStatus): string => [backgroundCount(task.monitors, 'monitor'), backgroundCount(task.shells, 'shell')].filter(Boolean).join(' and ')
+
+/** The turn ended and background work still runs. */
+const watching = (task: TaskStatus): boolean => !task.signedOut &&
+  (task.state === 'idle' || (task.state === 'working' && task.turnOver === true)) && !!waitsOn(task)
+const markOf = (task: TaskStatus): MarkKind => watching(task) ? 'watching' : chipMark(task.state, task.schedule)
+
+function TaskStateChip({ task, lastReported = false }: { task: TaskStatus; lastReported?: boolean }) {
+  const looking = watching(task)
+  const state = looking ? 'watching' : task.signedOut ? 'failed' : task.state
+  const label = looking ? `Waiting on ${waitsOn(task)}` : task.setup ? 'Setup needed' : task.signedOut ? 'Signed out' : STATE_WORDS[task.state]
+  const details = looking ? [...backgroundLabels(task.monitors), ...backgroundLabels(task.shells)] : []
+  if (lastReported) details.unshift('Last reported by the host')
+  return <span className="state-chip" data-state={state} title={details.length ? details.join('\n') : undefined}>
+    <StateMark kind={looking ? 'watching' : task.signedOut ? 'failed' : chipMark(task.state, task.schedule)} still />{label}
+  </span>
 }
-/**
- * A task that does nothing itself now and waits on something it started: its turn is over and a shell still runs, or only a monitor keeps it
- * going (`turnOver`). It is neither working (no turn runs) nor asking for the person: its own mark, and "Waiting on 1 shell" in its words.
- */
-const watching = (task: TaskView): boolean => !needsYou(task) && !task.signedOut && waitsOn(task) !== '' && (task.state === 'idle' || (task.state === 'working' && !!task.turnOver))
-/** What is waited on, one to a line, for the pointer (a monitor's description, a shell's command). */
-const waitsOnLabels = (task: TaskView): string => [...(task.monitors ?? []), ...(task.shells ?? [])].map((one) => one.label).join('\n')
+
+function TaskBackgroundHints({ task }: { task: TaskStatus }) {
+  if (watching(task)) return null
+  const monitors = backgroundCount(task.monitors, 'monitor')
+  const shells = backgroundCount(task.shells, 'shell')
+  return <>
+    {monitors && <span className="hint monitors-hint" title={backgroundLabels(task.monitors).join('\n')}>waiting on {monitors}</span>}
+    {shells && <span className="hint shells-hint" title={backgroundLabels(task.shells).join('\n')}>{shells} running</span>}
+  </>
+}
 /** Where a task stands, in the order a subject lists them: it needs you, it works, it finished and you have not opened it, it is done. */
 const standing = (task: TaskView): number => (needsYou(task) ? 0 : task.state === 'working' ? 1 : isFresh(task) ? 2 : 3)
 /** Inside one standing the order holds still: the working ones by name (they change all the time), the others newest first. */
@@ -248,7 +282,7 @@ interface Counted {
   working: number
   fresh: number
 }
-const countsOf = (tasks: TaskView[]): Counted => ({ waiting: tasks.filter(needsYou).length, working: tasks.filter((task) => task.state === 'working' && !watching(task)).length, fresh: tasks.filter(isFresh).length })
+const countsOf = (tasks: (TaskStatus & Pick<TaskView, 'fresh'>)[]): Counted => ({ waiting: tasks.filter(needsYou).length, working: tasks.filter((task) => task.state === 'working' && !watching(task)).length, fresh: tasks.filter(isFresh).length })
 interface TaskGroup {
   key: string
   kind: GroupKind
@@ -274,6 +308,91 @@ function GroupMark({ group, size = 'big' }: { group: Pick<TaskGroup, 'kind' | 'k
     )
   }
   return <span className={`project-mark ${size}`} style={{ background: markColor(group.key) }} data-letter={markLetter(group.name)} aria-hidden="true" />
+}
+
+/** Both local and shared project lists use the same card, including the folder line and action placement. */
+function TaskGroupCard({ group, folded, hasOpen, drop, section, onFold, onMenu, rename, start, children }: {
+  group: Pick<TaskGroup, 'kind' | 'key' | 'name' | 'where' | 'folder'> & { counts?: Counted }
+  folded: boolean; hasOpen?: boolean; drop?: boolean; section?: HTMLAttributes<HTMLElement>
+  onFold: () => void; onMenu?: (event: ReactMouseEvent) => void; rename?: ReactNode
+  start?: { label: string; disabled?: boolean; run(): void }; children: ReactNode
+}) {
+  const where = group.kind === 'project' ? group.where : group.kind === 'scheduled' ? 'Jobs that run by themselves'
+    : group.kind === 'everyday' ? 'Not in a project' : 'Your group'
+  return <section className={`task-project ${group.kind}${folded ? ' folded' : ''}${drop ? ' drop' : ''}${hasOpen ? ' has-open' : ''}`}
+    aria-label={group.name} {...section}>
+    <div className="task-project-head" onContextMenu={onMenu}>
+      {rename ?? <button type="button" className="group-fold" aria-expanded={!folded}
+        title={group.counts && countWords(group.counts) || undefined} onClick={onFold}>
+        <span className="fold-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+        <GroupMark group={group} />
+        <span className="task-project-title">
+          <span className="task-project-name" title={group.name}>{group.name}</span>
+          {where && <span className="task-project-sub"><span className="task-project-where" title={group.folder || undefined}>{where}</span></span>}
+        </span>
+        {group.counts && <Counts counts={group.counts} />}
+      </button>}
+      {start && <button type="button" className="ghost icon-only group-new-task" title="New task in this group" aria-label={start.label}
+        disabled={start.disabled} onClick={start.run}><Icon name="plus" size={15} /></button>}
+    </div>
+    {!folded && children}
+  </section>
+}
+
+function DeviceTaskHeading({ name, status, updatedAt, content, folded, onFold }: {
+  name: string; status?: string; updatedAt?: number; content: string; folded: boolean; onFold: () => void
+}) {
+  return <div className="tasks-head">
+    <button type="button" className="group-fold device-fold" aria-expanded={!folded} aria-controls={content} onClick={onFold}>
+      <span className="fold-chevron" aria-hidden="true"><Icon name="chevron" size={14} /></span>
+      <span className="project-mark big device-mark" aria-hidden="true"><Icon name="monitor" size={15} /></span>
+      <span className="task-project-title">
+        <span className="tasks-label" title={name}>{name}</span>
+        {status && <span className="task-project-where" title={updatedAt ? `Last updated ${new Date(updatedAt).toLocaleString()}` : undefined}>{status}</span>}
+      </span>
+    </button>
+  </div>
+}
+
+type GroupDevice = { id: string; name: string; available: boolean }
+
+function GroupNameDialog({ initial = '', devices, disabled, onClose, onSave }: {
+  initial?: string; devices?: GroupDevice[]; disabled?: boolean; onClose: () => void; onSave: (name: string, device: string) => Promise<unknown>
+}) {
+  const [name, setName] = useState(initial)
+  const [device, setDevice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+  const valid = !!name.trim() && !disabled && (!devices || devices.some(item => item.id === device && item.available))
+  const title = initial ? 'Rename group' : 'New group'
+  const save = async (): Promise<void> => {
+    if (!valid || submitting.current) return
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await onSave(name.trim(), device)
+      onClose()
+    } catch (caught) {
+      setError(errorText(caught))
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+  return <FormOver label={title} className="group-name-dialog" busy={busy} onClose={onClose} onSubmit={() => void save()}>
+    <h3>{title}</h3>
+    <label>Group name<input value={name} onChange={event => setName(event.target.value)} maxLength={60} disabled={busy} required /></label>
+    {devices && devices.length > 1 && <label>Device<select value={device} disabled={busy} onChange={event => setDevice(event.target.value)}>
+      {devices.map(item => <option key={item.id} value={item.id} disabled={!item.available}>{item.name}</option>)}
+    </select></label>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="row">
+      <button type="button" className="small" disabled={busy} onClick={onClose}>Cancel</button>
+      <button type="submit" className="primary small" disabled={busy || !valid}>{initial ? 'Save' : 'Create group'}</button>
+    </div>
+  </FormOver>
 }
 
 /** The mark between two parts of where a task is, in its header. */
@@ -345,7 +464,7 @@ function groupTasks(list: TaskView[], arrangement: TaskGroups, withMade: boolean
 
 /** The person's own arrangement (task-groups.ts): what main last sent, read again behind it, with the changes not yet kept laid over it, so a change shows at once. */
 const KEPT_GROUPS = 'agents.groups'
-function useArrangement(): [TaskGroups, (change: GroupChange) => void] {
+function useArrangement(): [TaskGroups, (change: GroupChange, rejectOnError?: boolean) => Promise<void>] {
   const [fromMain, setFromMain] = useState<TaskGroups>(() => keptAnswer<TaskGroups>(KEPT_GROUPS) ?? NO_GROUPS)
   const [pending, setPending] = useState<GroupChange[]>([])
   useEffect(() => {
@@ -364,14 +483,17 @@ function useArrangement(): [TaskGroups, (change: GroupChange) => void] {
       off()
     }
   }, [])
-  const change = useCallback((next: GroupChange) => {
+  const change = useCallback((next: GroupChange, rejectOnError = false): Promise<void> => {
     setPending((was) => [...was, next])
     const settle = (): void => setPending((was) => was.filter((item) => item !== next))
-    void api.changeTaskGroups(next).then((groups) => {
+    return api.changeTaskGroups(next).then((groups) => {
       keepAnswer(KEPT_GROUPS, groups)
       setFromMain(groups)
       settle()
-    }, settle)
+    }, (error: unknown) => {
+      settle()
+      if (rejectOnError) throw error
+    })
   }, [])
   return [pending.reduce(applyGroupChange, fromMain), change]
 }
@@ -451,6 +573,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [dropAt, setDropAt] = useState<{ group: string; subject: string; earlier: boolean }>()
   const [sprung, setSprung] = useState<Set<string>>(() => new Set())
   const [renaming, setRenaming] = useState<string>()
+  const [makingGroup, setMakingGroup] = useState(false)
   const [rowMenu, setRowMenu] = useState<{ at: Point; key: string } | null>(null)
   const [groupMenu, setGroupMenu] = useState<{ at: Point; key: string } | null>(null)
   const [now, setNow] = useState(Date.now())
@@ -465,7 +588,25 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   // A task handed back: the line that goes on in the person's own terminal, shown where the task was.
   const [handedBack, setHandedBack] = useState<{ key: string; command: string; folder: string; held?: string }>()
   const reach = useReach()
-  const remote = useRemoteTasks(!!reach?.available && reach.standing === 'member')
+  const listedRemote = useRemoteTasks(reach ? reach.available && reach.standing === 'member' : undefined)
+  const remote = listedRemote ?? []
+  const remoteConnected = reach?.link === 'member' && reach.connection === 'on'
+  const localFold = 'device:this-computer'
+  const localFolded = folded.has(localFold)
+  const groupDevices = [{ id: '', name: 'This computer', available: true },
+    ...remote.filter(device => device.groups !== undefined).map(device => ({
+      id: device.device, name: device.online ? device.name : `${device.name} (offline)`,
+      available: remoteConnected && device.online && !!device.start
+    }))]
+  const createGroup = async (name: string, device: string): Promise<void> => {
+    const id = crypto.randomUUID().slice(0, 24)
+    if (device) await api.reachChangeGroup(device, { kind: 'make', id, name })
+    else await changeGroups({ kind: 'make', id, name }, true)
+    toggleFold(device ? `device:${device}` : localFold, false)
+  }
+  useEffect(() => {
+    if (remoteConnected && listedRemote) refreshCachedConversations(listedRemote)
+  }, [remoteConnected, listedRemote])
   const views = useTaskViews()
   const selectedNow = useRef(selected)
   selectedNow.current = selected
@@ -544,8 +685,9 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
 
   // The task shown: its row in the list, and Togle's own log of it.
   const listed = selected && !selected.startsWith(REMOTE) ? tasks.find((task) => task.key === selected) : undefined
-  const detail: TaskDetail | null = listed ? { task: listed, log: log?.key === listed.key ? log.entries : [] } : null
-  const logRead = !!listed && (log?.key === listed.key || !listed.mine)
+  const entries = listed ? (log?.key === listed.key ? log.entries : logs.get(listed.key)) : undefined
+  const detail: TaskDetail | null = listed ? { task: listed, log: entries ?? [] } : null
+  const logRead = !!listed && (!!entries || !listed.mine)
 
   // Opened on a task from outside: it is the one shown.
   useEffect(() => {
@@ -691,17 +833,15 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
     const over = overGroup === foldKey
     const hasOpen = isFolded && [...group.loose, ...group.subjects.flatMap((subject) => subject.tasks)].some((task) => task.key === selected)
     return (
-      <section key={group.key} className={`task-project ${group.kind}${isFolded ? ' folded' : ''}${over && !dropAt?.subject ? ' drop' : ''}${hasOpen ? ' has-open' : ''}`} aria-label={group.name} {...dropOn(group.key, old)}>
-        <div
-          className="task-project-head"
-          onContextMenu={old || renaming === group.key ? undefined : (event) => {
+      <TaskGroupCard key={group.key} group={{ ...group, counts: old ? undefined : group.counts }}
+        folded={isFolded} hasOpen={hasOpen} drop={over && !dropAt?.subject} section={dropOn(group.key, old)}
+        onFold={() => toggleFold(foldKey)} onMenu={old || renaming === group.key ? undefined : (event) => {
             event.preventDefault()
             const box = event.currentTarget.getBoundingClientRect()
             // From the menu key there is no pointer: the menu opens by the head.
             setGroupMenu({ key: group.key, at: event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.left + 24, y: box.bottom - 4 } })
           }}
-        >
-          {!old && renaming === group.key ? (
+        rename={!old && renaming === group.key ? (
             <span className="group-renaming">
               <GroupMark group={group} />
               <input
@@ -719,25 +859,11 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
                 onBlur={(event) => finishRename(group, event.currentTarget.value)}
               />
             </span>
-          ) : (
-            // The counts' words are on all of the head (its title); its menu is a right-click.
-            <button type="button" className="group-fold" aria-expanded={!isFolded} title={old ? undefined : countWords(group.counts) || undefined} onClick={() => toggleFold(foldKey)}>
-              <span className="fold-chevron" aria-hidden="true"><Icon name="chevron" size={12} /></span>
-              <GroupMark group={group} />
-              <span className="task-project-title">
-                <span className="task-project-name">{group.name}</span>
-                <span className="task-project-sub">
-                  <span className="task-project-where" title={group.folder || undefined}>
-                    {group.kind === 'project' ? group.where : group.kind === 'scheduled' ? 'Jobs that run by themselves' : group.kind === 'everyday' ? 'Not in a project' : 'Your group'}
-                  </span>
-                </span>
-              </span>
-              {/* What waits, works and is new in it, at the head's right, level with its mark: numbers only, the words on the pointer. */}
-              {!old && <Counts counts={group.counts} />}
-            </button>
-          )}
-        </div>
-        {!isFolded && (
+          ) : undefined}
+        start={!old && group.kind !== 'scheduled' && installed.length > 0 && renaming !== group.key ? {
+          label: `New task in ${group.name}`,
+          run: () => void api.openTaskBox({ group: group.key, ...(group.folder ? { folder: group.folder } : {}) }).catch(caught => setError(errorText(caught)))
+        } : undefined}>
           <>
             {!!group.loose.length && <div className="task-list" role="list">{group.loose.map((task) => row(task, old))}</div>}
             {group.subjects.map((subject) => {
@@ -758,8 +884,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             })}
             {group.kind === 'made' && !group.loose.length && !group.subjects.length && <p className="group-empty">Drag a task here, or right-click one and pick Move to.</p>}
           </>
-        )}
-      </section>
+      </TaskGroupCard>
     )
   }
   const projectList = (groups: TaskGroup[], old: boolean): ReactNode => groups.map((group) => groupBox(group, old))
@@ -784,7 +909,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
       ]
     : []
   // The task on screen, told to main: one that finished is not new once it has been seen here.
-  const onScreen = detail?.task.key ?? null
+  const onScreen = selected?.startsWith(REMOTE) ? selected : detail?.task.key ?? null
   useEffect(() => {
     api.taskOnScreen(onScreen)
   }, [onScreen])
@@ -797,17 +922,15 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
     <div className={`tasks ${selected ? 'has-detail' : ''}${panes.listHidden ? ' list-hidden' : ''}`} style={panes.list === undefined ? undefined : ({ '--list-width': `${panes.list}px` } as CSSProperties)} aria-label="Tasks" ref={tasksBox}>
       <aside ref={listBox} className="tasks-list" aria-label={remote.length ? 'Agent tasks on your devices' : 'Agent tasks on this computer'} onScroll={(event) => { listScroll = event.currentTarget.scrollTop }}>
         <WaitLine waiting={!loaded} label="Reading the tasks" />
-        <div className="tasks-head">
-          <span className="tasks-label">This computer</span>
-          <span className="tasks-head-actions">
-            <button className="ghost small icon-only" aria-label="New group" title="New group: a box of your own, to drag tasks into" onClick={() => newGroup()}>
-              <Icon name="folderPlus" size={18} />
-            </button>
-            <button className="primary small" disabled={!installed.length} onClick={() => void api.openTaskBox({}).catch((caught) => setError(errorText(caught)))}>
-              New task
-            </button>
-          </span>
+        <div className="tasks-head-actions" role="group" aria-label="Task actions">
+          <button type="button" className="small" onClick={() => setMakingGroup(true)}><Icon name="folderPlus" size={15} />New group</button>
+          <button type="button" className="primary small" disabled={!installed.length && !remote.some(device => remoteConnected && device.online && device.start)}
+            onClick={() => void api.openTaskBox({}).catch(caught => setError(errorText(caught)))}><Icon name="plus" size={15} />New task</button>
         </div>
+        <section className="task-device task-local-device" aria-label="Agent tasks on this computer">
+        <DeviceTaskHeading name="This computer" content="device-tasks-local" folded={localFolded} onFold={() => toggleFold(localFold)} />
+        <div id="device-tasks-local" className="device-task-content" hidden={localFolded}>
+        {!localFolded && <>
         <AgentUsageList agents={installed} />
         {rowMenu && menuTask && <PointMenu at={rowMenu.at} label={`Move ${menuTask.title}`} items={menuItems} onClose={() => setRowMenu(null)} />}
         {groupMenu && menuGroup && <PointMenu at={groupMenu.at} label={`Change ${menuGroup.name}`} items={groupItems} onClose={() => setGroupMenu(null)} />}
@@ -822,35 +945,11 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           </div>
         )}
         {loaded && !!installed.length && !tasks.length && <p className="empty">No tasks yet. Start one, or let an agent run in a terminal and it shows here.</p>}
-        {remote.map(device => {
-          const foldKey = `device:${device.device}`
-          const isFolded = folded.has(foldKey)
-          const listId = `device-tasks-${device.device}`
-          const needsSetup = device.role === 'server' && device.online && device.at && !device.desktopReports
-          return (
-            <section key={device.device} className="task-device" aria-label={`Agent tasks on ${device.name}`}>
-              <div className="tasks-head">
-                <button type="button" className="group-fold device-fold" aria-expanded={!isFolded} aria-controls={listId} onClick={() => toggleFold(foldKey)}>
-                  <span className="fold-chevron"><Icon name="chevron" size={14} /></span>
-                  <span className="project-mark big device-mark"><Icon name="monitor" size={15} /></span>
-                  <span className="task-project-title">
-                    <span className="tasks-label" title={device.name}>{device.name}{device.role === 'server' ? ' · server' : ''}</span>
-                    <span className="task-project-where">{device.online ? (device.canAct === false ? 'Online · View only' : 'Online') : 'Offline'}</span>
-                  </span>
-                </button>
-              </div>
-              <div id={listId} hidden={isFolded}>
-                {!isFolded && (device.tasks.length ? (
-                  <div className="task-list" role="list">
-                    {device.tasks.map(task => (
-                      <RemoteRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected} onSelect={() => setSelected(remoteKey(device.device, task.key))} />
-                    ))}
-                  </div>
-                ) : <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>)}
-              </div>
-            </section>
-          )
-        })}
+        </>}
+        </div>
+        </section>
+        {remote.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
+          connected={remoteConnected} folded={folded} toggleFold={toggleFold} select={setSelected} problem={setError} />)}
         {/* With Reach in this Togle and no other device yet: where the design says Togle mentions more than one device. */}
         {reach?.available && reach.standing !== 'member' && (
           <div className="task-device task-devices-mention">
@@ -860,6 +959,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           </div>
         )}
       </aside>
+      {makingGroup && <GroupNameDialog devices={groupDevices} onClose={() => setMakingGroup(false)} onSave={createGroup} />}
       <ResizeHandle
         label="Resize the task list"
         className="list-handle"
@@ -893,13 +993,13 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             device={remoteSelected.device}
             task={remoteSelected.task}
             now={now}
-            connected={reach?.link === 'member' && reach.connection === 'on'}
+            connected={remoteConnected}
             onBack={() => setSelected(undefined)}
             act={remoteAct => api.reachAct(remoteSelected.device.device, remoteAct)}
           />
         ) : selected?.startsWith(REMOTE) ? (
           <div className="tasks-empty">
-            <p>That task is no longer shared by its device.</p>
+            <p>{listedRemote ? 'That task is no longer shared by its device.' : 'Looking for the shared task…'}</p>
           </div>
         ) : detail ? (
           <TaskPanel
@@ -908,6 +1008,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             now={now}
             onBack={() => setSelected(undefined)}
             onAnswer={(requestId, decision) => act(() => api.answerRunnerTask(detail.task.key, requestId, decision))}
+            onYolo={(enabled, version) => act(() => api.setRunnerYolo(detail.task.key, enabled, version))}
             onReply={(requestId, text) => act(() => api.replyRunnerTask(detail.task.key, requestId, text))}
             onSend={async (text) => {
               let failed: string | null = null
@@ -995,64 +1096,70 @@ function NoAgents() {
 const takesOver = (task: TaskView): boolean => !task.mine && !!task.pid && task.runner === 'claude'
 
 interface RowProps {
-  task: TaskView
+  task: TaskView | RemoteTask
   now: number
-  old: boolean
+  old?: boolean
   selected: boolean
   /** Its group is not its folder's (the person moved it): the row names its folder. */
   withFolder: boolean
-  dragging: boolean
+  dragging?: boolean
   onSelect: () => void
   onTakeOver?: () => void
-  onDragStart: (event: ReactDragEvent) => void
-  onDragEnd: () => void
+  onDragStart?: (event: ReactDragEvent) => void
+  onDragEnd?: () => void
+  onPreview?: () => void
   /** Its own menu, where it was right-clicked (or its menu key pressed). */
-  onMenu: (at: Point) => void
+  onMenu?: (at: Point) => void
 }
 
-function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onTakeOver, onDragStart, onDragEnd, onMenu }: RowProps) {
+function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onTakeOver, onDragStart, onDragEnd, onPreview, onMenu }: RowProps) {
+  const local = 'runner' in task ? task : undefined
   const stoppedHere = task.mine && !task.terminal && (task.state === 'stopped' || task.state === 'failed')
-  const elsewhere = !task.mine && !!task.pid
+  const elsewhere = !task.mine && !!(local ? local.pid : task.terminal)
   // One line, as the design has it: the agent, where it works, and how it stands. A task in a terminal says so. Stopped
   // and waiting for a reply, it says why; idle for a long time, it says since when.
-  const standing = elsewhere ? '' : stoppedHere ? (task.signedOut ? `signed out${task.fix ? ` · sign in with ${task.fix}` : ''}` : task.state === 'failed' ? `stopped by an error${task.line ? ': ' + task.line : ''}` : task.screen ? 'stopped · open it to go on' : 'stopped · reply to go on') : task.state === 'waiting' ? (task.waitingFor && !task.pending.length ? 'waiting on its screen' : 'waiting') : task.state === 'working' ? 'working' : task.state === 'failed' ? 'stopped by an error' : task.state === 'stopped' ? 'stopped' : old ? `idle · ${ago(task.updatedAt, now)}` : 'idle'
+  const standing = elsewhere ? '' : stoppedHere ? (local?.signedOut ? `signed out${local.fix ? ` · sign in with ${local.fix}` : ''}` : task.state === 'failed' ? `stopped by an error${task.line ? ': ' + task.line : ''}` : local?.screen ? 'stopped · open it to go on' : 'stopped · reply to go on') : task.state === 'waiting' ? (task.waitingFor && !task.pending.length ? 'waiting on its screen' : 'waiting') : task.state === 'working' ? 'working' : task.state === 'failed' ? 'stopped by an error' : task.state === 'stopped' ? 'stopped' : old ? `idle · ${ago(task.updatedAt, now)}` : 'idle'
   // A command it started still runs in the background: said after how it stands, as Claude Code's own screen says it.
-  const shells = task.shells?.length ?? 0
+  const shells = backgroundCount(task.shells, 'shell')
   // A monitor it started still watches (the CI runs it waits on, say): it goes on by itself when there is something, so it is working, and the row says what for.
-  const monitors = task.monitors?.length ?? 0
+  const monitors = backgroundCount(task.monitors, 'monitor')
   // Not working and not idle, but waiting on what it started: the row says only that ("waiting on 1 shell"), and the mark is its own.
   const detail = watching(task) && !elsewhere && !stoppedHere
     ? `waiting on ${waitsOn(task)}`
-    : [standing, monitors && !elsewhere && !stoppedHere ? `waiting on ${monitors} ${monitors === 1 ? 'monitor' : 'monitors'}` : '', shells && !elsewhere && !stoppedHere ? `${shells} ${shells === 1 ? 'shell' : 'shells'} running` : ''].filter(Boolean).join(' · ')
+    : [standing, monitors && !elsewhere && !stoppedHere ? `waiting on ${monitors}` : '', shells && !elsewhere && !stoppedHere ? `${shells} running` : ''].filter(Boolean).join(' · ')
   // A scheduled job's row is the job: its schedule, when it runs next (or that it runs now), and its last run when that failed.
-  const job = task.schedule ? [task.state === 'failed' ? 'last run failed' : '', task.schedule, task.state === 'working' ? 'running now' : task.nextRun ? `next ${nextTime(task.nextRun, now)}` : ''].filter(Boolean).join(' · ') : ''
+  const job = local?.schedule ? [task.state === 'failed' ? 'last run failed' : '', local.schedule, task.state === 'working' ? 'running now' : local.nextRun ? `next ${nextTime(local.nextRun, now)}` : ''].filter(Boolean).join(' · ') : ''
   // Its project is the heading over it, so the line leaves out the folder, unless the person moved it to another group. The agent
   // is its mark (its name is the tooltip), first in the line.
   const line = job || (elsewhere ? 'terminal' : [withFolder ? baseName(projectFolderOf(task.folder)) : '', detail].filter(Boolean).join(' · '))
-  const fresh = isFresh(task)
+  const fresh = local && isFresh(local)
+  const time = task.updatedAt > 0 && task.updatedAt < 8.64e15 ? new Date(task.updatedAt) : undefined
   return (
     <div
       className={`task-item${dragging ? ' dragging' : ''}`}
       role="listitem"
-      draggable
+      draggable={!!onDragStart}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      onContextMenu={(event) => {
+      onContextMenu={onMenu && ((event) => {
         event.preventDefault()
         const box = event.currentTarget.getBoundingClientRect()
         // From the menu key there is no pointer: the menu opens by the row.
         onMenu(event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.left + 24, y: box.bottom - 4 })
-      }}
+      })}
     >
-      <button className={`task-row ${selected ? 'selected' : ''} ${onTakeOver ? 'with-action' : ''}`} data-state={task.state} data-needs={needsYou(task) ? 'you' : undefined} aria-current={selected ? 'true' : undefined} onClick={onSelect}>
+      <button className={`task-row ${selected ? 'selected' : ''} ${onTakeOver ? 'with-action' : ''}`} data-state={task.state} data-needs={needsYou(task) ? 'you' : undefined}
+        aria-current={selected ? 'true' : undefined} onClick={onSelect} onFocus={onPreview} onPointerEnter={onPreview}>
         <StateMark kind={markOf(task)} />
         <span className="task-copy">
           <strong>{task.title}</strong>
           <span>
-            <AgentLead runner={task.runner} name={agentOf(task)} rest={line} />
+            <AgentLead runner={local?.runner} name={local ? agentOf(local) : task.agent ?? 'Agent'} rest={line} />
             {/* Finished, and not opened since: new until it has been on screen. */}
             {fresh && <span className="task-new"> · new</span>}
           </span>
+          {!job && !elsewhere && !old && task.state === 'idle' && time && <time className="task-row-age" dateTime={time.toISOString()}
+            title={`Last updated ${time.toLocaleString()}`}>{ago(task.updatedAt, now)}</time>}
         </span>
       </button>
       {onTakeOver && <button className="small task-row-action" onClick={onTakeOver}>Take over</button>}
@@ -1108,25 +1215,32 @@ function SignedOut({ task }: { task: TaskView }) {
   )
 }
 
-/**
- * At the end of the conversation of a task that works, when no step of it is running (a step that runs has its own clock):
- * that it works, and how long this turn has run. The clock is for the eye only: read out, it would speak every second.
- */
-function NowLine({ since }: { since?: number }) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+function TaskSetupNotice({ issue, agent, device, request, onTerminal }: {
+  issue: AgentSetupIssue; agent: string; device?: string; request?: string; onTerminal?: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  const where = device || 'this computer'
   return (
-    <div className="task-now">
-      <span className="now-mark" aria-hidden="true" />
-      <span className="now-words">Working…</span>
-      {since !== undefined && now >= since && (
-        <span className="now-clock" aria-hidden="true">
-          {clock(now - since)}
-        </span>
-      )}
+    <div className="task-banner agent-setup" role="alert" aria-label="Agent setup needed">
+      <span>
+        {issue === 'model-provider' ? (
+          <>{agent} needs a model provider on {where}.{' '}
+            {onTerminal ? <>Open Terminal and enter <code>/model</code> to connect one.</>
+              : <>Run <code>hermes model</code> on {where} to connect one.</>}
+            {' '}Send your request again after setup.</>
+        ) : (
+          <>{agent} could not build its terminal on {where}. Install a Hermes distribution with a prebuilt terminal, then start a new task.</>
+        )}
+      </span>
+      <span className="row">
+        {issue === 'model-provider' && onTerminal && <button type="button" className="primary small" onClick={onTerminal}>Open Terminal</button>}
+        {issue === 'terminal-build' && <button type="button" className="small"
+          onClick={() => api.openExternal('https://hermes-agent.nousresearch.com/docs/user-guide/tui#external-prebuild')}>Hermes setup guide</button>}
+        {request && <button type="button" className="small"
+          onClick={() => void navigator.clipboard.writeText(request).then(() => setCopied(true), () => setCopied(false))}>
+          {copied ? 'Request copied' : 'Copy request'}
+        </button>}
+      </span>
     </div>
   )
 }
@@ -1146,6 +1260,7 @@ interface PanelProps {
   /** Takes what waits in the agent's own queue back out of it: the words, in the order they were queued (none when it could not). */
   onTakeBack: () => Promise<string[]>
   onStop: () => Promise<void>
+  onYolo: (enabled: boolean, version: string) => Promise<void>
   onEndCommands: () => Promise<void>
   onOpen: () => Promise<void>
   /** The view the task is shown in, and a pick of the other. */
@@ -1180,7 +1295,7 @@ function usePressed(task: TaskView): [string | undefined, (name: string, work: (
   return [pressed, press]
 }
 
-function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
+function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onYolo, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
   const { task, log } = detail
   const talkKey = useHotkeys().find((key) => key.id === 'dictate')?.keys || 'F9'
   // A task whose agent has a screen Togle can show is seen in two views; any other task has the one it has.
@@ -1226,7 +1341,7 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
   const logBox = useRef<HTMLDivElement>(null)
   // A turn runs, or the agent asks: what Stop and Interrupt are for. A task that reads Working only because it waits on a monitor (its turn is
   // over, `turnOver`) has no turn to stop: Chat shows it as it shows one between turns, and what is typed goes in as a new turn.
-  const running = (task.state === 'working' && !task.turnOver) || task.state === 'waiting'
+  const running = hasActiveTurn(task)
   // The conversation as its agent keeps it, also of what was said before Togle opened the task; else what happened while Togle watched.
   // Read only while Chat is what shows: the agent's screen (open, or closed with Terminal picked) needs none of it.
   const webShown = !sessionShown && !(task.mine && !!task.screen && view === 'session' && !task.terminal)
@@ -1311,18 +1426,10 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
       if (kept.current.part.isConnected) box.scrollTop += kept.current.part.getBoundingClientRect().top - kept.current.top
       kept.current = null
     } else if (stick.current) toEnd()
-  }, [shown.length, lastShown?.id, lastShown?.status, tailKey, task.pending.length, task.state, toEnd, historyLoaded])
+  }, [shown.length, lastShown?.id, lastShown?.status, tailKey, task.pending.length, running, task.state, toEnd, historyLoaded, webShown])
   // The questions asked, from the same entries the thread draws (with the messages just sent): a rail beside the conversation from the third on.
   const prompts = useMemo(() => promptsOf(withSent), [withSent])
   const railShown = prompts.length >= 3
-  // The turn that was the last one when the task last stood still. A reply makes the task work at once and the agent's
-  // record has the reply a moment later: until then that turn is drawn as over, and the clock waits for the new turn.
-  const turnKey = lastTurnKey(shown)
-  const settledTurn = useRef<number | undefined>(undefined)
-  useEffect(() => {
-    if (!running) settledTurn.current = turnKey
-  }, [running, turnKey])
-  const newTurn = running && turnKey !== settledTurn.current
   // The entries drawn before, from the same reading (the agent's record, all of it or its last turns, or Togle's own log): an
   // entry not among them comes in with a little motion, once. A reading of its own draws all it has at once, still.
   const reading = `${history ? 'record' : 'log'}${all ? ' all' : ''}`
@@ -1336,9 +1443,6 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
     for (const entry of shown) ids.add(entry.id)
     drawn.current = { reading, ids }
   })
-  // A step of this turn that runs has its own clock: the line that says it works then waits.
-  const turnBegan = shown.map((entry) => entry.kind).lastIndexOf('you')
-  const stepRuns = shown.slice(turnBegan + 1).some((entry) => entry.status === 'running')
   // The agent's own checklist for the turn at hand, by the reply box.
   const plan = currentPlan(shown)
   const dockShown = task.mine || task.pending.length > 0 || !!history?.questions?.length || !!plan
@@ -1694,38 +1798,15 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
         </div>
       </header>
       <div className="task-status">
-        {/* Waiting on what it started (its turn is over, and a shell runs or a monitor watches): not "Working" and not "Idle", but what it waits on,
-            with its own mark; what for is on the pointer (the commands, a monitor's description). */}
-        {watching(task)
-          ? <span className="state-chip" data-state="watching" title={waitsOnLabels(task)}><StateMark kind="watching" still />{`Waiting on ${waitsOn(task)}`}</span>
-          : <span className="state-chip" data-state={task.signedOut ? 'failed' : task.state}><StateMark kind={task.signedOut ? 'failed' : chipMark(task.state, task.schedule)} still />{task.signedOut ? 'Signed out' : STATE_WORDS[task.state]}</span>}
+        <TaskStateChip task={task} />
         <span className="task-agent-name"><AgentMark runner={task.runner} name={agentOf(task)} /></span>
         {/* Which model it works with and how hard it thinks, right after its name, as its own record says it (an agent that tells neither has none). */}
         {modelWords && <span className="hint status-model" title={modelTitle(model)}>{modelWords}</span>}
-        {/* What it waits on, for it to go on with: only how many, and what for on the pointer (a monitor's description says it). The chip says it
-            already when nothing else happens. */}
-        {!watching(task) && task.monitors && task.monitors.length > 0 && (
-          <span className="hint monitors-hint" title={task.monitors.map((monitor) => monitor.label).join('\n')}>
-            {`waiting on ${task.monitors.length} ${task.monitors.length === 1 ? 'monitor' : 'monitors'}`}
-          </span>
-        )}
-        {/* What it started that still runs: only how many, right after how it stands (the commands are on the pointer). */}
-        {!watching(task) && task.shells && task.shells.length > 0 && (
-          <span className="hint shells-hint" title={task.shells.map((shell) => shell.label).join('\n')}>
-            {`${task.shells.length} ${task.shells.length === 1 ? 'shell' : 'shells'} running`}
-          </span>
-        )}
+        <TaskBackgroundHints task={task} />
         {/* The files changed are always the last thing before the switch of views, whatever else the line says. */}
         {changed > 0 && <span className="hint files-hint">{`${changed} ${changed === 1 ? 'file' : 'files'} changed`}</span>}
-        {twoViews && (
-          <span className="segmented view-switch" role="group" aria-label="View">
-            {(['cards', 'session'] as const).map((name) => (
-              <button key={name} type="button" className={view === name ? 'on' : ''} aria-pressed={view === name} onClick={() => onView(name)} title={name === 'cards' ? 'The conversation, a card for what the agent asks, and a reply box.' : 'The agent’s own screen.'}>
-                {name === 'cards' ? 'Chat' : 'Terminal'}
-              </button>
-            ))}
-          </span>
-        )}
+        <TaskSessionControls task={task} blocked={!!pressed} onYolo={onYolo} terminal={view === 'session'}
+          onView={twoViews ? terminal => onView(terminal ? 'session' : 'cards') : undefined} />
         <span className="task-agent-usage" role="group" aria-label={`${agentOf(task)} usage`}>
           <span className="usage-session"><span className="usage-caption"><Icon name="usage" size={13} />This session</span><AgentUsage key={task.key} runner={task.runner} sessionId={task.sessionId ?? task.id} /></span>
           <AccountLimits runner={task.runner} />
@@ -1808,6 +1889,9 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
       )}
       {mounted.current.chat && (
       <div className={`task-view${webShown ? '' : ' away'}`} inert={!webShown} aria-hidden={!webShown}>
+      {task.setup && <TaskSetupNotice key={task.setup} issue={task.setup} agent={agentOf(task)}
+        request={shown.findLast(entry => entry.kind === 'you')?.text ?? log.findLast(entry => entry.kind === 'you')?.text}
+        onTerminal={task.terminal ? () => onView('session') : undefined} />}
       {/* The conversation, and over its foot what is asked of the person: a card for what the agent asks, its checklist, what is queued and the
           reply box. They are in the conversation, as the agent's own screen has its prompt in it, and the conversation scrolls under them. */}
       <div className="thread-place" ref={thread} style={{ '--dock-h': dockShown ? `${dockHeight + DOCK_FOOT}px` : '0px' } as CSSProperties}>
@@ -1834,10 +1918,8 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
           {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
           {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
               A message just sent is at its end at once, with its ticks. */}
-          <Thread entries={withSent} state={task.turnOver ? 'idle' : task.state} settled={settledTurn.current} taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} />
-          {/* That it works, and for how long this turn has run: when no step of it runs, which has its own clock. Not for a task whose turn is over
-              and that only waits on a monitor: no turn runs, and the line under its name says what it waits on. */}
-          {task.state === 'working' && !task.turnOver && !stepRuns && <NowLine since={newTurn ? turnStart(shown) : undefined} />}
+          <Thread entries={withSent} confirmedEntries={shown} state={task.turnOver ? 'idle' : task.state} active={webShown}
+            taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} />
         </div>
         {spot && <QuoteFloat spot={spot} onQuote={() => quote(spot.text)} />}
         {messageMenu && (
@@ -2008,6 +2090,61 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
   )
 }
 
+function TaskSessionControls({ task, blocked, onYolo, terminal, onView }: {
+  task: TaskView | RemoteTask
+  blocked: boolean
+  onYolo: (enabled: boolean, version: string) => Promise<void>
+  terminal: boolean
+  onView?: (terminal: boolean) => void
+}) {
+  const mode = task.yolo
+  const local = 'runner' in task
+  const known = local ? task.runner === 'claude' || task.runner === 'codex' : task.agent === 'Claude Code' || task.agent === 'Codex'
+  const version = mode && ('version' in mode ? mode.version : mode.token)
+  const reason = version ? undefined : mode || (!local && task.mine && task.remoteTerminal !== true)
+    ? 'This device needs Terminal access to change YOLO.'
+    : !task.mine || task.state === 'stopped' || task.state === 'failed' ? 'Continue this session in Togle to enable YOLO.'
+      : 'This session handles permission requests in the agent’s own terminal.'
+  return <div className="task-status-controls">
+    {(mode || known) && <YoloControl enabled={mode?.enabled === true} version={version} blocked={blocked} reason={reason} onChange={onYolo} />}
+    {onView && <TaskViewSwitch terminal={terminal} onChange={onView} />}
+  </div>
+}
+
+function YoloControl({ enabled, version, blocked, reason, onChange }: { enabled: boolean; version?: string; blocked: boolean; reason?: string; onChange: (enabled: boolean, version: string) => Promise<void> }) {
+  const [confirming, setConfirming] = useState<string>()
+  const [pending, setPending] = useState(false)
+  const change = (on: boolean): void => {
+    if (pending || blocked || !version) return
+    setConfirming(undefined)
+    setPending(true)
+    void onChange(on, version).finally(() => setPending(false))
+  }
+  return <>
+    <button type="button" className={enabled ? 'small yolo-control danger' : 'small yolo-control'} aria-label="YOLO mode" aria-pressed={enabled}
+      title={reason} aria-description={reason} disabled={blocked || pending || !version}
+      onClick={() => enabled ? change(false) : setConfirming(version)}>{pending ? 'Updating YOLO…' : enabled ? 'YOLO on' : 'YOLO off'}</button>
+    {version && confirming === version && !enabled && !blocked && <FormOver className="yolo-confirmation" label="Enable YOLO mode" onClose={() => setConfirming(undefined)} onSubmit={() => change(true)}>
+      <h3>Enable YOLO for this session?</h3>
+      <p>Togle will approve eligible command and file requests in this session, including any already waiting.</p>
+      <p>You’ll still choose how to answer the agent’s questions.</p>
+      <div className="row">
+        <button type="button" className="small" onClick={() => setConfirming(undefined)}>Cancel</button>
+        <button type="submit" className="small danger">Enable YOLO</button>
+      </div>
+    </FormOver>}
+  </>
+}
+
+function TaskViewSwitch({ terminal, onChange }: { terminal: boolean; onChange: (terminal: boolean) => void }) {
+  return (
+    <span className="segmented view-switch" role="group" aria-label="View">
+      <button type="button" className={terminal ? '' : 'on'} aria-pressed={!terminal} onClick={() => onChange(false)} title="Conversation and agent requests">Chat</button>
+      <button type="button" className={terminal ? 'on' : ''} aria-pressed={terminal} onClick={() => onChange(true)} title="The agent’s own screen">Terminal</button>
+    </span>
+  )
+}
+
 /**
  * A task whose agent has no ACP: it runs in a terminal of Togle's own, which the person reads and types into. Togle cannot
  * see what it asks, so the terminal is where it is answered. Words its command had no place for wait to be typed in.
@@ -2015,7 +2152,7 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
 function TerminalPanel({ task, ending, onEnd, active }: { task: TaskView; ending: boolean; onEnd: () => void; active: boolean }) {
   const running = task.state === 'working' || task.state === 'waiting'
   return (
-    <div className="task-terminal">
+    <TerminalView taskKey={task.key} screenId={task.screenId} guard={task.screen && !task.setup ? task.runner : undefined} active={active}>
       {/* The agent's own screen needs no words about itself: it is the screen the person knows. */}
       {!task.screen && (
         <div className="task-banner" role="note">
@@ -2037,81 +2174,260 @@ function TerminalPanel({ task, ending, onEnd, active }: { task: TaskView; ending
           </button>
         </div>
       )}
-      <TerminalView taskKey={task.key} screenId={task.screenId} guard={task.screen ? task.runner : undefined} active={active} />
-    </div>
+    </TerminalView>
   )
 }
 
 /** A task on another of the person's devices, in the same one line as a task here. */
-function RemoteRow({ task, now, selected, onSelect }: { task: RemoteTask; now: number; selected: boolean; onSelect: () => void }) {
-  const detail = task.state === 'waiting' ? 'waiting for you' : task.state === 'working' ? 'working' : task.state === 'failed' ? 'stopped by an error' : task.state === 'stopped' ? 'stopped' : `idle · ${ago(task.updatedAt, now)}`
+function groupsOnDevice(device: DeviceTasks): (RemoteTaskGroup & { rows: RemoteTask[] })[] {
+  const left = new Map(device.tasks.map(task => [task.key, task]))
+  const groups = (device.groups ?? []).map(group => ({
+    ...group, rows: group.tasks.flatMap(key => {
+      const task = left.get(key)
+      left.delete(key)
+      return task ? [task] : []
+    })
+  }))
+  const other = new Map<string, RemoteTask[]>()
+  for (const task of left.values()) {
+    const name = task.folder || 'Everyday'
+    const rows = other.get(name)
+    if (rows) rows.push(task)
+    else other.set(name, [task])
+  }
+  return [...groups, ...[...other].map(([name, rows]) => ({
+    id: 'older:' + name, name, kind: (name === 'Everyday' ? 'everyday' : 'project') as GroupKind, tasks: rows.map(task => task.key), rows
+  }))]
+}
+
+function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFold, select, problem }: {
+  device: DeviceTasks; now: number; selected?: string; connected: boolean; folded: Set<string>;
+  toggleFold: (key: string) => void; select: (key: string) => void; problem: (message: string) => void
+}) {
+  const [menu, setMenu] = useState<{ at: Point; group?: string; task?: string }>()
+  const [editing, setEditing] = useState<RemoteTaskGroup>()
+  const foldKey = `device:${device.device}`
+  const isFolded = folded.has(foldKey)
+  const listId = `device-tasks-${device.device}`
+  const groups = groupsOnDevice(device)
+  const reachable = connected && device.online
+  const offline = useOfflineAfter(reachable)
+  const canStart = reachable && !!device.start
+  const canArrange = canStart && !!device.groups
+  const needsSetup = device.role === 'server' && device.online && device.at && !device.desktopReports
+  const choose = (event: ReactMouseEvent, target: { group?: string; task?: string }): void => {
+    if (!canArrange) return
+    event.preventDefault()
+    const box = event.currentTarget.getBoundingClientRect()
+    setMenu({ at: event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.left, y: box.bottom }, ...target })
+  }
+  const newTask = (group?: string): void => {
+    void api.openTaskBox({ device: device.device, ...(group ? { group } : {}) }).catch(error => problem(errorText(error)))
+  }
+  const change = (request: RemoteGroupChange): void => { void api.reachChangeGroup(device.device, request).catch(error => problem(errorText(error))) }
+  const chosenGroup = groups.find(group => group.id === menu?.group)
+  const chosenTask = device.tasks.find(task => task.key === menu?.task)
+  const menuItems = chosenGroup ? [
+    { label: 'Rename group', onSelect: () => setEditing(chosenGroup) },
+    ...(chosenGroup.kind === 'made' ? [{ label: 'Delete group', danger: true, onSelect: () => change({ kind: 'remove', group: chosenGroup.id }) }] : [])
+  ] : chosenTask ? (device.groups ?? []).filter(group => group.kind !== 'scheduled' && !group.tasks.includes(chosenTask.key))
+    .map(group => ({ label: `Move to ${group.name}`, onSelect: () => change({ kind: 'place', task: chosenTask.key, group: group.id }) })) : []
+
   return (
-    <button className={`task-row ${selected ? 'selected' : ''}`} role="listitem" data-state={task.state} aria-current={selected ? 'true' : undefined} onClick={onSelect}>
-      <StateMark kind={task.state === 'idle' ? 'done' : task.state} />
-      <span className="task-copy">
-        <strong>{task.title}</strong>
-        <span><AgentLead name={task.agent} rest={`${task.terminal ? 'terminal' : task.folder} · ${detail}`} /></span>
-      </span>
-    </button>
+    <section className="task-device task-remote-device" aria-label={`Agent tasks on ${device.name}`}>
+      <DeviceTaskHeading name={device.name + (device.role === 'server' ? ' · server' : '')} updatedAt={device.at}
+        status={reachable ? (device.canAct === false ? 'Online · View only' : 'Online') : !device.at || offline && connected ? 'Offline' : 'Reconnecting'}
+        content={listId} folded={isFolded} onFold={() => toggleFold(foldKey)} />
+      <div id={listId} className="device-task-content" hidden={isFolded}>
+        {!isFolded && <>
+        <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />
+        {groups.length ? <div className="task-groups">
+          {groups.map(group => {
+            const key = `${foldKey}:group:${group.id}`
+            const collapsed = folded.has(key)
+            const hasOpen = collapsed && group.rows.some(task => remoteKey(device.device, task.key) === selected)
+            const where = group.where ?? (group.kind === 'project' ? device.start?.folder || 'Shared folder' : '')
+            return <TaskGroupCard key={group.id} group={{ ...group, key, where, folder: group.startIn || '', counts: countsOf(group.rows) }}
+              folded={collapsed} hasOpen={hasOpen} onFold={() => toggleFold(key)}
+              onMenu={!canArrange || group.id.startsWith('older:') ? undefined : event => choose(event, { group: group.id })}
+              start={device.start && group.startIn ? { disabled: !canStart, label: `New task in ${group.name} on ${device.name}`, run: () => newTask(group.id) } : undefined}>
+              {group.rows.length ? <div className="task-list" role="list">
+                {group.rows.map(task => <TaskRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected}
+                  withFolder={group.kind !== 'project' || (group.startIn ?? group.name) !== task.folder}
+                  onSelect={() => select(remoteKey(device.device, task.key))}
+                  onPreview={connected ? () => warmSharedConversation(device, task) : undefined}
+                  onMenu={canArrange ? at => setMenu({ at, task: task.key }) : undefined} />)}
+              </div> : <p className="group-empty">No tasks in this group yet.</p>}
+            </TaskGroupCard>
+          })}
+        </div> : <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
+        </>}
+      </div>
+      {canArrange && menu && !!menuItems.length && <PointMenu at={menu.at} label={chosenTask ? `Move ${chosenTask.title}` : `Change ${chosenGroup?.name}`}
+        items={menuItems} onClose={() => setMenu(undefined)} />}
+      {editing && <GroupNameDialog initial={editing.name} disabled={!canArrange} onClose={() => setEditing(undefined)}
+        onSave={name => api.reachChangeGroup(device.device, { kind: 'rename', group: editing.id, name })} />}
+    </section>
   )
 }
 
-/**
- * A shared task, its current request, and the actions the host offers.
- */
+function useOfflineAfter(online: boolean): boolean {
+  const [offline, setOffline] = useState(false)
+  useEffect(() => {
+    if (online) { setOffline(false); return }
+    const timer = window.setTimeout(() => setOffline(true), 6_000)
+    return () => window.clearTimeout(timer)
+  }, [online])
+  return !online && offline
+}
+
+type RemoteSend = Extract<RemoteAct, { what: 'send-message' }>
+type RemoteControl = Exclude<RemoteAct, RemoteSend>
+type RemoteReply = SentMessage & { action: RemoteSend; receipt?: PhoneDelivery; files?: Attached[] }
+const NO_REMOTE_REPLIES: RemoteReply[] = []
+const remoteSends = new Map<string, Promise<void>>()
+
+/** A shared task, its current request, and the actions the host offers. */
 function RemotePanel({ device, task, now, connected, onBack, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; act: (remote: RemoteAct) => Promise<PhoneDelivery | undefined> }) {
   const inFlight = useRef(false)
-  const [busy, setBusy] = useState(false)
-  const [answered, setAnswered] = useState<string>()
+  const key = remoteKey(device.device, task.key)
+  const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
+  const [answered, setAnswered] = useState<{ request: string; approval?: string }>()
+  const [confirmHandoff, setConfirmHandoff] = useState<string>()
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState('')
-  const [receipt, setReceipt] = useState<PhoneDelivery>()
-  const attempt = useRef<Extract<RemoteAct, { what: 'send-message' }>>(undefined)
-  const running = task.state === 'working' || task.state === 'waiting'
+  const [draft, setDraft] = useKeptState(`reply:${key}`, '')
+  const [quoted, setQuoted] = useKeptState<string | null>(`quote:${key}`, null)
+  const [sent, setSent] = useKeptState(`sent:${key}`, NO_REMOTE_REPLIES)
+  const replyText = useRef<HTMLTextAreaElement>(null)
+  const attached = useAttached(key, true)
+  const attachFiles = (files: File[]): void => { void attached.attach(files).then(problem => setError(problem ?? '')) }
+  const talkKey = useHotkeys().find(item => item.id === 'dictate')?.keys || 'F9'
+  const running = hasActiveTurn(task)
+  const reachable = connected && device.online
+  const offline = useOfflineAfter(reachable)
   const here = task.mine && !task.terminal
   const canAct = connected && device.online && device.canAct !== false && here
-  const canRead = connected && device.online && device.desktopReports === true && task.mine
-  const canSend = canAct && canRead && device.role === 'server' && device.canAct === true && task.canSend === true
-  const { report, retry } = useSharedConversation(device.device, task.key, task.updatedAt, canRead)
+  const terminalHistory = device.role === 'server' && !task.mine && task.canRead === true
+  const shared = sharesConversation(device, task)
+  const canRead = connected && shared && device.online
+  const canCompose = shared && here && device.canAct === true && task.canSend === true
+  const canSend = canRead && canCompose
+  const canAttach = canCompose && device.attachments === true
+  const hasReply = !!draft.trim() || (canAttach && attached.pictures.length > 0)
+  const canUseTerminal = task.mine && task.remoteTerminal === true
+  const terminalGuard = task.setup ? undefined : task.agent === 'Claude Code' ? 'claude'
+    : task.agent === 'Codex' || task.agent === 'Hermes' ? task.agent.toLowerCase() : undefined
+  const [view, setView] = useKeptState<'chat' | 'terminal'>(`remote-view:${device.device}:${task.key}`, 'chat')
+  const showTerminal = canUseTerminal && view === 'terminal'
+  const handoff = device.role === 'server' && device.canAct === true && !task.mine
+    ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
+  const takeOverToken = handoff?.token
+  const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
+  const { report, retry, loadEarlier } = useSharedConversation(device.device, task.key, task.updatedAt, shared, connected && device.online)
   const latest = task.line?.trim()
+  const failure = task.state === 'failed' ? latest : undefined
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))
+  const activity = report?.activity
+  const entries = useMemo(() => sharedEntries(activity ?? (latest && !failure && !repeatsQuestion ? [{ kind: 'agent', text: latest }] : [])),
+    [activity, latest, failure, repeatsQuestion])
+  const recorded = useMemo(() => {
+    if (!shared) return new Map<number, number>()
+    const acknowledged = sent.filter(message => message.state === 'sent')
+    return new Map(placeSent(acknowledged, entries, NO_WORDS, NO_WORDS)
+      .flatMap(({ message, entry }) => entry ? [[message.id, entry.id] as const] : []))
+  }, [shared, sent, entries])
+  const sending = new Map<number, Sending>()
+  const visibleSent = shared ? sent.filter(message => !recorded.has(message.id)) : []
+  const withSent = visibleSent.length ? [...entries, ...visibleSent.map((message): LogEntry => {
+    sending.set(-message.id, { delivery: tailDelivery(message), error: message.error,
+      retry: canSend && message.state === 'failed' ? () => sendReply(message) : undefined,
+      forget: message.state === 'failed' ? () => setSent(was => was.filter(item => item.id !== message.id)) : undefined })
+    return { id: -message.id, at: message.at, kind: 'you', text: message.text, attachments: message.attachments }
+  })] : entries
+  useEffect(() => {
+    if (!recorded.size) return
+    const used = new Set(recorded.values())
+    const matchedEntries = entries.filter(entry => used.has(entry.id))
+    // Identical replies each need a distinct entry in the agent's record.
+    setSent(was => {
+      const pending = was.filter(message => !recorded.has(message.id))
+      if (pending.length === was.length) return was
+      if (!pending.length) return NO_REMOTE_REPLIES
+      return pending.map(message => {
+        const matched = knownWith(matchedEntries, message.text, message.attachments)
+        return matched.length ? { ...message, known: [...new Set([...message.known, ...matched])] } : message
+      })
+    })
+  }, [entries, recorded, setSent])
 
-  async function perform(action: RemoteAct): Promise<void> {
-    if (!canAct || inFlight.current) return
+  async function perform(action: RemoteControl): Promise<void> {
+    if ((action.what === 'take-over' ? !takeOverToken : !canAct) || busy || inFlight.current) return
     inFlight.current = true
-    setBusy(true)
+    setBusy(action)
     setError('')
     try {
-      const delivery = await act(action)
-      if (action.what === 'reply-choice') setAnswered(action.request)
-      if (action.what === 'send-message') {
-        if (!delivery) throw new Error('Check the conversation for your message.')
-        setReceipt(delivery)
-        attempt.current = undefined
-        setDraft('')
-      }
+      await act(action)
+      if (action.what === 'reply-choice') setAnswered({ request: action.request })
+      if (action.what === 'allow-once') setAnswered({ request: action.request, approval: action.token })
       retry()
     } catch (failure) {
       setError(errorText(failure))
     } finally {
       inFlight.current = false
-      setBusy(false)
+      setBusy(null)
     }
+  }
+
+  function sendReply(message: RemoteReply): void {
+    if (!canSend) return
+    let accepted = false
+    setSent(was => {
+      const existing = was.find(item => item.id === message.id)
+      if (message.state === 'failed' ? existing?.state !== 'failed' : !!existing) return was
+      accepted = true
+      const pending: RemoteReply = { ...(existing ?? message), state: 'sending', error: undefined }
+      if (existing) return was.map(item => item.id === message.id ? pending : item)
+      const oldReceipts = new Set(was.filter(item => item.state === 'sent').slice(0, -23))
+      return [...was.filter(item => !oldReceipts.has(item)), pending]
+    })
+    if (!accepted) return
+
+    // The host processes one reply at a time. Keep that order when the panel unmounts and reopens.
+    const next = (remoteSends.get(key) ?? Promise.resolve()).then(async () => {
+      try {
+        const receipt = message.files?.length
+          ? await api.reachSendFiles(device.device, message.action, await readSelectedAttachments(message.files))
+          : await act(message.action)
+        if (!receipt) throw new Error('Check the conversation for your message.')
+        setSent(was => was.map(item => item.id === message.id ? { ...item, state: 'sent', receipt, files: undefined } : item))
+      } catch (failure) {
+        setSent(was => was.map(item => item.id === message.id ? { ...item, state: 'failed', error: errorText(failure) } : item))
+      }
+      retry()
+    })
+    remoteSends.set(key, next)
+    const finished = () => { if (remoteSends.get(key) === next) remoteSends.delete(key) }
+    void next.then(finished, finished)
   }
 
   function send(): void {
     const text = draft.trim()
-    if (!canSend || inFlight.current || !text) return
-    // Keep the message identifier if the device loses the acknowledgment.
-    if (attempt.current?.text !== text) {
-      const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
-      attempt.current = { what: 'send-message', task: task.key, id, createdAt: Date.now(), text }
-    }
-    setReceipt(undefined)
-    void perform(attempt.current)
+    const files = canAttach ? attached.pictures : []
+    if (!canSend || (!text && !files.length)) return
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
+    const at = Date.now()
+    const action: RemoteSend = { what: 'send-message', task: task.key, id, createdAt: at, text, ...(quoted ? { quote: quoted } : {}) }
+    const body = quoted ? withQuote(quoted, text) : text
+    const attachments = files.length ? files.map(file => ({ name: attachmentName(file.name) })) : undefined
+    setDraft('')
+    setQuoted(null)
+    if (files.length) attached.clear()
+    replyText.current?.focus()
+    followSharedConversation(device.device, task.key)
+    sendReply({ id: sentCounter++, text: body, at, action, attachments, files, known: knownWith(entries, body, attachments), state: 'sending' })
   }
   return (
-    <div className="task-panel">
+    <div className="task-panel" {...(!showTerminal && canAttach ? fileDrop(attachFiles) : {})}>
       <header className="task-header">
         <button className="ghost small tasks-back" onClick={onBack} aria-label="Back to the list">
           <Icon name="back" size={14} />
@@ -2132,41 +2448,91 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
           <h2 title={task.title}>{task.title}</h2>
         </div>
         <div className="task-actions">
-          {here && running && <button className="small" disabled={!canAct || busy} onClick={() => void perform({ what: 'stop', task: task.key })}>Stop</button>}
+          {handoff && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
+            if (!takeOverToken) return
+            if (handoff.interrupts) setConfirmHandoff(takeOverToken)
+            else void perform({ what: 'take-over', task: task.key, token: takeOverToken })
+          }}>
+            {busy?.what === 'take-over' ? 'Opening…' : handoff.kind === 'saved' ? 'Continue' : 'Take control'}
+          </button>}
+          {here && running && !canCompose && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'stop', task: task.key })}>
+            {busy?.what === 'stop' ? 'Stopping…' : 'Stop'}
+          </button>}
           {here && task.commandsRunning && task.state === 'stopped' && (
-            <button className="small" disabled={!canAct || busy} onClick={() => void perform({ what: 'end-commands', task: task.key })} title="Stop ended the agent's turn. The command it started is still running.">
-              End the running command
+            <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'end-commands', task: task.key })} title="Stop ended the agent's turn. The command it started is still running.">
+              {busy?.what === 'end-commands' ? 'Ending command…' : 'End the running command'}
             </button>
           )}
         </div>
       </header>
       <div className="task-status">
-        <span className="state-chip" data-state={task.state}><StateMark kind={chipMark(task.state)} still />{STATE_WORDS[task.state]}</span>
+        <TaskStateChip task={task} lastReported={!reachable} />
         <span className="task-agent-name"><AgentMark name={task.agent} /></span>
         {report?.model && <span className="hint status-model">{report.model}</span>}
-        {!running && <span className="hint">{ago(task.updatedAt, now)}</span>}
-        {report && <SharedUsage usage={report.usage} now={now} />}
+        <TaskBackgroundHints task={task} />
+        {task.updatedAt > 0 && <span className="hint task-updated" title={new Date(task.updatedAt).toLocaleString()}>Updated {ago(task.updatedAt, now)}</span>}
+        {!reachable && <span className="hint remote-connection" role="status">{connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
+        <TaskSessionControls task={task} blocked={!canAct || !!busy} terminal={showTerminal}
+          onYolo={(enabled, token) => perform({ what: 'set-yolo', task: task.key, enabled, token })}
+          onView={canUseTerminal ? terminal => setView(terminal ? 'terminal' : 'chat') : undefined} />
+        {report && <SharedUsage usage={report.usage} runner={report.runner ?? task.agent} now={now} />}
       </div>
 
-      {!device.online && <div className="task-banner" role="note"><span>{device.name} is offline. It can be answered once it is back.</span></div>}
-      {device.online && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
-      {task.terminal && <div className="task-banner" role="note"><span>This task runs in a terminal on {device.name}. It is watched from here and answered only there.</span></div>}
-      {!task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
-
-      {report ? <SharedConversation activity={report.activity} /> : latest && !repeatsQuestion && (
-        <div className="task-log" role="log" aria-label="Latest update">
-          <div className="task-agent task-latest"><p>{latest}</p></div>
+      <div className="task-views">
+      {showTerminal && <div className="task-view">
+        <TerminalView taskKey={task.key} remoteDevice={device.device} remoteOnline={reachable} canUpload={device.fileActions === true}
+          guard={terminalGuard} />
+      </div>}
+      <div className={`task-view${showTerminal ? ' away' : ''}`} inert={showTerminal} aria-hidden={showTerminal}>
+      {task.setup ? <TaskSetupNotice key={task.setup} issue={task.setup} agent={task.agent} device={device.name}
+        request={withSent.findLast(entry => entry.kind === 'you')?.text}
+        onTerminal={canUseTerminal && reachable ? () => setView('terminal') : undefined} />
+        : failure && <p className="error" role="alert">{failure}</p>}
+      {connected && device.online && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
+      {confirmWorking && <div className="task-banner" role="group" aria-label="Confirm takeover">
+        <span>Taking control stops the current turn on {device.name} and reopens the saved conversation in Togle.</span>
+        <span className="row">
+          <button type="button" className="primary small" disabled={!!busy} onClick={() => {
+            setConfirmHandoff(undefined)
+            void perform({ what: 'take-over', task: task.key, token: takeOverToken, interrupt: true })
+          }}>Stop turn and take control</button>
+          <button type="button" className="ghost small" onClick={() => setConfirmHandoff(undefined)}>Cancel</button>
+        </span>
+      </div>}
+      {terminalHistory && !confirmWorking && <div className="task-banner" role={busy?.what === 'take-over' ? 'status' : 'note'}><span>{busy?.what === 'take-over'
+        ? `Opening this conversation on ${device.name}…` : handoff
+        ? !reachable ? 'The conversation will be ready to review again when the device reconnects.'
+          : !takeOverToken ? 'You can take control after the current turn and its background commands finish.'
+            : handoff.needsTerminal ? 'Open this conversation with its current Claude settings.'
+              : 'Open this conversation to reply and use session controls.'
+        : `Read-only conversation. Continue this session on ${device.name}.`}</span></div>}
+      {!terminalHistory && task.terminal && <div className="task-banner" role="note"><span>This task runs in a terminal on {device.name}. It is watched from here and answered only there.</span></div>}
+      {!terminalHistory && !task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
+      {task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
+        <div className="task-banner" role="status">
+          <span>{task.agent} needs a decision in Terminal on {device.name}.</span>
+          {canUseTerminal && reachable && <button type="button" className="primary small" onClick={() => setView('terminal')}>Open Terminal</button>}
         </div>
       )}
-      {canRead && report === undefined && <p className="hint" role="status">Opening conversation…</p>}
-      {report === null && <p className="hint">Conversation unavailable. <button type="button" className="link" onClick={retry}>Try again</button></p>}
-
       {error && <p className="error" role="alert">{error}</p>}
-      {answered && <p className="hint remote-answer" role="status">Answer sent to {device.name}.</p>}
+
+      <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} confirmedEntries={entries}
+        state={task.turnOver ? 'idle' : task.state} active={reachable && !showTerminal} sending={sending} online={canRead}
+        hasEarlier={!!report?.history?.earlier} onEarlier={loadEarlier}
+        status={canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
+          : report === null ? <p className="hint">Conversation unavailable. <button type="button" className="link" onClick={retry}>Try again</button></p>
+            : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
+        onQuote={canSend && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
+        dock={answered || task.pending.length || canCompose ? <>
+      {answered && <p className="hint remote-answer" role="status">{answered.approval ? 'Approval' : 'Answer'} sent to {device.name}.</p>}
       {task.pending.map(request => {
+        const approval = request.kind !== 'question' ? request.approval : undefined
+        if (approval && answered?.request === request.id && answered.approval === approval) return null
         const choices = request.kind === 'question' && Array.isArray(request.choices)
           && request.choices.length <= 10 && request.choices.every(label => typeof label === 'string' && label.trim() && label.length <= 200)
           ? request.choices : []
+        const openInTerminal = canUseTerminal && !choices.length && !approval
+        const canRefuse = here && request.kind !== 'question'
         return (
           <section key={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
             <h3>
@@ -2175,54 +2541,78 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
             </h3>
             {request.kind === 'command' && <pre className="task-command">{request.command}</pre>}
             {request.kind === 'edit' && <ul className="task-files">{(request.files ?? []).map(file => <li key={file}>{file}</li>)}</ul>}
+            {request.folder && <p className="hint task-request-folder">{request.folder}</p>}
             {request.kind === 'question' && <p>{request.question}</p>}
             {choices.length > 0 && (
               <div className="row remote-choices" role="group" aria-label="Listed answers">
                 {choices.map((label, choice) => (
-                  <button key={choice} type="button" className="small" disabled={!canAct || busy || answered === request.id} onClick={() => void perform({ what: 'reply-choice', task: task.key, request: request.id, choice })}>
-                    {label}
+                  <button key={choice} type="button" className="small" disabled={!canAct || !!busy || answered?.request === request.id} onClick={() => void perform({ what: 'reply-choice', task: task.key, request: request.id, choice })}>
+                    {busy?.what === 'reply-choice' && busy.request === request.id && busy.choice === choice ? 'Answering…' : label}
                   </button>
                 ))}
               </div>
             )}
             {request.danger && <p className="task-why">{request.danger}</p>}
-            {here && request.kind !== 'question' && (
+            {(canRefuse || openInTerminal) && (
               <div className="row">
-                <button className="small" disabled={!canAct || busy} onClick={() => void perform({ what: 'refuse', task: task.key, request: request.id })}>Refuse</button>
+                {canRefuse && approval && <button type="button" className="primary small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'allow-once', task: task.key, request: request.id, token: approval })}>
+                  {busy?.what === 'allow-once' && busy.token === approval ? 'Allowing…' : 'Allow once'}
+                </button>}
+                {openInTerminal && <button type="button" className="small" disabled={!reachable} onClick={() => setView('terminal')}>
+                  {request.kind === 'question' ? 'Answer in Terminal' : 'Review in Terminal'}
+                </button>}
+                {canRefuse && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'refuse', task: task.key, request: request.id })}>
+                  {busy?.what === 'refuse' && busy.request === request.id ? 'Refusing…' : 'Refuse'}
+                </button>}
               </div>
             )}
-            {!choices.length && <p className="hint">
-              {request.kind === 'question' ? `Answer it on ${device.name}.` : `Allow it on ${device.name}.`}
-            </p>}
+            {!choices.length && !approval && !openInTerminal && <p className="hint">{request.kind === 'question' ? `Answer it on ${device.name}.` : `Allow it on ${device.name}.`}</p>}
           </section>
         )
       })}
-      {canSend && (
+      {canCompose && (
         <div className="task-reply-place">
-          {receipt && <p className="hint remote-answer" role="status">
-            {receipt === 'queued' ? `Message queued on ${device.name}.` : `Message sent to ${device.name}.`}
-          </p>}
+          {visibleSent.some(message => message.receipt === 'queued') && <p className="hint remote-answer" role="status">Message queued on {device.name}.</p>}
+          {quoted && <QuoteBar quote={quoted} onRemove={() => { setQuoted(null); replyText.current?.focus() }} />}
+          <PictureChips pictures={attached.pictures} onRemove={attached.remove} />
           <form className="task-reply" onSubmit={event => { event.preventDefault(); send() }}>
             <div className="reply-row">
+              {canAttach && <AttachButton onFiles={attachFiles} />}
               <textarea
+                ref={replyText}
                 rows={1}
                 value={draft}
                 maxLength={4_000}
-                disabled={busy}
-                placeholder={`Message ${task.agent}`}
+                placeholder={`Reply, or hold ${talkKey} and talk`}
                 aria-label="Reply to the agent"
                 onChange={event => setDraft(event.target.value)}
+                onPaste={canAttach ? event => { void attached.paste(event, setDraft)?.then(problem => setError(problem ?? '')) } : undefined}
                 onKeyDown={event => {
-                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
-                  event.preventDefault()
-                  send()
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    send()
+                  } else if (event.key === 'Escape' && quoted) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setQuoted(null)
+                  }
                 }}
               />
-              <button className="reply-send primary" disabled={busy || !draft.trim()} aria-label="Send"><Icon name="send" size={14} /></button>
+              {running && !hasReply ? (
+                <button type="button" className="reply-send stop" disabled={!canAct || !!busy} aria-label={busy?.what === 'stop' ? 'Stopping' : 'Stop'} onClick={() => void perform({ what: 'stop', task: task.key })}>
+                  {busy?.what === 'stop' ? <i className="row-spin" /> : <Icon name="stop" size={12} />}
+                </button>
+              ) : (
+                <button className={hasReply ? 'reply-send primary' : 'reply-send'} disabled={!canSend || !hasReply} aria-label="Send"><Icon name="send" size={14} /></button>
+              )}
             </div>
           </form>
         </div>
       )}
+      </> : undefined} />
+      </div>
+      </div>
     </div>
   )
 }

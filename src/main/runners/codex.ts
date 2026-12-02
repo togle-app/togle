@@ -184,6 +184,7 @@ const NOT_ANSWERED = 'The person did not answer.'
 
 class CodexTask extends TaskBase implements ScreenSide {
   readonly runner = 'codex' as const
+  protected override readonly supportsYolo = true
   private turnId: string | null = null
   /** The turn that ended last: its end may be heard before the answer that named it. */
   private lastEnded: string | null = null
@@ -478,13 +479,13 @@ class CodexTask extends TaskBase implements ScreenSide {
         reason: text(params.reason) || undefined,
         offersAlways: amendment.length > 0,
         ...(amendment.length ? { always: `Always allow commands that start with ${amendment.join(' ')}` } : {})
-      })
+      }, true)
       if (this.unanswered(id, answer)) return NO_ANSWER
       return { decision: commandDecisionOf(answer, amendment) }
     }
     if (method === 'item/fileChange/requestApproval') {
       const files = this.edits.get(text(params.itemId)) ?? (text(params.grantRoot) ? [text(params.grantRoot)] : [])
-      const answer = await this.ask({ id, kind: 'edit', folder: this.folder, reason: text(params.reason) || undefined, files, offersAlways: false })
+      const answer = await this.ask({ id, kind: 'edit', folder: this.folder, reason: text(params.reason) || undefined, files, offersAlways: false }, true)
       if (this.unanswered(id, answer)) return NO_ANSWER
       return { decision: decisionOf(answer) }
     }
@@ -940,6 +941,7 @@ export class CodexBackend implements Backend {
 
   async start(options: StartOptions): Promise<TaskHandle> {
     const server = await this.join(true)
+    options.checkAccess?.()
     const started = rec(await server.peer.request('thread/start', {
       cwd: options.folder,
       ephemeral: false,

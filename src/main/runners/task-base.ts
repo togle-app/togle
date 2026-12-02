@@ -1,6 +1,7 @@
 // What every running task has in common: its state, who is listening, and what it waits for. A backend adds how its
 // agent is spoken to; this keeps the questions in one place so each is answered once and the state follows them.
-import type { Decision, PendingRequest, RunnerKind, TaskEvent, TaskState } from '@shared/runner'
+import { randomUUID } from 'node:crypto'
+import type { Decision, PendingRequest, RunnerKind, SessionYolo, TaskEvent, TaskState } from '@shared/runner'
 import type { TaskHandle } from './types'
 
 /** What the person answered a waiting request with, as the backend hears it. */
@@ -8,6 +9,7 @@ export type Answer = { kind: 'decision'; decision: Decision } | { kind: 'text'; 
 
 interface Wait {
   request: PendingRequest
+  canAutoApprove: boolean
   settle: (answer: Answer) => void
 }
 
@@ -22,6 +24,9 @@ export abstract class TaskBase implements TaskHandle {
   private shown: TaskState = 'idle'
   private readonly listeners = new Set<(event: TaskEvent) => void>()
   private readonly waits = new Map<string, Wait>()
+  protected readonly supportsYolo: boolean = false
+  private yoloVersion?: string
+  private autoApprove?: () => boolean
   /** What happened so far, so that someone who starts listening late still hears all of it. */
   private readonly past: TaskEvent[] = []
 
@@ -32,6 +37,24 @@ export abstract class TaskBase implements TaskHandle {
 
   get pending(): readonly PendingRequest[] {
     return [...this.waits.values()].map((wait) => wait.request)
+  }
+
+  get yolo(): SessionYolo | undefined {
+    if (!this.supportsYolo) return
+    if (this.autoApprove && !this.autoApprove()) this.setYolo()
+    this.yoloVersion ??= randomUUID()
+    return { enabled: !!this.autoApprove, version: this.yoloVersion }
+  }
+
+  setYolo(allowed?: () => boolean): void {
+    if (!this.supportsYolo) return
+    if (allowed && (this.base === 'stopped' || this.base === 'failed')) throw new Error('Continue this session before enabling YOLO.')
+    this.autoApprove = allowed
+    this.yoloVersion = randomUUID()
+    if (!allowed) return
+    for (const { request, canAutoApprove } of [...this.waits.values()]) {
+      if (canAutoApprove && this.yolo?.enabled) this.answer(request.id, 'allow-once', true)
+    }
   }
 
   on(listener: (event: TaskEvent) => void): () => void {
@@ -62,6 +85,7 @@ export abstract class TaskBase implements TaskHandle {
   protected setBase(next: TaskState): void {
     this.base = next
     if (next === 'stopped' || next === 'failed') {
+      if (this.autoApprove) this.setYolo()
       this.waitingFor = undefined
       this.cancelRequests()
     }
@@ -82,11 +106,19 @@ export abstract class TaskBase implements TaskHandle {
   }
 
   /** The agent asks the person. Resolves with the answer, or `cancelled` when the task ends first. */
-  protected ask(request: PendingRequest): Promise<Answer> {
+  protected ask(request: PendingRequest, canReviewRemotely = false, canAutoApprove = canReviewRemotely): Promise<Answer> {
     if (this.base === 'stopped' || this.base === 'failed') return Promise.resolve({ kind: 'cancelled' })
-    return new Promise<Answer>((resolve) => {
-      this.waits.set(request.id, { request, settle: resolve })
+    const eligible = canAutoApprove && request.kind !== 'question'
+    if (eligible && this.yolo?.enabled) {
+      // Keep the activity in the log without publishing a pending approval to listeners.
       this.emit({ type: 'request', request })
+      this.emit({ type: 'request-ended', id: request.id, outcome: 'allowed', automatic: true })
+      return Promise.resolve({ kind: 'decision', decision: 'allow-once' })
+    }
+    const pending = canReviewRemotely ? { ...request, remoteApprovalId: randomUUID() } : request
+    return new Promise<Answer>((resolve) => {
+      this.waits.set(pending.id, { request: pending, canAutoApprove: eligible, settle: resolve })
+      this.emit({ type: 'request', request: pending })
       this.announce()
     })
   }
@@ -112,12 +144,12 @@ export abstract class TaskBase implements TaskHandle {
     this.announce()
   }
 
-  answer(requestId: string, decision: Decision): void {
+  answer(requestId: string, decision: Decision, automatic = false): void {
     const wait = this.waits.get(requestId)
     if (!wait || wait.request.kind === 'question') return
     this.waits.delete(requestId)
     wait.settle({ kind: 'decision', decision })
-    this.emit({ type: 'request-ended', id: requestId, outcome: decision === 'refuse' ? 'refused' : decision === 'allow-always' ? 'always' : 'allowed' })
+    this.emit({ type: 'request-ended', id: requestId, outcome: decision === 'refuse' ? 'refused' : decision === 'allow-always' ? 'always' : 'allowed', ...(automatic ? { automatic: true } : {}) })
     this.announce()
   }
 
