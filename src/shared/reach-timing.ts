@@ -1,4 +1,5 @@
 import type { PhoneSessionReport } from './phone-report'
+import type { RelayAdmissionTiming } from './cloudflare-client'
 
 export interface ConnectionTiming {
   kind: 'connection'
@@ -17,6 +18,12 @@ export interface ConversationTiming {
   receivedToRendererMs: number
   rendererToCommitMs: number
   commitToFrameMs: number
+}
+
+export interface AdmissionTiming extends RelayAdmissionTiming {
+  kind: 'admission'
+  device: ConnectionTiming['device']
+  accountTokenMs?: number
 }
 
 export interface SessionReadResult {

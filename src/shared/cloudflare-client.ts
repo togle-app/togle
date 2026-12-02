@@ -64,7 +64,7 @@ export const relayHttp = (relay: string): string => relay.replace(/^ws(s?):/, 'h
 
 export async function postToRelay(
   relay: string, endpoint: string, body: object, access: string | undefined, signal: AbortSignal, failure: string
-): Promise<Record<string, unknown>> {
+): Promise<{ body: Record<string, unknown>; headers: Headers }> {
   const request = new AbortController()
   const abort = () => request.abort()
   if (signal.aborted) abort()
@@ -81,11 +81,27 @@ export async function postToRelay(
       const error = failureBody?.error
       throw new RelayResponseError(response.status, typeof error === 'string' && error.length <= 240 ? error : failure)
     }
-    return await response.json()
+    return { body: await response.json(), headers: response.headers }
   } finally {
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
   }
+}
+
+const ADMISSION_STAGES = ['auth', 'owner', 'member', 'policy', 'lookup', 'worker'] as const
+type RelayAdmissionStages = Partial<Record<`${typeof ADMISSION_STAGES[number]}Ms`, number>>
+export type RelayAdmissionTiming = RelayAdmissionStages & { requestMs: number }
+
+function readAdmissionTiming(header: string | null): RelayAdmissionStages | undefined {
+  if (!header || header.length > 512) return
+  const metrics = header.split(',').map(metric => metric.trim())
+  const stages: RelayAdmissionStages = {}
+  for (const stage of ADMISSION_STAGES) {
+    const prefix = `togle-${stage};dur=`
+    const value = metrics.find(metric => metric.startsWith(prefix))?.slice(prefix.length)
+    if (value && /^\d{1,5}$/.test(value) && Number(value) <= 10_000) stages[`${stage}Ms`] = Number(value)
+  }
+  if (Object.keys(stages).length) return stages
 }
 
 function admissionToken({ token, expiresAt }: Record<string, unknown>): string {
@@ -97,7 +113,8 @@ function admissionToken({ token, expiresAt }: Record<string, unknown>): string {
 }
 
 export async function requestCloudflareAdmission(
-  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | SigningDevice, signal: AbortSignal
+  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | SigningDevice, signal: AbortSignal,
+  timing?: (value: RelayAdmissionTiming) => void
 ): Promise<string> {
   const { account, pass } = credential
   const claim = { owner: publicDeviceKeys(owner), pass }
@@ -105,8 +122,15 @@ export async function requestCloudflareAdmission(
   const origin = new URL(relayHttp(relay)).origin
   const body = typeof access === 'string' ? claim : { ...claim, deviceProof: { account, at,
     signature: signRelayText(access, DEVICE_PURPOSE + '\n' + JSON.stringify({ origin, pass, at })) } }
-  return admissionToken(await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,
-    'The Cloudflare relay could not admit this device.'))
+  const started = timing ? performance.now() : 0
+  const reply = await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,
+    'The Cloudflare relay could not admit this device.')
+  const token = admissionToken(reply.body)
+  if (timing) {
+    const requestMs = Math.round(performance.now() - started)
+    timing({ requestMs, ...readAdmissionTiming(reply.headers.get('Server-Timing')) })
+  }
+  return token
 }
 
 export async function requestCloudflarePair(
@@ -116,6 +140,7 @@ export async function requestCloudflarePair(
   const at = Date.now()
   const origin = new URL(relayHttp(relay)).origin
   const signature = signRelayText(identity, INVITE_PROOF + '\n' + JSON.stringify({ origin, invitation, guest, at }))
-  return admissionToken(await postToRelay(relay, '/invitations/admission', { invitation, guest, at, signature }, access, signal,
-    'Togle could not open this invitation.'))
+  const reply = await postToRelay(relay, '/invitations/admission', { invitation, guest, at, signature }, access, signal,
+    'Togle could not open this invitation.')
+  return admissionToken(reply.body)
 }

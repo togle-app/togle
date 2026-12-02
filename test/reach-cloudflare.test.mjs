@@ -79,6 +79,35 @@ test('forbidden Cloudflare admission backs off and cancels when the link stops',
     /could not admit/)
 })
 
+test('Cloudflare reports only recognized timings from a successful admission', async t => {
+  const { cloudflareRelayUrl, requestCloudflareAdmission } = await cloudflareForBuild(true)
+  const identity = makeIdentity()
+  const token = 'fixture.' + 'a'.repeat(86)
+  const stages = []
+  let grant = { token, expiresAt: Date.now() + 60_000 }
+  let header = 'togle-auth;dur=40, togle-owner;dur=17, togle-member;dur=-10, togle-policy;dur=0, ' +
+    'togle-lookup;dur=21, togle-worker;dur=61, cfEdge;dur=42, unrelated;desc="ignored"'
+  t.mock.method(globalThis, 'fetch', async () => {
+    await wait(60)
+    return Response.json(grant, { headers: header ? { 'Server-Timing': header } : {} })
+  })
+  const admit = () => requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access,
+    new AbortController().signal, value => stages.push(value))
+  assert.equal(await admit(), token)
+  assert.ok(stages[0].requestMs >= 45)
+  const { requestMs: _requestMs, ...worker } = stages[0]
+  assert.deepEqual(worker, { authMs: 40, ownerMs: 17, policyMs: 0, lookupMs: 21, workerMs: 61 })
+
+  header = undefined
+  assert.equal(await admit(), token)
+  assert.deepEqual(Object.keys(stages[1]), ['requestMs'])
+
+  header = 'togle-worker;dur=10'
+  grant = { ...grant, token: 'invalid' }
+  await assert.rejects(admit(), /invalid admission/)
+  assert.equal(stages.length, 2)
+})
+
 test('Cloudflare measures held connection stages and retries a dropped socket in 250 ms', async t => {
   const sockets = [], admissions = [], timings = []
   const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'server',
@@ -172,7 +201,8 @@ async function fastCourier() {
       if (response.destroyed) return
       const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
       credentials.set(token, member)
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ token, expiresAt: Date.now() + 60_000 }))
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Server-Timing': 'togle-lookup;dur=21' })
+        .end(JSON.stringify({ token, expiresAt: Date.now() + 60_000 }))
     } catch (error) {
       errors.push(error)
       response.writeHead(403).end()
@@ -262,9 +292,11 @@ test('stopping aborts timed Cloudflare admission before a socket can open', asyn
 test('a Cloudflare-only desktop registers before opening its primary connection', async t => {
   const fast = await fastCourier()
   const store = memoryStore()
+  const timing = []
   const desktop = new Reach({
     courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
-    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+    timing: value => timing.push(value),
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => wait(60, access) }
   })
   t.after(async () => { desktop.stop(); await fast.close() })
   await desktop.start()
@@ -274,6 +306,11 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   assert.deepEqual(fast.setups, [desktop.state().me.device])
   assert.equal(store.values.get('reach-book').account, account)
   assert.ok(fast.members.has(desktop.state().me.device))
+  const admission = timing.find(value => value.kind === 'admission')
+  assert.ok(admission.accountTokenMs >= 45)
+  assert.equal(admission.device, 'computer')
+  assert.equal(admission.lookupMs, 21)
+  assert.equal(timing.find(value => value.kind === 'connection').outcome, 'welcome')
   assert.deepEqual(fast.errors, [])
 })
 

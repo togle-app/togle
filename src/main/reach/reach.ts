@@ -12,6 +12,7 @@ import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
+import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
 import type { RunnerStatus, StartRequest, TaskView, ViewRequest } from '@shared/runner'
@@ -28,7 +29,7 @@ import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from 
 import { canMessageFromPhone, hideSecrets, pilotQuestion, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareGroup, type RelayPass } from './cloudflare'
-import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission as admitCloudflare, requestCloudflarePair } from '@shared/cloudflare-client'
+import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
@@ -92,7 +93,7 @@ export interface ReachOptions {
   open?: LinkOptions['open']
   delays?: number[]
   presence?: LinkOptions['presence']
-  timing?: LinkOptions['timing']
+  timing?: (value: ConnectionTiming | AdmissionTiming) => void
 }
 
 /** What passes between two devices, inside a locked box. */
@@ -1639,11 +1640,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private async admitCloudflareMember(signal: AbortSignal): Promise<string> {
     const claim = this.cloudflareMember()
     if (!claim) throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
-    const access = this.options.kind === 'server' ? this.identity : await this.options.account?.token()
+    const { kind, timing } = this.options
+    const started = timing && kind !== 'server' ? performance.now() : undefined
+    const access = kind === 'server' ? this.identity : await this.options.account?.token()
     if (!access || signal.aborted || (typeof access === 'string' && this.options.account?.who()?.user !== claim.credential.account)) {
       throw new Error('Sign in with the Togle account used by the managing computer.')
     }
-    const args = [this.options.courier, claim.owner, claim.credential, access, signal] as const
+    const accountTokenMs = started === undefined ? undefined : Math.round(performance.now() - started)
+    const report = timing && ((value: RelayAdmissionTiming) => timing({ kind: 'admission', device: kind, accountTokenMs, ...value }))
+    const args = [this.options.courier, claim.owner, claim.credential, access, signal, report] as const
     if (this.identity && this.book?.manages(this.identity.device)) return requestCloudflareAdmission(...args)
     try {
       return await admitCloudflare(...args)

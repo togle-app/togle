@@ -1,7 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import {
   CLOUDFLARE_RELAY, RelayResponseError, postToRelay, publicDeviceKeys, relayHttp,
-  requestCloudflareAdmission as admit, signRelayText, type DeviceKeys, type RelayPass
+  requestCloudflareAdmission as admit, signRelayText, type DeviceKeys, type RelayAdmissionTiming, type RelayPass
 } from '@shared/cloudflare-client'
 import type { Identity } from './crypto'
 import { recoveryPublicKey, signRecoveryText, type RecoveryKey } from './recovery'
@@ -25,10 +25,11 @@ export function cloudflareRelayUrl(value?: string): string | undefined {
 export const hostedCloudflareRelay = CLOUDFLARE_RELAY
 
 export async function requestCloudflareAdmission(
-  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | Identity, signal: AbortSignal
+  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | Identity, signal: AbortSignal,
+  timing?: (value: RelayAdmissionTiming) => void
 ): Promise<string> {
   try {
-    return await admit(relay, owner, credential, access, signal)
+    return await admit(relay, owner, credential, access, signal, timing)
   } catch (error) {
     // Back off outside the account rollout while allowing the app to cancel on sign-out or exit.
     if (error instanceof RelayResponseError && error.status === 403) await wait(DENIED_RETRY_DELAY, undefined, { signal, ref: false })
@@ -47,13 +48,15 @@ export async function requestCloudflareGroup(
   if (previous) {
     const fields = { account, owner, recovery, previousOwner: previous.owner, at }
     const message = 'togle-courier-group-recovery-v1\n' + JSON.stringify({ origin, ...fields })
-    result = await postToRelay(relay, '/groups/recover', { ...fields, signature: signRelayText(identity, message),
+    const reply = await postToRelay(relay, '/groups/recover', { ...fields, signature: signRelayText(identity, message),
       recoveryProof: signRecoveryText(previous, message) }, access, signal, 'Togle could not recover your devices.')
+    result = reply.body
   } else {
     const fields = { account, owner, recovery, at }
     const message = 'togle-courier-group-setup-v1\n' + JSON.stringify({ origin, ...fields })
-    result = await postToRelay(relay, '/groups', { ...fields, signature: signRelayText(identity, message) }, access, signal,
+    const reply = await postToRelay(relay, '/groups', { ...fields, signature: signRelayText(identity, message) }, access, signal,
       'Togle could not create the device group.')
+    result = reply.body
   }
   if (result.owner !== identity.device || result.recoveryConfigured !== true) throw new Error('The relay did not confirm this device group.')
 }
