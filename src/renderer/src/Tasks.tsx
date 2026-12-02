@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { remoteTaskKey, type DeviceTasks, type RemoteAct, type RemoteGroupChange, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
+import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
@@ -578,6 +578,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [groupMenu, setGroupMenu] = useState<{ at: Point; key: string } | null>(null)
   const [now, setNow] = useState(Date.now())
   const [showEarlier, setShowEarlier] = useKeptState('agents.earlier', false)
+  const [showArchived, setShowArchived] = useKeptState('agents.archived', false)
+  const [removing, setRemoving] = useState<{ key: string; title: string }>()
   const listBox = useRef<HTMLElement>(null)
   const tasksBox = useRef<HTMLDivElement>(null)
   // How wide the list is, and whether it is hidden: what the person set by dragging its edge (panes.ts).
@@ -590,6 +592,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const reach = useReach()
   const listedRemote = useRemoteTasks(reach ? reach.available && reach.standing === 'member' : undefined)
   const remote = listedRemote ?? []
+  const queued = useReplyOutbox(reach?.available === true && reach.standing === 'member')
   const remoteConnected = reach?.link === 'member' && reach.connection === 'on'
   const localFold = 'device:this-computer'
   const localFolded = folded.has(localFold)
@@ -725,12 +728,38 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   }, [focus?.key, focus?.seq, tasks, views, act])
 
   const installed = status.filter((s) => s.installed)
+  const visibility = arrangement.visibility ?? {}
+  const activeTasks = tasks.filter(task => !visibility[task.key])
+  const knownRemote = new Set(remote.flatMap(device => device.tasks.map(task => remoteKey(device.device, task.key))))
+  const queuedOutOfView = (queued ?? []).filter(reply => {
+    const key = remoteKey(reply.device, reply.task)
+    return !knownRemote.has(key) || visibility[key] === 'removed'
+  })
+  const archived = [
+    ...tasks.filter(task => visibility[task.key] === 'archived').map(task => ({ key: task.key, title: task.title, device: 'This computer' })),
+    ...remote.flatMap(device => device.tasks.flatMap(task => {
+      const key = remoteKey(device.device, task.key)
+      return visibility[key] === 'archived' ? [{ key, title: task.title, device: device.name }] : []
+    }))
+  ]
+  const changeVisibility = async (key: string, next: 'archived' | 'removed' | 'active'): Promise<void> => {
+    try {
+      await changeGroups({ kind: 'session-visibility', task: key, visibility: next }, true)
+      if (next === 'archived') setShowArchived(true)
+      if (next !== 'active') setSelected(current => current === key ? undefined : current)
+    } catch (caught) {
+      setError(errorText(caught))
+    }
+  }
+  const manage = (key: string, title: string): ReactNode => <SessionMenu key={key} hidden={!!visibility[key]}
+    onVisibility={() => void changeVisibility(key, visibility[key] ? 'active' : 'archived')}
+    onRemove={visibility[key] === 'removed' ? undefined : () => setRemoving({ key, title })} />
   // In the list: what waits for you or works, what finished within a day, and what finished that you have not opened (that
   // never folds away unseen). Older tasks fold under Earlier. Both are organized the same way (groupTasks), with the person's
   // own arrangement over Togle's: the groups they made, the names they gave, the tasks they moved.
   const recent = (task: TaskView): boolean => needsYou(task) || task.state === 'working' || isFresh(task) || now - task.updatedAt < RECENT_MS
-  const shown = groupTasks(tasks.filter(recent), arrangement, true)
-  const earlier = tasks.filter((task) => !recent(task))
+  const shown = groupTasks(activeTasks.filter(recent), arrangement, true)
+  const earlier = activeTasks.filter((task) => !recent(task))
   const earlierGroups = groupTasks(earlier, arrangement, false)
   // Which group each task is in, as the list shows it: a task's header shows the same, and a row names its folder when its
   // group is not its folder's.
@@ -948,8 +977,27 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         </>}
         </div>
         </section>
-        {remote.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
+        {remote.map(device => <RemoteDeviceGroups key={device.device} device={{
+          ...device, tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)])
+        }} now={now} selected={selected}
           connected={remoteConnected} folded={folded} toggleFold={toggleFold} select={setSelected} problem={setError} />)}
+        {archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
+          <button type="button" className="link task-earlier-toggle" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
+            Archived · {archived.length}
+          </button>
+          {showArchived && <div className="task-list">{archived.map(item =>
+            <button key={item.key} type="button" className="archived-session" aria-pressed={selected === item.key} onClick={() => setSelected(item.key)}>
+              <span>{item.title}</span><small>{item.device}</small>
+            </button>
+          )}</div>}
+        </section>}
+        {queuedOutOfView.length > 0 && <details className="task-earlier">
+          <summary>Outbox · {queuedOutOfView.length}</summary>
+          <ReplyQueue replies={queuedOutOfView} waiting={reply => {
+            const name = remote.find(host => host.device === reply.device)?.name
+            return name ? `Queued for ${name}` : 'Waiting for the device'
+          }} problem={setError} />
+        </details>}
         {/* With Reach in this Togle and no other device yet: where the design says Togle mentions more than one device. */}
         {reach?.available && reach.standing !== 'member' && (
           <div className="task-device task-devices-mention">
@@ -960,6 +1008,17 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         )}
       </aside>
       {makingGroup && <GroupNameDialog devices={groupDevices} onClose={() => setMakingGroup(false)} onSave={createGroup} />}
+      {removing && <FormOver label="Remove session" onClose={() => setRemoving(undefined)} onSubmit={() => {
+        setRemoving(undefined)
+        void changeVisibility(removing.key, 'removed')
+      }}>
+        <h3>Remove session</h3>
+        <p>Remove “{removing.title}” from Agents on this device? The agent’s conversation stays on its device.</p>
+        <div className="row">
+          <button type="button" className="small" onClick={() => setRemoving(undefined)}>Cancel</button>
+          <button type="submit" className="danger small">Remove from Togle</button>
+        </div>
+      </FormOver>}
       <ResizeHandle
         label="Resize the task list"
         className="list-handle"
@@ -993,6 +1052,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             device={remoteSelected.device}
             task={remoteSelected.task}
             now={now}
+            sessionMenu={manage(remoteKey(remoteSelected.device.device, remoteSelected.task.key), remoteSelected.task.title)}
+            queued={queued?.filter(reply => reply.device === remoteSelected.device.device && reply.task === remoteSelected.task.key) ?? null}
             connected={remoteConnected}
             onBack={() => setSelected(undefined)}
             act={remoteAct => api.reachAct(remoteSelected.device.device, remoteAct)}
@@ -1006,6 +1067,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             key={detail.task.key}
             detail={detail}
             now={now}
+            sessionMenu={manage(detail.task.key, detail.task.title)}
             onBack={() => setSelected(undefined)}
             onAnswer={(requestId, decision) => act(() => api.answerRunnerTask(detail.task.key, requestId, decision))}
             onYolo={(enabled, version) => act(() => api.setRunnerYolo(detail.task.key, enabled, version))}
@@ -1245,10 +1307,25 @@ function TaskSetupNotice({ issue, agent, device, request, onTerminal }: {
   )
 }
 
+function SessionMenu({ hidden, onVisibility, onRemove }: { hidden: boolean; onVisibility: () => void; onRemove?: () => void }) {
+  const [at, setAt] = useState<Point>()
+  const close = useCallback(() => setAt(undefined), [])
+  const items = [{ label: hidden ? 'Restore to Agents' : 'Archive session', onSelect: onVisibility }]
+  return <>
+    <button type="button" className="ghost small" aria-label="Manage session" aria-haspopup="menu" aria-expanded={!!at} onClick={event => {
+      if (at) { close(); return }
+      const rect = event.currentTarget.getBoundingClientRect()
+      setAt({ x: rect.right - 140, y: rect.bottom + 4 })
+    }}>⋯</button>
+    {at && <PointMenu at={at} label="Manage session" items={onRemove ? [...items, { label: 'Remove from Togle', onSelect: onRemove }] : items} onClose={close} />}
+  </>
+}
+
 interface PanelProps {
   detail: TaskDetail
   now: number
   onBack: () => void
+  sessionMenu: ReactNode
   onAnswer: (requestId: string, decision: 'allow-once' | 'allow-always' | 'refuse') => void
   onReply: (requestId: string, text: string) => void
   /** Sends words to the agent: null when they went in, else why they did not. */
@@ -1295,7 +1372,7 @@ function usePressed(task: TaskView): [string | undefined, (name: string, work: (
   return [pressed, press]
 }
 
-function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onYolo, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
+function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onYolo, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
   const { task, log } = detail
   const talkKey = useHotkeys().find((key) => key.id === 'dictate')?.keys || 'F9'
   // A task whose agent has a screen Togle can show is seen in two views; any other task has the one it has.
@@ -1783,6 +1860,7 @@ function TaskPanel({ detail, onBack, onAnswer, onReply, onSend, onHeld, onInterr
           <h2 title={task.title}>{task.title}</h2>
         </div>
         <div className="task-actions">
+          {sessionMenu}
           {/* No Stop in the header, in either view. In Chat it is the reply box's round button (it is Send while words are typed). In Terminal
               the agent's own screen is shown, and it is stopped there, with Esc (Ctrl+C in Hermes), as in any terminal. */}
           {task.mine && task.commandsRunning && task.state === 'stopped' && (
@@ -2287,8 +2365,36 @@ type RemoteReply = SentMessage & { action: RemoteSend; receipt?: PhoneDelivery; 
 const NO_REMOTE_REPLIES: RemoteReply[] = []
 const remoteSends = new Map<string, Promise<void>>()
 
+function useReplyOutbox(member: boolean): QueuedRemoteReply[] | null {
+  const [queued, setQueued] = useState<QueuedRemoteReply[] | null>(null)
+  useEffect(() => {
+    if (!member) { setQueued(null); return }
+    let read = 0
+    const refresh = async () => {
+      const turn = ++read
+      const replies = await api.queuedReachReplies().catch(() => [])
+      if (turn === read) setQueued(replies)
+    }
+    void refresh()
+    const stop = api.onReachChanged(() => void refresh())
+    return () => { read++; stop() }
+  }, [member])
+  return member ? queued : null
+}
+
+function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[]; waiting: (reply: QueuedRemoteReply) => string; problem: (error: string) => void }) {
+  return <div className="remote-outbox" aria-label="Queued replies" role="region">
+    {replies.map(reply => <div key={reply.id} className="remote-outbox-reply">
+      <div><b>{reply.state === 'failed' ? 'Reply needs attention' : reply.state === 'sending' ? 'Sending' : waiting(reply)}</b>
+        <p>{reply.text}</p>{reply.error && <p role="status">{reply.error}</p>}</div>
+      <button type="button" className="ghost small" disabled={reply.state === 'sending'} onClick={() =>
+        void api.cancelQueuedReachReply(reply.device, reply.id).catch(failure => problem(errorText(failure)))}>Remove</button>
+    </div>)}
+  </div>
+}
+
 /** A shared task, its current request, and the actions the host offers. */
-function RemotePanel({ device, task, now, connected, onBack, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; act: (remote: RemoteAct) => Promise<PhoneDelivery | undefined> }) {
+function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; act: (remote: RemoteAct) => Promise<PhoneDelivery | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
@@ -2298,6 +2404,8 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
   const [draft, setDraft] = useKeptState(`reply:${key}`, '')
   const [quoted, setQuoted] = useKeptState<string | null>(`quote:${key}`, null)
   const [sent, setSent] = useKeptState(`sent:${key}`, NO_REMOTE_REPLIES)
+  const [queueing, setQueueing] = useState(false)
+  const savingQueue = useRef(false)
   const replyText = useRef<HTMLTextAreaElement>(null)
   const attached = useAttached(key, true)
   const attachFiles = (files: File[]): void => { void attached.attach(files).then(problem => setError(problem ?? '')) }
@@ -2311,8 +2419,10 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
   const shared = sharesConversation(device, task)
   const canRead = connected && shared && device.online
   const canCompose = shared && here && device.canAct === true && task.canSend === true
-  const canSend = canRead && canCompose
+  const queueBeforeSend = !reachable || queued?.some(reply => reply.state !== 'failed') === true
+  const canSend = canRead && canCompose && queued !== null && !queueBeforeSend
   const canAttach = canCompose && device.attachments === true
+  const canQueue = canCompose && queueBeforeSend && !attached.pictures.length && !!draft.trim()
   const hasReply = !!draft.trim() || (canAttach && attached.pictures.length > 0)
   const canUseTerminal = task.mine && task.remoteTerminal === true
   const terminalGuard = task.setup ? undefined : task.agent === 'Claude Code' ? 'claude'
@@ -2413,10 +2523,23 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
   function send(): void {
     const text = draft.trim()
     const files = canAttach ? attached.pictures : []
-    if (!canSend || (!text && !files.length)) return
+    if ((!canSend && !canQueue) || (!text && !files.length) || savingQueue.current) return
     const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
     const at = Date.now()
     const action: RemoteSend = { what: 'send-message', task: task.key, id, createdAt: at, text, ...(quoted ? { quote: quoted } : {}) }
+    if (!canSend) {
+      savingQueue.current = true
+      setQueueing(true)
+      setError('')
+      void api.queueReachReply(device.device, action).then(() => {
+        setDraft(current => current === draft ? '' : current)
+        setQuoted(current => current === quoted ? null : current)
+      }, failure => setError(errorText(failure))).finally(() => {
+        savingQueue.current = false
+        setQueueing(false)
+      })
+      return
+    }
     const body = quoted ? withQuote(quoted, text) : text
     const attachments = files.length ? files.map(file => ({ name: attachmentName(file.name) })) : undefined
     setDraft('')
@@ -2448,6 +2571,7 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
           <h2 title={task.title}>{task.title}</h2>
         </div>
         <div className="task-actions">
+          {sessionMenu}
           {handoff && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
             if (!takeOverToken) return
             if (handoff.interrupts) setConfirmHandoff(takeOverToken)
@@ -2522,8 +2646,8 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
         status={canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
           : report === null ? <p className="hint">Conversation unavailable. <button type="button" className="link" onClick={retry}>Try again</button></p>
             : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
-        onQuote={canSend && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
-        dock={answered || task.pending.length || canCompose ? <>
+        onQuote={canCompose && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
+        dock={answered || task.pending.length || canCompose || queued?.length ? <>
       {answered && <p className="hint remote-answer" role="status">{answered.approval ? 'Approval' : 'Answer'} sent to {device.name}.</p>}
       {task.pending.map(request => {
         const approval = request.kind !== 'question' ? request.approval : undefined
@@ -2570,9 +2694,13 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
           </section>
         )
       })}
+      {!!queued?.length && <ReplyQueue replies={queued} waiting={() => `Queued for ${device.name}`} problem={setError} />}
       {canCompose && (
         <div className="task-reply-place">
           {visibleSent.some(message => message.receipt === 'queued') && <p className="hint remote-answer" role="status">Message queued on {device.name}.</p>}
+          {queueBeforeSend && attached.pictures.length > 0 && <p className="hint remote-answer">
+            {reachable ? 'Attachments can be sent after the queued replies.' : 'Attachments can be sent when the device reconnects.'}
+          </p>}
           {quoted && <QuoteBar quote={quoted} onRemove={() => { setQuoted(null); replyText.current?.focus() }} />}
           <PictureChips pictures={attached.pictures} onRemove={attached.remove} />
           <form className="task-reply" onSubmit={event => { event.preventDefault(); send() }}>
@@ -2604,7 +2732,10 @@ function RemotePanel({ device, task, now, connected, onBack, act }: { device: De
                   {busy?.what === 'stop' ? <i className="row-spin" /> : <Icon name="stop" size={12} />}
                 </button>
               ) : (
-                <button className={hasReply ? 'reply-send primary' : 'reply-send'} disabled={!canSend || !hasReply} aria-label="Send"><Icon name="send" size={14} /></button>
+                <button className={queueBeforeSend ? 'reply-send primary queue-reply' : hasReply ? 'reply-send primary' : 'reply-send'}
+                  disabled={queueing || (queueBeforeSend ? !canQueue : !canSend || !hasReply)} aria-label={queueBeforeSend ? 'Queue reply' : 'Send'}>
+                  {!queueBeforeSend ? <Icon name="send" size={14} /> : queueing ? 'Saving…' : 'Queue'}
+                </button>
               )}
             </div>
           </form>

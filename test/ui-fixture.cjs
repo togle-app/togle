@@ -360,7 +360,12 @@ module.exports = function install(fixture) {
     record('changeTaskGroups', [change])
     const next = clone(groups)
     const made = key => next.made.some(group => 'made:' + group.id === key)
-    if (change.kind === 'make' && change.name.trim() && !next.made.some(group => group.id === change.id)) next.made.push({ id: change.id, name: change.name.trim() })
+    if (change.kind === 'session-visibility') {
+      next.visibility ??= {}
+      if (change.visibility === 'active') delete next.visibility[change.task]
+      else next.visibility[change.task] = change.visibility
+    }
+    else if (change.kind === 'make' && change.name.trim() && !next.made.some(group => group.id === change.id)) next.made.push({ id: change.id, name: change.name.trim() })
     else if (change.kind === 'rename' && change.group.startsWith('made:')) { const group = next.made.find(item => 'made:' + item.id === change.group); if (group && change.name.trim()) group.name = change.name.trim() }
     else if (change.kind === 'rename') { if (change.name.trim()) next.names[change.group] = change.name.trim(); else delete next.names[change.group] }
     else if (change.kind === 'remove' && made(change.group)) { next.made = next.made.filter(group => 'made:' + group.id !== change.group); for (const [task, at] of Object.entries(next.placed)) if (at.group === change.group) delete next.placed[task]; for (const key of ['folded', 'earlierFolded']) next[key] = next[key].filter(at => at.group !== change.group) }
@@ -486,6 +491,19 @@ module.exports = function install(fixture) {
     })
     const reachChanged = () => emit('onReachChanged')
     setReachLink = link => { reach = { ...reach, link }; reachChanged() }
+    const queuedReplies = []
+    api.queueReachReply = async (device, act) => {
+      record('queueReachReply', [device, act])
+      queuedReplies.push({ ...act, device, state: 'waiting' })
+      reachChanged()
+    }
+    api.queuedReachReplies = async () => clone(queuedReplies)
+    api.cancelQueuedReachReply = async (device, id) => {
+      record('cancelQueuedReachReply', [device, id])
+      const index = queuedReplies.findIndex(reply => reply.device === device && reply.id === id)
+      if (index >= 0) queuedReplies.splice(index, 1)
+      reachChanged()
+    }
     setRemoteTask = (key, change) => {
       const task = remote.flatMap(device => device.tasks).find(task => task.key === key)
       if (!task) throw new Error('No remote task ' + key)
@@ -557,7 +575,7 @@ module.exports = function install(fixture) {
       if (request.op === 'close') { streamFrom = undefined; return }
       if (request.op === 'watch') {
         streamFrom = request.from
-        output += '\r\nOutput sent by the VPS'
+        output += '\r\nOutput sent by the VPS' + (fixture.terminalLink ? '\r\nhttps://example.test/checks' : '')
         queueMicrotask(pushOutput)
       }
       if (fixture.liveTerminal) {
@@ -848,6 +866,13 @@ module.exports = function install(fixture) {
   // A task in a terminal of Togle's own: what it printed (a test adds to it with onTerminalData), and what is sent to it.
   const terminals = new Map()
   api.terminalRead = async key => { record('terminalRead', [key]); return clone(terminals.get(key) ?? { text: '', end: 0 }) }
+  api.copyTerminal = async text => { record('copyTerminal', [text]) }
+  api.pasteTerminal = async () => {
+    record('pasteTerminal', [])
+    const data = new DataTransfer()
+    data.setData('text/plain', fixture.clipboardText ?? 'Clipboard text')
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  }
   api.terminalWrite = async (key, data) => {
     record('terminalWrite', [key, data])
     if (key === folderReviewKey && data === 'y') folderTrusted = true

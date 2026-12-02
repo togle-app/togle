@@ -194,6 +194,8 @@ export interface TogleApi {
   terminalWrite(key: string, data: string): Promise<void>
   /** The size that terminal is shown at, in characters. */
   terminalResize(key: string, cols: number, rows: number): Promise<void>
+  copyTerminal(text: string): Promise<void>
+  pasteTerminal(): Promise<void>
   /**
    * A picture pasted into a terminal (a screenshot), as its bytes and type: kept as a file for a week in Togle's own folder,
    * whose path goes into the terminal for the agent to attach. The path comes back.
@@ -323,6 +325,9 @@ export interface TogleApi {
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */
   reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./phone-report').PhoneDelivery | undefined>
+  queueReachReply(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>): Promise<void>
+  queuedReachReplies(): Promise<import('./reach').QueuedRemoteReply[]>
+  cancelQueuedReachReply(device: string, reply: string): Promise<void>
   reachSendFiles(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>, files: import('./remote-attachments').FileInput[]): Promise<import('./phone-report').PhoneDelivery | undefined>
   /** The small notice window is told what to show: a task that waits or finished, or null for nothing. */
   onTaskNotice(cb: (notice: TaskNotice | null) => void): Unsubscribe

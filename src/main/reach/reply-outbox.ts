@@ -1,0 +1,146 @@
+import { isDeviceId } from '@shared/courier-protocol'
+import type { QueuedRemoteReply, RemoteAct } from '@shared/reach'
+import { attachmentId } from '@shared/remote-attachments'
+import type { PhoneDelivery } from '@shared/phone-report'
+import type { ReachStore } from './reach'
+
+type Message = Extract<RemoteAct, { what: 'send-message' }>
+type StoredReply = Omit<QueuedRemoteReply, 'state'> & { began?: number }
+type Readiness = 'ready' | 'wait' | 'denied'
+export const OUTBOX_FILE = 'reach-reply-outbox'
+const LIMIT = 60
+const RECEIPT_WINDOW = 24 * 60 * 60_000
+
+/** A host's negative reply is final. A transport failure can be retried with the original request ID. */
+export class RemoteReplyRefused extends Error {}
+
+function valid(reply: StoredReply): boolean {
+  return !!reply && isDeviceId(reply.device) && attachmentId(reply.id) && typeof reply.task === 'string' && !!reply.task && reply.task.length <= 200 &&
+    typeof reply.text === 'string' && !!reply.text.trim() && reply.text.length <= 4_000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(reply.text) &&
+    (reply.quote === undefined || (typeof reply.quote === 'string' && reply.quote.length <= 500)) && Number.isSafeInteger(reply.at) &&
+    (reply.began === undefined || Number.isSafeInteger(reply.began)) && (reply.error === undefined || typeof reply.error === 'string')
+}
+
+export class ReplyOutbox {
+  private entries: StoredReply[] = []
+  private writing: Promise<void> = Promise.resolve()
+  private readonly busy = new Set<string>()
+  private readonly pendingWake = new Set<string>()
+  private readonly sending = new Set<string>()
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>()
+  private stopped = false
+  private readable = false
+
+  constructor(private readonly store: ReachStore, private readonly now: () => number, private readonly changed: () => void,
+    private readonly readiness: (device: string, task: string) => Readiness,
+    private readonly send: (device: string, message: Message) => Promise<PhoneDelivery | undefined>) {}
+
+  async load(): Promise<void> {
+    const saved = await this.store.read<StoredReply[]>(OUTBOX_FILE)
+    if (saved !== null && (!Array.isArray(saved) || !saved.every(valid))) throw new Error('Couldn’t read queued replies.')
+    this.entries = saved ?? []
+    this.readable = true
+  }
+
+  list(device?: string, task?: string): QueuedRemoteReply[] {
+    return this.entries.filter(reply => (!device || reply.device === device) && (!task || reply.task === task)).map(({ began: _began, ...reply }) => ({
+      ...reply, state: reply.error ? 'failed' : this.sending.has(reply.id) ? 'sending' : 'waiting'
+    }))
+  }
+
+  async add(device: string, message: Message): Promise<void> {
+    const { id, task, text, quote } = message
+    const reply = { device, task, id, text, quote, at: this.now() }
+    if (!valid(reply)) throw new Error('This reply could not be queued.')
+    await this.update(entries => {
+      const existing = entries.find(item => item.id === id)
+      if (existing?.device === device && existing.task === task && existing.text === text && existing.quote === quote) return entries
+      if (existing) throw new Error('Compose this reply again.')
+      if (entries.length >= LIMIT) throw new Error('The reply queue is full. Remove a queued reply first.')
+      return [...entries, reply]
+    })
+    this.wake(device)
+  }
+
+  async remove(device: string, id: string): Promise<void> {
+    await this.update(entries => {
+      if (this.sending.has(id)) throw new Error('Wait for the reply to finish sending.')
+      return entries.filter(entry => entry.device !== device || entry.id !== id)
+    })
+  }
+
+  async discard(device?: string): Promise<void> {
+    await this.update(entries => entries.filter(entry => device !== undefined && entry.device !== device))
+  }
+
+  wake(device: string): void {
+    if (this.stopped || !this.readable || this.retries.has(device)) return
+    if (!this.entries.some(reply => reply.device === device && !reply.error)) return
+    if (this.busy.has(device)) { this.pendingWake.add(device); return }
+    this.busy.add(device)
+    void this.flush(device).catch(() => this.retry(device)).finally(() => {
+      this.busy.delete(device)
+      if (this.pendingWake.delete(device)) this.wake(device)
+    })
+  }
+
+  stop(): void {
+    this.stopped = true
+    for (const timer of this.retries.values()) clearTimeout(timer)
+    this.retries.clear()
+  }
+
+  private retry(device: string): void {
+    if (this.stopped || this.retries.has(device)) return
+    const timer = setTimeout(() => { this.retries.delete(device); this.wake(device) }, 5_000)
+    timer.unref?.()
+    this.retries.set(device, timer)
+  }
+
+  private async flush(device: string): Promise<void> {
+    while (!this.stopped) {
+      const entry = this.entries.find(reply => reply.device === device && !reply.error)
+      if (!entry) return
+      const { id, task, text, quote } = entry
+      const ready = this.readiness(device, task)
+      if (ready === 'wait') return
+      if (ready === 'denied' || (entry.began !== undefined && entry.began + RECEIPT_WINDOW <= this.now())) {
+        await this.fail(id, ready === 'denied' ? 'The device is no longer accepting replies for this session.' : 'Delivery could not be confirmed. Check the conversation before sending again.')
+        continue
+      }
+      this.sending.add(id)
+      this.changed()
+      try {
+        const createdAt = entry.began ?? this.now()
+        if (entry.began === undefined) await this.update(entries => entries.map(reply => reply.id === id ? { ...reply, began: createdAt } : reply))
+        if (this.stopped || this.readiness(device, task) !== 'ready') return
+        const result = await this.send(device, { what: 'send-message', id, task, text, quote, createdAt })
+        if (result !== 'sent' && result !== 'queued') throw new RemoteReplyRefused('Check the conversation before sending again.')
+        await this.update(entries => entries.filter(reply => reply.id !== id))
+      } catch (error) {
+        if (error instanceof RemoteReplyRefused) await this.fail(id, error.message)
+        else { this.retry(device); return }
+      } finally {
+        this.sending.delete(id)
+        this.changed()
+      }
+    }
+  }
+
+  private fail(id: string, error: string): Promise<void> {
+    return this.update(entries => entries.map(entry => entry.id === id ? { ...entry, error: error.slice(0, 240) } : entry))
+  }
+
+  private update(change: (entries: StoredReply[]) => StoredReply[]): Promise<void> {
+    const write = this.writing.then(async () => {
+      if (!this.readable) throw new Error('Queued replies are unavailable.')
+      const next = change(this.entries)
+      if (next === this.entries) return
+      await this.store.write(OUTBOX_FILE, next)
+      this.entries = next
+      this.changed()
+    })
+    this.writing = write.catch(() => undefined)
+    return write
+  }
+}

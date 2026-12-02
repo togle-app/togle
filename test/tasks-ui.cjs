@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url')
 app.disableHardwareAcceleration()
 
 const project = path.resolve(__dirname, '..')
+const headerActions = '.task-actions > button:not([aria-label="Manage session"])'
 const artifacts = path.join(__dirname, '.work', 'tasks-ui')
 const data = path.join(artifacts, 'data-' + process.pid)
 // Empty: Windows reuses process ids, and an earlier run's profile would still hold what its windows kept (the task box's folder).
@@ -239,13 +240,13 @@ async function checkTasks(T, agent) {
   assert.equal(await ui.evaluate("!!document.querySelector('.task-cmd[data-status=running] .row-spin')"), true)
   assert.match(await ui.evaluate("document.querySelector('.task-cmd .row-time').textContent"), /^\d+:\d\d$/)
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false)
-  assert.deepEqual(await texts(ui, '.task-actions button'), [], 'no Stop button in the header: Stop is the round button of the reply box')
+  assert.deepEqual(await texts(ui, headerActions), [], 'no Stop button in the header: Stop is the round button of the reply box')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply .reply-send.stop')?.getAttribute('aria-label')"), 'Stop', 'while it works and nothing is typed, Send is Stop')
   await ui.capture('tasks-working')
   await ui.click('.task-reply .reply-send', 'Stop')
   await ui.wait("document.querySelector('.state-chip')?.textContent==='Stopped'")
   assert.deepEqual((await ui.calls('stopRunnerTask')).map(call => call.args), [['claude:s2']])
-  assert.deepEqual(await texts(ui, '.task-actions button'), [], 'a stopped Claude Code task has no second press')
+  assert.deepEqual(await texts(ui, headerActions), [], 'a stopped Claude Code task has no second press')
   assert.equal(await ui.evaluate("!!document.querySelector('.reply-send.stop')"), false, 'a task that stopped has no Stop: its round button is Send again')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false, 'nothing is said to be going on once it stopped')
   // The command it ran has no result in its record, and Claude Code stops what it runs with it: it is drawn as stopped, still.
@@ -482,13 +483,13 @@ async function checkTasks(T, agent) {
   assert.deepEqual(await texts(ui, '.view-switch button'), ['Chat', 'Terminal'], 'two views of the task, picked with a switch')
   assert.equal(await ui.evaluate("document.querySelector('.view-switch [aria-pressed=\"true\"]').textContent"), 'Terminal', 'Terminal is the view tasks open in')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-reply')"), false, 'the terminal has no reply box: it is answered on the screen')
-  assert.deepEqual(await texts(ui, '.task-actions button'), ['Hand back'], 'nothing to stop: it is idle')
+  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'nothing to stop: it is idle')
   assert.equal(await ui.evaluate("document.querySelector('.state-chip').textContent"), 'Idle')
   assert.equal(await ui.evaluate("document.querySelector('.task-row[aria-current=\"true\"]').textContent.includes('Take over')"), false, 'no Take over once it is here')
   await ui.evaluate("window.togleUITest.askOutside('claude:s4', { id: 'r7', kind: 'command', command: 'npm run migrate', raw: 'npm run migrate', folder: 'C:\\\\work\\\\notes', offersAlways: false })")
   await ui.wait("document.querySelector('.state-chip')?.textContent==='Waiting for you'")
   assert.equal(await ui.evaluate("!!document.querySelector('.task-view:not(.away) .task-request')"), false, 'no card over a screen that asks on its own: it is answered there')
-  assert.deepEqual(await texts(ui, '.task-actions button'), ['Hand back'], 'it waits, and the header has no Stop in Terminal either: it is stopped on the screen, with Esc')
+  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'it waits, and the header has no Stop in Terminal either: it is stopped on the screen, with Esc')
   await ui.capture('tasks-screen')
   // Chat: the card for what it asks, in the same task, and a reply box that takes words all the while: what is sent while it
   // asks or works waits, as a card of its own, and goes in when its turn ends.
@@ -527,7 +528,7 @@ async function checkTasks(T, agent) {
   await ui.fill('.task-reply textarea', 'And the links')
   await ui.click('.task-reply button', 'Send when it finishes')
   await ui.wait("!!document.querySelector('.held-reply')")
-  assert.deepEqual(await texts(ui, '.task-actions button'), ['Hand back'], 'in Chat the header has no Stop: it is the reply box\'s round button')
+  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'in Chat the header has no Stop: it is the reply box\'s round button')
   await ui.click('.task-reply .reply-send', 'Stop')
   await ui.wait("document.querySelector('.held-line')?.textContent==='Not sent: the task stopped. Hit ↑ to edit.'")
   assert.deepEqual(await texts(ui, '.held-actions button'), ['Send now'], 'stopped: the person sends it')
@@ -546,7 +547,7 @@ async function checkTasks(T, agent) {
   assert.equal(await ui.evaluate("!!document.querySelector('.task-terminal')"), false, 'the screen is closed here')
   assert.equal(await ui.evaluate("document.querySelector('.screen-closed span').textContent"), 'Its screen is closed, and the task goes on.', 'and the task says it goes on')
   assert.deepEqual(await texts(ui, '.screen-closed button'), ['Open the screen'])
-  assert.deepEqual(await texts(ui, '.task-actions button'), ['Hand back'], 'it is still Togle\u2019s own, and it works: no Stop in the header with the screen closed either (the Chat view has the round one)')
+  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'it is still Togle\u2019s own, and it works: no Stop in the header with the screen closed either (the Chat view has the round one)')
   await ui.capture('tasks-handed-back')
   await ui.click('.screen-closed button', 'Open the screen')
   await ui.wait("!!document.querySelector('.task-terminal')")
@@ -670,7 +671,7 @@ async function checkTasks(T, agent) {
   }
   // The agent's own screen has no Stop button, working or waiting: it is stopped on the screen, with Esc (Ctrl+C in Hermes), as in any terminal.
   // Chat has the reply box's round button for it.
-  assert.deepEqual(await texts(ui, '.task-actions button'), ['Hand back'], 'no Stop in the header of the agent’s own screen')
+  assert.deepEqual(await texts(ui, headerActions), ['Hand back'], 'no Stop in the header of the agent’s own screen')
   assert.equal(await ui.evaluate("![...document.querySelectorAll('.task-panel button')].some(b=>b.textContent.trim()==='Stop')"), true, 'and none anywhere on the screen’s panel')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-terminal')"), true, 'its screen is open')
 
@@ -3702,7 +3703,7 @@ async function checkReplyDock(T, agent) {
   assert.deepEqual(await ui.evaluate("[" + round + ".classList.contains('stop')," + round + ".classList.contains('primary')," + round + ".disabled,!!document.querySelector('.reply-interrupt')]"), [false, true, false, true], 'working, words typed: Send, and Interrupt beside it')
   await ui.fill('.task-reply textarea', '')
   assert.equal(await ui.evaluate(round + ".classList.contains('stop')"), true, 'the words gone: Stop again')
-  assert.equal(await ui.evaluate("!!document.querySelector('.task-actions button')"), false, 'and no Stop in the header')
+  assert.deepEqual(await texts(ui, headerActions), [], 'and no Stop in the header')
 
   // A task that reads Working only because it waits on a monitor (its turn is over) has no turn to stop: its round button is Send, there is no Interrupt
   // beside typed words, and no "Working…" line ticks under the conversation. It still reads Working above. With a turn running next to the monitor,
@@ -4821,7 +4822,7 @@ async function checkYoloAndReconnect(T, agent) {
   assert.match(await ui.evaluate("document.querySelector('.task-log').textContent"), /I reviewed the chart colors/)
   assert.match(await ui.evaluate(`document.querySelector(${JSON.stringify(usage)})?.textContent`), /Kimi API/, 'last usage is still visible offline')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft during reconnect')
-  assert.equal(await ui.evaluate("document.querySelector('.task-reply button[aria-label=Send]').disabled"), true)
+  assert.equal(await ui.evaluate("document.querySelector('.task-reply button[aria-label=\"Queue reply\"]').disabled"), false)
   await ui.evaluate("window.togleUITest.setReachLink('member')")
   await ui.wait("document.querySelector('.task-reply button[aria-label=Send]')?.disabled === false")
   await ui.click(toggle, 'YOLO on')
@@ -4873,6 +4874,112 @@ async function checkRemoteReplies(T, agent) {
   await ui.wait(delivery + '.join() === "taken,taken"')
   assert.match(await ui.evaluate("document.querySelector('.task-log').textContent"), /I reviewed the chart colors/)
   assert.equal(await ui.evaluate(`document.querySelector('${reply}').value`), 'My next draft')
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
+async function checkOfflineReplyQueue(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true })
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.task('Write the nightly report')
+  await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
+  await ui.evaluate("window.togleUITest.setReachLink('connecting')")
+  await ui.wait("document.querySelector('.remote-connection')?.textContent==='Reconnecting'")
+  await ui.fill('.task-reply textarea', 'Send this on reconnect')
+  await ui.evaluate(`document.querySelector('.task-reply textarea').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true}))`)
+  await ui.wait("document.querySelector('.remote-outbox')?.textContent.includes('Send this on reconnect')")
+  assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), '')
+  assert.deepEqual(await ui.calls('reachAct'), [], 'offline replies do not try a network send')
+  const [[to, message]] = (await ui.calls('queueReachReply')).map(call => call.args)
+  assert.deepEqual([to, message.task, message.text], ['srv', 'hermes:report', 'Send this on reconnect'])
+  await ui.task('Apply the staging plan')
+  await ui.task('Write the nightly report')
+  await ui.wait("document.querySelector('.remote-outbox')?.textContent.includes('Send this on reconnect')")
+  await ui.click('.remote-outbox button', 'Remove')
+  await ui.wait("!document.querySelector('.remote-outbox')")
+  assert.deepEqual((await ui.calls('cancelQueuedReachReply')).map(call => call.args), [[to, message.id]])
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
+async function checkSessionArchive(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true })
+  const local = 'Add the status column'
+  const remote = 'Write the nightly report'
+  const manage = () => ui.click('.task-actions button', 'Manage session')
+  const menu = label => ui.click('[aria-label="Manage session"] [role=menuitem]', label)
+  const active = title => `[...document.querySelectorAll('.tasks-list .task-row')].some(row => row.textContent.includes(${JSON.stringify(title)}))`
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.task(local)
+  await manage()
+  await menu('Archive session')
+  await ui.wait(`!${active(local)} && !!document.querySelector('.archived-session')`)
+  await ui.task(remote)
+  await manage()
+  await menu('Archive session')
+  await ui.wait(`!${active(remote)} && document.querySelectorAll('.archived-session').length === 2`)
+  await ui.click('.archived-session', remote + 'build-server')
+  await manage()
+  await menu('Restore to Agents')
+  await ui.wait(active(remote))
+  await ui.click('.archived-session', local + 'This computer')
+  await manage()
+  await menu('Remove from Togle')
+  await ui.click('[aria-label="Remove session"] button', 'Cancel')
+  assert.equal(await ui.evaluate("document.querySelectorAll('.archived-session').length"), 1)
+  await manage()
+  await menu('Remove from Togle')
+  await ui.click('[aria-label="Remove session"] button', 'Remove from Togle')
+  await ui.wait(`!${active(local)} && !document.querySelector('.archived-session')`)
+  assert.deepEqual((await ui.calls('changeTaskGroups')).map(call => [call.args[0].task, call.args[0].visibility]), [
+    ['codex:t1', 'archived'], ['remote:srv:hermes:report', 'archived'], ['remote:srv:hermes:report', 'active'], ['codex:t1', 'removed']
+  ])
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
+async function checkRemoteTerminalClipboardAndLinks(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalLink: true, clipboardText: 'one\ntwo', platform: 'win32' })
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.task('Write the nightly report')
+  await ui.click('.view-switch button', 'Terminal')
+  await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('https://example.test/checks')")
+  const textarea = '.terminal-view .xterm-helper-textarea'
+  const press = key => ui.evaluate(`document.querySelector('${textarea}').dispatchEvent(new KeyboardEvent('keydown', {key:${JSON.stringify(key)},ctrlKey:true,bubbles:true,cancelable:true}))`)
+  await ui.evaluate(`document.querySelector('${textarea}').focus(); true`)
+  await press('v')
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].input === 'one two')")
+  assert.equal((await ui.calls('pasteTerminal')).length, 1)
+
+  const point = (words, column) => ui.evaluate(`(() => {
+    const row = [...document.querySelectorAll('.terminal-view .xterm-rows > div')].find(row => row.textContent.startsWith(${JSON.stringify(words)}))
+    const screen = row.closest('.xterm-screen').getBoundingClientRect()
+    const char = row.querySelector('span').firstChild
+    const range = document.createRange()
+    range.setStart(char, 0)
+    range.setEnd(char, 1)
+    const cell = range.getBoundingClientRect()
+    return { x: Math.floor(screen.left + cell.width * (${column} + 0.5)), y: Math.floor(cell.top + cell.height / 2) }
+  })()`)
+  const mouse = (type, where, button) => ui.window.webContents.sendInputEvent({ type, ...where, ...(button ? { button, clickCount: 1 } : {}) })
+  const linkPoint = await point('https://example.test/checks', 6)
+  mouse('mouseMove', linkPoint)
+  await ui.paint()
+  mouse('mouseDown', linkPoint, 'left')
+  mouse('mouseUp', linkPoint, 'left')
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'openExternal')")
+  assert.deepEqual((await ui.calls('openExternal')).map(call => call.args), [['https://example.test/checks']])
+
+  const start = await point('Output sent by the VPS', 0)
+  const finish = await point('Output sent by the VPS', 6)
+  mouse('mouseMove', start)
+  mouse('mouseDown', start, 'left')
+  mouse('mouseMove', finish)
+  mouse('mouseUp', finish, 'left')
+  await ui.paint()
+  await press('c')
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'copyTerminal')")
+  assert.match((await ui.calls('copyTerminal'))[0].args[0], /^Output/)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 }
@@ -4997,6 +5104,9 @@ app.whenReady().then(async () => {
     await go(checkRemoteAttachments)
     await go(checkYoloAndReconnect)
     await go(checkRemoteReplies)
+    await go(checkOfflineReplyQueue)
+    await go(checkSessionArchive)
+    await go(checkRemoteTerminalClipboardAndLinks)
     await go(checkPushTerminal)
     await go(checkRemoteEarlierHistory)
     await go(checkRemoteBackgroundWork)

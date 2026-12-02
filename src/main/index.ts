@@ -1852,6 +1852,20 @@ function registerIpc(): void {
     else win.maximize()
   })
   ipcMain.handle('window:is-maximized', () => !!win && !win.isDestroyed() && win.isMaximized())
+  const taskClipboard = (event: Electron.IpcMainInvokeEvent): void => {
+    if (event.senderFrame !== event.sender.mainFrame || (event.sender !== win?.webContents && !taskBox.owns(event.sender))) {
+      throw new Error('Only Togle’s task windows can use the terminal clipboard.')
+    }
+  }
+  ipcMain.handle('terminal:copy', (event, text: unknown) => {
+    taskClipboard(event)
+    if (typeof text !== 'string' || !text || text.length > 2 * 1024 * 1024) throw new Error('Select a smaller part of the terminal to copy.')
+    return clipboard.writeText(text)
+  })
+  ipcMain.handle('terminal:paste', event => {
+    taskClipboard(event)
+    event.sender.paste()
+  })
   // Both local task composers can attach clipboard images and preview screenshots from this profile.
   ipcMain.handle('screen:paste-picture', (event, bytes: unknown, type: unknown) => {
     if (event.sender !== win?.webContents && !taskBox.owns(event.sender)) throw new Error('Only Togle’s task windows paste pictures.')

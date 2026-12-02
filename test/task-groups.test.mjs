@@ -8,6 +8,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const T = await import(pathToFileURL(path.join(here, '.build/togle.mjs')).href)
 
+test('local and remote session visibility survives loading without changing group placement', () => {
+  const local = 'codex:local'
+  const remote = 'remote:server:hermes:report'
+  const placed = T.applyGroupChange(T.NO_GROUPS, { kind: 'place', task: local, group: 'everyday' })
+  const set = (groups, task, visibility) => T.applyGroupChange(groups, { kind: 'session-visibility', task, visibility })
+  const saved = set(set(placed, local, 'archived'), remote, 'removed')
+  const loaded = T.cleanGroups(JSON.parse(JSON.stringify(saved)))
+  assert.deepEqual(loaded.visibility, { [local]: 'archived', [remote]: 'removed' })
+  assert.deepEqual(loaded.placed, placed.placed)
+  assert.deepEqual(set(set(loaded, local, 'active'), remote, 'active'), placed)
+})
+
 test('a group is made, renamed and deleted; the tasks in it go back when it goes', () => {
   let groups = T.NO_GROUPS
   groups = T.applyGroupChange(groups, { kind: 'make', id: 'g1abc', name: '  Launch   week ' })

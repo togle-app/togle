@@ -348,18 +348,24 @@ test('the paired PC and headless client admit, send updates through Cloudflare, 
   })
   const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder: os.tmpdir(), mine: true,
     state: 'working', commandsRunning: false, pending: [], line: 'Working', updatedAt: Date.now() }
-  const host = new Reach({
+  let reportGate
+  let receiptGate
+  const dispatched = []
+  const hostOptions = {
     courier: legacy.url, cloudflareRelay: fast.url, name: () => 'Linux host', kind: 'server', hostedBeta: true, store, delays: [50, 100],
-    desktopActivity: true,
+    desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true,
     tasks: {
-      list: async () => [{ ...task }], answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,
+      list: async () => { await reportGate; return [{ ...task }] },
+      answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,
+      phoneMessage: async (...args) => { dispatched.push(args); await receiptGate; return 'queued' },
       phone: {
         detail: async () => ({ task: { ...task }, log: [{ id: 1, kind: 'agent', at: Date.now(), text: task.title }] }),
         history: async () => null, model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }),
         limits: () => []
       }
     }
-  })
+  }
+  const host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await Promise.all([legacy.close(), fast.close()]) })
 
   await Promise.all([desktop.start(), host.start()])
@@ -377,7 +383,7 @@ test('the paired PC and headless client admit, send updates through Cloudflare, 
   assert.equal(fast.members.has(hostId), false)
 
   const title = () => desktop.remoteTasks().find(device => device.device === hostId)?.tasks[0]?.title
-  await host.setSharedFolder(task.folder)
+  await host.setSharedFolder(task.folder, { actOnThis: true })
   await until(() => title() === task.title, 'sharing through the current relay while admission is pending')
 
   fast.allowServer()
@@ -407,5 +413,30 @@ test('the paired PC and headless client admit, send updates through Cloudflare, 
   const report = await desktop.readSession(hostId, task.key)
   assert.equal(report.activity[0].text, task.title)
   assert.deepEqual(new Set(fast.deliveries.slice(beforeRead).map(box => box.from)), new Set([desktopId, hostId]))
+
+  const summary = () => desktop.remoteTasks().find(device => device.device === hostId)
+  assert.equal(summary().tasks[0].canSend, true)
+  host.stop()
+  await until(() => summary()?.online === false, 'the server to go offline')
+  const message = { what: 'send-message', id: 'd'.repeat(24), task: task.key, text: 'Report the checks', quote: 'Ready' }
+  await desktop.queueReply(hostId, message)
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'waiting')
+
+  const reportReady = Promise.withResolvers()
+  reportGate = reportReady.promise
+  const accepted = Promise.withResolvers()
+  receiptGate = accepted.promise
+  const restarted = new Reach(hostOptions)
+  t.after(() => { reportReady.resolve(); accepted.resolve(); restarted.stop() })
+  await restarted.start()
+  await until(() => fast.members.has(hostId) && summary()?.online, 'the new server socket')
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'waiting')
+  assert.deepEqual(dispatched, [], 'presence alone cannot release the reply')
+  reportReady.resolve()
+  await until(() => dispatched.length === 1, 'the queued reply to reach the runner after a fresh report')
+  assert.deepEqual(dispatched, [[task.key, message.text, message.quote]])
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'sending')
+  accepted.resolve()
+  await until(() => !desktop.queuedReplies(hostId, task.key).length, 'the runner acknowledgement to clear the outbox')
   assert.deepEqual(fast.errors, [])
 })

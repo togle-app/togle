@@ -216,3 +216,14 @@ export interface ReachState {
   /** Something went wrong that the person can do something about, in words. */
   problem?: string
 }
+/** A desktop reply kept on the sending device while its host is unavailable. */
+export interface QueuedRemoteReply {
+  id: string
+  device: string
+  task: string
+  text: string
+  quote?: string
+  at: number
+  state: 'waiting' | 'sending' | 'failed'
+  error?: string
+}

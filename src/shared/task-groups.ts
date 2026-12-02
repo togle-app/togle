@@ -17,6 +17,8 @@ export interface TaskGroups {
   folded: { group: string; subject: string }[]
   /** Folds of headings in the Earlier part of the list. */
   earlierFolded: { group: string; subject: string }[]
+  /** Session visibility on this computer. A removed session stays hidden if the agent lists it again. */
+  visibility?: Record<string, 'archived' | 'removed'>
 }
 
 export type GroupChange =
@@ -32,6 +34,7 @@ export type GroupChange =
   | { kind: 'rename-subject'; group: string; from: string; to: string }
   /** A subject heading folded, or opened again. */
   | { kind: 'fold-subject'; group: string; subject: string; folded: boolean; earlier?: boolean }
+  | { kind: 'session-visibility'; task: string; visibility: 'archived' | 'removed' | 'active' }
 
 export const NO_GROUPS: TaskGroups = { made: [], names: {}, placed: {}, folded: [], earlierFolded: [] }
 export const madeKey = (id: string): string => `made:${id}`
@@ -84,6 +87,19 @@ const keyOf = (text: unknown): string => (typeof text === 'string' && text.lengt
 /** A change applied. What does not fit (no name, an unknown group, too many) changes nothing, and the same arrangement comes back. */
 export function applyGroupChange(groups: TaskGroups, change: GroupChange): TaskGroups {
   switch (change?.kind) {
+    case 'session-visibility': {
+      const key = keyOf(change.task)
+      const current = groups.visibility ?? {}
+      if (!key || !key.includes(':') || (change.visibility !== 'active' && change.visibility !== 'archived' && change.visibility !== 'removed')) return groups
+      const previous = Object.hasOwn(current, key) ? current[key] : 'active'
+      if (previous === change.visibility || (previous === 'active' && Object.keys(current).length >= MOST_PLACED)) return groups
+      const visibility = { ...current }
+      if (change.visibility === 'active') delete visibility[key]
+      else visibility[key] = change.visibility
+      if (Object.keys(visibility).length) return { ...groups, visibility }
+      const { visibility: _empty, ...active } = groups
+      return active
+    }
     case 'make': {
       const name = nameOf(change.name)
       if (!ID.test(String(change.id)) || !name || groups.made.length >= MOST_MADE || groups.made.some((group) => group.id === change.id)) return groups
@@ -196,6 +212,10 @@ export function cleanGroups(value: unknown): TaskGroups {
     return folds.slice(-MOST_FOLDED)
   }
   const folded = readFolds(given.folded)
+  const visibility = Object.fromEntries(Object.entries(given.visibility && typeof given.visibility === 'object' ? given.visibility : {})
+    .filter((entry): entry is [string, 'archived' | 'removed'] => !!keyOf(entry[0]) && entry[0].includes(':') &&
+      (entry[1] === 'archived' || entry[1] === 'removed')).slice(-MOST_PLACED))
   // Older versions used one preference for both copies of a heading.
-  return { made, names, placed, folded, earlierFolded: given.earlierFolded === undefined ? [...folded] : readFolds(given.earlierFolded) }
+  return { made, names, placed, folded, earlierFolded: given.earlierFolded === undefined ? [...folded] : readFolds(given.earlierFolded),
+    ...(Object.keys(visibility).length ? { visibility } : {}) }
 }

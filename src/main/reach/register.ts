@@ -14,6 +14,7 @@ import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
+import { OUTBOX_FILE } from './reply-outbox'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
   if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay, hostedBeta: true } : undefined
@@ -30,7 +31,7 @@ export function reachConfig(): { courier: string; hostedBeta?: boolean } | undef
 const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text')
 
 const store: ReachStore = {
-  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`, name === 'reach-phone-receipts') : null),
+  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`, name === 'reach-phone-receipts' || name === OUTBOX_FILE) : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
     await writeSecret(`${name}.bin`, value)
@@ -139,6 +140,9 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:picture', (device, task, picture) => reach.readPicture(text(device, 'The device', 22), text(task, 'The task'), text(picture, 'The picture', 43)))
   handle('reach:terminal-files', (device, task, files) => reach.terminalFiles(text(device, 'The device', 22), text(task, 'The task'), files as FileInput[]))
   handle('reach:send-files', (device, act, files) => reach.sendFiles(text(device, 'The device', 22), remoteMessage(act, true), files as FileInput[]))
+  handle('reach:queue-reply', (device, act) => reach.queueReply(text(device, 'The device', 22), remoteMessage(act)))
+  handle('reach:queued-replies', () => reach.queuedReplies())
+  handle('reach:cancel-queued-reply', (device, id) => reach.cancelQueuedReply(text(device, 'The device', 22), text(id, 'The reply', 24)))
   handle('reach:agent-usage', device => reach.readAgentUsage(text(device, 'The device', 22)))
   handle('reach:send-code', async (email) => {
     if (!account) throw new Error('Togle account sign-in isn’t set up in this build.')

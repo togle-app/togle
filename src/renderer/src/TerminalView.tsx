@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { caughtOnEnter, CLEAR_LINE, isLeftArrow, leftLeaves, LEFT_NOTE, noteFor, promptIsEmpty, TypedLine } from '@shared/screen-guard'
 import { TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
 import type { DeviceTasks } from '@shared/reach'
 import { showClipboardContent } from '@shared/pasted-pictures'
+import { externalUrl } from '@shared/links'
 import { Icon } from './Icon'
 import { WaitLine } from './kept'
 import { AttachButton, diskPath, fileDrop, pathWords, readSelectedAttachments, type Attached } from './ReplyPictures'
@@ -140,11 +142,18 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     if (!element) return
     // The window's theme, now and when it changes: the screen is painted again at once, with no new screen and nothing typed.
     const windowTheme = window.matchMedia(LIGHT_WINDOW)
+    const openLink = (event: MouseEvent, value: string): void => {
+      const url = /^https?:\/\//i.test(value) && externalUrl(value)
+      if (!url) return
+      event.preventDefault()
+      api.openExternal(url)
+    }
     const term = new Terminal({
       fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
       fontSize: 13,
       cursorBlink: true,
       disableStdin: !!remoteDevice,
+      linkHandler: { activate: openLink },
       scrollback: 5000,
       theme: windowTheme.matches ? LIGHT : DARK,
       minimumContrastRatio: windowTheme.matches ? LIGHT_CONTRAST : 1
@@ -157,6 +166,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     screen.current = term
     const fit = new FitAddon()
     term.loadAddon(fit)
+    term.loadAddon(new WebLinksAddon(openLink))
     term.open(element)
     let end = -1
     const early: { at: number; data: string }[] = []
@@ -379,10 +389,20 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         if (alive) setDrawn(true)
       }
     )
-    // On Windows, Ctrl+V pastes, as in the system's own terminal: the terminal would send the key itself, which pastes nothing.
-    // The paste comes as the page's own, below.
-    const windows = api.platform === 'win32'
-    term.attachCustomKeyEventHandler((event) => !(windows && event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === 'v'))
+    term.attachCustomKeyEventHandler(event => {
+      if (event.type !== 'keydown' || event.altKey || (api.platform === 'darwin' ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return true
+      if (event.key.toLowerCase() === 'c' && term.hasSelection()) {
+        event.preventDefault()
+        void api.copyTerminal(term.getSelection()).catch(error => setNote({ title: 'Couldn’t copy selection.', body: errorText(error) }))
+        return false
+      }
+      if (event.key.toLowerCase() === 'v' && (remoteDevice || api.platform !== 'linux' || event.shiftKey)) {
+        event.preventDefault()
+        if (!term.options.disableStdin) void api.pasteTerminal().catch(error => setNote({ title: 'Couldn’t paste.', body: errorText(error) }))
+        return false
+      }
+      return true
+    })
     let uploading = false
     if (remoteDevice) upload.current = async (files, words = '') => {
       if (!files.length || uploading) return
@@ -410,7 +430,12 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     // (Claude Code, Codex and Hermes do), and as one line when it does not, since a line break would press Enter there.
     const pasted = (event: ClipboardEvent): void => {
       const data = event.clipboardData
-      if (!data || replaying) return
+      if (!data) return
+      if (replaying || term.options.disableStdin || (remoteDevice && !lease)) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
       const text = data.getData('text/plain')
       const screenshot = remoteDevice ? showClipboardContent(text) : undefined
       const picture = text && !screenshot ? null : (Array.from(data.items).find((item) => item.kind === 'file' && PICTURE.test(item.type))?.getAsFile() ?? null)
@@ -438,10 +463,11 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           )
         return
       }
-      if (text && !term.modes.bracketedPasteMode && /[\r\n]/.test(text)) {
+      if (text) {
         event.preventDefault()
         event.stopImmediatePropagation()
-        term.paste(text.replace(/\r\n|\r|\n/g, ' '))
+        const printable = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
+        term.paste(term.modes.bracketedPasteMode ? printable : printable.replace(/\r\n|\r|\n/g, ' '))
       }
     }
     element.addEventListener('paste', pasted, true)

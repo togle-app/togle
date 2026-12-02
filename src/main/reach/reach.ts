@@ -34,6 +34,7 @@ import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
+import { ReplyOutbox, RemoteReplyRefused } from './reply-outbox'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -192,6 +193,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private savingReceipts: Promise<void> = Promise.resolve()
   private savingSharing: Promise<void> = Promise.resolve()
   private readonly asked = new Map<string, { device: string; resolve: (result: ActResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly outbox: ReplyOutbox
   private readonly shared = new Map<string, string>()
   private readonly reporting = new Set<string>()
   private readonly attachmentInbox = new AttachmentInbox()
@@ -236,6 +238,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   constructor(options: ReachOptions) {
     super()
     this.options = options
+    this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
+      (device, task) => this.queuedReplyReadiness(device, task), async (device, message) => (await this.requestAct(device, message)).delivery)
   }
 
   private get now(): number { return (this.options.now ?? Date.now)() }
@@ -258,6 +262,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   async start(): Promise<void> {
     if (this.started) return
     this.started = true
+    if (this.options.kind === 'computer') await this.outbox.load().catch(() => undefined)
     this.identity = (await this.options.store.read<Identity>(FILES.identity)) ?? undefined
     if (!this.identity) {
       this.identity = makeIdentity()
@@ -320,6 +325,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   stop(): void {
+    this.outbox.stop()
     this.groupRequest?.abort()
     this.endCloudflareInvitation()
     clearInterval(this.renewing)
@@ -873,6 +879,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (!this.book.manages(this.identity!.device)) throw new Error('Remove devices on the computer that manages this group.')
     await this.link!.request({ t: 'forget', device })
     this.book.remove(this.identity!, device, this.now)
+    void this.outbox.discard(device).catch(() => undefined)
     this.remote.delete(device)
     this.checkSessionReads()
     if (this.terminalPeers.has(device)) await this.setTerminalAccess(device, false)
@@ -994,6 +1001,37 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   /** Sends an action to the device that owns the task and waits for its receipt. */
   async act(device: string, act: RemoteAct): Promise<PhoneDelivery | undefined> {
     return (await this.requestAct(device, act)).delivery
+  }
+
+  private sharedReplyTarget(device: string, task: string): boolean {
+    const host = this.remote.get(device)
+    return !!host && host.role !== 'phone' && host.canAct === true && host.desktopReports === true &&
+      host.tasks.some(item => item.key === task && item.mine && item.canSend === true)
+  }
+
+  private queuedReplyReadiness(device: string, task: string): 'ready' | 'wait' | 'denied' {
+    if (this.book?.wasRemoved(device)) return 'denied'
+    if (this.accountPaused() || this.legacyBinding) return 'wait'
+    if (!this.connectedDevice(device, 'server') && !this.connectedDevice(device, 'computer')) return 'wait'
+    if (!this.receivedReports.has(device)) return 'wait'
+    return this.sharedReplyTarget(device, task) ? 'ready' : 'denied'
+  }
+
+  queueReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<void> {
+    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.accountPaused() || this.legacyBinding ||
+        !this.book?.trusted(device, this.now) || !this.sharedReplyTarget(device, message.task)) {
+      throw new Error('This device is not accepting replies for that session.')
+    }
+    return this.outbox.add(device, message)
+  }
+
+  queuedReplies(device?: string, task?: string) {
+    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.accountPaused() || this.legacyBinding) return []
+    return this.outbox.list(device, task).filter(reply => this.book?.get(reply.device) && !this.book.wasRemoved(reply.device))
+  }
+
+  cancelQueuedReply(device: string, id: string): Promise<void> {
+    return this.outbox.remove(device, id)
   }
 
   async sendFiles(device: string, act: Extract<RemoteAct, { what: 'send-message' }>, files: FileInput[]): Promise<PhoneDelivery | undefined> {
@@ -1424,7 +1462,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.emit('changed')
     })
     link.on('online', (device, online) => {
-      if (online) this.online.add(device)
+      if (online) { this.online.add(device); this.outbox.wake(device) }
       else { this.online.delete(device); this.receivedReports.delete(device) }
       this.checkSessionReads()
       if (online && this.book?.trusted(device, this.now)) void this.greet(device)
@@ -1440,7 +1478,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const online = seen.has(device)
         if (online === this.online.has(device)) continue
         changed = true
-        if (online) { this.online.add(device); void this.greet(device) }
+        if (online) { this.online.add(device); this.outbox.wake(device); void this.greet(device) }
         else { this.online.delete(device); this.receivedReports.delete(device) }
       }
       if (changed) {
@@ -1928,6 +1966,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           ...(groups ? { groups } : {})
         })
         this.receivedReports.add(pass.device)
+        this.outbox.wake(pass.device)
         this.checkSessionReads()
         this.emit('changed')
         return
@@ -1961,7 +2000,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (!waiter || waiter.device !== pass.device) return
         this.asked.delete(note.n)
         clearTimeout(waiter.timer)
-        if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders, picture: note.picture, paths: note.paths }); else waiter.reject(new Error(note.message ?? 'It wasn’t done.'))
+        if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders, picture: note.picture, paths: note.paths })
+        else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
     }
@@ -2328,6 +2368,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.legacyBinding = false
     this.verifyingAccount = undefined
     this.book = undefined
+    if (this.options.kind === 'computer') void this.outbox.discard().catch(() => undefined)
     this.remote.clear()
     this.shared.clear()
     this.phoneSends.clear()

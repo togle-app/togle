@@ -508,6 +508,10 @@ button.attach-files { width: 36px; }
 .task-earlier { display: flex; flex-direction: column; gap: 6px; }
 .tasks-list button.task-earlier-toggle { align-self: flex-start; margin: 0; padding: 0; border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 400; text-decoration: none; }
 .tasks-list button.task-earlier-toggle:hover { color: var(--ink); text-decoration: underline; }
+.task-archive .task-list { margin-top: 6px; }
+.task-archive button.archived-session { display: flex; flex-direction: column; align-items: flex-start; text-align: start; min-width: 0; }
+.archived-session span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-session small { color: var(--muted); }
 .tasks-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 14px 15px; overflow-y: auto; }
 .tasks-empty { margin: auto; max-width: 340px; color: var(--muted); text-align: center; }
 /* Something on its way (kept.tsx): a thin moving line along the top of its place, shown after a short wait and laid over the
@@ -846,6 +850,11 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 .task-reply button.reply-interrupt { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 26px; margin-bottom: 1px; padding: 0 9px; border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); color: var(--danger); font-size: 12px; }
 .task-reply button.reply-interrupt:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
 .task-reply button.reply-send { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%; }
+.task-reply button.queue-reply { width: auto; padding: 0 10px; border-radius: 14px; }
+.remote-outbox { display: grid; gap: 4px; padding: 4px 10px; max-height: 9rem; overflow-y: auto; }
+.remote-outbox-reply { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 12px; color: var(--muted); }
+.remote-outbox-reply div { min-width: 0; }
+.remote-outbox-reply p { margin: 1px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 /* Stop: the text's color, with the window's color for the square, so that it reads as the opposite of Send's accent. */
 .task-reply button.reply-send.stop { border-color: var(--primary-bg); background: var(--primary-bg); color: var(--primary-text); }
 .task-reply button.reply-send.stop:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
