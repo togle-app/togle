@@ -52,10 +52,16 @@ export async function writeJson(name: string, data: unknown): Promise<void> {
 
 /** Secrets are encrypted with the OS keystore (DPAPI on Windows) before touching disk. */
 export async function readSecret<T>(name: string, strict = false): Promise<T | null> {
+  // Reach creates a new identity when this file is absent. Fail closed if the saved keys cannot be read.
+  const deviceIdentity = name === 'reach-identity.bin'
   try {
-    const json = await readSecretJson(name, strict)
-    return json === null ? null : JSON.parse(json) as T
+    const json = await readSecretJson(name, strict || deviceIdentity)
+    if (json === null) return null
+    const saved = JSON.parse(json) as T
+    if (deviceIdentity && (!saved || typeof saved !== 'object' || Array.isArray(saved))) throw new Error('Invalid identity')
+    return saved
   } catch (error) {
+    if (deviceIdentity) throw new Error('Could not read the saved device identity.')
     if (strict) throw error
     return null
   }
@@ -63,10 +69,17 @@ export async function readSecret<T>(name: string, strict = false): Promise<T | n
 
 /** The decrypted JSON, for stores that keep a bounded cache without serializing a large record again. */
 export async function readSecretJson(name: string, strict = false): Promise<string | null> {
+  let encrypted: Buffer
   try {
-    return safeStorage.decryptString(await fs.readFile(fileFor(name)))
+    encrypted = await fs.readFile(fileFor(name))
   } catch (error) {
     if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return null
+  }
+  try {
+    return safeStorage.decryptString(encrypted)
+  } catch (error) {
+    if (strict) throw error
     return null
   }
 }
