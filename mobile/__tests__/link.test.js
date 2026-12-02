@@ -1,0 +1,125 @@
+import { EventEmitter } from 'node:events';
+import NetInfo from '@react-native-community/netinfo';
+import { AppState } from 'react-native';
+import { CourierLink } from '../device-core/link';
+
+jest.mock('@shared/courier-protocol', () => jest.requireActual('../../src/shared/courier-protocol'), { virtual: true });
+jest.mock('../device-core/crypto', () => ({ signWith: () => 'signature' }));
+jest.mock('@react-native-community/netinfo', () => ({ addEventListener: jest.fn() }));
+
+class Socket extends EventEmitter {
+  readyState = 1;
+  sent = [];
+  send(text) { this.sent.push(JSON.parse(text)); }
+  close = jest.fn();
+  receive(frame) { this.emit('message', JSON.stringify(frame), false); }
+}
+
+function fixture(options = {}) {
+  const sockets = [];
+  const unsubscribe = jest.fn();
+  const appSubscription = { remove: jest.fn() };
+  let appState, network;
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+    appState = listener;
+    return appSubscription;
+  });
+  NetInfo.addEventListener.mockImplementation(listener => {
+    network = listener;
+    listener({ type: 'wifi', isConnected: true });
+    return unsubscribe;
+  });
+  const link = new CourierLink({
+    url: 'ws://relay.test/v1', identity: { device: 'test-phone' }, kind: 'phone',
+    open: () => { const socket = new Socket(); sockets.push(socket); return socket; },
+    ...options,
+  });
+  link.start();
+  return {
+    link, sockets, unsubscribe, appSubscription,
+    foreground: () => { appState('background'); appState('active'); },
+    network: (type, isConnected = true) => network({ type, isConnected }),
+  };
+}
+
+const welcome = socket => socket.receive({ t: 'welcome', member: true, connection: 'on', online: [] });
+
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
+
+test('a socket that looks open is replaced if the relay keeps a liveness reply waiting', async () => {
+  const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 } });
+  const [first] = sockets;
+  welcome(first);
+  const action = link.request({ t: 'send' });
+  const failed = expect(action).rejects.toThrow('connection closed');
+  await jest.advanceTimersByTimeAsync(200);
+  expect(first.sent.at(-1).t).toBe('devices');
+  await jest.advanceTimersByTimeAsync(99);
+  expect(first.close).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(20);
+  await failed;
+  expect(first.close).toHaveBeenCalledTimes(1);
+  expect(sockets).toHaveLength(2);
+  expect(link.state).toBe('connecting');
+  link.stop();
+});
+
+test('foreground checks immediately, and a usable network change bypasses backoff', async () => {
+  const { link, sockets, foreground, network, unsubscribe, appSubscription } = fixture({ delays: [15_000] });
+  const [first] = sockets;
+  welcome(first);
+  foreground();
+  const probe = first.sent.at(-1);
+  expect(probe.t).toBe('devices');
+  first.receive({ t: 'error', id: probe.id, code: 'later', message: 'Service busy' });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(first.close).not.toHaveBeenCalled();
+  network('wifi'); // No change.
+  expect(sockets).toHaveLength(1);
+  first.emit('close');
+  network('none', false);
+  expect(sockets).toHaveLength(1);
+  network('cellular');
+  expect(sockets).toHaveLength(2);
+  network('wifi');
+  expect(sockets).toHaveLength(3);
+  expect(sockets[1].close).toHaveBeenCalledTimes(1);
+  link.stop();
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(appSubscription.remove).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(sockets).toHaveLength(3);
+});
+
+test('continued failures retry within 15 seconds even at the top of the jitter range', async () => {
+  jest.spyOn(Math, 'random').mockReturnValue(0.999);
+  const { link, sockets } = fixture();
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    sockets.at(-1).emit('close');
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(sockets).toHaveLength(attempt + 1);
+  }
+  link.stop();
+});
+
+test('an open socket also has a deadline to receive its welcome', async () => {
+  const { link, sockets, foreground, network } = fixture({ delays: [15_000], accountToken: async () => 'test-token' });
+  const [first] = sockets;
+  first.emit('open');
+  expect(first.sent.at(-1).t).toBe('hello');
+  await jest.advanceTimersByTimeAsync(19_999);
+  expect(first.close).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(1);
+  expect(first.close).toHaveBeenCalledTimes(1);
+  foreground();
+  expect(sockets).toHaveLength(2);
+  sockets[1].receive({ t: 'refused', code: 'account', message: 'Sign in again' });
+  sockets[1].emit('close');
+  foreground();
+  network('cellular');
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(link.state).toBe('refused');
+  expect(sockets).toHaveLength(2);
+  link.stop();
+});

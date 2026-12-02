@@ -42,6 +42,7 @@ const aliases = {
 const build = await rolldown({
   input: path.join(core, 'native-client.mjs'),
   platform: 'browser',
+  external: ['react-native', '@react-native-community/netinfo'],
   resolve: { alias: aliases },
   transform: { target: 'es2020', define: { __TOGLE_COURIER__: JSON.stringify(relay) }, inject: { Buffer: [path.join(core, 'bytes.mjs'), 'Bytes'] } },
   onwarn(warning, fallback) {

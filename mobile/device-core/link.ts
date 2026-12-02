@@ -1,10 +1,11 @@
 // Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on, tried again after it drops (a
-// second, then longer, up to a minute). It says hello with this device's public keys and signs the courier's challenge
+// second, then longer, up to 15 seconds). It says hello with this device's public keys and signs the courier's challenge
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { signWith, type Identity } from './crypto'
+import { watchConnection } from './connection-events.mjs'
 
 export type LinkState = 'off' | 'connecting' | 'guest' | 'member' | 'refused'
 
@@ -15,6 +16,10 @@ export class CourierError extends Error {
     super(message)
     this.code = code
   }
+}
+
+class RequestTimeout extends CourierError {
+  constructor() { super('later', 'The device connection timed out.') }
 }
 
 type Welcome = Extract<Down, { t: 'welcome' }>
@@ -42,11 +47,14 @@ export interface LinkOptions {
   open?: (url: string) => WebSocket
   /** How long to wait before each try after a drop. */
   delays?: number[]
+  /** Timing for the liveness check. */
+  liveness?: { every: number; timeout: number }
   /** The active mobile account. Include its token on every native phone connection. */
   accountToken?: () => Promise<string | undefined>
 }
 
-const DELAYS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
+const DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
+const LIVENESS = { every: 30_000, timeout: 10_000 }
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
 
@@ -59,6 +67,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
+  private livenessTimer?: ReturnType<typeof setTimeout>
+  private probing?: WebSocket
+  private unwatch?: () => void
   private signIn?: { account: string; restart?: boolean }
   private ids = 0
   private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -82,12 +93,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.signIn = { account, ...(restart ? { restart: true } : {}) }
     this.wanted = true
     this.refusal = undefined
-    const old = this.socket
-    this.socket = undefined
-    old?.removeAllListeners()
-    old?.on('error', () => {})
-    old?.close()
-    this.failWaiting()
+    this.resetSocket(true)
     this.connect()
   }
 
@@ -96,12 +102,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.welcome = undefined
     this.wanted = false
     clearTimeout(this.retry)
-    const old = this.socket
-    this.socket = undefined
-    old?.removeAllListeners()
-    old?.on('error', () => {})
-    old?.close()
-    this.failWaiting()
+    this.unwatch?.()
+    this.unwatch = undefined
+    this.resetSocket(true)
     if (this.state !== 'refused') this.set('off')
   }
 
@@ -115,7 +118,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     return new Promise<Ok>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id)
-        reject(new CourierError('later', 'The device connection timed out.'))
+        reject(new RequestTimeout())
       }, ms)
       timer.unref?.()
       this.waiting.set(id, {
@@ -125,7 +128,13 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         },
         reject, timer
       })
-      socket.send(JSON.stringify({ ...frame, id }))
+      try {
+        socket.send(JSON.stringify({ ...frame, id }))
+      } catch (error) {
+        clearTimeout(timer)
+        this.waiting.delete(id)
+        reject(error)
+      }
     })
   }
 
@@ -137,10 +146,16 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private connect(): void {
     clearTimeout(this.retry)
     this.set('connecting')
+    if (!this.wanted || this.socket) return
     const { identity, kind } = this.options
     const socket = this.options.open?.(this.options.url) ?? new WebSocket(this.options.url, { maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000 })
     this.socket = socket
-    socket.on('open', () => socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind })))
+    socket.on('open', () => {
+      // The native socket can open while the relay's welcome never arrives.
+      this.livenessTimer = setTimeout(() => this.closed(socket, true), 20_000)
+      this.livenessTimer.unref?.()
+      socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
+    })
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
       let frame: Down
@@ -149,6 +164,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     })
     socket.on('close', () => this.closed(socket))
     socket.on('error', () => { /* close follows */ })
+    if (kind === 'phone') this.unwatch ??= watchConnection(reason => this.wake(reason))
   }
 
   private async prove(socket: WebSocket, nonce: string): Promise<void> {
@@ -162,7 +178,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private receive(socket: WebSocket, frame: Down): void {
     switch (frame.t) {
       case 'challenge': {
-        void this.prove(socket, frame.nonce).catch(() => socket.close())
+        void this.prove(socket, frame.nonce).catch(() => this.closed(socket, true))
         return
       }
       case 'welcome':
@@ -173,11 +189,17 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.refusal = undefined
         this.set(frame.member ? 'member' : 'guest')
         this.emit('welcome', frame)
+        this.scheduleProbe(socket)
         return
       case 'refused':
         this.refusal = frame
         if (frame.code === 'account') this.signIn = undefined
-        if (FINAL.includes(frame.code) || (this.options.accountToken && frame.code === 'account')) { this.wanted = false; this.set('refused') }
+        if (FINAL.includes(frame.code) || (this.options.accountToken && frame.code === 'account')) {
+          this.wanted = false
+          this.unwatch?.()
+          this.unwatch = undefined
+          this.set('refused')
+        }
         this.emit('refused', frame)
         return
       case 'ok': {
@@ -206,10 +228,22 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     }
   }
 
-  private closed(socket: WebSocket): void {
-    if (socket !== this.socket) return
+  private resetSocket(close: boolean): void {
+    const old = this.socket
     this.socket = undefined
+    this.probing = undefined
+    clearTimeout(this.livenessTimer)
     this.failWaiting()
+    if (close && old) {
+      old.removeAllListeners()
+      old.on('error', () => {})
+      old.close()
+    }
+  }
+
+  private closed(socket: WebSocket, close = false): void {
+    if (socket !== this.socket) return
+    this.resetSocket(close)
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.set('connecting')
     const delays = this.options.delays ?? DELAYS
@@ -217,6 +251,42 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.tries++
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)
     this.retry.unref?.()
+  }
+
+  private wake(reason: 'foreground' | 'network'): void {
+    if (!this.wanted) return
+    const socket = this.socket
+    if (!socket || reason === 'network') {
+      this.resetSocket(true)
+      this.tries = 0
+      this.connect()
+    } else if (this.state === 'guest' || this.state === 'member') {
+      void this.probe(socket)
+    }
+  }
+
+  private scheduleProbe(socket: WebSocket): void {
+    if (!this.wanted || socket !== this.socket) return
+    clearTimeout(this.livenessTimer)
+    this.livenessTimer = setTimeout(() => void this.probe(socket), (this.options.liveness ?? LIVENESS).every)
+    this.livenessTimer.unref?.()
+  }
+
+  private async probe(socket: WebSocket): Promise<void> {
+    if (!this.wanted || socket !== this.socket || this.probing === socket) return
+    clearTimeout(this.livenessTimer)
+    this.probing = socket
+    try {
+      // An existing request works with Beta relays. Any matching reply, including a refusal, proves the line is alive.
+      await this.request({ t: 'devices' }, (this.options.liveness ?? LIVENESS).timeout)
+    } catch (error) {
+      if (error instanceof RequestTimeout || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN) {
+        this.closed(socket, true)
+      }
+    } finally {
+      if (this.probing === socket) this.probing = undefined
+      this.scheduleProbe(socket)
+    }
   }
 
   private failWaiting(): void {
