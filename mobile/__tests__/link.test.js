@@ -47,6 +47,32 @@ const welcome = socket => socket.receive({ t: 'welcome', member: true, connectio
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
 
+test('a Cloudflare connection includes admission on the upgrade and only the key proof in its frames', async () => {
+  const socket = new Socket();
+  const open = jest.fn(() => socket);
+  const accountToken = jest.fn(async () => 'account-token');
+  const { link } = fixture({ admission: async () => 'relay-admission', open, accountToken });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(open).toHaveBeenCalledWith('ws://relay.test/v1?handshake=early', { Authorization: 'Bearer relay-admission' });
+  socket.emit('open');
+  socket.receive({ t: 'challenge', nonce: 'challenge' });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(socket.sent).toEqual([{ t: 'prove', signature: 'signature' }]);
+  expect(accountToken).not.toHaveBeenCalled();
+  link.stop();
+});
+
+test('stopping cancels a pending Cloudflare admission without opening a late socket', async () => {
+  let signal, grant;
+  const open = jest.fn();
+  const { link } = fixture({ admission: current => { signal = current; return new Promise(resolve => { grant = resolve; }); }, open });
+  link.stop();
+  expect(signal.aborted).toBe(true);
+  grant('late-admission');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(open).not.toHaveBeenCalled();
+});
+
 test('a socket that looks open is replaced if the relay keeps a liveness reply waiting', async () => {
   const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 } });
   const [first] = sockets;

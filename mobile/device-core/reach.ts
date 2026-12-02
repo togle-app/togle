@@ -20,6 +20,7 @@ import { CourierError, CourierLink, type LinkOptions } from './link'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSummaries } from './task-summaries'
+import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -38,12 +39,13 @@ export interface ReachTasks {
 
 export interface ReachOptions {
   courier: string
+  cloudflareOnly?: boolean
   store: ReachStore
   /** What this install is: the app on a computer you sit at, or the connector on a server. */
   kind: DeviceKind
   /** This device's name, as the person's other devices list it. */
   name: () => string
-  account?: { who(): { email: string } | undefined; token(): Promise<string | undefined>; signOut(): Promise<void> }
+  account?: { who(): { email: string; user?: string } | undefined; token(): Promise<string | undefined>; signOut?(): Promise<void> }
   tasks?: ReachTasks
   /** Opt-in for listed Codex answers from paired controllers in the private pilot. */
   phonePilot?: boolean
@@ -65,7 +67,7 @@ type PhoneRead = {
 
 /** What passes between two devices, inside a locked box. */
 type Note =
-  | { kind: 'book'; book: BookData }
+  | { kind: 'book'; book: BookData; relayPass?: unknown }
   | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean }
   | { kind: 'want'; at: number }
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
@@ -85,6 +87,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private identity?: Identity
   private book?: Book
   private link?: CourierLink
+  private relayPass?: unknown
+  private admissionDenied = false
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
   private problem?: string
@@ -103,7 +107,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private sharing?: ReturnType<typeof setTimeout>
   private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
-  private invitation?: { room: string; joining?: Joining }
+  private invitation?: { room: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
   private codeWanted = false
   private codeAttempt = 0
   private codeTries = 0
@@ -132,7 +136,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.identity = makeIdentity()
       await this.options.store.write(FILES.identity, this.identity)
     }
-    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData }>(FILES.book)
+    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; relayPass?: unknown }>(FILES.book)
+    this.relayPass = saved?.relayPass
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
     if (saved?.standing === 'removed') this.standing = 'removed'
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
@@ -144,10 +149,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (this.stopped) return
     this.link = new CourierLink({
       url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
-      accountToken: this.options.kind === 'phone' ? this.options.account?.token : undefined
+      accountToken: !this.options.cloudflareOnly && this.options.kind === 'phone' ? this.options.account?.token : undefined,
+      admission: this.options.cloudflareOnly ? signal => this.admitCloudflare(signal) : undefined
     })
     this.wire(this.link)
-    if (this.standing === 'member') this.link.start()
+    if (this.standing === 'member' && !this.needsInvitation()) this.link.start()
     this.renewing = setInterval(() => void this.renew(), RENEW_EVERY_MS)
     this.renewing.unref?.()
     this.emit('changed')
@@ -158,7 +164,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.bookVersion++
     this.codeWanted = false
     this.code = undefined
-    this.invitation = undefined
+    this.stopInvitation()
     clearInterval(this.renewing)
     clearTimeout(this.sharing)
     this.link?.stop()
@@ -184,6 +190,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       link: this.link?.state ?? 'off',
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
       standing: this.standing,
+      ...(this.needsInvitation() ? { needsInvitation: true } : {}),
       ...(this.addFromAnother ? { addFromAnother: true } : {}),
       ...(me ? { me: { device: me.device, name: me.name, role: me.role } } : this.identity ? { me: { device: this.identity.device, name: this.options.name(), role: this.options.kind } } : {}),
       devices: devices.sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name)),
@@ -230,7 +237,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Signs out of the Togle account. This computer stays paired through its device key. */
   async signOut(): Promise<void> {
-    await this.options.account?.signOut()
+    await this.options.account?.signOut?.()
     this.accountChanged()
   }
 
@@ -243,6 +250,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Shows a code to type into a computer of the group; a new one comes by itself after a wrong try or when time is up. */
   async showCode(): Promise<void> {
+    if (this.options.cloudflareOnly) throw new Error('Use an invitation from the managing computer.')
     if (this.standing === 'member') throw new Error('This device is one of your devices already.')
     if (this.invitation) throw new Error('Cancel the current invitation first.')
     if (this.codeWanted) return
@@ -262,9 +270,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   cancelCode(): void {
     this.codeWanted = false
     const room = this.invitation?.room ?? this.code?.room
-    if (room) this.link?.say({ t: 'room-close', room })
+    if (room) (this.invitation?.link ?? this.link)?.say({ t: 'room-close', room })
     this.code = undefined
-    this.invitation = undefined
+    this.stopInvitation()
     this.problem = undefined
     if (this.standing !== 'member' && (this.options.kind === 'phone' || !this.options.account?.who())) this.link?.stop()
     this.emit('changed')
@@ -272,15 +280,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Join using the private invitation displayed on the managing computer. */
   async joinInvitation(value: string): Promise<void> {
-    const match = /^togle-pair:v1:([A-Za-z0-9_-]{22}):([0-9A-F]{64})$/.exec(value.trim())
-    if (!match) throw new Error('This is not a Togle pairing invitation. Use the QR code shown in Togle on your computer.')
-    const { identity, link } = this
-    if (!identity || !link) throw new Error('The device connection is closed.')
-    if (this.standing === 'member') throw new Error('This phone is already paired.')
+    const legacy = !this.options.cloudflareOnly && /^togle-pair:v1:([A-Za-z0-9_-]{22}):([0-9A-F]{64})$/.exec(value.trim())
+    const code = this.options.cloudflareOnly ? readCloudflareInvite(value) : legacy ? { room: legacy[1], secret: legacy[2] } : undefined
+    if (!code) throw new Error('Use the pairing invitation shown in Togle on your managing computer.')
+    const { identity } = this
+    if (!identity || !this.link) throw new Error('The device connection is closed.')
+    if (this.standing === 'member' && !this.needsInvitation()) throw new Error('This phone is already paired.')
     if (this.codeWanted || this.invitation) throw new Error('Cancel the current pairing attempt first.')
-    const [, room, secret] = match
+    const { room, secret } = code
     const attempt: NonNullable<Reach['invitation']> = { room }
     this.invitation = attempt
+    const link = this.options.cloudflareOnly ? this.invitationConnection(attempt, identity) : this.link
     this.problem = undefined
     try {
       if (link.state !== 'guest') {
@@ -304,9 +314,75 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       })
     } catch (error) {
       if (this.invitation !== attempt) return
-      this.invitation = undefined
       if (link.state === 'guest') link.say({ t: 'room-close', room })
+      this.stopInvitation()
       this.emit('changed')
+      throw error
+    }
+  }
+
+  private invitationConnection(attempt: NonNullable<Reach['invitation']>, identity: Identity): CourierLink {
+    const link = new CourierLink({
+      url: this.options.courier + '/pair', identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
+      admission: async signal => {
+        const token = await this.options.account?.token()
+        if (!token) throw new Error('Sign in with the managing computer’s Togle account.')
+        return requestCloudflarePair(this.options.courier, attempt.room, identity, 'phone', token, signal)
+      }
+    })
+    attempt.link = link
+    const ended = (problem: string): void => {
+      if (this.invitation !== attempt) return
+      this.stopInvitation()
+      this.problem = problem
+      this.emit('changed')
+    }
+    attempt.timer = setTimeout(() => ended('This invitation expired. Show a new one on your computer.'), 10 * 60_000)
+    attempt.timer.unref?.()
+    link.on('room-say', (room, data) => {
+      if (this.invitation === attempt) this.roomSaid(room, data, link)
+    })
+    link.on('room-closed', room => {
+      if (room === attempt.room) ended('This invitation closed. Show a new one on your computer.')
+    })
+    link.on('state', state => {
+      if (attempt.joining && state !== 'guest') ended('The invitation connection closed. Show a new one on your computer.')
+    })
+    return link
+  }
+
+  private stopInvitation(): void {
+    const attempt = this.invitation
+    this.invitation = undefined
+    clearTimeout(attempt?.timer)
+    attempt?.link?.stop()
+  }
+
+  private cloudflareMember(): { owner: Pass; credential: RelayPass } | undefined {
+    const owner = this.book?.issuers()[0]
+    const me = this.identity && this.book?.trusted(this.identity.device, this.now)
+    const credential = owner && me && acceptRelayPass(this.relayPass, owner, me, this.now)
+    if (owner && credential && credential.account === this.options.account?.who()?.user) return { owner, credential }
+  }
+
+  private needsInvitation(): boolean {
+    return !!this.options.cloudflareOnly && this.standing === 'member' &&
+      (this.admissionDenied || this.link?.refusal?.code === 'account' || !this.cloudflareMember())
+  }
+
+  private async admitCloudflare(signal: AbortSignal): Promise<string> {
+    const claim = this.cloudflareMember()
+    const token = await this.options.account?.token()
+    if (!claim || !token || signal.aborted) throw new Error('Use an invitation from the managing computer.')
+    try {
+      return await requestCloudflareAdmission(this.options.courier, claim.owner, claim.credential, token, signal)
+    } catch (error) {
+      if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
+        this.admissionDenied = true
+        this.problem = 'Ask the managing computer for a new invitation to reconnect.'
+        this.link?.stop()
+        this.emit('changed')
+      }
       throw error
     }
   }
@@ -553,7 +629,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     })
     link.on('box', (box) => void this.received(box).catch(() => undefined))
     // Removed at a computer of the person's, or their devices started again from another computer.
-    link.on('forgotten', () => this.letGo())
+    link.on('forgotten', () => { if (!this.options.cloudflareOnly) this.letGo() })
     link.on('room-peer', (room) => {
       if (this.code?.room === room) { this.code.joined = true; this.emit('changed') }
     })
@@ -611,24 +687,24 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
-  private roomSaid(room: string, data: string): void {
-    const invited = this.invitation?.room === room ? this.invitation.joining : undefined
+  private roomSaid(room: string, data: string, from = this.link): void {
+    const invited = this.invitation?.room === room && (this.invitation.link ?? this.link) === from ? this.invitation.joining : undefined
     const joining = invited ?? (this.code?.room === room ? this.code.joining : undefined)
     if (joining) {
       const outcome = joining.receive(data)
       if (outcome.result) {
         void this.joined(room, outcome.result, outcome.say).catch(() => {
-          this.letGo()
-          this.problem = 'This phone could not save the pairing. Remove it on your computer and try again.'
+          if (!this.options.cloudflareOnly) this.letGo()
+          this.problem = 'This phone could not complete pairing. Ask for a fresh invitation.'
           this.emit('changed')
         })
         return
       }
-      if (outcome.say) this.link?.say({ t: 'room-say', room, data: outcome.say })
+      if (outcome.say) from?.say({ t: 'room-say', room, data: outcome.say })
       if (outcome.failed) {
-        this.link?.say({ t: 'room-close', room })
+        from?.say({ t: 'room-close', room })
         if (invited) {
-          this.invitation = undefined
+          this.stopInvitation()
           this.problem = 'Could not finish pairing. Show a new QR code on your computer.'
           this.emit('changed')
           return
@@ -658,23 +734,38 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   /** This device was added: its book starts from the computer that added it. */
   private async joined(room: string, welcome: Welcome, confirmation?: string): Promise<void> {
     const book = Book.joined(this.identity!.device, welcome.adder, welcome.book, this.now)
+    const attempt = this.invitation
+    const pairing = attempt?.link
+    const link = pairing ?? this.link
+    const me = book?.trusted(this.identity!.device, this.now)
+    const credential = pairing && me ? acceptRelayPass(welcome.relayPass, welcome.adder, me, this.now) : undefined
     this.codeWanted = false
     this.code = undefined
     this.invitation = undefined
-    if (!book || this.link?.welcome?.owner !== welcome.adder.device) {
-      this.link?.say({ t: 'room-close', room })
+    clearTimeout(attempt?.timer)
+    if (!book || link?.welcome?.owner !== welcome.adder.device || (pairing &&
+        (!credential || credential.account !== this.options.account?.who()?.user))) {
+      link?.say({ t: 'room-close', room })
+      pairing?.stop()
       this.problem = 'The computer’s answer didn’t hold. Show a new code and try again.'
       this.emit('changed')
       return
     }
     const version = this.bookVersion
-    await this.saveBook(book)
-    if (this.bookVersion !== version) return
+    try { await this.saveBook(book, credential) } catch (error) { pairing?.stop(); throw error }
+    if (this.bookVersion !== version) { pairing?.stop(); return }
     this.book = book
+    this.relayPass = credential
+    this.admissionDenied = false
     this.standing = 'member'
     this.problem = undefined
-    if (confirmation) this.link?.say({ t: 'room-say', room, data: confirmation })
-    this.link?.say({ t: 'room-close', room })
+    if (confirmation) link?.say({ t: 'room-say', room, data: confirmation })
+    link?.say({ t: 'room-close', room })
+    if (pairing) {
+      pairing.stop()
+      this.keys.clear()
+      this.link?.start()
+    }
     for (const device of this.online) if (this.book.trusted(device, this.now)) void this.greet(device)
     this.tasksChanged()
     this.emit('changed')
@@ -771,10 +862,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     switch (note.kind) {
       case 'book': {
-        if (!this.book!.merge(note.book, this.now)) return
+        const changed = this.book!.merge(note.book, this.now)
         if (this.book!.wasRemoved(this.identity.device)) return this.letGo()
+        const me = this.book!.trusted(this.identity.device, this.now)
+        const incoming = this.options.cloudflareOnly && me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+        const credential = incoming?.account === this.options.account?.who()?.user ? incoming : undefined
+        if (!changed && !credential) return
         this.checkPhoneReads()
-        await this.saveBook()
+        await this.saveBook(undefined, credential ?? this.relayPass)
+        if (credential) this.relayPass = credential
         this.emit('changed')
         return
       }
@@ -899,7 +995,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.bookVersion++
     this.standing = 'removed'
     this.book = undefined
-    this.invitation = undefined
+    this.stopInvitation()
+    this.relayPass = undefined
     this.code = undefined
     this.codeWanted = false
     this.remote.clear()
@@ -912,9 +1009,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
-  private async saveBook(joining?: Book): Promise<void> {
+  private async saveBook(joining?: Book, credential: unknown = this.relayPass): Promise<void> {
     const book = joining ?? this.book
-    const value = { standing: joining ? 'member' : this.standing, ...(book ? { book: book.data() } : {}) }
+    const value = { standing: joining ? 'member' : this.standing, ...(book ? { book: book.data() } : {}),
+      ...(credential ? { relayPass: credential } : {}) }
     const saved = this.savingBook.then(() => this.options.store.write(FILES.book, value))
     this.savingBook = saved.catch(() => undefined)
     await saved

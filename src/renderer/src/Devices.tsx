@@ -59,7 +59,7 @@ export function Devices({ reveal = false }: { reveal?: boolean }) {
     setBusy(what); setError('')
     try { await work() } catch (failure) { setError(errorText(failure)) } finally { setBusy('') }
   }
-  const member = reach.standing === 'member'
+  const member = reach.standing === 'member' && !reach.needsInvitation
   return (
     <Section id="settings-devices" title="Devices">
       {member ? <Member reach={reach} busy={busy} run={run} /> : <NotYet reach={reach} busy={busy} run={run} />}
@@ -77,6 +77,7 @@ function NotYet({ reach, busy, run }: PartProps) {
   const [recoveryKey, setRecoveryKey] = useState('')
   const cancelRecovery = (): void => { setRecovering(false); setRecoveryKey('') }
   if (reach.accountPaused) return <Row label={false} name="Remote access is paused" note="Sign in under Accounts with the Togle account that connected this computer." />
+  if (reach.needsInvitation) return <JoinByInvitation reach={reach} busy={busy} run={run} />
   if (reach.code) return <ShowingCode reach={reach} busy={busy} run={run} />
   const connecting = reach.link === 'connecting'
   return (
@@ -86,9 +87,9 @@ function NotYet({ reach, busy, run }: PartProps) {
           <button className="small" disabled={!!busy || connecting} onClick={() => void run('connect', () => api.reachConnect())}>{busy === 'connect' || connecting ? 'Enabling…' : 'Enable remote access'}</button>
         </Row>
       ) : <Row label={false} name="Enable remote access" note="Sign in under Accounts to set up this computer." />}
-      <Row label={false} name="Join your devices" note={reach.standing === 'removed' ? 'This computer was removed. Pair it again to regain access.' : 'Enter this computer’s code on the computer that manages your group.'}>
+      {reach.cloudflareOnly ? <JoinByInvitation reach={reach} busy={busy} run={run} /> : <Row label={false} name="Join your devices" note={reach.standing === 'removed' ? 'This computer was removed. Pair it again to regain access.' : 'Enter this computer’s code on the computer that manages your group.'}>
         <button className="ghost small" disabled={!!busy} onClick={() => void run('code', () => api.reachShowCode())}>{busy === 'code' ? 'Getting a code…' : 'Show a code'}</button>
-      </Row>
+      </Row>}
       {reach.account && (
         <Row label={false} name="Recover your devices" note="Use your saved recovery key to replace a lost managing computer.">
           <button className="ghost small" disabled={!!busy || connecting} onClick={() => setRecovering(true)}>Use recovery key</button>
@@ -110,6 +111,31 @@ function NotYet({ reach, busy, run }: PartProps) {
         </FormOver>
       )}
     </>
+  )
+}
+
+function JoinByInvitation({ reach, busy, run }: PartProps) {
+  const [invitation, setInvitation] = useState('')
+  if (!reach.account) return <Row label={false} name="Join your devices" note="Sign in under Accounts to use an invitation." />
+  if (reach.joiningInvitation) return (
+    <Row label={false} name="Join your devices" note="Approve this computer on the managing computer.">
+      <button className="ghost small" disabled={!!busy} onClick={() => void run('cancel-pair', () => api.reachCancelCode())}>Cancel</button>
+    </Row>
+  )
+  return (
+    <form className="setting stacked" onSubmit={event => {
+      event.preventDefault()
+      const code = invitation.trim()
+      if (!code) return
+      setInvitation('')
+      void run('join', () => api.reachJoinInvitation(code))
+    }}>
+      <Field name="Pairing invitation" note="Copy a new invitation from Settings → Devices on the managing computer.">
+        <input type="password" aria-label="Pairing invitation" spellCheck={false} autoComplete="off" maxLength={1200}
+          value={invitation} onChange={event => setInvitation(event.target.value)} />
+      </Field>
+      <button className="small" disabled={!!busy || !invitation.trim()}>Use invitation</button>
+    </form>
   )
 }
 
@@ -198,7 +224,7 @@ function SaveRecoveryKey({ reach, busy, run }: PartProps) {
   </Row>
 }
 
-function PairingInvite({ invite, busy, cancel }: { invite: NonNullable<ReachState['invite']>; busy: boolean; cancel: () => void }) {
+function PairingInvite({ invite, busy, cancel, cloudflare }: { invite: NonNullable<ReachState['invite']>; busy: boolean; cancel: () => void; cloudflare?: boolean }) {
   const [image, setImage] = useState<{ code: string; url: string }>()
   const [failed, setFailed] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
@@ -212,14 +238,14 @@ function PairingInvite({ invite, busy, cancel }: { invite: NonNullable<ReachStat
     return () => { active = false }
   }, [invite.code, invite.joined])
   return (
-    <div className="setting stacked reach-code" role="group" aria-label="Phone pairing invitation">
-      <span className="name">Pair your phone</span>
-      {invite.joined ? <span className="note">Checking the phone…</span> : (
+    <div className="setting stacked reach-code" role="group" aria-label={cloudflare ? 'Device pairing invitation' : 'Phone pairing invitation'}>
+      <span className="name">{cloudflare ? 'Pair a device' : 'Pair your phone'}</span>
+      {invite.joined ? <span className="note">{cloudflare ? 'Checking the device…' : 'Checking the phone…'}</span> : (
         <>
           <span className="note">In Togle on your phone, sign in and choose Scan QR code.</span>
           {image?.code === invite.code && <img src={image.url} alt="One-time Togle pairing QR code" width={200} height={200} />}
           {failed && <span className="note" role="status">The QR code could not open. You can copy the invitation instead.</span>}
-          <span className="note">To pair without a camera, copy the invitation and paste it into Togle on your own phone.</span>
+          <span className="note">{cloudflare ? 'You can also copy the invitation and paste it into Togle on the other device.' : 'To pair without a camera, copy the invitation and paste it into Togle on your own phone.'}</span>
           <span className="control"><button className="ghost small" disabled={busy} onClick={() => {
             void navigator.clipboard.writeText(invite.code).then(() => setCopyStatus('Invitation copied.'), () => setCopyStatus('Could not copy the invitation.'))
           }}>Copy invitation</button></span>
@@ -260,14 +286,14 @@ function AddDevice({ reach, busy, run }: PartProps) {
   }
   const shown = open || adding?.stage === 'joining'
   const cancel = (): void => { setOpen(false); if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
-  if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} />
+  if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} cloudflare={reach.cloudflareOnly} />
   // The row stays where it is while its form is open under it, over the page.
   return (
     <>
-      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.` : adding?.stage === 'failed' ? adding.message : 'Show a QR code for your phone or enter the code from another computer or server.'}>
+      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.` : adding?.stage === 'failed' ? adding.message : reach.cloudflareOnly ? 'Create an invitation for your phone, computer, or server.' : 'Show a QR code for your phone or enter the code from another computer or server.'}>
         <div className="row">
-          <button className="small" disabled={!!busy || !!shown || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>Show QR code</button>
-          <button className="ghost small" aria-expanded={shown} disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => { if (shown) cancel(); else { setCode(''); setOpen(true) } }}>Enter a code</button>
+          <button className="small" disabled={!!busy || !!shown || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>{reach.cloudflareOnly ? 'Show invitation' : 'Show QR code'}</button>
+          {!reach.cloudflareOnly && <button className="ghost small" aria-expanded={shown} disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => { if (shown) cancel(); else { setCode(''); setOpen(true) } }}>Enter a code</button>}
         </div>
       </Row>
       {shown && (

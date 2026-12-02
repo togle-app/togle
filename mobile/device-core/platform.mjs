@@ -16,8 +16,10 @@ export class Socket extends EventEmitter {
   constructor(address, limits) {
     super()
     // Fixed native application configuration. Remote peers and displayed text never set an address.
-    if (address !== __TOGLE_COURIER__) throw new Error('Unknown Togle relay.')
-    this.socket = new globalThis.WebSocket(address)
+    const authenticated = __TOGLE_CLOUDFLARE_ONLY__ &&
+      (address === __TOGLE_COURIER__ + '?handshake=early' || address === __TOGLE_COURIER__ + '/pair?handshake=early')
+    if (!authenticated && (__TOGLE_CLOUDFLARE_ONLY__ || address !== __TOGLE_COURIER__)) throw new Error('Unknown Togle relay.')
+    this.socket = new globalThis.WebSocket(address, undefined, authenticated ? { headers: limits.headers } : undefined)
     const handshake = setTimeout(() => this.close(), limits.handshakeTimeout)
     this.socket.onopen = () => { clearTimeout(handshake); this.emit('open') }
     this.socket.onmessage = ({ data }) => {

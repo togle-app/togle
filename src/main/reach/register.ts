@@ -10,11 +10,11 @@ import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import { readSecret, writeSecret } from '../storage'
 import { Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
-import { betaBuild, betaRelay } from '../release-channel'
-import { cloudflareRelayUrl } from './cloudflare'
+import { betaBuild } from '../release-channel'
+import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
-  if (app.isPackaged) return betaBuild ? { courier: betaRelay, hostedBeta: true } : undefined
+  if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay, hostedBeta: true } : undefined
   try {
     const url = new URL(process.env.TOGLE_COURIER ?? '')
     const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -90,7 +90,8 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   }
   const reach = new Reach({
     courier: config.courier,
-    cloudflareRelay: cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY),
+    cloudflareOnly: config.hostedBeta === true,
+    cloudflareRelay: config.hostedBeta ? undefined : cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY ?? ''),
     hostedBeta: config.hostedBeta,
     approveDeviceChange,
     phonePilot: config.hostedBeta || process.env.TOGLE_PHONE_PILOT === '1',
@@ -141,6 +142,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:copy-recovery', async () => { clipboard.writeText(await reach.recoveryKeyForCopy()) })
   handle('reach:sign-out', async () => { await reach.signOut(); return reach.state() })
   handle('reach:show-code', async () => { await reach.showCode(); return reach.state() })
+  handle('reach:join-invitation', async (code) => { await reach.joinInvitation(text(code, 'The invitation', 1200)); return reach.state() })
   handle('reach:cancel-code', () => { reach.cancelCode(); return reach.state() })
   handle('reach:add', async (code) => { await reach.addByCode(text(code, 'The code', 20)); return reach.state() })
   handle('reach:confirm-add', async () => { await reach.confirmAdd(); return reach.state() })

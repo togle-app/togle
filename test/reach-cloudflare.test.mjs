@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
-import { CourierLink, Reach, makeIdentity } from './.build/togle.mjs'
+import { Book, CourierLink, Reach, issuePass, makeIdentity } from './.build/togle.mjs'
 
 const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const access = 'fixture-account-token'
@@ -84,16 +84,25 @@ async function fastCourier() {
   const members = new Map()
   const credentials = new Map()
   const attempted = []
+  const setups = []
   const deliveries = []
   const errors = []
   let holdServer = Promise.withResolvers()
   let origin
   const server = createServer(async (request, response) => {
-    if (request.method !== 'POST' || request.url !== '/v1/admission') return response.writeHead(404).end()
+    if (request.method !== 'POST' || !['/v1/admission', '/v1/groups'].includes(request.url)) return response.writeHead(404).end()
     try {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
+      if (request.url === '/v1/groups') {
+        const { owner, recovery, at, signature } = body
+        assert.equal(request.headers.authorization, 'Bearer ' + access)
+        assert.equal(body.account, account)
+        assert.ok(signed(owner.sign, 'togle-courier-group-setup-v1\n' + JSON.stringify({ origin, account, owner, recovery, at }), signature))
+        setups.push(owner.device)
+        return response.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ owner: owner.device, recoveryConfigured: true }))
+      }
       const { owner, pass, deviceProof } = body
       const [payload, signature] = pass.split('.')
       const member = JSON.parse(Buffer.from(payload, 'base64url').toString())
@@ -170,7 +179,7 @@ async function fastCourier() {
   await once(server, 'listening')
   origin = 'http://127.0.0.1:' + server.address().port
   return {
-    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, deliveries, errors,
+    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, setups, deliveries, errors,
     allowServer: () => holdServer.resolve(),
     pauseServer: () => { holdServer = Promise.withResolvers() },
     async close() {
@@ -201,6 +210,47 @@ test('stopping aborts timed Cloudflare admission before a socket can open', asyn
   await wait(0)
   assert.equal(opens, 0)
   assert.equal(link.state, 'off')
+})
+
+test('a Cloudflare-only desktop registers before opening its primary connection', async t => {
+  const fast = await fastCourier()
+  const store = memoryStore()
+  const desktop = new Reach({
+    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  t.after(async () => { desktop.stop(); await fast.close() })
+  await desktop.start()
+  assert.equal(desktop.state().link, 'off')
+  await desktop.connectAccount()
+  assert.equal(desktop.state().link, 'member')
+  assert.deepEqual(fast.setups, [desktop.state().me.device])
+  assert.equal(store.values.get('reach-book').account, account)
+  assert.ok(fast.members.has(desktop.state().me.device))
+  assert.deepEqual(fast.errors, [])
+})
+
+test('an older Cloudflare-only host keeps its saved group while waiting for an invitation', async t => {
+  const store = memoryStore()
+  const hostIdentity = makeIdentity()
+  const manager = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  assert.ok(book.add(issuePass(manager, { device: hostIdentity.device, sign: hostIdentity.sign, agree: hostIdentity.agree, name: 'Linux host', role: 'server' })))
+  const saved = { standing: 'member', book: book.data(), sharingKey: 'fixture-sharing-key' }
+  store.values.set('reach-identity', hostIdentity)
+  store.values.set('reach-book', saved)
+  store.values.set('reach-settings', { sharingKey: saved.sharingKey, sharedFolder: os.tmpdir(), actOnThis: true, shareSubfolders: true })
+  const host = new Reach({
+    courier: service.replace('https:', 'wss:') + '/v1', cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store, hostedBeta: true,
+    open: () => assert.fail('A host without a Cloudflare pass should wait for an invitation')
+  })
+  t.after(() => host.stop())
+  await host.start()
+  assert.equal(host.state().link, 'off')
+  assert.equal(host.state().needsInvitation, true)
+  assert.equal(host.state().sharedFolder, os.tmpdir())
+  assert.equal(host.state().shareSubfolders, true)
+  assert.deepEqual(store.values.get('reach-book'), saved)
 })
 
 test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {

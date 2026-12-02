@@ -22,7 +22,7 @@ export const roomOf = (code: string): string => normalCode(code).slice(0, 2)
 /** What the new device says about itself, inside the exchange. */
 export interface Candidate extends DeviceKeys { kind: Role; name: string; presence?: PresenceKey }
 /** What the computer gives the new device once the person said yes. */
-export interface Welcome { pass: Pass; adder: Pass; book: BookData }
+export interface Welcome { pass: Pass; adder: Pass; book: BookData; relayPass?: unknown }
 
 export const WRONG_CODE = 'That code didn’t match. Check it on the other device and type it again, or show a new one there.'
 

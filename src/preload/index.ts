@@ -193,6 +193,7 @@ const api: TogleApi = {
   reachCopyRecovery: () => ipcRenderer.invoke('reach:copy-recovery'),
   reachSignOut: () => ipcRenderer.invoke('reach:sign-out'),
   reachShowCode: () => ipcRenderer.invoke('reach:show-code'),
+  reachJoinInvitation: (invitation) => ipcRenderer.invoke('reach:join-invitation', invitation),
   reachCancelCode: () => ipcRenderer.invoke('reach:cancel-code'),
   reachAdd: code => ipcRenderer.invoke('reach:add', code),
   reachConfirmAdd: () => ipcRenderer.invoke('reach:confirm-add'),

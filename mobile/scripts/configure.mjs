@@ -18,8 +18,10 @@ function address(value, secure, plain, service) {
   }
   return service === 'account' ? url.origin : url.href
 }
-const relay = address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay')
 const accountUrl = address(process.env.TOGLE_ACCOUNT_SUPABASE_URL, 'https:', 'http:', 'account')
+const cloudflareOnly = !development
+const relay = cloudflareOnly ? (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
+  : address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay')
 const publishableKey = (process.env.TOGLE_ACCOUNT_SUPABASE_KEY || '').trim()
 if (!!accountUrl !== !!publishableKey) throw new Error('Set both account settings.')
 let publicKey = /^sb_publishable_[a-zA-Z0-9_-]+$/.test(publishableKey)
@@ -44,7 +46,8 @@ const build = await rolldown({
   platform: 'browser',
   external: ['react-native', '@react-native-community/netinfo'],
   resolve: { alias: aliases },
-  transform: { target: 'es2020', define: { __TOGLE_COURIER__: JSON.stringify(relay) }, inject: { Buffer: [path.join(core, 'bytes.mjs'), 'Bytes'] } },
+  transform: { target: 'es2020', define: { __TOGLE_COURIER__: JSON.stringify(relay), __TOGLE_CLOUDFLARE_ONLY__: JSON.stringify(cloudflareOnly) },
+    inject: { Buffer: [path.join(core, 'bytes.mjs'), 'Bytes'] } },
   onwarn(warning, fallback) {
     if (warning.code === 'UNRESOLVED_IMPORT') throw new Error(warning.message)
     fallback(warning)
@@ -52,4 +55,4 @@ const build = await rolldown({
 })
 try { await build.write({ file: path.join(output, 'device-client.js'), format: 'esm' }) }
 finally { await build.close() }
-await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local }) + ';\n')
+await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local, cloudflareOnly }) + ';\n')

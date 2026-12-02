@@ -31,6 +31,9 @@ type HostStatus = {
   canAct: boolean
   pairing?: Pairing
   setupAvailable?: true
+  cloudflareOnly?: boolean
+  needsInvitation?: boolean
+  joiningInvitation?: boolean
   problem?: string
 }
 
@@ -158,10 +161,42 @@ async function connectHost(): Promise<HostStatus | undefined> {
   process.exitCode = 1
 }
 
+async function joinCloudflareHost(): Promise<HostStatus | undefined> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) { resumeSetup(); return }
+  say('On the managing computer, open Settings → Devices, show a pairing invitation, and copy it.')
+  const prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
+  prompt.on('SIGINT', () => prompt.close())
+  process.stdout.write('Paste invitation: ')
+  const invitation = await prompt[Symbol.asyncIterator]().next().finally(() => prompt.close())
+  if (invitation.done || !invitation.value.trim()) return
+  const waiting = new AbortController()
+  const interrupt = () => waiting.abort()
+  process.once('SIGINT', interrupt)
+  try {
+    let current = await request<HostStatus>('host-join-invitation', { invitation: invitation.value.trim() }, 40_000)
+    say('Approve this server on the managing computer. Ctrl+C cancels pairing.')
+    const until = Date.now() + 10 * 60_000
+    while (!current.online && Date.now() < until && !waiting.signal.aborted) {
+      if (!current.joiningInvitation && (current.standing !== 'member' || current.needsInvitation)) {
+        throw new Error(current.problem ?? 'Pairing ended. Ask the managing computer for a new invitation.')
+      }
+      await wait(1_000, undefined, { signal: waiting.signal })
+      current = await request<HostStatus>('host-status')
+    }
+    if (current.online) return current
+    throw new Error('The device connection timed out.')
+  } catch (error) {
+    await request('host-cancel-invitation').catch(() => undefined)
+    if (!waiting.signal.aborted) throw error
+  } finally {
+    process.off('SIGINT', interrupt)
+  }
+}
+
 async function setup(reconfigure = false): Promise<void> {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY
   const initial = await runningHost()
-  if (!reconfigure && initial.standing === 'member' && initial.folder) return status(initial)
+  if (!reconfigure && initial.standing === 'member' && !initial.needsInvitation && initial.folder) return status(initial)
   if (!initial.setupAvailable) {
     say('The previous Togle service is still running. When its tasks are idle, run togle-beta shutdown, then togle-beta setup.')
     return
@@ -170,7 +205,8 @@ async function setup(reconfigure = false): Promise<void> {
     status(initial)
     return resumeSetup()
   }
-  const host = initial.standing === 'member' ? initial : await connectHost()
+  const host = initial.standing === 'member' && !initial.needsInvitation ? initial
+    : initial.cloudflareOnly ? await joinCloudflareHost() : await connectHost()
   if (!host) return
 
   say(host.online ? `Connected to your Togle devices as ${host.name}.` : `This server is paired as ${host.name}.`)
@@ -252,7 +288,12 @@ async function main([command, ...args]: string[]) {
   }
   if (command === 'pair' && !args.length) {
     const current = await request<HostStatus>('host-status')
-    if (current.standing === 'member') return status(current)
+    if (current.standing === 'member' && !current.needsInvitation) return status(current)
+    if (current.cloudflareOnly) {
+      const paired = await joinCloudflareHost()
+      if (paired) status(paired)
+      return
+    }
     const { code } = await request<Pairing>('host-pair', {}, 30_000)
     say(`Pairing code: ${code}`)
     say('On your managing computer, open Togle → Settings → Devices → Add a device → Enter a code.')
@@ -343,7 +384,7 @@ togle-beta setup                  Set up or change this server
 togle-beta start                  Start Togle in the background
 togle-beta status                 Check if Togle is running and paired
 togle-beta shutdown               Shut down the background host
-togle-beta pair                   Get a code for your managing computer
+togle-beta pair                   Pair with your managing computer
 togle-beta share <folder|--off>   Set the folder available to paired devices
 togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
                                    Include terminal summaries or conversations and choose whether to include subfolders

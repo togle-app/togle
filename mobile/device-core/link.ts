@@ -44,7 +44,8 @@ export interface LinkOptions {
   identity: Identity
   kind: DeviceKind
   /** Opens a socket (a test can hand its own). */
-  open?: (url: string) => WebSocket
+  open?: (url: string, headers?: Record<string, string>) => WebSocket
+  admission?: (signal: AbortSignal) => Promise<string>
   /** How long to wait before each try after a drop. */
   delays?: number[]
   /** Timing for the liveness check. */
@@ -64,6 +65,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   refusal?: Refused
   private readonly options: LinkOptions
   private socket?: WebSocket
+  private pendingAdmission?: AbortController
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
@@ -145,16 +147,33 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   private connect(): void {
     clearTimeout(this.retry)
+    if (!this.wanted || this.socket || this.pendingAdmission) return
     this.set('connecting')
-    if (!this.wanted || this.socket) return
+    if (!this.options.admission) { this.openSocket(); return }
+    const pending = new AbortController()
+    this.pendingAdmission = pending
+    void this.options.admission(pending.signal).then(token => {
+      if (this.pendingAdmission !== pending) return
+      this.openSocket(token)
+      this.pendingAdmission = undefined
+    }).catch(() => {
+      if (this.pendingAdmission !== pending) return
+      this.pendingAdmission = undefined
+      this.retryLater()
+    })
+  }
+
+  private openSocket(token?: string): void {
     const { identity, kind } = this.options
-    const socket = this.options.open?.(this.options.url) ?? new WebSocket(this.options.url, { maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000 })
+    const url = token ? this.options.url + '?handshake=early' : this.options.url
+    const headers = token ? { Authorization: 'Bearer ' + token } : undefined
+    const socket = this.options.open?.(url, headers) ?? new WebSocket(url, { headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000 })
     this.socket = socket
     socket.on('open', () => {
       // The native socket can open while the relay's welcome never arrives.
       this.livenessTimer = setTimeout(() => this.closed(socket, true), 20_000)
       this.livenessTimer.unref?.()
-      socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
+      if (!token) socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
     })
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
@@ -168,9 +187,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private async prove(socket: WebSocket, nonce: string): Promise<void> {
-    const account = await this.options.accountToken?.()
+    const account = this.options.admission ? undefined : await this.options.accountToken?.()
     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return
-    if (this.options.accountToken && !account) throw new Error('Sign in to your Togle account again.')
+    if (!this.options.admission && this.options.accountToken && !account) throw new Error('Sign in to your Togle account again.')
     const signature = signWith(this.options.identity, HELLO_PURPOSE, { device: this.options.identity.device, nonce })
     socket.send(JSON.stringify({ t: 'prove', signature, ...(account ? { account } : this.signIn ?? {}) }))
   }
@@ -194,7 +213,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'refused':
         this.refusal = frame
         if (frame.code === 'account') this.signIn = undefined
-        if (FINAL.includes(frame.code) || (this.options.accountToken && frame.code === 'account')) {
+        if (FINAL.includes(frame.code) || ((this.options.accountToken || this.options.admission) && frame.code === 'account')) {
           this.wanted = false
           this.unwatch?.()
           this.unwatch = undefined
@@ -229,6 +248,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private resetSocket(close: boolean): void {
+    this.pendingAdmission?.abort()
+    this.pendingAdmission = undefined
     const old = this.socket
     this.socket = undefined
     this.probing = undefined
@@ -246,6 +267,10 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.resetSocket(close)
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.set('connecting')
+    this.retryLater()
+  }
+
+  private retryLater(): void {
     const delays = this.options.delays ?? DELAYS
     const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
     this.tries++

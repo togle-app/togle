@@ -41,6 +41,7 @@ export type PhoneState = {
   connection?: 'on' | 'needs-pro' | 'off';
   code?: { code: string; expiresAt: number; joined: boolean; problem?: string };
   invitation?: 'waiting';
+  needsInvitation?: boolean;
   problem?: string;
   devices: Device[];
 };
@@ -85,6 +86,8 @@ export function createPhoneClient(options: {
   relay: string;
   name: string;
   email: string;
+  userId?: string;
+  cloudflareOnly?: boolean;
   accessToken(): Promise<string | undefined>;
   store: DeviceStore;
   onChange(state: PhoneState): void;

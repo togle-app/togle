@@ -29,6 +29,7 @@ test('VPS setup links carry only a pairing code and require the signed-in managi
   assert.equal(deviceLinkStep({ ...state, connection: 'needs-pro' }), 'devices')
   assert.equal(deviceLinkStep({ ...state, adding: { stage: 'confirm' } }), 'busy')
   assert.equal(deviceLinkStep(state), 'ready')
+  assert.equal(deviceLinkStep({ ...state, cloudflareOnly: true }), 'devices')
 })
 
 test('only public account keys and HTTPS origins can enter release packages', () => {

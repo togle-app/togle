@@ -7,8 +7,7 @@ import { channelAddress, defaultDataFolder, loadSecret } from '../channel/paths'
 import { MAX_LINE } from '../channel/protocol'
 import { listTasks, startTask } from '../channel/register'
 import { ChannelServer } from '../channel/server'
-import { betaRelay } from '../release-channel'
-import { cloudflareRelayUrl } from '../reach/cloudflare'
+import { hostedCloudflareRelay } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend, claudeHandoffOffer } from '../runners/claude'
 import { CodexBackend } from '../runners/codex'
@@ -18,10 +17,12 @@ import { widenSearchPath } from '../runners/search-path'
 import { hostStorage, hostTaskGroups, hostTaskRecords } from './storage'
 
 declare const __TOGLE_HEADLESS_DEV__: boolean
+const localTest = typeof __TOGLE_HEADLESS_DEV__ !== 'undefined' && __TOGLE_HEADLESS_DEV__
 
 function relay(): string {
-  const override = typeof __TOGLE_HEADLESS_DEV__ !== 'undefined' && __TOGLE_HEADLESS_DEV__ && process.env.TOGLE_HEADLESS_RELAY
-  if (!override) return betaRelay
+  if (!localTest) return hostedCloudflareRelay
+  const override = process.env.TOGLE_HEADLESS_RELAY
+  if (!override) throw new Error('Set the loopback relay for this local test build.')
   const url = new URL(override)
   if (url.protocol !== 'ws:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v1' ||
     url.username || url.password || url.search || url.hash) {
@@ -67,6 +68,9 @@ function statusOf(host: Reach) {
     canAct: state.actOnThis,
     pairing: state.code && { code: state.code.code, expiresAt: state.code.expiresAt },
     setupAvailable: true,
+    cloudflareOnly: state.cloudflareOnly,
+    needsInvitation: state.needsInvitation,
+    joiningInvitation: state.joiningInvitation,
     ...(state.problem ? { problem: state.problem } : {})
   }
 }
@@ -117,6 +121,12 @@ async function serve(shutdown: AbortController): Promise<void> {
         throw new Error('Include the task as text after the agent name when running Togle from a terminal.')
       },
       'host-status': async () => statusOf(running().reach),
+      'host-join-invitation': async body => {
+        const host = running().reach
+        await host.joinInvitation(word(request(body).invitation, 'the invitation', 1200))
+        return statusOf(host)
+      },
+      'host-cancel-invitation': async () => { running().reach.cancelCode(); return {} },
       'host-pair': async () => {
         const host = running().reach
         if (host.state().standing === 'member') throw new Error('This computer is already paired.')
@@ -274,7 +284,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     })
     const host: Reach = reach = new Reach({
       courier,
-      cloudflareRelay: cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY),
+      cloudflareOnly: !localTest,
       name: () => os.hostname().slice(0, 60),
       store: storage,
       kind: 'server',

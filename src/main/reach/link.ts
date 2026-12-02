@@ -70,7 +70,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private presenceRevision = 0
   private signIn?: { account: string; pairOnly?: boolean; recovery?: string; previous?: RecoveryKey }
   private ids = 0
-  private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; accept?: (frame: Ok) => void }>()
 
   constructor(options: LinkOptions) {
     super()
@@ -119,7 +119,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   /** Asks the courier something and waits for its answer. */
-  request(frame: Record<string, unknown>, ms = 15_000): Promise<Ok> {
+  request(frame: Record<string, unknown>, ms = 15_000, accept?: (frame: Ok) => void): Promise<Ok> {
     const socket = this.socket
     if (!socket || socket.readyState !== WebSocket.OPEN || (this.state !== 'member' && this.state !== 'guest')) {
       return Promise.reject(new CourierError('later', 'The device connection is unavailable right now.'))
@@ -131,7 +131,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         reject(new CourierError('later', 'The device connection timed out.'))
       }, ms)
       timer.unref?.()
-      this.waiting.set(id, { resolve, reject, timer })
+      this.waiting.set(id, { resolve, reject, timer, accept })
       socket.send(JSON.stringify({ ...frame, id }))
     })
   }
@@ -244,7 +244,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         if (!waiter) return
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
-        waiter.resolve(frame)
+        try { waiter.accept?.(frame); waiter.resolve(frame) }
+        catch (error) { waiter.reject(error instanceof Error ? error : new Error('Invalid relay response.')) }
         return
       }
       case 'error': {

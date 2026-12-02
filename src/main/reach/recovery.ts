@@ -23,6 +23,9 @@ export const recoveryPublicKey = (key: RecoveryKey): string =>
   createPublicKey(privateKey(key)).export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64url')
 
 export function proveRecovery(previous: RecoveryKey, nonce: string, device: string, recovery: string): string {
-  const message = recoveryText(nonce, device, previous.owner, recovery)
-  return sign(null, Buffer.from(message), privateKey(previous)).toString('base64url')
+  return signRecoveryText(previous, recoveryText(nonce, device, previous.owner, recovery))
+}
+
+export function signRecoveryText(key: RecoveryKey, message: string): string {
+  return sign(null, Buffer.from(message), privateKey(key)).toString('base64url')
 }

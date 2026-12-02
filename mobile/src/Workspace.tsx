@@ -208,13 +208,15 @@ export function Workspace({
     let active = true;
     const phoneClient = createPhoneClient({
       relay: config.relay,
+      cloudflareOnly: config.cloudflareOnly,
+      userId,
       name: Platform.OS === 'ios' ? 'iPhone' : 'Android phone',
       email,
       accessToken: () => tokenFor(userId),
       store: deviceStore(userId),
       onChange: state => {
         if (!active) return;
-        if (state.standing !== 'member' || state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off') {
+        if (state.standing !== 'member' || state.needsInvitation || state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off') {
           setPhone({ ...state, devices: [] });
           kept.clear();
           prefetches.clear();
@@ -555,10 +557,10 @@ export function Workspace({
       color={colors.accent}
       accessibilityLabel="Opening device connection"
     />
-  ) : phone?.standing !== 'member' ? (
+  ) : phone?.standing !== 'member' || phone.needsInvitation ? (
     <Block>
       <Text accessibilityRole="header" style={s.h2}>
-        {phone?.standing === 'removed'
+        {phone?.standing === 'removed' || phone?.needsInvitation
           ? 'Add this phone again'
           : 'Connect this phone'}
       </Text>
@@ -571,6 +573,8 @@ export function Workspace({
           ? 'Getting a pairing code…'
           : showPaste
           ? 'On your computer, choose Copy invitation below the QR code, then paste it here.'
+          : config.cloudflareOnly
+          ? 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show invitation.'
           : 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show QR code under Add a device.'}
       </Text>
       {phone?.code && (
@@ -586,7 +590,7 @@ export function Workspace({
       <ErrorMessage
         message={linkError || phone?.code?.problem || phone?.problem || ''}
       />
-      {phone?.link === 'refused' || !phone ? (
+      {(phone?.link === 'refused' && !phone.needsInvitation) || !phone ? (
         <Button title="Try again" onPress={reconnect} />
       ) : showingCode || phone.invitation ? (
         <Button
@@ -612,7 +616,7 @@ export function Workspace({
             autoCorrect={false}
             autoComplete="off"
             returnKeyType="go"
-            maxLength={120}
+            maxLength={1200}
             secureTextEntry
             editable={!pairingAction}
             onSubmitEditing={() => {
@@ -654,12 +658,12 @@ export function Workspace({
               setShowPaste(true);
             }}
           />
-          <Button
+          {!config.cloudflareOnly && <Button
             title="Show pairing code"
             link
             disabled={!!pairingAction}
             onPress={() => startPairing('code')}
-          />
+          />}
         </>
       )}
     </Block>

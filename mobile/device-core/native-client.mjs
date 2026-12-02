@@ -8,10 +8,10 @@ function mayAnswer(host) {
     task.state === 'waiting' && task.pending.some(request => request.kind === 'question' && request.choices?.length))
 }
 
-export function createPhoneClient({ relay, name, email, accessToken, store, onChange }) {
+export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, accessToken, store, onChange }) {
   const phone = new Reach({
-    kind: 'phone', courier: relay, name: () => name, store,
-    account: { who: () => ({ email }), token: accessToken }
+    kind: 'phone', courier: relay, cloudflareOnly, name: () => name, store,
+    account: { who: () => ({ email, user: userId }), token: accessToken }
   })
   let closed = false
   let pairingGeneration = 0
@@ -25,7 +25,7 @@ export function createPhoneClient({ relay, name, email, accessToken, store, onCh
     const blocked = state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off'
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
-      code: state.code, invitation: state.invitation, problem: state.problem,
+      code: state.code, invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
       devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
         const report = reports.get(device.device)
         const online = state.link === 'member' && device.online

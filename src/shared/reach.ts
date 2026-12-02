@@ -180,6 +180,9 @@ export interface ReachState {
   /** Whether device connections are enabled in this build. */
   available: boolean
   hostedBeta?: boolean
+  cloudflareOnly?: boolean
+  needsInvitation?: boolean
+  joiningInvitation?: boolean
   sharedFolder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean

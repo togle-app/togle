@@ -12,6 +12,7 @@ export function codeFromDeviceLink(arguments_: readonly string[]): string | unde
 
 /** A browser link starts a pairing exchange only on a signed-in, connected managing PC. */
 export function deviceLinkStep(state: ReachState): 'wait' | 'account' | 'devices' | 'busy' | 'ready' {
+  if (state.cloudflareOnly) return 'devices'
   if (state.accountPaused) return 'account'
   if (!state.me) return 'wait'
   if (!state.account) return 'account'
