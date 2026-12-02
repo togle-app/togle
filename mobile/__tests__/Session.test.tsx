@@ -43,7 +43,7 @@ test('a remote setup problem names the host and keeps the original request in Ch
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
     tree = Renderer.create(<Session host={host} task={task} title={task.title}
-      agent={task.agent} answers={[]} active canReply={false} loadReport={loadReport}
+      agent={task.agent} request={undefined} answers={[]} active canReply={false} loadReport={loadReport}
       onBack={jest.fn()} onReply={jest.fn()} />);
   });
   try {
