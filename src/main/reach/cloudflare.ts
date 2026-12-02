@@ -15,7 +15,8 @@ const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/
 export function cloudflareRelayUrl(value = ''): string | undefined {
   try {
     const url = new URL(value)
-    if (url.protocol === 'wss:' && url.hostname.endsWith('.togle.app') &&
+    const togleHost = url.hostname === 'togle-courier.togle.workers.dev' || url.hostname.endsWith('.togle.app')
+    if (url.protocol === 'wss:' && togleHost &&
         url.pathname === '/v1' && !url.username && !url.password && !url.search && !url.hash && !url.port) return url.href
   } catch { /* No Cloudflare relay configured. */ }
 }
