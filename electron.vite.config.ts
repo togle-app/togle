@@ -15,7 +15,8 @@ export default defineConfig(({ command }) => {
   main: {
     define: {
       __TOGLE_ACCOUNT_CONFIG__: JSON.stringify(account) ?? 'undefined',
-      __TOGLE_RELEASE_CHANNEL__: JSON.stringify(beta ? 'beta' : 'stable')
+      __TOGLE_RELEASE_CHANNEL__: JSON.stringify(beta ? 'beta' : 'stable'),
+      __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: JSON.stringify(beta && command === 'build')
     },
     resolve: { alias: shared },
     build: {

@@ -33,6 +33,7 @@ try {
       define: {
         __TOGLE_RELEASE_CHANNEL__: JSON.stringify('beta'),
         __TOGLE_HEADLESS_DEV__: JSON.stringify(localTest),
+        __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: JSON.stringify(!localTest),
       },
     },
     plugins: [{

@@ -1,4 +1,5 @@
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, isKey } from '@shared/courier-protocol'
 import { type DeviceKeys, type Identity, type Pass } from './crypto'
 
@@ -11,10 +12,15 @@ const ROSTER_PURPOSE = 'togle-courier-roster-pass-v1'
 const DEVICE_PURPOSE = 'togle-courier-device-admission-v1'
 const ED25519 = Buffer.from('302a300506032b6570032100', 'hex')
 const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/
+const HOSTED_RELAY = 'wss://togle-courier.togle.app/v1'
+const DENIED_RETRY_DELAY = 5 * 60_000
+declare const __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: boolean
 
-export function cloudflareRelayUrl(value = ''): string | undefined {
+export function cloudflareRelayUrl(value?: string): string | undefined {
+  const hosted = typeof __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__ !== 'undefined' && __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__
+  const endpoint = value ?? (hosted ? HOSTED_RELAY : '')
   try {
-    const url = new URL(value)
+    const url = new URL(endpoint)
     const togleHost = url.hostname === 'togle-courier.togle.workers.dev' || url.hostname.endsWith('.togle.app')
     if (url.protocol === 'wss:' && togleHost &&
         url.pathname === '/v1' && !url.username && !url.password && !url.search && !url.hash && !url.port) return url.href
@@ -74,7 +80,14 @@ export async function requestCloudflareAdmission(
     method: 'POST', headers, body: JSON.stringify(payload), redirect: 'error',
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
   })
-  if (!response.ok) throw new Error('The Cloudflare relay could not admit this device.')
+  if (!response.ok) {
+    // Many beta accounts are outside the rollout. Keep serving them through the existing relay.
+    if (response.status === 403) {
+      await response.body?.cancel()
+      await wait(DENIED_RETRY_DELAY, undefined, { signal, ref: false })
+    }
+    throw new Error('The Cloudflare relay could not admit this device.')
+  }
   const { token, expiresAt } = await response.json() as { token?: unknown; expiresAt?: unknown }
   if (typeof token !== 'string' || token.length > 4089 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(token) ||
       typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {

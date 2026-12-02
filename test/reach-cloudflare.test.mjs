@@ -5,6 +5,8 @@ import { once } from 'node:events'
 import os from 'node:os'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
 import { CourierLink, Reach, makeIdentity } from './.build/togle.mjs'
@@ -32,6 +34,50 @@ async function until(check, label) {
   } while (Date.now() < deadline)
   assert.fail('Timed out waiting for ' + label)
 }
+
+async function cloudflareForBuild(hosted) {
+  const build = await rolldown({
+    input: fileURLToPath(new URL('../src/main/reach/cloudflare.ts', import.meta.url)),
+    platform: 'node',
+    resolve: { alias: { '@shared': fileURLToPath(new URL('../src/shared', import.meta.url)) } },
+    transform: { define: { __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: String(hosted) } }
+  })
+  try {
+    const { output: [entry] } = await build.generate({ format: 'esm' })
+    return await import('data:text/javascript;base64,' + Buffer.from(entry.code).toString('base64'))
+  } finally {
+    await build.close()
+  }
+}
+
+test('hosted builds use the Cloudflare relay by default and an empty override disables it', async () => {
+  const [hosted, local] = await Promise.all([cloudflareForBuild(true), cloudflareForBuild(false)])
+  assert.equal(hosted.cloudflareRelayUrl(undefined), 'wss://togle-courier.togle.app/v1')
+  assert.equal(hosted.cloudflareRelayUrl(''), undefined)
+  assert.equal(hosted.cloudflareRelayUrl('wss://untrusted.example/v1'), undefined)
+  assert.equal(local.cloudflareRelayUrl(undefined), undefined)
+  const override = 'wss://togle-courier.togle.workers.dev/v1'
+  assert.equal(hosted.cloudflareRelayUrl(override), override)
+  assert.equal(local.cloudflareRelayUrl(override), override)
+})
+
+test('forbidden Cloudflare admission backs off and cancels when the link stops', async t => {
+  const { cloudflareRelayUrl, requestCloudflareAdmission } = await cloudflareForBuild(true)
+  let status = 403
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }))
+  const identity = makeIdentity()
+  const controller = new AbortController()
+  const admit = () => requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, controller.signal)
+
+  const result = admit().then(() => 'admitted', error => error.name)
+  assert.equal(await Promise.race([result, wait(25, 'backing off')]), 'backing off')
+  controller.abort()
+  assert.equal(await result, 'AbortError')
+
+  status = 503
+  await assert.rejects(requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, new AbortController().signal),
+    /could not admit/)
+})
 
 async function fastCourier() {
   const sockets = new WebSocketServer({ noServer: true })
