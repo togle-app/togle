@@ -1839,6 +1839,94 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   }
 })
 
+test('a disconnect settles pending actions and queued chat retries with its saved receipt', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-action-reconnect', 'action-reconnect']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-action-reconnect-')))
+  const store = memoryStore()
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, state: 'working', pending: [] }
+  tasks.tasks = [task]
+  tasks.phone = {
+    detail: async () => ({ task, log: [] }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+  }
+  const delivered = []
+  tasks.phoneMessage = async (_task, text) => { delivered.push(text); return 'sent' }
+  const owner = await device('Action desktop', 'computer', {
+    courier: relay.url, account: signedIn('token-action-reconnect'), hostedBeta: true
+  })
+  const hostOptions = { courier: relay.url, tasks, store, hostedBeta: true,
+    desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
+  const host = await device('Action server', 'server', hostOptions)
+  t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
+  await owner.connectAccount()
+  await add(owner, host)
+  await host.setSharedFolder(folder, { actOnThis: true })
+  const hostId = host.state().me.device
+  const summary = () => owner.remoteTasks().find(peer => peer.device === hostId)
+  await until(() => summary()?.tasks.some(row => row.canSend), 'the shared conversation')
+
+  const attempts = []
+  const send = owner.send.bind(owner)
+  const relayReply = Promise.withResolvers()
+  let holdRelayReply = false, relayReplied = false
+  owner.send = (device, note) => {
+    if (device === hostId && note.kind === 'act' && note.act.what === 'send-message') attempts.push(note.act)
+    const sent = send(device, note)
+    if (!holdRelayReply || device !== hostId || note.kind !== 'act' || note.act.what !== 'stop') return sent
+    return sent.then(() => { relayReplied = true; return relayReply.promise })
+  }
+  const connection = relay.online.get(owner.state().me.device)
+  const deliver = connection.send
+  const held = []
+  connection.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId) {
+      const note = unlock(owner.keyFor(owner.book.get(hostId)), frame.box)
+      if (note.kind === 'acted' && note.ok) { held.push(note); return }
+    }
+    deliver(frame)
+  }
+  const stop = { what: 'stop', task: task.key }
+  let outcome
+  void owner.act(hostId, stop).then(() => { outcome = 'confirmed' }, error => { outcome = error.message })
+  const message = { what: 'send-message', id: 'c'.repeat(24), task: task.key, text: 'Report the checks' }
+  try {
+    await owner.queueReply(hostId, message)
+    await until(() => held.length === 2 && owner.link.waiting.size === 0, 'both host receipts to be held after relay acceptance')
+    assert.deepEqual(tasks.done, [['stop', task.key]])
+    assert.deepEqual(delivered, [message.text])
+    assert.equal(outcome, undefined)
+    assert.equal(owner.queuedReplies(hostId)[0].state, 'sending')
+    connection.send = deliver
+    host.stop()
+
+    const problem = await until(() => outcome, 'the disconnect to settle Stop before its timeout', 1500)
+    assert.match(problem, /lost its connection to Action server before confirming the result/)
+    await until(() => owner.queuedReplies(hostId)[0]?.state === 'waiting', 'the queued reply to wait for reconnect', 1500)
+    assert.equal(owner.queuedReplies(hostId)[0].id, message.id)
+    assert.equal(owner.asked.size, 0)
+
+    const restarted = await device('Action server', 'server', hostOptions)
+    t.after(() => restarted.stop())
+    assert.equal(restarted.state().me.device, hostId)
+    await until(() => !owner.queuedReplies(hostId).length, 'the saved reply to drain after reconnect', 2000)
+    assert.equal(attempts.length, 2)
+    assert.equal(attempts[0].id, message.id)
+    assert.deepEqual(attempts[1], attempts[0])
+    assert.deepEqual(delivered, [message.text], 'the saved receipt prevents delivering the reply twice')
+
+    holdRelayReply = true
+    let confirmed = false
+    void owner.act(hostId, stop).then(() => { confirmed = true }, () => undefined)
+    await until(() => relayReplied && confirmed, 'the host confirmation to settle Stop while the relay reply is held', 1500)
+    assert.deepEqual(tasks.done, [['stop', task.key], ['stop', task.key]])
+  } finally {
+    connection.send = deliver
+    owner.send = send
+    relayReply.resolve()
+  }
+})
+
 test('the host honors its remote-actions switch even while a validated request is in flight', async () => {
   const host = pc.state().me.device
   const total = pcTasks.done.length

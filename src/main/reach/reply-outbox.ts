@@ -14,6 +14,10 @@ const RECEIPT_WINDOW = 24 * 60 * 60_000
 /** A host's negative reply is final. A transport failure can be retried with the original request ID. */
 export class RemoteReplyRefused extends Error {}
 
+export class RemoteActionUnconfirmed extends Error {
+  constructor(device: string) { super(`Togle lost its connection to ${device} before confirming the result.`) }
+}
+
 function valid(reply: StoredReply): boolean {
   return !!reply && isDeviceId(reply.device) && attachmentId(reply.id) && typeof reply.task === 'string' && !!reply.task && reply.task.length <= 200 &&
     typeof reply.text === 'string' && !!reply.text.trim() && reply.text.length <= 4_000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(reply.text) &&
@@ -119,7 +123,12 @@ export class ReplyOutbox {
         await this.update(entries => entries.filter(reply => reply.id !== id))
       } catch (error) {
         if (error instanceof RemoteReplyRefused) await this.fail(id, error.message)
-        else { this.retry(device); return }
+        else {
+          // A fresh report after reconnect can release a reply with the same saved ID and timestamp.
+          if (error instanceof RemoteActionUnconfirmed) this.wake(device)
+          else this.retry(device)
+          return
+        }
       } finally {
         this.sending.delete(id)
         this.changed()

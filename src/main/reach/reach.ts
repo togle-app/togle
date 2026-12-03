@@ -35,7 +35,7 @@ import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
-import { ReplyOutbox, RemoteReplyRefused } from './reply-outbox'
+import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
 import { applyTaskChanges, RECEIVED_TASK_LIMIT, taskChanges, type TaskChanges } from './task-changes'
@@ -222,7 +222,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
   private savingSharing: Promise<void> = Promise.resolve()
-  private readonly asked = new Map<string, { device: string; resolve: (result: ActResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly asked = new Map<string, {
+    pass: Pass; startToken?: string; resolve: (result: ActResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>
+  }>()
   private readonly outbox: ReplyOutbox
   private readonly taskPeers = new Map<string, TaskPeer>()
   private lastTaskReportAt = 0
@@ -365,12 +367,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     clearInterval(this.renewing)
     clearTimeout(this.sharing?.timer)
     this.sharing = undefined
+    this.rejectActionReplies(new Error('Togle is closing.'))
     this.stopCloudflare()
     this.link?.stop()
     this.terminalHost.close()
-    for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Togle is closing.')) }
-    this.asked.clear()
-    this.checkSessionReads()
+    this.checkRemoteRequests()
   }
 
   // ---- What the window shows ------------------------------------------------------------------------------------------
@@ -594,12 +595,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.code = undefined
       this.adding = undefined
       this.invite = undefined
+      this.rejectActionReplies(new Error('Remote access is paused.'))
       this.link.stop()
       this.remote.clear()
       this.online.clear()
       this.keys.clear()
-      for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Remote access is paused.')) }
-      this.asked.clear()
     } else if (this.standing === 'member' && ((!this.boundAccount && !this.verifyingAccount) || this.link.state === 'off')) {
       void this.connectAccount().catch(() => undefined)
     }
@@ -915,7 +915,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     void this.outbox.discard(device).catch(() => undefined)
     this.remote.delete(device)
     this.resetTaskPeer(device)
-    this.checkSessionReads()
+    this.checkRemoteRequests()
     if (this.terminalPeers.has(device)) await this.setTerminalAccess(device, false)
     this.keys.delete(device)
     await this.saveBook()
@@ -1248,25 +1248,29 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (!pass) throw new Error('That device is not one of yours now.')
     if (!this.online.has(device)) throw new Error(`${pass.name} is offline. It can be answered once it is back.`)
     const n = randomBytes(12).toString('base64url')
+    const startToken = act.what === 'start-task' || act.what === 'check-start' ? act.token : undefined
     const answered = new Promise<ActResult>((resolve, reject) => {
       const timeout = act.what === 'start-task' ? 150_000 : act.what === 'take-over' ? 60_000 : 15_000
-      const timer = setTimeout(() => { this.asked.delete(n); reject(new Error(`${pass.name} didn’t answer in time.`)) }, timeout)
+      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new Error(`${pass.name} didn’t answer in time.`)), timeout)
       timer.unref?.()
-      this.asked.set(n, { device, resolve, reject, timer })
+      this.asked.set(n, { pass, startToken, resolve, reject, timer })
     })
-    const startDisconnected = act.what === 'start-task' || act.what === 'check-start' ? (): void => {
-      const token = this.remote.get(device)?.start?.token
-      if (!this.online.has(device) || (token && token !== act.token)) this.asked.get(n)?.reject(new Error(`The connection to ${pass.name} changed.`))
-    } : undefined
-    if (startDisconnected) this.on('changed', startDisconnected)
-    try {
-      const [result] = await Promise.all([answered, this.send(device, { kind: 'act', act, n, at: this.now })])
-      return result
-    } finally {
-      if (startDisconnected) this.off('changed', startDisconnected)
-      clearTimeout(this.asked.get(n)?.timer)
+    // A reply from the device itself confirms the outcome, even if the relay acknowledgement is late.
+    void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
+    return answered
+  }
+
+  private takeActionReply(n: string) {
+    const reply = this.asked.get(n)
+    if (reply) {
       this.asked.delete(n)
+      clearTimeout(reply.timer)
     }
+    return reply
+  }
+
+  private rejectActionReplies(error: Error): void {
+    for (const n of this.asked.keys()) this.takeActionReply(n)?.reject(error)
   }
 
   async readSession(device: string, task: string, older?: unknown, received?: (at: number) => void, since?: unknown): Promise<PhoneSessionReport> {
@@ -1338,7 +1342,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     else read.reject(new Error('The conversation is unavailable.'))
   }
 
-  private checkSessionReads(): void {
+  private checkRemoteRequests(): void {
+    for (const [n, { pass, startToken }] of this.asked) {
+      if (!this.connectedDevice(pass.device, pass.role)) {
+        this.takeActionReply(n)?.reject(new RemoteActionUnconfirmed(pass.name))
+      } else if (startToken !== undefined) {
+        const token = this.remote.get(pass.device)?.start?.token
+        if (token && token !== startToken) this.takeActionReply(n)?.reject(new Error(`The connection to ${pass.name} changed.`))
+      }
+    }
     for (const [n, read] of this.sessionReads)
       if (!this.canReadSession(read.device, read.task)) this.finishSessionRead(n)
     for (const [n, read] of this.usageReads)
@@ -1646,7 +1658,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           this.adding.message = 'The connection was interrupted. Open the current setup link from the other device.'
         }
       }
-      this.checkSessionReads()
+      this.checkRemoteRequests()
       this.emit('changed')
     })
     link.on('welcome', (welcome) => void this.welcomed(welcome.member, !!welcome.first, !!welcome.group, welcome.online, welcome.owner))
@@ -1659,7 +1671,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     link.on('online', (device, online) => {
       if (online) { this.online.add(device); this.outbox.wake(device) }
       else { this.online.delete(device); this.resetTaskPeer(device) }
-      this.checkSessionReads()
+      this.checkRemoteRequests()
       if (online && this.book?.trusted(device, this.now)) void this.greet(device)
       this.emit('changed')
     })
@@ -1677,7 +1689,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         else { this.online.delete(device); this.resetTaskPeer(device) }
       }
       if (changed) {
-        this.checkSessionReads()
+        this.checkRemoteRequests()
         this.emit('changed')
       }
     })
@@ -1743,6 +1755,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       await this.saveBook()
     }
     if (this.link?.welcome?.connection !== 'on') this.remote.clear()
+    this.checkRemoteRequests()
     this.connectCloudflare()
     if (member && this.standing === 'member' && this.link?.welcome?.connection === 'on') {
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device)
@@ -2158,7 +2171,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.remote.set(device, report)
     this.receivedReports.add(device)
     this.outbox.wake(device)
-    this.checkSessionReads()
+    this.checkRemoteRequests()
     this.emit('changed')
   }
 
@@ -2216,7 +2229,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (!changed && (!incoming || incoming.pass === current?.pass)) return
         const previousRelayPass = this.relayPass
         if (incoming) this.relayPass = incoming
-        this.checkSessionReads()
+        this.checkRemoteRequests()
         if ([...this.terminalPeers].some(device => this.book?.wasRemoved(device))) {
           await this.saveSharingSettings({}).catch(() => undefined)
         }
@@ -2292,9 +2305,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       case 'acted': {
         const waiter = this.asked.get(note.n)
-        if (!waiter || waiter.device !== pass.device) return
-        this.asked.delete(note.n)
-        clearTimeout(waiter.timer)
+        if (!waiter || waiter.pass.device !== pass.device) return
+        this.takeActionReply(note.n)
         if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders,
           createdFolder: note.createdFolder, picture: note.picture, paths: note.paths, attachmentTransfer: note.attachmentTransfer })
         else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
@@ -2701,7 +2713,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.resetTaskPeers()
     this.phoneSends.clear()
     this.online.clear()
-    this.checkSessionReads()
+    this.checkRemoteRequests()
     this.keys.clear()
     this.problem = undefined
     void this.saveBook().catch(() => undefined)
