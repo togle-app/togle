@@ -23,6 +23,7 @@ type PendingSync = {
 type Output = {
   from: number
   sending: boolean
+  awaitingKeep: boolean
   send(frame: RemoteTerminalFrame): Promise<void>
   off(): void
 }
@@ -88,7 +89,7 @@ export class TerminalHost {
     if (!terminal.onOutput) throw new Error('Live terminal output is unavailable.')
     lease.output?.off()
     const output: Output = {
-      from, sending: false, send,
+      from, sending: false, awaitingKeep: false, send,
       off: terminal.onOutput(() => { void this.push(lease, output) })
     }
     lease.output = output
@@ -102,26 +103,33 @@ export class TerminalHost {
     const output = lease.output
     if (!output) throw new Error('Live terminal output ended on the host.')
     this.refresh(lease)
-    // Recover a lost notification using the last position the viewer has actually drawn.
-    if (!output.sending && from < output.from) {
+    // Resume at the last position the viewer drew, including after a lost acknowledgment.
+    if (!output.sending && (output.awaitingKeep || from < output.from)) {
       output.from = from
+      output.awaitingKeep = false
       void this.push(lease, output)
     }
     return { lease: id, next: from, end: from, data: '' }
   }
 
   private async push(lease: Lease, output: Output): Promise<void> {
-    if (output.sending || this.held !== lease || lease.output !== output) return
+    if (output.sending || output.awaitingKeep || this.held !== lease || lease.output !== output) return
     this.check()
     if (this.held !== lease) return
+    let frame: RemoteTerminalFrame
     try {
-      const frame = this.frame(lease, output.from)
-      if (!frame.data && !frame.reset) return
-      output.sending = true
+      frame = this.frame(lease, output.from)
+    } catch {
+      if (this.held === lease && lease.output === output) this.close()
+      return
+    }
+    if (!frame.data && !frame.reset) return
+    output.sending = true
+    try {
       await output.send(frame)
       output.from = frame.next
     } catch {
-      if (this.held === lease && lease.output === output) this.close()
+      output.awaitingKeep = true
       return
     } finally {
       output.sending = false

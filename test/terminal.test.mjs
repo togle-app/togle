@@ -36,6 +36,52 @@ const hubWith = (rest) => {
 }
 const seen = async (hub, key) => (await hub.list()).find((task) => task.key === key)
 
+test('a failed terminal output delivery is retried on the same lease', async t => {
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  const device = 'desktop'
+  const sent = []
+  const { promise: firstDelivery, reject: failDelivery } = Promise.withResolvers()
+  let printed = ''
+  let onOutput
+  let allowed = true
+  let closed = 0
+  const { lease } = await host.open(device, async () => ({
+    allowed: () => allowed,
+    terminal: {
+      active: () => true,
+      read: () => ({ text: printed, end: printed.length }),
+      onOutput: listener => { onOutput = listener; return () => { onOutput = undefined } },
+      write() {},
+      resize() {},
+      close() { closed++ }
+    }
+  }))
+  host.watch(device, lease, 0, frame => {
+    sent.push(frame)
+    return sent.length === 1 ? firstDelivery : Promise.resolve()
+  })
+  printed = 'first output'
+  onOutput()
+  assert.equal(sent.length, 1)
+  failDelivery(new Error('The relay did not acknowledge delivery.'))
+  await firstDelivery.catch(() => undefined)
+
+  printed += ' and more output'
+  onOutput()
+  assert.equal(sent.length, 1, 'the host waits for the viewer cursor before retrying')
+  assert.doesNotThrow(() => host.keep(device, lease, 0))
+  await until(() => sent.length === 2, 'the dropped output to be retried')
+  assert.deepEqual(sent.map(frame => frame.data), ['first output', printed])
+  assert.ok(sent.every(frame => frame.lease === lease))
+  assert.equal(closed, 0)
+
+  allowed = false
+  host.check()
+  assert.equal(closed, 1)
+  assert.throws(() => host.keep(device, lease, 0), /access ended/)
+})
+
 test('an agent without ACP runs in a terminal of its own, with the task\'s words where {task} stands', async () => {
   const { hub, told } = hubWith('--message={task}')
   try {
