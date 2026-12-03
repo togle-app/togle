@@ -3,7 +3,9 @@ import { chatAttachments, type ChatAttachment } from './remote-attachments'
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
-export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor } | { kind: 'usage' }
+export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true } | { kind: 'usage' }
+
+export const REMOTE_CHAT_REPLY_CHARS = 18_000
 
 export type PhoneActivity = {
   kind: 'you' | 'agent' | 'work'
@@ -54,6 +56,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
   const query = value as Record<string, unknown>
   return query.kind === 'usage' || (query.kind === 'session' && typeof query.task === 'string' &&
     query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
+    (query.longReplies === undefined || (query.view === 'chat' && query.longReplies === true)) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
@@ -117,7 +120,8 @@ export function isSessionReport(value: unknown, task: string): value is PhoneSes
       (value.history.before === undefined || historyId(value.history.before)))) &&
     Array.isArray(value.activity) && value.activity.length <= 24 && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
-      (words(entry.text, 6_000) || (entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
+      (words(entry.text, entry.kind === 'agent' ? REMOTE_CHAT_REPLY_CHARS : 6_000) ||
+        (entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
       (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
       (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
       (entry.at === undefined || timestamp(entry.at)) &&

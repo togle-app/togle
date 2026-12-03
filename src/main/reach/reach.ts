@@ -1195,7 +1195,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
       this.sessionReads.set(n, { device, task, older, received, resolve, reject, timer })
-      void this.send(device, { kind: 'phone-read', n, at: this.now, query: { kind: 'session', task, view: 'chat', ...(older ? { older } : {}) } })
+      void this.send(device, { kind: 'phone-read', n, at: this.now,
+        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
   }

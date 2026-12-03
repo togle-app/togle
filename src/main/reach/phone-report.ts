@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import type { PhoneActivity, PhoneQuery, PhoneQueue, PhoneReport, PhoneUsage } from '@shared/phone-report'
+import { REMOTE_CHAT_REPLY_CHARS, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
@@ -83,8 +83,18 @@ async function usage(source: PhoneReportSources, runner: string, accountUsage: b
 
 const historyBoundary = (entry: LogEntry): string => createHash('sha256').update(JSON.stringify([entry.id, entry.at, entry.kind])).digest('base64url')
 
+/** Leave room for the end of a long reply, where agents often put a question or next step. */
+function clipReply(words: string, limit: number): string {
+  if (words.length <= limit) return words
+  const gap = '\n\n…\n\n'
+  const available = limit - gap.length
+  const head = Math.floor(available * 2 / 3)
+  return words.slice(0, head).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + gap +
+    words.slice(-(available - head)).replace(/^[\uDC00-\uDFFF]/, '').trimStart()
+}
+
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
-function activity(log: LogEntry[], chat: boolean, more: boolean, picture?: (source: PictureSource) => string): { entries: PhoneActivity[]; earlier?: string } {
+function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string): { entries: PhoneActivity[]; earlier?: string } {
   const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
   const max = chat ? 6_000 : 800
   const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
@@ -103,7 +113,8 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, picture?: (sour
     }
     const words = hideSecrets(raw.trim())
     if (!words && !attachments.length) return
-    const message = words.length > max ? words.slice(0, max - 1) + '…' : words
+    const message = chat && kind === 'agent' ? clipReply(words, longReplies ? REMOTE_CHAT_REPLY_CHARS : max)
+      : words.length > max ? words.slice(0, max - 1) + '…' : words
     return { kind, text: message,
       ...(attachments.length ? { attachments } : {}),
       ...(chat && Number.isSafeInteger(from.id) ? { id: from.id } : {}),
@@ -181,7 +192,8 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const log = recorded ? history!.entries : detail.log
   const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
-  const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true, picture)
+  const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
+    desktop && query.longReplies === true, picture)
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
   return { kind: 'session', task: task.key, activity: page.entries, usage: measured, ...(name ? { model: name } : {}),

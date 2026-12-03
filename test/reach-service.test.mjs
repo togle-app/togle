@@ -1321,9 +1321,38 @@ test('a paired desktop reads a shared conversation from its host with remote act
   ])
   assert.equal(report.model, 'GPT 6.2 Sol · high · Fast')
   assert.deepEqual(details, [task.key])
+
+  const paragraph = 'The draft lists each change and the verification results.\n'
+  const nextStep = 'Next: Review the draft before publishing it.'
+  const longReply = `Draft for review\n\n${paragraph.repeat(140)}\n${nextStep}`
+  log.push({ id: 4, at, kind: 'agent', text: longReply })
+  log.push({ id: 5, at, kind: 'agent', text: `Long draft\n\n${paragraph.repeat(450)}\npassword=demo-private-value\n${nextStep}` })
+  const longReport = await other.readSession(hostId, task.key)
+  assert.ok(longReport.activity.find(entry => entry.id === 4)?.text === longReply, 'the desktop gets the full draft and its next step')
+  const clipped = longReport.activity.at(-1).text
+  assert.ok(clipped.length <= 18_000 && clipped.startsWith('Long draft') && clipped.endsWith(nextStep))
+  assert.ok(clipped.includes('\n\n…\n\n') && !clipped.includes('demo-private-value'))
+
+  const nonce = 'legacy-desktop-chat'
+  let legacyReport
+  const oldReader = box => {
+    if (box.from !== hostId) return
+    const note = unlock(other.keyFor(other.book.get(hostId)), box)
+    if (note.kind === 'phone-report' && note.n === nonce) legacyReport = note.report
+  }
+  other.link.on('box', oldReader)
+  try {
+    await until(() => !host.reporting.has(`${other.state().me.device}:session`), 'the host to finish the previous reply')
+    await other.send(hostId, { kind: 'phone-read', n: nonce, at: Date.now(), query: { kind: 'session', task: task.key, view: 'chat' } })
+    const legacy = await until(() => legacyReport, 'the reply to a desktop without long replies')
+    assert.ok(legacy.activity.every(entry => entry.text.length <= 6_000))
+    assert.ok(legacy.activity.at(-1).text.endsWith(nextStep), 'an older desktop still gets the next step')
+  } finally { other.link.off('box', oldReader) }
+
   const transcript = Array.from({ length: 75 }, (_, index) => ({
     id: index + 1, at: at + index, kind: index % 2 ? 'agent' : 'you', text: `Message ${index + 1}`
   }))
+  transcript[1].text = longReply
   const fullReads = []
   tasks.phone.history = async (_key, all) => {
     fullReads.push(all)
@@ -1342,6 +1371,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
     loaded = [...page.activity, ...loaded]
   }
   assert.deepEqual(loaded.map(entry => entry.id), transcript.map(entry => entry.id), 'each older message arrives once')
+  assert.ok(loaded[1].text === longReply, 'earlier pages include the full reply too')
   assert.equal(fullReads.length, 4)
   task.sessionId = 'different-native-session'
   await assert.rejects(other.readSession(hostId, task.key, { session: tail.history.session, recorded: true, before: tail.history.earlier }), /unavailable/)
