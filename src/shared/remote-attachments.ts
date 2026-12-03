@@ -8,8 +8,8 @@ export type ChatAttachment = { name: string; picture?: string }
 export type PictureChunk = { type: string; size: number; data: string }
 export type AttachmentScope = 'terminal' | 'start'
 export type AttachmentAction =
-  | { what: 'attachment-begin'; task: string; id: string; files: FileOffer[]; scope?: AttachmentScope }
-  | { what: 'attachment-chunk'; task: string; id: string; file: number; offset: number; data: string; scope?: AttachmentScope }
+  | { what: 'attachment-begin'; task: string; id: string; files: FileOffer[]; scope?: AttachmentScope; transfer?: string }
+  | { what: 'attachment-chunk'; task: string; id: string; file: number; offset: number; data: string; scope?: AttachmentScope; transfer?: string }
   | { what: 'attachment-terminal'; task: string; id: string; files: FileOffer[] }
   | { what: 'attachment-picture'; task: string; picture: string; offset: number }
 

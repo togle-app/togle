@@ -34,32 +34,45 @@ export async function readAttachmentPicture(file: string, profile: string, older
   } catch { return null }
 }
 
-type Upload = { files: { offer: FileOffer; bytes: Buffer; written: number }[]; expires: number; task: string; revision: number }
+type UploadFile = { offer: FileOffer; bytes: Buffer; written: number; received?: Uint8Array }
+type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; transfer?: string }
 const TRANSFER_MS = 10 * 60_000
 
 /** Incomplete uploads stay in memory. Only complete verified files are written for the agent. */
 export class AttachmentInbox {
   private readonly uploads = new Map<string, Upload>()
 
-  begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): void {
+  begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number, transfer?: string): void {
     for (const [key, upload] of this.uploads) if (upload.expires <= now) this.uploads.delete(key)
     const key = `${device}:${id}`
     this.uploads.delete(key)
     const totals = [...this.uploads.values()].flatMap(upload => upload.files).reduce((sum, file) => sum + file.bytes.length, 0)
     const size = offers.reduce((sum, file) => sum + file.size, 0)
     if (this.uploads.size >= 8 || totals + size > ATTACHMENT_BYTES * 3) throw new Error('This device is receiving other files. Try again in a moment.')
-    this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, files: offers.map(offer => ({ offer, bytes: Buffer.alloc(offer.size), written: 0 })) })
+    const files = offers.map(offer => ({ offer, bytes: Buffer.alloc(offer.size), written: 0,
+      received: transfer ? new Uint8Array(Math.ceil(offer.size / ATTACHMENT_CHUNK)) : undefined }))
+    this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, transfer, files })
   }
 
-  chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string, now: number): void {
+  chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string, now: number, transfer?: string): void {
     const upload = this.find(device, id, task, revision, now)
     const file = upload.files[index]
-    if (!file || file.written !== offset || typeof data !== 'string' || !data.length || data.length > ATTACHMENT_CHUNK * 4 / 3 ||
-        !/^[A-Za-z0-9_-]+$/.test(data)) throw new Error('The attachment transfer was interrupted. Try again.')
+    if (upload.transfer !== transfer || !file || offset < 0 || offset >= file.bytes.length ||
+        (file.received ? offset % ATTACHMENT_CHUNK !== 0 : offset !== file.written) || typeof data !== 'string' ||
+        !data.length || data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(data))
+      throw new Error('The attachment transfer was interrupted. Try again.')
     const bytes = Buffer.from(data, 'base64url')
-    if (!bytes.length || file.written + bytes.length > file.bytes.length) throw new Error('The attachment transfer was interrupted. Try again.')
-    bytes.copy(file.bytes, file.written)
-    file.written += bytes.length
+    const length = Math.min(ATTACHMENT_CHUNK, file.bytes.length - offset)
+    if (!bytes.length || (file.received ? bytes.length !== length : bytes.length > length))
+      throw new Error('The attachment transfer was interrupted. Try again.')
+    const chunk = offset / ATTACHMENT_CHUNK
+    if (!file.received?.[chunk]) {
+      bytes.copy(file.bytes, offset)
+      file.written += bytes.length
+      if (file.received) file.received[chunk] = 1
+    } else if (!file.bytes.subarray(offset, offset + length).equals(bytes)) {
+      throw new Error('The attachment transfer was interrupted. Try again.')
+    }
     upload.expires = now + TRANSFER_MS
   }
 

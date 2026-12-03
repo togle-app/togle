@@ -1101,8 +1101,9 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   await mkdir(folder)
   await mkdir(path.join(profile, 'pasted'))
   const previousPicture = path.join(profile, 'pasted', 'paste-legacy.png')
-  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(230_000, 0x6c)])
   const chunkSize = 96 * 1024
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(chunkSize - 8, 0x6c),
+    Buffer.alloc(chunkSize, 0x13), Buffer.alloc(33_400, 0x65)])
   const preview = Buffer.concat([png, Buffer.alloc(chunkSize, 0x21), Buffer.alloc(chunkSize, 0x37), Buffer.alloc(chunkSize, 0x88)])
   await writeFile(previousPicture, preview)
   const task = { key: 'codex:files', id: 'files', runner: 'codex', agent: 'Codex', title: 'Read screenshots', folder, state: 'idle',
@@ -1166,8 +1167,42 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
 
   const files = [{ name: 'screenshot.png', bytes: png }, { name: '../ notes.txt', bytes: Buffer.from('Some notes') }, { name: 'COM¹.txt', bytes: Buffer.from('Device logs') }]
   const reply = { what: 'send-message', task: task.key, id: 'f'.repeat(24), createdAt: Date.now(), text: '' }
-  assert.equal(await owner.sendFiles(id, reply, files), 'sent')
-  assert.equal(await owner.sendFiles(id, reply, files), 'sent', 'retry the same message without dispatching it twice')
+  const ownerId = owner.state().me.device
+  const connection = courier.online.get(id)
+  const sendToHost = connection.send
+  const sendFromOwner = owner.send.bind(owner)
+  for (const parallel of [true, false]) {
+    let held, later = 0
+    if (!parallel) owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-begin'
+      ? { ...note, act: { ...note.act, transfer: undefined } } : note)
+    connection.send = frame => {
+      if (frame.t === 'box' && frame.box.from === ownerId) {
+        const note = unlock(host.keyFor(host.book.get(ownerId)), frame.box)
+        if (note.kind === 'act' && note.act.what === 'attachment-chunk' && note.act.id === reply.id) {
+          if (note.act.file === 0 && note.act.offset === 0) { held = frame; return }
+          if (++later === 1 && parallel) sendToHost(frame)
+        }
+      }
+      sendToHost(frame)
+    }
+    const uploading = owner.sendFiles(id, reply, files)
+    void uploading.catch(() => undefined)
+    try {
+      await until(() => held, 'the first upload chunk to be held')
+      if (parallel) await until(() => later === 4 && owner.asked.size === 1, 'all later chunks to be accepted before the first', 1500)
+      else assert.equal(owner.asked.size, 1, 'the older host gets one chunk at a time')
+      assert.equal(log.length, parallel ? 1 : 2, 'an incomplete upload is not handed to the agent')
+      connection.send = sendToHost
+      sendToHost(held)
+      held = undefined
+      assert.equal(await uploading, 'sent')
+    } finally {
+      connection.send = sendToHost
+      owner.send = sendFromOwner
+      if (held) sendToHost(held)
+      await uploading.catch(() => undefined)
+    }
+  }
   assert.equal(log.length, 2)
   const installed = log.at(-1).text.split('\n').slice(1)
   assert.ok(installed.every(file => file.startsWith(path.join(profile, 'received-attachments') + path.sep)))
@@ -1178,6 +1213,22 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   assert.equal(sent.text, '')
   assert.deepEqual(sent.attachments.map(file => file.name), ['screenshot.png', '.._ notes.txt', '_COM¹.txt'])
   assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
+
+  let incomplete, staleChunk
+  owner.send = (device, note) => {
+    if (note.kind === 'act' && note.act.what === 'attachment-begin') incomplete = note.act
+    if (note.kind === 'act' && note.act.what === 'attachment-chunk') {
+      staleChunk = note.act
+      return sendFromOwner(device, { ...note, act: { ...note.act, data: Buffer.from('bad').toString('base64url') } })
+    }
+    return sendFromOwner(device, note)
+  }
+  try {
+    await assert.rejects(owner.terminalFiles(id, task.key, [{ name: 'integrity.txt', bytes: Buffer.from('abc') }]), /files did not reach the device intact/)
+  } finally { owner.send = sendFromOwner }
+  const transfer = 'b'.repeat(24)
+  assert.equal((await owner.requestAct(id, { ...incomplete, transfer })).attachmentTransfer, transfer)
+  await assert.rejects(owner.requestAct(id, staleChunk), /attachment transfer was interrupted/)
 
   const terminalFiles = await owner.terminalFiles(id, task.key, files)
   assert.deepEqual(await readFile(terminalFiles[0]), png)

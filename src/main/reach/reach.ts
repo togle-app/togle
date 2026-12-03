@@ -133,7 +133,7 @@ type TaskPeer = {
   recovery?: { at: number; timer?: ReturnType<typeof setTimeout> }
 }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
-type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[] }
+type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[]; attachmentTransfer?: string }
 type StartedTask = { key: string; title?: string }
 type RunningStart = {
   request: string
@@ -146,9 +146,9 @@ type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfol
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
 const TASKS_RECOVERY_MS = 5_000
-const PICTURE_REQUESTS_AT_ONCE = 3
+const ATTACHMENT_REQUESTS_AT_ONCE = 3
 // Leave room on the relay for Chat, Terminal and other device messages.
-const PICTURE_REQUESTS_PER_SECOND = 20
+const ATTACHMENT_REQUESTS_PER_SECOND = 20
 
 const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted', muted: 'reach-muted-notifications' }
 
@@ -230,8 +230,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
   private readonly pictureBytes = new Map<string, Promise<PictureData | null>>()
-  private readonly pictureRequests = new Set<Promise<void>>()
-  private readonly pictureRequestTimes: number[] = []
+  private readonly attachmentRequests = new Set<Promise<void>>()
+  private readonly attachmentRequestTimes: number[] = []
   private readonly sessionReads = new Map<string, {
     device: string
     task: string
@@ -1097,13 +1097,31 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       throw new Error('Attach up to 8 files and 16 MB per message.')
     const offers = files.map(file => ({ name: attachmentName(file.name), size: file.bytes.byteLength, digest: fileDigest(file.bytes) }))
     const target = { task, id, ...(scope ? { scope } : {}) }
-    await this.requestAct(device, { what: 'attachment-begin', ...target, files: offers })
-    for (const [index, file] of files.entries()) {
-      const bytes = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)
-      for (let offset = 0; offset < bytes.length; offset += ATTACHMENT_CHUNK) {
-        const data = bytes.subarray(offset, offset + ATTACHMENT_CHUNK).toString('base64url')
-        await this.requestAct(device, { what: 'attachment-chunk', ...target, file: index, offset, data })
+    const transfer = randomBytes(12).toString('hex')
+    const { attachmentTransfer } = await this.requestAct(device, { what: 'attachment-begin', ...target, files: offers, transfer })
+    // The echo confirms that the host accepts chunks by offset for this attempt.
+    const parallel = attachmentTransfer === transfer
+    const chunks: { file: number; offset: number; bytes: Buffer }[] = []
+    for (const [file, { bytes }] of files.entries()) {
+      const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      for (let offset = 0; offset < buffer.length; offset += ATTACHMENT_CHUNK)
+        chunks.push({ file, offset, bytes: buffer.subarray(offset, offset + ATTACHMENT_CHUNK) })
+    }
+    let next = 0
+    let failed = false
+    const allowed = () => !failed
+    const send = async (): Promise<void> => {
+      while (allowed() && next < chunks.length) {
+        const { file, offset, bytes } = chunks[next++]
+        await this.requestAttachmentChunk(device, { what: 'attachment-chunk', ...target, file, offset,
+          data: bytes.toString('base64url'), ...(parallel ? { transfer } : {}) }, allowed)
       }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(parallel ? ATTACHMENT_REQUESTS_AT_ONCE : 1, chunks.length) }, send))
+    } catch (error) {
+      failed = true
+      throw error
     }
     return offers
   }
@@ -1113,7 +1131,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const allowed = () => !failed && this.canReadSession(device, task) && this.remote.get(device)?.attachments === true
     if (!pictureId(picture) || !allowed()) return null
     const read = async (offset: number) => {
-      const chunk = await this.requestPictureChunk(device, { what: 'attachment-picture', task, picture, offset }, allowed)
+      const reply = await this.requestAttachmentChunk(device, { what: 'attachment-picture', task, picture, offset }, allowed)
+      const chunk = reply?.picture
       if (!allowed() || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
           chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES || typeof chunk.data !== 'string' ||
           chunk.data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(chunk.data)) return
@@ -1135,7 +1154,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       }
     }
     try {
-      await Promise.all(Array.from({ length: Math.min(PICTURE_REQUESTS_AT_ONCE, count - 1) }, receive))
+      await Promise.all(Array.from({ length: Math.min(ATTACHMENT_REQUESTS_AT_ONCE, count - 1) }, receive))
     } catch (error) {
       failed = true
       throw error
@@ -1143,26 +1162,27 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return allowed() ? `data:${type};base64,${Buffer.concat(parts, size).toString('base64')}` : null
   }
 
-  private async requestPictureChunk(device: string, act: Extract<AttachmentAction, { what: 'attachment-picture' }>,
-    allowed: () => boolean): Promise<PictureChunk | null | undefined> {
-    // All previews on this device share the request limit.
+  private async requestAttachmentChunk(device: string, act: Extract<AttachmentAction, { what: 'attachment-picture' | 'attachment-chunk' }>,
+    allowed: () => boolean): Promise<ActResult | undefined> {
+    // Uploads and previews on this device share the request limit.
     while (allowed()) {
-      if (this.pictureRequests.size >= PICTURE_REQUESTS_AT_ONCE) {
-        await Promise.race(this.pictureRequests)
+      if (this.attachmentRequests.size >= ATTACHMENT_REQUESTS_AT_ONCE) {
+        await Promise.race(this.attachmentRequests)
         continue
       }
       const now = performance.now()
-      const starts = this.pictureRequestTimes
+      const starts = this.attachmentRequestTimes
       while (starts.length && now - starts[0] >= 1_000) starts.shift()
-      if (starts.length >= PICTURE_REQUESTS_PER_SECOND) {
+      if (starts.length >= ATTACHMENT_REQUESTS_PER_SECOND) {
         await wait(starts[0] + 1_000 - now)
         continue
       }
       starts.push(now)
       const request = this.requestAct(device, act)
-      const settled = request.then(() => undefined, () => undefined).finally(() => { this.pictureRequests.delete(settled) })
-      this.pictureRequests.add(settled)
-      return (await request).picture
+      const finish = (): void => { this.attachmentRequests.delete(settled) }
+      const settled = request.then(finish, finish)
+      this.attachmentRequests.add(settled)
+      return request
     }
   }
 
@@ -2276,7 +2296,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.asked.delete(note.n)
         clearTimeout(waiter.timer)
         if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders,
-          createdFolder: note.createdFolder, picture: note.picture, paths: note.paths })
+          createdFolder: note.createdFolder, picture: note.picture, paths: note.paths, attachmentTransfer: note.attachmentTransfer })
         else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
@@ -2499,10 +2519,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const slot = scope ? `${scope}:${act.task}` : act.task
         if (act.what === 'attachment-chunk') {
           if (!Number.isSafeInteger(act.file) || !Number.isSafeInteger(act.offset)) return answer(false, 'The attachment transfer is invalid.')
-          this.attachmentInbox.chunk(pass.device, act.id, slot, revision, act.file, act.offset, act.data, this.now)
+          this.attachmentInbox.chunk(pass.device, act.id, slot, revision, act.file, act.offset, act.data, this.now, act.transfer)
           return answer(true)
         }
-        if (!fileOffers(act.files)) return fail()
+        if (!fileOffers(act.files) || (act.what === 'attachment-begin' && act.transfer !== undefined && !attachmentId(act.transfer))) return fail()
         if (scope === 'start') {
           const root = this.sharingFolder()
           if (!root || !this.options.tasks?.start) return fail()
@@ -2516,8 +2536,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           const paths = await this.attachmentInbox.save(profile, pass.device, act.id, slot, revision, act.files, this.now)
           return revision === this.sharingRevision && this.canHostTerminal(pass.device) ? answer(true, undefined, { paths }) : fail()
         }
-        this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now)
-        return answer(true)
+        this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now, act.transfer)
+        return answer(true, undefined, { attachmentTransfer: act.transfer })
       } catch (error) {
         return answer(false, error instanceof Error ? error.message : 'The attachments could not be received.')
       }
