@@ -127,9 +127,10 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
     void api.updateStatus().then(value => { if (live && !changed && value?.phase) setState(value) }).catch(() => {})
     return () => { live = false; off() }
   }, [])
-  const on = settings.updates?.installOnQuit === true
+  const mode = settings.updates?.automatic === true ? 'automatic' : settings.updates?.installOnQuit ? 'quit' : 'manual'
   const phase = state?.phase ?? 'off'
   const version = state?.version ?? ''
+  const download = phase === 'downloading' ? state?.download : undefined
   const disabled = !!busy || phase === 'checking' || phase === 'downloading'
   const check = (): void => {
     setBusy('check'); setFailure('')
@@ -141,7 +142,7 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
   }
   const value = phase === 'off' ? 'Updates unavailable in this build'
     : phase === 'checking' ? 'Checking…'
-    : phase === 'downloading' ? `Downloading ${version}…`
+    : phase === 'downloading' ? `${download && download.received === download.total ? 'Verifying' : 'Downloading'} ${version}…`
     : phase === 'ready' ? `${version} is ready to install`
     : phase === 'refused' ? 'Update could not be verified'
     : phase === 'failed' ? 'Update check failed'
@@ -152,12 +153,25 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
       {state?.current && <Row label={false} name="Installed version">
         <span>{state.current} · {state.channel === 'beta' ? 'Beta' : 'Public'}</span>
       </Row>}
-      {state?.canInstallOnQuit && <Toggle name="Install updates when I quit" checked={on} title="Install a signed update the next time you quit Togle."
-        onChange={installOnQuit => void save({ updates: { installOnQuit } })} />}
+      {state?.canInstallOnQuit && phase !== 'off' && <Row name="Install updates" note={mode === 'automatic' ? 'Togle restarts to install updates when idle. Quitting also installs them.' : undefined}>
+        <select aria-label="Install updates" value={mode} onChange={event => {
+          const choice = event.target.value
+          void save({ updates: { automatic: choice === 'automatic', installOnQuit: choice !== 'manual' } })
+        }}>
+          <option value="manual">Manually</option>
+          <option value="quit">When I quit</option>
+          <option value="automatic">Automatically</option>
+        </select>
+      </Row>}
       <Row label={false} name="Update check" note={state?.message}>
         <span className="setting-value" role="status">{value}</span>
         <button className="small" disabled={disabled || phase === 'off'} onClick={check}>Check for updates</button>
       </Row>
+      {download && <div className="setting">
+        <span className="name">{size(download.received)} of {size(download.total)}</span>
+        <span className="control setting-value">{Math.floor(100 * download.received / download.total)}%</span>
+        <progress aria-label="Update download progress" value={download.received} max={download.total} />
+      </div>}
       {phase === 'ready' && <Row label={false} name="Signed update">
         <button className="primary small" disabled={disabled} onClick={install}>
           {busy === 'install' ? 'Preparing…' : state?.canInstallOnQuit ? 'Restart to update' : 'Show installer'}

@@ -8,6 +8,7 @@ export interface UpdateState {
   current: string
   canInstallOnQuit: boolean
   version?: string
+  download?: { received: number; total: number }
   message?: string
   checkedAt?: number
 }

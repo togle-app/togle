@@ -122,6 +122,78 @@ test('a staged update must match its signed version and digest', async t => {
   await assert.rejects(good.install(), /changed after it was checked/)
 })
 
+test('the update reports bytes received while the rest of the download is held back', { timeout: 5_000 }, async t => {
+  const name = win('0.2.0')
+  const catalog = feed(release('v0.2.0', { [name]: togle }))
+  const remaining = Promise.withResolvers()
+  const progress = Promise.withResolvers()
+  const first = togle.subarray(0, 8)
+  t.after(() => remaining.resolve())
+  const { folder, updates } = app(t, async url => url.endsWith(name)
+    ? new Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(first)
+        await remaining.promise
+        controller.enqueue(togle.subarray(first.length))
+        controller.close()
+      }
+    })) : catalog.fetch(url), {
+    changed(state) { if (state.download?.received === first.length) progress.resolve(state) }
+  })
+
+  fs.writeFileSync(path.join(folder, '.togle-update.part'), 'an interrupted download')
+  const checking = updates.check()
+  const state = await progress.promise
+  assert.equal(state.phase, 'downloading')
+  assert.deepEqual(state.download, { received: first.length, total: togle.length })
+  assert.equal(updates.ready, undefined)
+  assert.equal(fs.existsSync(path.join(folder, name)), false)
+  remaining.resolve()
+  await checking
+  assert.equal(updates.status().phase, 'ready')
+  assert.equal(updates.status().download, undefined)
+  assert.deepEqual(fs.readFileSync(updates.ready), togle)
+  assert.deepEqual(fs.readdirSync(folder), [name])
+})
+
+test('automatic installation waits for a verified update, opt-in and idle time', async t => {
+  const { updates } = app(t, feed(release('v0.2.0', { [win('0.2.0')]: togle })).fetch)
+  let enabled = false
+  let idle = true
+  let restarted = 0
+  const allowed = () => enabled && idle
+  const restart = async stillIdle => {
+    const next = await updates.install(undefined, { stillIdle })
+    if (next.after === 'cancelled') return false
+    assert.equal(next.after, 'quit-and-run')
+    assert.deepEqual(next.args, ['/S', '--force-run'])
+    restarted++
+    return true
+  }
+  assert.equal(await updates.installAutomatically(() => true, restart), false, 'the installer has not been verified yet')
+  await updates.check()
+  assert.equal(await updates.installAutomatically(allowed, restart), false, 'automatic installation is off')
+  enabled = true
+  idle = false
+  assert.equal(await updates.installAutomatically(allowed, restart), false, 'work is in progress')
+  idle = true
+  const staging = Promise.withResolvers(), resume = Promise.withResolvers()
+  const attempt = updates.installAutomatically(allowed, async stillIdle => {
+    staging.resolve()
+    await resume.promise
+    return restart(stillIdle)
+  })
+  await staging.promise
+  assert.equal(await updates.installAutomatically(allowed, restart), false, 'only one automatic restart can prepare at a time')
+  idle = false
+  resume.resolve()
+  assert.equal(await attempt, false, 'work resumed before the restart')
+  assert.equal(restarted, 0)
+  idle = true
+  assert.equal(await updates.installAutomatically(allowed, restart), true)
+  assert.equal(restarted, 1)
+})
+
 test('Linux replaces a running AppImage and macOS receives the verified ZIP', async t => {
   const catalog = feed(release('v0.2.0', { 'Togle-0.2.0.AppImage': togle, 'Togle-0.2.0-arm64-mac.zip': togle }))
   const linux = app(t, catalog.fetch, { platform: 'linux' })

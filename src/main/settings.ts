@@ -63,8 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   addedAgents: [],
   // Agents found by themselves that the person removed from Togle's lists.
   hiddenAgents: [],
-  // An update that has been checked and downloaded waits for "Restart to update" until the person says it may go in as Togle closes.
-  updates: { installOnQuit: false },
+  updates: { installOnQuit: false, automatic: false },
   // The window is dark, as the product is drawn, until the person chooses a light one or the system's.
   appearance: { theme: DEFAULT_THEME }
 }

@@ -434,11 +434,10 @@ export interface Settings {
   appearance: { theme: import('./theme').ThemeChoice }
   /** How Togle's own updates go in (Settings → Updates). Every one is checked against the release key first, whatever this says. */
   updates: {
-    /**
-     * A signed update that has been downloaded goes in as Togle closes, when the person quits it: not by itself, not at a
-     * shutdown, and Togle is not opened again after it. Off (the default): it waits for "Restart to update".
-     */
+    /** Install a downloaded update on a normal quit. */
     installOnQuit: boolean
+    /** Also restart to install a downloaded update when Togle is idle. */
+    automatic: boolean
   }
 }
 

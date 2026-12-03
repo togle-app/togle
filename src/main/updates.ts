@@ -1,4 +1,4 @@
-import { createHash, randomUUID, verify as verifySignature } from 'node:crypto'
+import { createHash, verify as verifySignature } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { UpdateChannel, UpdateState } from '@shared/updates'
@@ -77,13 +77,15 @@ export interface UpdateOptions {
 
 type Progress = Omit<UpdateState, 'current' | 'channel' | 'canInstallOnQuit'>
 type Staged = { file: string; version: string; digest: string }
-type InstallAction = { after: 'quit-and-run'; file: string; args: string[] } | { after: 'install-mac'; data: Buffer; version: string }
-  | { after: 'relaunch' | 'replaced' } | { after: 'show'; file: string }
+type InstallAction = { after: 'quit-and-run'; file: string; args: string[] } | { after: 'install-mac'; data: Buffer; version: string; digest: string }
+  | { after: 'relaunch' | 'replaced' | 'cancelled' } | { after: 'show'; file: string }
 
 export class Updates {
   private state: Progress
   private staged?: Staged
   private checking?: Promise<void>
+  private installingAutomatically = false
+  private failedAutomaticInstall?: Staged
   private readonly platform: NodeJS.Platform
   private readonly arch: string
   private readonly channel: UpdateChannel
@@ -110,7 +112,10 @@ export class Updates {
 
   check(): Promise<void> {
     if (this.state.phase === 'off') return Promise.resolve()
-    this.checking ??= this.look().finally(() => { this.checking = undefined })
+    if (!this.checking) {
+      this.failedAutomaticInstall = undefined
+      this.checking = this.look().finally(() => { this.checking = undefined })
+    }
     return this.checking
   }
 
@@ -152,6 +157,35 @@ export class Updates {
     return Buffer.from(await response.arrayBuffer())
   }
 
+  private async downloadInstaller(build: ReleaseAsset, staging: string, total: number, digest: string, progress: (received: number) => void): Promise<boolean> {
+    const file = await fs.open(staging, 'wx', 0o600)
+    try {
+      const response = await this.options.fetch(build.browser_download_url, { signal: AbortSignal.timeout(240_000) })
+      if (!response.ok) throw new Error(`The download answered ${response.status}.`)
+      if (!response.body) return false
+      const reader = response.body.getReader()
+      const hash = createHash('sha256')
+      let received = 0
+      let reportedAt = -Infinity
+      try {
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          received += chunk.value.byteLength
+          if (received > total) return false
+          hash.update(chunk.value)
+          await file.writeFile(chunk.value)
+          const now = performance.now()
+          if (received === total || now - reportedAt >= 150) {
+            progress(received)
+            reportedAt = now
+          }
+        }
+        return received === total && hash.digest('hex') === digest
+      } finally { await reader.cancel().catch(() => undefined) }
+    } finally { await file.close() }
+  }
+
   private async stage(tag: string, build: ReleaseAsset, manifest: ReleaseAsset, signature: ReleaseAsset, checkedAt: number): Promise<void> {
     const version = tag.slice(1)
     const [metadata, proof] = await Promise.all([this.download(manifest, 20_000), this.download(signature, 20_000)])
@@ -170,17 +204,18 @@ export class Updates {
       this.set({ phase: 'ready', version, checkedAt })
       return
     }
-    this.set({ phase: 'downloading', version, checkedAt })
-    const data = await this.download(build, 240_000)
-    if (data.length !== entry.size || digestOf(data) !== entry.sha256) {
-      this.set({ phase: 'refused', version, checkedAt, message: 'The installer does not match the signed release.' })
-      return
-    }
+    const total = entry.size
+    const progress = (received: number) => this.set({ phase: 'downloading', version, checkedAt, download: { received, total } })
+    progress(0)
     await fs.mkdir(this.options.folder, { recursive: true, mode: 0o700 })
     const file = path.join(this.options.folder, build.name)
-    const staging = path.join(this.options.folder, `.${randomUUID()}.part`)
+    const staging = path.join(this.options.folder, '.togle-update.part')
+    await fs.rm(staging, { force: true })
     try {
-      await fs.writeFile(staging, data, { mode: 0o600, flag: 'wx' })
+      if (!await this.downloadInstaller(build, staging, total, entry.sha256, progress)) {
+        this.set({ phase: 'refused', version, checkedAt, message: 'The installer does not match the signed release.' })
+        return
+      }
       await fs.rename(staging, file)
     } finally { await fs.rm(staging, { force: true }).catch(() => undefined) }
     const previous = this.staged?.file
@@ -189,28 +224,46 @@ export class Updates {
     this.set({ phase: 'ready', version, checkedAt })
   }
 
+  async installAutomatically(idle: () => boolean, restart: (stillIdle: () => boolean) => Promise<boolean>): Promise<boolean> {
+    const staged = this.staged
+    const stillIdle = () => !!this.ready && this.staged === staged && idle()
+    if (!staged || this.installingAutomatically || staged === this.failedAutomaticInstall || !this.canSelfInstall() || !stillIdle()) return false
+    this.installingAutomatically = true
+    try { return await restart(stillIdle) }
+    catch {
+      this.failedAutomaticInstall = staged
+      if (this.ready && this.staged === staged) this.set({ ...this.state, message: 'Automatic installation failed. You can restart to try again.' })
+      return false
+    } finally { this.installingAutomatically = false }
+  }
+
   /** Recheck the exact bytes before handing them to an installer. */
-  async checkedInstaller(): Promise<{ file: string; version: string; data: Buffer }> {
+  async checkedInstaller(): Promise<{ file: string; version: string; data: Buffer; digest: string }> {
     const staged = this.staged
     if (!this.ready || !staged) throw new Error('No checked update is waiting.')
     const data = await fs.readFile(staged.file)
     if (digestOf(data) !== staged.digest) {
-      this.staged = undefined
+      if (this.staged === staged) {
+        this.staged = undefined
+        this.set({ phase: 'refused', version: staged.version, checkedAt: this.state.checkedAt, message: 'The update changed after it was checked.' })
+      }
       throw new Error('The update changed after it was checked.')
     }
-    return { file: staged.file, version: staged.version, data }
+    return { ...staged, data }
   }
 
-  async install(appImage = process.env.APPIMAGE, options: { reopen?: boolean } = {}): Promise<InstallAction> {
+  async install(appImage = process.env.APPIMAGE, options: { reopen?: boolean; stillIdle?: () => boolean } = {}): Promise<InstallAction> {
     const reopen = options.reopen ?? true
-    const { file, version, data } = await this.checkedInstaller()
+    const { file, version, data, digest } = await this.checkedInstaller()
+    if (options.stillIdle && !options.stillIdle()) return { after: 'cancelled' }
     if (this.platform === 'win32') return { after: 'quit-and-run', file, args: reopen ? ['/S', '--force-run'] : ['/S'] }
-    if (this.platform === 'darwin' && this.options.nativeMac) return { after: 'install-mac', data, version }
+    if (this.platform === 'darwin' && this.options.nativeMac) return { after: 'install-mac', data, version, digest }
     if (this.platform === 'linux' && appImage) {
       const staging = await fs.mkdtemp(path.join(path.dirname(appImage), '.togle-update-'))
       const next = path.join(staging, path.basename(appImage))
       try {
         await fs.writeFile(next, data, { mode: 0o755, flag: 'wx' })
+        if (options.stillIdle && !options.stillIdle()) return { after: 'cancelled' }
         await fs.rename(next, appImage)
       } finally { await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined) }
       return { after: reopen ? 'relaunch' : 'replaced' }

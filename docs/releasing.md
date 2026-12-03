@@ -6,7 +6,7 @@ download.
 
 ## Update channels
 
-Togle checks GitHub's latest public release. Togle Beta checks published `vX.Y.Z-beta.N` prereleases and selects the newest signed build available for its platform. Each app has **Check for updates** and **Restart to update** in Settings → Updates. **Install updates when I quit** installs a staged update during a normal quit. The setting starts off. [GitHub release endpoints](https://docs.github.com/en/rest/releases/releases)
+Togle checks GitHub's latest public release. Togle Beta checks published `vX.Y.Z-beta.N` prereleases and selects the newest signed build available for its platform. Settings → Updates shows download progress and offers **Check for updates** and **Restart to update**. Updates install **Manually** by default. **When I quit** installs a verified update during a normal quit. **Automatically** also restarts Togle to apply a verified update after a minute of inactivity, once active calls, dictation and agent tasks are finished. [GitHub release endpoints](https://docs.github.com/en/rest/releases/releases)
 
 An update needs a signed `togle-update.json` with the release tag and installer checksums. Existing Beta builds that look at `togle.app/beta/release.json` need that listing pointed at the first release with the new updater. Once upgraded, Beta uses the GitHub prerelease listing directly.
 

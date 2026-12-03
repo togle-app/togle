@@ -1,4 +1,4 @@
-import { app, autoUpdater, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences } from 'electron'
+import { app, autoUpdater, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, screen, session, shell, systemPreferences } from 'electron'
 import { ApiConnections } from './auth/api-connections'
 import { effectiveAI, effectiveSettings, validateAIProfile } from '@shared/preferences'
 import { meetingBackgroundProvider, routedProvider } from './providers/routed'
@@ -663,15 +663,28 @@ if (process.platform === 'darwin') autoUpdater.on('error', () => console.warn('[
 /** A checked installer to run once Togle has quit (Windows). */
 let installAfterQuit: { file: string; args: string[] } | undefined
 let restartAfterMacUpdate = false
+let preparedMacUpdate: string | undefined
 
-async function prepareUpdate(reopen: boolean): Promise<void> {
-  const next = await updates.install(undefined, { reopen })
+function idleForUpdate(): boolean {
+  if (quitting || getSettings().updates.automatic !== true || taskBox.isOpen || powerMonitor.getSystemIdleTime() < 60) return false
+  const warning = closeWarning()
+  return !warning.call && !warning.tasks.length && !warning.goesOn?.length
+}
+
+async function prepareUpdate(reopen: boolean, stillIdle?: () => boolean): Promise<boolean> {
+  const next = await updates.install(undefined, { reopen, stillIdle })
+  if (next.after === 'cancelled' || (stillIdle && !stillIdle())) return false
   if (next.after === 'quit-and-run') installAfterQuit = { file: next.file, args: next.args }
   else if (next.after === 'relaunch') app.relaunch()
   else if (next.after === 'install-mac') {
-    await prepareMacUpdate(autoUpdater, next.data, next.version)
+    if (preparedMacUpdate !== next.digest) {
+      await prepareMacUpdate(autoUpdater, next.data, next.version)
+      preparedMacUpdate = next.digest
+    }
+    if (stillIdle && !stillIdle()) return false
     restartAfterMacUpdate = reopen
   }
+  return true
 }
 
 async function installUpdate(): Promise<'quitting' | 'shown' | 'cancelled'> {
@@ -691,9 +704,9 @@ async function installOnQuit(): Promise<void> {
 }
 
 let confirmingQuit = false
-async function requestQuit(confirmed = false, updating = false): Promise<boolean> {
-  if (quitting || confirmingQuit) return false
-  if (!confirmed && (updating || process.platform === 'win32' || (!pageDown && !pageFailed))) {
+async function requestQuit(confirmed = false, updating = false, stillIdle?: () => boolean): Promise<boolean> {
+  if (quitting || confirmingQuit || (stillIdle && !stillIdle())) return false
+  if (!stillIdle && !confirmed && (updating || process.platform === 'win32' || (!pageDown && !pageFailed))) {
     const warning = closeWarning()
     if (warning.call || warning.tasks.length || warning.goesOn?.length) {
       openWindow()
@@ -708,7 +721,7 @@ async function requestQuit(confirmed = false, updating = false): Promise<boolean
   }
   if (updating) {
     confirmingQuit = true
-    try { await prepareUpdate(true) }
+    try { if (!await prepareUpdate(true, stillIdle)) return false }
     finally { confirmingQuit = false }
   }
   quitting = true; closeConfirmed = true
@@ -2177,6 +2190,7 @@ if (process.argv.includes('--togle-hook')) {
     // Togle's own updates: a minute after starting, then once a day (only with a release key; see updates.ts).
     setTimeout(() => void updates.check(), app.isPackaged ? 60_000 : 2_000).unref()
     setInterval(() => void updates.check(), 24 * 3600_000).unref()
+    setInterval(() => void updates.installAutomatically(idleForUpdate, stillIdle => requestQuit(false, true, stillIdle)), 15_000).unref()
     setInterval(refreshCallStrip, 1000).unref()
     setupMediaAccess()
     registerIpc()
