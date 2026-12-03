@@ -7,6 +7,7 @@ import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceK
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
+import { relayAgent } from './relay-http'
 
 export type LinkState = 'off' | 'connecting' | 'guest' | 'member' | 'refused'
 
@@ -195,7 +196,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       url = early.href
     }
     const socket = this.options.open?.(url, headers) ?? new WebSocket(url, {
-      ...(headers ? { headers } : {}), maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000
+      ...(headers ? { headers, agent: relayAgent(url) } : {}), maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000
     })
     this.socket = socket
     const handshake = token ? setTimeout(() => socket.terminate(), 15_000) : undefined

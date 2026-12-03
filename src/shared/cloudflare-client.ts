@@ -62,8 +62,17 @@ export class RelayResponseError extends Error {
 
 export const relayHttp = (relay: string): string => relay.replace(/^ws(s?):/, 'http$1:')
 
+export type RelayPost = (url: string, options: {
+  method: 'POST'
+  headers: Record<string, string>
+  body: string
+  redirect: 'error'
+  signal: AbortSignal
+}) => Promise<Response>
+
 export async function postToRelay(
-  relay: string, endpoint: string, body: object, access: string | undefined, signal: AbortSignal, failure: string
+  relay: string, endpoint: string, body: object, access: string | undefined, signal: AbortSignal, failure: string,
+  post: RelayPost = fetch
 ): Promise<{ body: Record<string, unknown>; headers: Headers }> {
   const request = new AbortController()
   const abort = () => request.abort()
@@ -73,7 +82,7 @@ export async function postToRelay(
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (access) headers.Authorization = 'Bearer ' + access
-    const response = await fetch(relayHttp(relay) + endpoint, {
+    const response = await post(relayHttp(relay) + endpoint, {
       method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: request.signal
     })
     if (!response.ok) {
@@ -114,7 +123,7 @@ function admissionToken({ token, expiresAt }: Record<string, unknown>): string {
 
 export async function requestCloudflareAdmission(
   relay: string, owner: DeviceKeys, credential: RelayPass, access: string | SigningDevice, signal: AbortSignal,
-  timing?: (value: RelayAdmissionTiming) => void
+  timing?: (value: RelayAdmissionTiming) => void, post?: RelayPost
 ): Promise<string> {
   const { account, pass } = credential
   const claim = { owner: publicDeviceKeys(owner), pass }
@@ -124,7 +133,7 @@ export async function requestCloudflareAdmission(
     signature: signRelayText(access, DEVICE_PURPOSE + '\n' + JSON.stringify({ origin, pass, at })) } }
   const started = timing ? performance.now() : 0
   const reply = await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,
-    'The Cloudflare relay could not admit this device.')
+    'The Cloudflare relay could not admit this device.', post)
   const token = admissionToken(reply.body)
   if (timing) {
     const requestMs = Math.round(performance.now() - started)

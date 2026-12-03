@@ -1,10 +1,11 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import {
   CLOUDFLARE_RELAY, RelayResponseError, postToRelay, publicDeviceKeys, relayHttp,
-  requestCloudflareAdmission as admit, signRelayText, type DeviceKeys, type RelayAdmissionTiming, type RelayPass
+  requestCloudflareAdmission as admit, signRelayText, type DeviceKeys, type RelayAdmissionTiming, type RelayPass, type RelayPost
 } from '@shared/cloudflare-client'
 import type { Identity } from './crypto'
 import { recoveryPublicKey, signRecoveryText, type RecoveryKey } from './recovery'
+import { nodeRelayPost } from './relay-http'
 
 export { acceptRelayPass, issueRelayPass, type RelayPass } from '@shared/cloudflare-client'
 const DENIED_RETRY_DELAY = 5 * 60_000
@@ -26,10 +27,10 @@ export const hostedCloudflareRelay = CLOUDFLARE_RELAY
 
 export async function requestCloudflareAdmission(
   relay: string, owner: DeviceKeys, credential: RelayPass, access: string | Identity, signal: AbortSignal,
-  timing?: (value: RelayAdmissionTiming) => void
+  timing?: (value: RelayAdmissionTiming) => void, post: RelayPost = nodeRelayPost
 ): Promise<string> {
   try {
-    return await admit(relay, owner, credential, access, signal, timing)
+    return await admit(relay, owner, credential, access, signal, timing, post)
   } catch (error) {
     // Back off outside the account rollout while allowing the app to cancel on sign-out or exit.
     if (error instanceof RelayResponseError && error.status === 403) await wait(DENIED_RETRY_DELAY, undefined, { signal, ref: false })

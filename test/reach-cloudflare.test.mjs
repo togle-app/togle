@@ -61,13 +61,13 @@ test('hosted builds use the Cloudflare relay by default and an empty override di
   assert.equal(local.cloudflareRelayUrl(override), override)
 })
 
-test('forbidden Cloudflare admission backs off and cancels when the link stops', async t => {
+test('forbidden Cloudflare admission backs off and cancels when the link stops', async () => {
   const { cloudflareRelayUrl, requestCloudflareAdmission } = await cloudflareForBuild(true)
   let status = 403
-  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }))
+  const post = async () => new Response(null, { status })
   const identity = makeIdentity()
   const controller = new AbortController()
-  const admit = () => requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, controller.signal)
+  const admit = () => requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, controller.signal, undefined, post)
 
   const result = admit().then(() => 'admitted', error => error.name)
   assert.equal(await Promise.race([result, wait(25, 'backing off')]), 'backing off')
@@ -75,11 +75,11 @@ test('forbidden Cloudflare admission backs off and cancels when the link stops',
   assert.equal(await result, 'AbortError')
 
   status = 503
-  await assert.rejects(requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, new AbortController().signal),
+  await assert.rejects(requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access, new AbortController().signal, undefined, post),
     /could not admit/)
 })
 
-test('Cloudflare reports only recognized timings from a successful admission', async t => {
+test('Cloudflare reports only recognized timings from a successful admission', async () => {
   const { cloudflareRelayUrl, requestCloudflareAdmission } = await cloudflareForBuild(true)
   const identity = makeIdentity()
   const token = 'fixture.' + 'a'.repeat(86)
@@ -87,12 +87,12 @@ test('Cloudflare reports only recognized timings from a successful admission', a
   let grant = { token, expiresAt: Date.now() + 60_000 }
   let header = 'togle-auth;dur=40, togle-owner;dur=17, togle-member;dur=-10, togle-policy;dur=0, ' +
     'togle-lookup;dur=21, togle-worker;dur=61, cfEdge;dur=42, unrelated;desc="ignored"'
-  t.mock.method(globalThis, 'fetch', async () => {
+  const post = async () => {
     await wait(60)
     return Response.json(grant, { headers: header ? { 'Server-Timing': header } : {} })
-  })
+  }
   const admit = () => requestCloudflareAdmission(cloudflareRelayUrl(), identity, { account, pass: 'fixture' }, access,
-    new AbortController().signal, value => stages.push(value))
+    new AbortController().signal, value => stages.push(value), post)
   assert.equal(await admit(), token)
   assert.ok(stages[0].requestMs >= 45)
   const { requestMs: _requestMs, ...worker } = stages[0]
@@ -106,6 +106,104 @@ test('Cloudflare reports only recognized timings from a successful admission', a
   grant = { ...grant, token: 'invalid' }
   await assert.rejects(admit(), /invalid admission/)
   assert.equal(stages.length, 2)
+})
+
+test('Node upgrades on the admission socket when the relay keeps it open', async t => {
+  const { requestCloudflareAdmission } = await cloudflareForBuild(true)
+  for (const keepAlive of [true, false]) {
+    await t.test(keepAlive ? 'reuses the connection' : 'opens a new connection when the relay closes it', async t => {
+      const identity = makeIdentity()
+      const token = 'fixture.' + 'a'.repeat(86)
+      const body = Promise.withResolvers()
+      let admittedOn, upgradedOn, receivedAuthorization, acceptedEncoding
+      const server = createServer((request, response) => {
+        admittedOn = request.socket
+        acceptedEncoding = request.headers['accept-encoding']
+        request.resume()
+        response.writeHead(200, { Connection: keepAlive ? 'keep-alive' : 'close', 'Content-Type': 'application/json' })
+        response.flushHeaders()
+        void body.promise.then(() => response.end(JSON.stringify({ token, expiresAt: Date.now() + 60_000 })))
+      })
+      const sockets = new WebSocketServer({ noServer: true })
+      server.on('upgrade', (request, socket, head) => {
+        upgradedOn = socket
+        receivedAuthorization = request.headers.authorization
+        sockets.handleUpgrade(request, socket, head, ws => {
+          ws.send(JSON.stringify({ t: 'welcome', member: true, owner: identity.device, connection: 'on', online: [] }))
+        })
+      })
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const url = 'ws://127.0.0.1:' + server.address().port + '/v1'
+      const link = new CourierLink({ url, identity, kind: 'computer',
+        admission: signal => requestCloudflareAdmission(url, identity, { account, pass: 'fixture' }, access, signal) })
+      t.after(async () => {
+        body.resolve()
+        link.stop()
+        for (const peer of sockets.clients) peer.terminate()
+        server.closeAllConnections()
+        await new Promise(resolve => server.close(resolve))
+      })
+      link.start()
+      await until(() => admittedOn, 'admission headers')
+      assert.equal(upgradedOn, undefined, 'the upgrade waits until the admission body is available')
+      body.resolve()
+      await until(() => link.state === 'member', 'the WebSocket welcome')
+      assert.equal(acceptedEncoding, 'identity')
+      assert.equal(receivedAuthorization, 'Bearer ' + token)
+      assert.equal(admittedOn === upgradedOn, keepAlive)
+    })
+  }
+})
+
+test('stopping the link aborts a Node admission with a held response body', async t => {
+  const { requestCloudflareAdmission } = await cloudflareForBuild(true)
+  const identity = makeIdentity()
+  let started = false, closed = false, opens = 0
+  const server = createServer((request, response) => {
+    request.resume()
+    response.on('close', () => { closed = true })
+    response.writeHead(200, { 'Content-Type': 'application/json' })
+    response.write('{"token":')
+    started = true
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = 'ws://127.0.0.1:' + server.address().port + '/v1'
+  const link = new CourierLink({ url, identity, kind: 'computer',
+    admission: signal => requestCloudflareAdmission(url, identity, { account, pass: 'fixture' }, access, signal),
+    open: () => { opens++; throw new Error('Unexpected socket') } })
+  t.after(async () => {
+    link.stop()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  })
+  link.start()
+  await until(() => started, 'the partial response')
+  link.stop()
+  await until(() => closed, 'admission cancellation')
+  assert.equal(opens, 0)
+  assert.equal(link.state, 'off')
+})
+
+test('Node does not follow an admission redirect', async t => {
+  const { requestCloudflareAdmission } = await cloudflareForBuild(true)
+  const paths = []
+  const server = createServer((request, response) => {
+    paths.push(request.url)
+    request.resume()
+    response.writeHead(307, { Location: '/another-endpoint' }).end()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  })
+  const url = 'ws://127.0.0.1:' + server.address().port + '/v1'
+  await assert.rejects(requestCloudflareAdmission(url, makeIdentity(), { account, pass: 'fixture' }, access, new AbortController().signal),
+    /redirected/)
+  assert.deepEqual(paths, ['/v1/admission'])
 })
 
 test('Cloudflare measures held connection stages and retries a dropped socket in 250 ms', async t => {

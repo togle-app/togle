@@ -35,6 +35,7 @@ import { receivedGroups, shareGroupList } from './groups'
 import { FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
 import { ReplyOutbox, RemoteReplyRefused } from './reply-outbox'
+import { nodeRelayPost } from './relay-http'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -1689,7 +1690,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const args = [this.options.courier, claim.owner, claim.credential, access, signal, report] as const
     if (this.identity && this.book?.manages(this.identity.device)) return requestCloudflareAdmission(...args)
     try {
-      return await admitCloudflare(...args)
+      return await admitCloudflare(...args, nodeRelayPost)
     } catch (error) {
       if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
         this.admissionDenied = true
