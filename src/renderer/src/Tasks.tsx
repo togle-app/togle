@@ -1008,7 +1008,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         )}
       </aside>
       {makingGroup && <GroupNameDialog devices={groupDevices} onClose={() => setMakingGroup(false)} onSave={createGroup} />}
-      {removing && <FormOver label="Remove session" onClose={() => setRemoving(undefined)} onSubmit={() => {
+      {removing && <FormOver label="Remove session" className="remove-session-dialog" onClose={() => setRemoving(undefined)} onSubmit={() => {
         setRemoving(undefined)
         void changeVisibility(removing.key, 'removed')
       }}>

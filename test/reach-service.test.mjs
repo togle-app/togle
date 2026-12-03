@@ -490,12 +490,24 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const resumed = await owner.remoteTerminal(id, { op: 'open', task: task.key, cursor: { stream: first.stream, from: reset.next } })
   assert.equal(resumed.reset, undefined)
   assert.equal(resumed.data, '')
-  const queued = { ...late, lease: resumed.lease, from: resumed.next, sequence: 2, input: 'never written' }
+  const resumeRequest = { op: 'open', task: task.key, cursor: { stream: resumed.stream, from: resumed.next }, resume: resumed.lease }
+  await assert.rejects(owner.remoteTerminal(id, resumeRequest), /Open it again/)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 25_000 })
+  let recovered
+  try {
+    await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: resumed.lease, from: resumed.next }), /connection timed out/)
+    recovered = await owner.remoteTerminal(id, resumeRequest)
+    assert.equal(recovered.stream, resumed.stream)
+    assert.equal(recovered.data, '')
+  } finally {
+    t.mock.timers.reset()
+  }
+  const queued = { ...late, lease: recovered.lease, from: recovered.next, sequence: 2, input: 'never written' }
   const waiting = assert.rejects(owner.remoteTerminal(id, queued), /access ended/)
   await assert.rejects(owner.remoteTerminal(id, queued), /lost its place/)
   await host.setTerminalAccess(undefined, false)
   await waiting
-  await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: resumed.lease, from: resumed.next }), /has not allowed/)
+  await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: recovered.lease, from: recovered.next }), /has not allowed/)
   assert.deepEqual(writes, ['hello\r', 'second', 'third'])
   const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key })
   await host.setActOnThis(false)

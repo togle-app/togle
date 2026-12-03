@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { caughtOnEnter, CLEAR_LINE, isLeftArrow, leftLeaves, LEFT_NOTE, noteFor, promptIsEmpty, TypedLine } from '@shared/screen-guard'
-import { TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
+import { TERMINAL_DISCONNECTED, TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
 import type { DeviceTasks } from '@shared/reach'
 import { showClipboardContent } from '@shared/pasted-pictures'
 import { externalUrl } from '@shared/links'
@@ -117,6 +117,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
   const [drawn, setDrawn] = useState(false)
   const [remoteError, setRemoteError] = useState('')
   const [reconnect, setReconnect] = useState(0)
+  const pendingResume = useRef<{ key: string; lease: string }>(undefined)
   const reachable = useRef(remoteOnline)
   const wasOnline = useRef(remoteOnline)
   const pause = useRef<() => void>(undefined)
@@ -221,6 +222,10 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     shownBefore.add(shown)
     let replaying = false
     const key = remoteDevice && !folderReview ? screenKey(remoteDevice, taskKey) : undefined
+    const pending = pendingResume.current
+    const resume = pending && pending.key === key ? pending.lease : undefined
+    pendingResume.current = undefined
+    let canResume = !resume
     const saved = key ? savedScreens.get(key) : undefined
     let savedData = saved?.data ?? ''
     let stream = saved?.stream
@@ -292,22 +297,28 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     const disconnect = (error: unknown): void => {
       if (!failed) {
         failed = true
-        if (lease) release(lease)
+        const reason = errorText(error)
+        if (alive && reachable.current && canResume && reason === TERMINAL_TIMED_OUT && key && lease && !sending && !keys) {
+          pendingResume.current = { key, lease }
+          setReconnect(value => value + 1)
+        } else {
+          if (lease) release(lease)
+          if (alive) setRemoteError(reachable.current ? reason : '')
+        }
         lease = undefined
         keys = ''
         clearTimeout(pollTimer)
         if (alive) {
           term.options.disableStdin = true
-          setRemoteError(reachable.current ? errorText(error) : '')
           setDrawn(true)
         }
       }
     }
-    const exchange = async (request: RemoteTerminalRequest): Promise<void> => {
+    const exchange = async (request: RemoteTerminalRequest, retry = true): Promise<void> => {
       if (!remoteDevice || !alive || failed || !reachable.current) return
       try {
         const frame = await api.reachTerminal(remoteDevice, request)
-        if (!frame || (lease && frame.lease !== lease)) throw new Error('The terminal was disconnected.')
+        if (!frame || (lease && frame.lease !== lease)) throw new Error(TERMINAL_DISCONNECTED)
         if (!alive || failed) { if (request.op === 'open') release(frame.lease); return }
         const opening = request.op === 'open'
         if (opening) {
@@ -317,8 +328,14 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           if (independentRead && frame.pipelined) inputWindow = TERMINAL_INPUT_WINDOW
           stream = frame.stream
         }
-        await renderFrame(frame, opening)
-      } catch (error) { disconnect(error) }
+        if (request.op === 'keep' || request.op === 'read') canResume = true
+        if (request.op !== 'keep' && request.op !== 'watch') await renderFrame(frame, opening)
+      } catch (error) {
+        // Reading or subscribing again is safe. A write could already have reached the agent.
+        if (retry && (request.op === 'keep' || request.op === 'read' || request.op === 'watch') && errorText(error) === TERMINAL_DISCONNECTED)
+          await exchange(request, false)
+        else disconnect(error)
+      }
     }
     const scheduleRead = (): void => {
       if (!alive || failed || !lease || reading) return
@@ -365,7 +382,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       pause.current = () => disconnect(new Error('The terminal is reconnecting.'))
       if (reachable.current) {
         const request: RemoteTerminalRequest = folderReview ? { op: 'open', review: taskKey }
-          : { op: 'open', task: taskKey, ...(cursor ? { cursor } : {}) }
+          : { op: 'open', task: taskKey, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}) }
         void exchange(request).then(async () => {
           if (streaming) await watchOutput()
           flushKeys()

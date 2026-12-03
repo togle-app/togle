@@ -1331,11 +1331,13 @@ button.person-chip:hover:not(:disabled) { border-color: var(--ink); color: var(-
 .form-backdrop { position: fixed; inset: 36px 0 0; z-index: 80; display: flex; align-items: flex-start; justify-content: center; box-sizing: border-box; padding: min(14vh, 120px) 16px 16px; overflow: auto; background: rgba(8, 10, 14, 0.82); font-weight: 400; cursor: default; }
 .settings .setting-detail.over { flex: none; box-sizing: border-box; width: 100%; max-width: 36rem; margin: 0; padding: 14px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
 .form-backdrop .meeting-consent { width: 100%; max-width: 30rem; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
-.form-backdrop :is(.yolo-confirmation, .group-name-dialog) { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 25rem; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
-.yolo-confirmation h3, .yolo-confirmation p, .group-name-dialog h3, .group-name-dialog p { margin: 0; }
+.form-backdrop :is(.yolo-confirmation, .group-name-dialog, .remove-session-dialog) { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 25rem; box-sizing: border-box; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 22px 36px -26px var(--shadow); }
+:is(.yolo-confirmation, .group-name-dialog, .remove-session-dialog) :is(h3, p) { margin: 0; }
 .yolo-confirmation p { color: var(--muted); }
-.yolo-confirmation .row, .group-name-dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
-.yolo-confirmation button.danger { width: auto; margin: 0; }
+.remove-session-dialog p { overflow-wrap: anywhere; }
+:is(.yolo-confirmation, .group-name-dialog, .remove-session-dialog) .row { display: flex; justify-content: flex-end; gap: 8px; }
+.remove-session-dialog .row { flex-wrap: wrap; }
+:is(.yolo-confirmation, .remove-session-dialog) button.danger { width: auto; margin: 0; }
 .group-name-dialog label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
 .group-name-dialog select { width: 100%; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--bg); }
 .meeting-consent h2 { margin: 0 0 10px; font-size: 17px; }

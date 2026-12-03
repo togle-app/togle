@@ -82,6 +82,47 @@ test('a failed terminal output delivery is retried on the same lease', async t =
   assert.throws(() => host.keep(device, lease, 0), /access ended/)
 })
 
+test('a delayed terminal keep can refresh its lease and only its viewer can resume after expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  const desktop = 'first desktop'
+  const stream = 's'.repeat(22)
+  let active = true
+  let closes = 0
+  const acquire = async () => ({
+    allowed: () => true,
+    terminal: {
+      stream,
+      active: () => active,
+      read: () => ({ text: 'ready>', end: 6 }),
+      onOutput: () => () => {},
+      write() {},
+      resize() {},
+      close() { closes++ }
+    }
+  })
+  const first = await host.open(desktop, acquire)
+  host.watch(desktop, first.lease, first.next, async () => {})
+  t.mock.timers.tick(10_000)
+  assert.doesNotThrow(() => host.keep(desktop, first.lease, first.next))
+  assert.equal(closes, 0)
+
+  t.mock.timers.tick(30_000)
+  assert.throws(() => host.keep(desktop, first.lease, first.next), /connection timed out/)
+  const cursor = { stream, from: first.next }
+  await assert.rejects(host.open('another desktop', acquire, cursor, first.lease), /Open it again/)
+  const resumed = await host.open(desktop, acquire, cursor, first.lease)
+  assert.notEqual(resumed.lease, first.lease)
+  assert.equal(resumed.reset, undefined)
+  assert.equal(resumed.data, '')
+  await assert.rejects(host.open(desktop, acquire, cursor, first.lease), /Open it again/)
+
+  active = false
+  assert.throws(() => host.read(desktop, { op: 'read', lease: resumed.lease, from: resumed.next }), /access ended/)
+  await assert.rejects(host.open(desktop, acquire, cursor, resumed.lease), /Open it again/)
+})
+
 test('an agent without ACP runs in a terminal of its own, with the task\'s words where {task} stands', async () => {
   const { hub, told } = hubWith('--message={task}')
   try {

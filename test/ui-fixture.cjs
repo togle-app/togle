@@ -20,6 +20,8 @@ module.exports = function install(fixture) {
   let setReachLink = () => {}
   let setRemoteTask = () => {}
   let releaseRemoteReply = () => {}
+  let holdTerminalResponse = () => {}
+  let releaseTerminalResponse = () => {}
   let finishFolderCreation = () => {}
   let remoteFolderApproved = false
   let recordRemoteReply = () => {}
@@ -555,7 +557,7 @@ module.exports = function install(fixture) {
     }
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
-    const terminalLease = 'x'.repeat(22)
+    let terminalLease = 'x'.repeat(22)
     const terminalStream = 's'.repeat(22)
     if (fixture.terminalFiles) {
       remote[0].fileActions = true
@@ -569,6 +571,8 @@ module.exports = function install(fixture) {
     let unblockInput
     let pausedRead = false
     let streamFrom
+    let heldTerminalOp
+    holdTerminalResponse = op => { heldTerminalOp = op }
     const pushOutput = () => {
       if (streamFrom === undefined || streamFrom === output.length) return
       const frame = { lease: terminalLease, data: output.slice(streamFrom), next: output.length, end: output.length }
@@ -577,7 +581,12 @@ module.exports = function install(fixture) {
     }
     api.reachTerminal = async (device, request) => {
       record('reachTerminal', [device, request])
+      if (request.op === heldTerminalOp) {
+        heldTerminalOp = undefined
+        await new Promise((resolve, reject) => { releaseTerminalResponse = error => error ? reject(new Error(error)) : resolve() })
+      }
       if (request.op === 'open') {
+        if (request.resume) terminalLease = 'r'.repeat(22)
         if (fixture.remoteFolderSetup && request.review) output = 'Trust this folder? Press y to approve.'
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}), data: output.slice(from ?? 0),
@@ -996,6 +1005,8 @@ module.exports = function install(fixture) {
     setReachLink: link => setReachLink(link),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     releaseRemoteReply: error => releaseRemoteReply(error),
+    holdTerminalResponse: op => holdTerminalResponse(op),
+    releaseTerminalResponse: error => releaseTerminalResponse(error),
     finishFolderCreation: () => finishFolderCreation(),
     recordRemoteReply: text => recordRemoteReply(text),
     setExtraTokens: n => { extraTokens = n },

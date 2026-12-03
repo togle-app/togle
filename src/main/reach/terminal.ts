@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
+import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
 
 export interface HostedTerminal {
   firstReader?: boolean
@@ -41,11 +41,16 @@ type Lease = {
 /** One remote desktop holds the keyboard on a host. Output is paged from the same buffer as the local terminal. */
 export class TerminalHost {
   private held?: Lease
+  private expired?: { device: string; id: string; until: number }
 
-  async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor): Promise<RemoteTerminalFrame> {
+  async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string): Promise<RemoteTerminalFrame> {
     this.check()
+    // An automatic reopen may only replace a recently expired lease. It must never take over an active terminal.
+    if (resume !== undefined && (this.held || !this.canResume(device, resume)))
+      throw new Error('The terminal could not reconnect. Open it again.')
     if (this.held?.device === device && this.held.access) this.close()
     if (this.held) throw new Error('A desktop is already using this host’s terminal.')
+    this.expired = undefined
     const lease: Lease = { device, id: randomBytes(16).toString('base64url'), sequence: 0, expires: 0, pending: new Map() }
     this.held = lease
     this.refresh(lease, 20_000)
@@ -73,7 +78,7 @@ export class TerminalHost {
     this.check()
     const lease = this.held
     if (!lease || !lease.access || lease.device !== device || lease.id !== id)
-      throw new Error('Terminal access ended on the host.')
+      throw new Error(this.canResume(device, id) ? TERMINAL_TIMED_OUT : 'Terminal access ended on the host.')
     return lease as Lease & { access: TerminalAccess }
   }
 
@@ -182,16 +187,31 @@ export class TerminalHost {
 
   release(device: string, id: string): void {
     if (this.held?.device === device && this.held.id === id) this.close()
+    if (this.expired?.device === device && this.expired.id === id) this.expired = undefined
+  }
+
+  private canResume(device: string, id: string): boolean {
+    return this.expired?.device === device && this.expired.id === id && this.expired.until > Date.now()
   }
 
   check(): void {
     const lease = this.held
-    if (lease && (lease.expires <= Date.now() || (lease.access && (!lease.access.allowed() || !lease.access.terminal.active())))) this.close()
+    if (lease) this.checkLease(lease, lease.expires <= Date.now())
+  }
+
+  private checkLease(lease: Lease, expired: boolean): void {
+    const access = lease.access
+    if (access && (!access.allowed() || !access.terminal.active())) this.close()
+    else if (expired) {
+      this.close()
+      if (access) this.expired = { device: lease.device, id: lease.id, until: Date.now() + TERMINAL_LEASE_MS }
+    }
   }
 
   close(): void {
     const lease = this.held
     this.held = undefined
+    this.expired = undefined
     if (lease) {
       clearTimeout(lease.timer)
       lease.output?.off()
@@ -207,7 +227,7 @@ export class TerminalHost {
   private refresh(lease: Lease, duration = TERMINAL_LEASE_MS): void {
     clearTimeout(lease.timer)
     lease.expires = Date.now() + duration
-    lease.timer = setTimeout(() => { if (this.held === lease) this.close() }, duration)
+    lease.timer = setTimeout(() => { if (this.held === lease) this.checkLease(lease, true) }, duration)
     lease.timer.unref?.()
   }
 

@@ -17,7 +17,7 @@ import { isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type His
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
-import { terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
+import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
@@ -1284,7 +1284,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.terminalReads.delete(id)
     clearTimeout(pending.timer)
     if (terminalFrame(frame) && this.terminalLink(pending.device)) pending.resolve(frame)
-    else pending.reject(new Error(error || 'The terminal was disconnected.'))
+    else pending.reject(new Error(error || TERMINAL_DISCONNECTED))
   }
 
   private hasTerminalGrant(device: string): boolean {
@@ -1470,7 +1470,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         }
         if (!allowed()) throw new Error('Terminal access ended on the host.')
         return { terminal: await this.options.tasks!.terminal!(task.key, task.folder), allowed }
-      }, request.cursor)
+      }, request.cursor, request.resume)
       await respond({ frame })
     } catch (error) {
       await respond({ error: ((error as Error).message || 'The remote terminal could not open.').slice(0, 240) })

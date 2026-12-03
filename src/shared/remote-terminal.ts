@@ -1,7 +1,7 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
 export type RemoteTerminalRequest =
-  | { op: 'open'; task: string; cursor?: TerminalCursor }
-  | { op: 'open'; review: string; cursor?: never }
+  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string }
+  | { op: 'open'; review: string; cursor?: never; resume?: never }
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
   | { op: 'keep'; lease: string; from: number }
@@ -30,7 +30,10 @@ export type TerminalCursor = { stream: string; from: number }
 export const TERMINAL_CHUNK = 12_000
 export const TERMINAL_INPUT = 12_000
 export const TERMINAL_INPUT_WINDOW = 6
-export const TERMINAL_LEASE_MS = 9_000
+// Leave room for a keep reply and its retry, even when nearly the full request timeout passes twice.
+export const TERMINAL_LEASE_MS = 24_000
+export const TERMINAL_DISCONNECTED = 'The terminal was disconnected.'
+export const TERMINAL_TIMED_OUT = 'The remote terminal connection timed out.'
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const dimension = (value: unknown): value is number => counter(value) && value >= 2 && value <= 500
 export const terminalId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value)
@@ -40,10 +43,11 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   const given = value as Record<string, unknown>
   if (given.op === 'open') {
     if ('review' in given) return typeof given.review === 'string' && /^[a-f0-9]{24}$/.test(given.review) &&
-      given.task === undefined && given.cursor === undefined
+      given.task === undefined && given.cursor === undefined && given.resume === undefined
     const cursor = given.cursor as Partial<TerminalCursor> | null | undefined
     return typeof given.task === 'string' && given.task.length > 0 && given.task.length <= 200 &&
-      (cursor === undefined || (!!cursor && terminalId(cursor.stream) && counter(cursor.from)))
+      (cursor === undefined || (!!cursor && terminalId(cursor.stream) && counter(cursor.from))) &&
+      (given.resume === undefined || terminalId(given.resume))
   }
   if (!terminalId(given.lease)) return false
   if (given.op === 'close') return true

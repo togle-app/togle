@@ -4515,6 +4515,49 @@ async function checkPushTerminal(T, agent) {
   ui.window.destroy()
 }
 
+async function checkTerminalRecoversFromDelayedReplies(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
+  const requests = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
+  const text = "document.querySelector('.terminal-view .xterm-rows')?.textContent"
+  const reopen = '.terminal-reconnect button'
+  const type = words => ui.evaluate(`document.querySelector('.terminal-view textarea').dispatchEvent(new InputEvent('input', { data: ${JSON.stringify(words)}, inputType: 'insertText', bubbles: true }))`)
+  const settle = (error) => ui.evaluate(`window.togleUITest.releaseTerminalResponse(${JSON.stringify(error)})`)
+  const keeps = `${requests}.filter(request => request.op === 'keep')`
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('keep')")
+    await ui.click('.view-switch button', 'Terminal')
+    await ui.wait(`${keeps}.length === 1`)
+    await settle('The terminal was disconnected.')
+    await ui.wait(`${keeps}.length === 2`)
+    const [first, retry] = await ui.evaluate(keeps)
+    assert.deepEqual(retry, first, 'a missed keep reply is retried on the same terminal')
+    assert.ok((await ui.evaluate(requests)).every(request => request.op !== 'close'))
+    await type('typed once')
+    await ui.wait(`${text}?.includes('heard: typed once')`)
+
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('keep')")
+    await ui.wait(`${keeps}.length === 3`)
+    await settle('The remote terminal connection timed out.')
+    await ui.wait(`${requests}.some(request => request.resume === ${JSON.stringify(first.lease)})`)
+    const restored = (await ui.evaluate(requests)).find(request => request.resume)
+    assert.ok(restored.cursor?.from > 0, 'the expired terminal resumes from the last drawn output')
+    assert.equal(await ui.evaluate(`!!document.querySelector('${reopen}')`), false)
+    await ui.wait(`${requests}.filter(request => request.op === 'watch').length === 2 && ${text}?.includes('heard: typed once')`)
+    assert.equal((await ui.evaluate(requests)).filter(request => request.input?.includes('typed once')).length, 1, 'previous input is never sent again')
+
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('keep')")
+    await ui.wait(`${keeps}.length === 4`)
+    await settle('Terminal access ended on the host.')
+    await ui.wait(`document.querySelector('${reopen}')?.textContent === 'Reconnect'`)
+    assert.equal((await ui.evaluate(requests)).filter(request => request.op === 'open').length, 2, 'host-ended access needs an explicit reconnect')
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteEarlierHistory(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true })
   const earlier = '.task-earlier-turns'
@@ -4981,6 +5024,24 @@ async function checkSessionArchive(T, agent) {
   await ui.click('.archived-session', local + 'This computer')
   await manage()
   await menu('Remove from Togle')
+  const dialog = '[role="dialog"][aria-label="Remove session"]'
+  const layout = await ui.evaluate(`(() => {
+    const form = document.querySelector('${dialog} form')
+    const panel = form.getBoundingClientRect()
+    const [cancel, remove] = [...form.querySelectorAll('button')].map(button => button.getBoundingClientRect())
+    return {
+      background: getComputedStyle(form).backgroundColor,
+      width: panel.width,
+      midpoint: panel.x + panel.width / 2,
+      sameRow: cancel.top === remove.top && cancel.right <= remove.left,
+      focused: document.activeElement.textContent.trim()
+    }
+  })()`)
+  assert.notEqual(layout.background, 'rgba(0, 0, 0, 0)', 'the confirmation has its own opaque card')
+  assert.ok(layout.width <= 410 && Math.abs(layout.midpoint - 512) <= 1, 'the confirmation fits and is centered')
+  assert.equal(layout.sameRow, true, 'the confirm and cancel buttons fit next to each other')
+  assert.equal(layout.focused, 'Cancel', 'the safe action gets initial focus')
+  await ui.capture('remove-session-confirmation')
   await ui.click('[aria-label="Remove session"] button', 'Cancel')
   assert.equal(await ui.evaluate("document.querySelectorAll('.archived-session').length"), 1)
   await manage()
@@ -5165,6 +5226,7 @@ app.whenReady().then(async () => {
     await go(checkSessionArchive)
     await go(checkRemoteTerminalClipboardAndLinks)
     await go(checkPushTerminal)
+    await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
     await go(checkRemoteBackgroundWork)
     await go(checkRemoteTerminalAttachments)
