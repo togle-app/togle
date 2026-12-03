@@ -119,6 +119,8 @@ type Note =
 const ACT_FRESH_MS = 2 * 60_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
 const START_RECEIPT_MS = 24 * 60 * 60_000
+const REPORT_QUEUE_LIMIT = 8
+type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
 type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[] }
 type StartedTask = { key: string; title?: string }
@@ -208,7 +210,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly asked = new Map<string, { device: string; resolve: (result: ActResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   private readonly outbox: ReplyOutbox
   private readonly shared = new Map<string, string>()
-  private readonly reporting = new Set<string>()
+  private readonly reporting = new Map<string, QueuedReport[]>()
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
   private readonly pictureBytes = new Map<string, Promise<PictureData | null>>()
@@ -2120,36 +2122,53 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private async reportTo(pass: Pass, { n, at, query }: Extract<Note, { kind: 'phone-read' }>): Promise<void> {
+    const now = this.now
     if (!this.canShareReports(pass.role) || !this.connectedDevice(pass.device, pass.role) || !isPhoneQuery(query) ||
-      typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at) || Math.abs(this.now - at) > ACT_FRESH_MS) return
-    const desktopUsage = this.desktopUsageFor(pass)
-    if (pass.role === 'computer' && (query.kind === 'usage' ? !desktopUsage : query.view !== 'chat')) return
+      typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at) || Math.abs(now - at) > ACT_FRESH_MS) return
+    if (pass.role === 'computer' && (query.kind === 'usage' ? !this.desktopUsageFor(pass) : query.view !== 'chat')) return
     if (query.kind === 'session' && query.older && pass.role !== 'computer') return
     const key = `${pass.device}:${query.kind}`
-    if (this.reporting.has(key)) {
-      await this.send(pass.device, { kind: 'phone-report', n })
+    const read = { pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS }
+    const waiting = this.reporting.get(key)
+    if (waiting) {
+      if (waiting.some(read => read.n === n)) return
+      if (waiting.length >= REPORT_QUEUE_LIMIT) await this.send(pass.device, { kind: 'phone-report', n })
+      else waiting.push(read)
       return
     }
-    this.reporting.add(key)
-    const revision = this.sharingRevision
+    const queue = [read]
+    this.reporting.set(key, queue)
     try {
-      const includeTerminalHistory = this.shareTerminalHistory && query.kind === 'session'
-      const local = await this.localTasks().catch((): TaskView[] => [])
-      const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
-      if (!this.connectedDevice(pass.device, pass.role)) return
-      const includeQueue = pass.role === 'phone' && this.options.phoneMessages === true
-      const installed = desktopUsage && query.kind === 'usage' ? (await this.options.tasks!.status!()).filter(agent => agent.installed) : []
-      const accountUsage = desktopUsage || (pass.role === 'phone' && this.options.accountUsage === true)
-      const picture = query.kind === 'session' && pass.role === 'computer' && this.options.attachmentFolder
-        ? (source: PictureSource) => this.offerPicture(pass.device, query.task, revision, source) : undefined
-      const report = await phoneReport(this.options.tasks!.phone!, tasks, query, includeQueue, accountUsage,
-        includeTerminalHistory, pass.role === 'computer', installed, picture).catch(() => undefined)
-      if (this.connectedDevice(pass.device, pass.role)) {
-        await this.send(pass.device, { kind: 'phone-report', n, report: revision === this.sharingRevision ? report : undefined })
+      while (queue.length) {
+        await this.replyToReport(queue[0]).catch(() => undefined)
+        queue.shift()
       }
     } finally {
       this.reporting.delete(key)
     }
+  }
+
+  private async replyToReport({ pass, n, query, revision, expires }: QueuedReport): Promise<void> {
+    const desktopUsage = this.desktopUsageFor(pass)
+    const connected = () => !this.legacyBinding && !this.accountPaused() && this.connectedDevice(pass.device, pass.role)
+    const allowed = () => connected() && revision === this.sharingRevision && this.canShareReports(pass.role) &&
+      (!desktopUsage || this.desktopUsageFor(pass)) && this.now < expires
+    const answer = async (report?: PhoneReport): Promise<void> => {
+      if (connected()) await this.send(pass.device, { kind: 'phone-report', n, report: allowed() ? report : undefined })
+    }
+    if (!allowed() || (pass.role === 'computer' && query.kind === 'usage' && !desktopUsage)) return answer()
+    const includeTerminalHistory = this.shareTerminalHistory && query.kind === 'session'
+    const local = await this.localTasks().catch((): TaskView[] => [])
+    if (!allowed()) return answer()
+    const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
+    const includeQueue = pass.role === 'phone' && this.options.phoneMessages === true
+    const installed = desktopUsage && query.kind === 'usage' ? (await this.options.tasks!.status!()).filter(agent => agent.installed) : []
+    const accountUsage = desktopUsage || (pass.role === 'phone' && this.options.accountUsage === true)
+    const picture = query.kind === 'session' && pass.role === 'computer' && this.options.attachmentFolder
+      ? (source: PictureSource) => this.offerPicture(pass.device, query.task, revision, source) : undefined
+    const report = await phoneReport(this.options.tasks!.phone!, tasks, query, includeQueue, accountUsage,
+      includeTerminalHistory, pass.role === 'computer', installed, picture).catch(() => undefined)
+    await answer(report)
   }
 
   private offerPicture(device: string, task: string, revision: number, source: PictureSource): string {
