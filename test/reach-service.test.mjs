@@ -470,7 +470,8 @@ test('task sharing starts immediately, sends to both devices and combines change
   desktopConnection.send = frame => {
     if (frame.t === 'box' && frame.box.from === hostId) {
       const note = unlock(controller.keyFor(controller.book.get(hostId)), frame.box)
-      if (note.kind === 'tasks' && note.tasks.some(item => item.key === task.key && item.title === 'First update')) desktopDelivery = true
+      const rows = note.kind === 'tasks' ? note.tasks : note.kind === 'task-changes' ? note.changed : []
+      if (rows.some(item => item.key === task.key && item.title === 'First update')) desktopDelivery = true
     }
     sendToDesktop(frame)
   }
@@ -509,6 +510,97 @@ test('task sharing starts immediately, sends to both devices and combines change
     controller.stop()
     phone.stop()
   }
+})
+
+test('task lists send only changes to compatible desktops and recover from a missing update', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-task-sync', 'task-sync']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-task-sync-')))
+  const reader = await device('Desktop reader', 'computer', { courier: relay.url, account: signedIn('token-task-sync'), hostedBeta: true })
+  const legacy = await device('Older desktop', 'computer', { courier: relay.url })
+  const sendLegacy = legacy.send.bind(legacy)
+  legacy.send = (device, note) => sendLegacy(device, { ...note, taskChanges: undefined })
+  const tasks = new Tasks()
+  const sample = tasks.tasks[0]
+  const makeTask = (id, offset) => ({ ...sample, id, key: `codex:${id}`, folder, title: `Task ${id}`, state: 'idle',
+    pending: [], updatedAt: sample.updatedAt + offset })
+  const [edited, removed, first, second, added] = ['edited', 'removed', 'first', 'second', 'added'].map(makeTask)
+  tasks.tasks = [edited, removed, first, second]
+  const host = await device('Task server', 'server', { courier: relay.url, tasks, hostedBeta: true })
+  t.after(async () => {
+    for (const peer of [host, reader, legacy]) peer.stop()
+    await relay.close()
+    await rm(folder, { recursive: true, force: true })
+  })
+  await reader.connectAccount()
+  await add(reader, host)
+  await add(reader, legacy)
+  await host.setSharedFolder(folder)
+  const hostId = host.state().me.device
+  const readerId = reader.state().me.device
+  const report = viewer => viewer.remoteTasks().find(peer => peer.device === hostId)
+  const initial = await until(() => report(reader)?.tasks.length === 4 && report(legacy)?.tasks.length === 4 &&
+    !host.sharing && report(reader), 'both full task lists')
+
+  const watch = viewer => {
+    const notes = []
+    viewer.link.on('box', box => {
+      if (box.from !== hostId) return
+      const note = unlock(viewer.keyFor(viewer.book.get(hostId)), box)
+      if (note.kind === 'tasks' || note.kind === 'task-changes') notes.push(note)
+    })
+    return notes
+  }
+  const desktopNotes = watch(reader), legacyNotes = watch(legacy)
+  edited.title = 'Edited task title'
+  tasks.tasks = [edited, first, second, added]
+  host.tasksChanged()
+  await until(() => desktopNotes.length && legacyNotes.length && !host.sharing, 'both task-list updates')
+  const [changes] = desktopNotes
+  const keys = [added, second, first, edited].map(task => task.key)
+  assert.equal(changes.kind, 'task-changes')
+  assert.equal(changes.base, initial.at)
+  assert.deepEqual(changes.changed.map(task => task.key), [added.key, edited.key])
+  assert.deepEqual(changes.order, keys)
+  assert.deepEqual(report(reader).tasks.map(task => task.key), keys)
+  assert.equal(report(reader).tasks.at(-1).title, 'Edited task title')
+  assert.equal(legacyNotes[0].kind, 'tasks')
+  assert.deepEqual(legacyNotes[0].tasks.map(task => task.key), keys)
+
+  const socket = relay.online.get(readerId)
+  const send = socket.send
+  let missing, missingAt, recovery
+  socket.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId) {
+      const note = unlock(reader.keyFor(reader.book.get(hostId)), frame.box)
+      if (note.kind === 'task-changes' && !missing) { missing = frame; missingAt = note.at; return }
+      if (note.kind === 'tasks') { recovery = frame; return }
+    }
+    send(frame)
+  }
+  first.title = 'Changed during the missed update'
+  host.tasksChanged()
+  await until(() => missing && !host.sharing, 'the relay to hold one change while acknowledging it')
+  second.title = 'Changed in the next update'
+  host.tasksChanged()
+  await until(() => recovery, 'the desktop to request a full list after the gap')
+  assert.equal(desktopNotes.at(-1).base, missingAt)
+  assert.equal(report(reader).at, changes.at, 'the desktop keeps its last complete list while the reply is held')
+  send(missing)
+  await until(() => desktopNotes.at(-1).at === missingAt, 'the late change to arrive')
+  assert.equal(report(reader).at, changes.at)
+  socket.send = send
+  send(recovery)
+  const repaired = await until(() => report(reader).tasks.some(task => task.title === second.title) &&
+    !host.sharing && report(reader), 'the full task list to repair the gap')
+  assert.ok(repaired.tasks.some(task => task.title === first.title))
+  assert.deepEqual(repaired.tasks.map(task => task.key), keys)
+
+  const notesBeforeReconnect = desktopNotes.length
+  socket.ws.terminate()
+  await until(() => relay.online.get(readerId) !== socket && desktopNotes.length > notesBeforeReconnect,
+    'a fresh task report after reconnect')
+  assert.equal(desktopNotes[notesBeforeReconnect].kind, 'tasks')
+  assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), keys)
 })
 
 test('a remote terminal is opt-in for each desktop, has one controller and rejects replayed keys after revocation', async t => {
