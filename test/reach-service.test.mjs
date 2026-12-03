@@ -434,39 +434,61 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
 })
 
-test('task sharing starts immediately and combines changes during a slow delivery', { timeout: 15_000 }, async t => {
+test('task sharing starts immediately, sends to both devices and combines changes during a slow delivery', { timeout: 15_000 }, async t => {
   const relay = await fakeCourier({ tokens: new Map([['token-fast-tasks', 'fast-tasks']]) })
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-fast-task-sharing-')))
   t.after(async () => { await relay.close(); await rm(folder, { recursive: true, force: true }) })
   const tasks = new Tasks()
   const task = { ...tasks.tasks[0], folder, state: 'idle', pending: [] }
   tasks.tasks = [task]
+  tasks.phone = {
+    detail: async () => ({ task, log: [] }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+  }
   const controller = await device('Task reader', 'computer', { courier: relay.url, account: signedIn('token-fast-tasks'), hostedBeta: true })
   await controller.connectAccount()
-  const host = await device('Task host', 'server', { courier: relay.url, tasks, hostedBeta: true })
+  const host = await device('Task host', 'server', {
+    courier: relay.url, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true
+  })
   await add(controller, host)
+  const phone = await device('Task phone', 'phone', { courier: relay.url })
+  await add(controller, phone)
   await host.setSharedFolder(folder)
   const hostId = host.state().me.device
-  const sharedTitle = () => controller.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === task.key)?.title
-  await until(() => sharedTitle() === task.title && !host.sharing, 'the initial task list and a quiet host')
+  const sharedTask = viewer => viewer.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === task.key)
+  const bothSee = title => sharedTask(controller)?.title === title && sharedTask(phone)?.title === title
+  await until(() => bothSee(task.title) && !host.sharing, 'the initial task lists and a quiet host')
 
   const snapshots = []
   tasks.list = async () => {
     snapshots.push(task.title)
     return structuredClone(tasks.tasks)
   }
+  const desktopConnection = relay.online.get(controller.state().me.device)
+  const sendToDesktop = desktopConnection.send
+  let desktopDelivery = false
+  desktopConnection.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId) {
+      const note = unlock(controller.keyFor(controller.book.get(hostId)), frame.box)
+      if (note.kind === 'tasks' && note.tasks.some(item => item.key === task.key && item.title === 'First update')) desktopDelivery = true
+    }
+    sendToDesktop(frame)
+  }
   const connection = relay.online.get(hostId)
   const send = connection.send
   let held
   connection.send = frame => {
-    if (frame.t === 'ok' && frame.queued === false && !held) { held = frame; return }
+    if (frame.t === 'ok' && frame.queued === false && desktopDelivery && !held) { held = frame; return }
     send(frame)
   }
   try {
     task.title = 'First update'
     host.tasksChanged()
     assert.deepEqual(snapshots, ['First update'], 'the first listing starts without waiting for the batching timer')
-    await until(() => held && sharedTitle() === 'First update', 'the desktop update and outstanding relay acknowledgement')
+    await until(() => held && sharedTask(controller)?.title === 'First update', 'the desktop update and outstanding relay acknowledgement')
+    await until(() => sharedTask(phone)?.title === 'First update', 'the phone update while the desktop acknowledgement is held', 2000)
+    assert.equal(sharedTask(controller).line, task.line)
+    assert.equal(sharedTask(phone).line, '')
 
     task.title = 'Intermediate update'
     host.tasksChanged()
@@ -474,16 +496,18 @@ test('task sharing starts immediately and combines changes during a slow deliver
     host.tasksChanged()
     await new Promise(resolve => setTimeout(resolve, 450))
     assert.deepEqual(snapshots, ['First update'], 'a newer listing waits while the previous delivery is outstanding')
-    assert.equal(sharedTitle(), 'First update')
+    assert.ok(bothSee('First update'))
 
     connection.send = send
     send(held)
-    await until(() => sharedTitle() === 'Latest update' && !host.sharing, 'the combined update after the acknowledgement')
+    await until(() => bothSee('Latest update') && !host.sharing, 'the combined update on both devices after the acknowledgement')
     assert.deepEqual(snapshots, ['First update', 'Latest update'])
   } finally {
     connection.send = send
+    desktopConnection.send = sendToDesktop
     host.stop()
     controller.stop()
+    phone.stop()
   }
 })
 

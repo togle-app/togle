@@ -2010,14 +2010,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private async shareTasks(): Promise<void> {
     if (this.standing !== 'member' || !this.options.tasks) return
     const revision = this.sharingRevision
-    let list: TaskView[] | undefined
-    for (const device of this.online) {
+    const peers = [...this.online].flatMap(device => {
       const pass = this.book?.trusted(device, this.now)
       // A server only runs agents: it doesn't see the person's other devices.
-      if (!pass || pass.role === 'server') continue
-      list ??= await this.localTasks()
-      await this.sendTasks(pass, list, revision).catch(() => undefined)
-    }
+      return pass && pass.role !== 'server' ? [pass] : []
+    })
+    if (!peers.length) return
+    const list = await this.localTasks()
+    if (revision !== this.sharingRevision) return
+    // Finish this snapshot's sends before the next snapshot starts.
+    await Promise.allSettled(peers.filter(pass => this.connectedDevice(pass.device, pass.role))
+      .map(pass => this.sendTasks(pass, list, revision)))
   }
 
   private async renew(): Promise<void> {
