@@ -1578,6 +1578,62 @@ test('a computer’s tasks reach the other computer, never the server; Refuse an
   assert.equal(pcTasks.done.length, 2, 'nothing else was done')
 })
 
+test('a remote action checks the relay while saving its receipt and waits for both results', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-action-checks', 'action-checks']]) })
+  t.after(() => relay.close())
+  const store = memoryStore()
+  const tasks = new Tasks()
+  const host = await device('Action host', 'computer', { courier: relay.url, account: signedIn('token-action-checks'), tasks, store })
+  await host.connectAccount()
+  const controller = await device('Action controller', 'computer', { courier: relay.url })
+  await add(host, controller)
+  const hostId = host.state().me.device
+  const task = tasks.tasks[0].key
+  await until(() => controller.remoteTasks().some(peer => peer.device === hostId && peer.tasks.some(item => item.key === task)), 'the shared task')
+
+  const writing = Promise.withResolvers(), finishWrite = Promise.withResolvers()
+  const write = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-action-receipts') { writing.resolve(); await finishWrite.promise }
+    await write(name, value)
+  }
+  const connection = relay.online.get(hostId)
+  const send = connection.send
+  let directory
+  connection.send = frame => {
+    if (frame.t === 'ok' && frame.devices) { directory = frame; return }
+    send(frame)
+  }
+  try {
+    const act = { what: 'stop', task }
+    const first = controller.act(hostId, act)
+    void first.catch(() => undefined)
+    await writing.promise
+    const available = await until(() => directory, 'the relay check to arrive while the receipt write is held', 2000)
+    send(available)
+    await until(() => !host.link.waiting.has(available.id), 'the host to receive the directory reply')
+    assert.deepEqual(tasks.done, [], 'an online sender still needs a durable receipt')
+    finishWrite.resolve()
+    await first
+    assert.deepEqual(tasks.done, [['stop', task]])
+
+    directory = undefined
+    const denied = assert.rejects(controller.act(hostId, act), /unavailable/)
+    void denied.catch(() => undefined)
+    const offline = await until(() => directory, 'the second directory check')
+    await until(async () => (await store.read('reach-action-receipts'))?.length === 2, 'the second receipt to be saved')
+    assert.deepEqual(tasks.done, [['stop', task]], 'a saved receipt still needs a directory reply')
+    send({ ...offline, devices: offline.devices.map(peer => peer.device === controller.state().me.device ? { ...peer, online: false } : peer) })
+    await denied
+    assert.deepEqual(tasks.done, [['stop', task]])
+  } finally {
+    finishWrite.resolve()
+    connection.send = send
+    host.stop()
+    controller.stop()
+  }
+})
+
 test('the host honors its remote-actions switch even while a validated request is in flight', async () => {
   const host = pc.state().me.device
   const total = pcTasks.done.length

@@ -2287,7 +2287,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return update
   }
 
-  /** This host checks the sending device's role and the current request before acting. */
   /** Persist the receipt before dispatch so a reconnect or crash cannot execute the same action twice. */
   private rememberAction(key: string, expires: number): Promise<boolean> {
     const save = this.savingReceipts.then(async () => {
@@ -2301,14 +2300,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return save.catch(() => false)
   }
 
+  /** This host checks the sending device's role and the current request before acting. */
   private async canDispatch(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<boolean> {
     const at = note.at
     const link = this.link
     if (!this.actOnThis || link?.state !== 'member') return false
-    if (!await this.rememberAction(pass.device + ':' + note.n, at + ACT_FRESH_MS)) return false
-    const listed = await link.request({ t: 'devices' }).catch(() => undefined)
-    return !this.legacyBinding && !this.accountPaused() && this.actOnThis && this.standing === 'member' && link.state === 'member' && link.welcome?.connection === 'on'
-      && this.online.has(pass.device) && this.book?.trusted(pass.device, this.now)?.role === pass.role
+    const key = `${pass.device}:${note.n}`
+    const previous = this.seen.get(key)
+    if (previous !== undefined && previous >= this.now) return false
+    const receipt = this.rememberAction(key, at + ACT_FRESH_MS)
+    const directory = link.request({ t: 'devices' }).catch(() => undefined)
+    if (!await receipt) return false
+    const listed = await directory
+    return this.link === link && !this.legacyBinding && !this.accountPaused() && this.actOnThis && this.connectedDevice(pass.device, pass.role)
       && Number.isFinite(at) && Math.abs(this.now - at) <= ACT_FRESH_MS
       && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
   }
