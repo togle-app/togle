@@ -1275,6 +1275,7 @@ button.person-chip:hover:not(:disabled) { border-color: var(--ink); color: var(-
 .choice:hover:not(:disabled), .choice[aria-expanded='true'] { border-color: var(--muted); }
 .settings .sets .setting .menu-anchor { max-width: 100%; }
 .settings .setting-value, .settings .setting-value.found { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#settings-updates .setting-value { white-space: normal; overflow-wrap: anywhere; }
 /* An agent's row, Togle Studio's and the AI plan's: a name and a value that can both be long (a name the person gave, a
    status in a sentence, a service's address). They are side by side where both fit; where they do not, the value goes
    under the name, at the row's end, and each shows whole. */

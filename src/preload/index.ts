@@ -20,6 +20,7 @@ ipcRenderer.on('window:away', (_event, value) => { away = value === true })
 const api: TogleApi = {
   microphoneStatus: () => ipcRenderer.invoke('microphone:status'),
   updateStatus: () => ipcRenderer.invoke('updates:status'),
+  checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   onUpdate: cb => subscribe('updates:changed', cb),
   installUpdate: () => ipcRenderer.invoke('updates:install'),
   onMicrophone: cb => subscribe('microphone:changed', cb),

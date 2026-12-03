@@ -4,6 +4,12 @@ Every update is signed with Togle's release key, and Togle checks the signature 
 is kept off every server and off the computers that build Togle. Its public half is published, so anyone can check a
 download.
 
+## Update channels
+
+Togle checks GitHub's latest public release. Togle Beta checks published `vX.Y.Z-beta.N` prereleases and selects the newest signed build available for its platform. Each app has **Check for updates** and **Restart to update** in Settings → Updates. **Install updates when I quit** installs a staged update during a normal quit. The setting starts off. [GitHub release endpoints](https://docs.github.com/en/rest/releases/releases)
+
+An update needs a signed `togle-update.json` with the release tag and installer checksums. Existing Beta builds that look at `togle.app/beta/release.json` need that listing pointed at the first release with the new updater. Once upgraded, Beta uses the GitHub prerelease listing directly.
+
 ## Togle account sign-in and the Pro waitlist
 
 Build each desktop installer with `TOGLE_ACCOUNT_SUPABASE_URL` and `TOGLE_ACCOUNT_SUPABASE_KEY` set to the shared Studio account project's HTTPS origin and public publishable key (or legacy anon key). The main-process build embeds these values. An unconfigured build supports local work and shows that account sign-in is unavailable. Set both values before publishing a release that advertises sign-in.
@@ -75,19 +81,25 @@ used the regular install identity and keep that behavior when their install scri
 2. On the computer that holds the key, sign every file the release offers:
 
    ```sh
-   node scripts/release-key.mjs sign togle-release.key "Togle Setup 0.2.0.exe" Togle-0.2.0-arm64-mac.zip Togle-0.2.0-mac.zip Togle-0.2.0.AppImage
+   node scripts/release-key.mjs sign togle-release.key Togle.Setup.0.2.0.exe Togle-0.2.0-arm64-mac.zip Togle-0.2.0-mac.zip Togle-0.2.0.AppImage
    ```
 
    Each file gets a `.sig` beside it. Upload both to the GitHub release. A build without its `.sig` is never installed:
    not by the install commands, not by Togle's own updates.
-3. Generate the PowerShell and shell scripts with the same public release key. Pin the beta scripts to the tested beta tag. Generate the stable scripts without a tag so they follow GitHub's latest stable release. Copy the generated files to the `beta/` and `stable/` folders in the [install channel deployment](https://github.com/togle-app/togle/tree/deploy/windows-install-channels/install/channels).
+3. On the signing computer, create the update manifest from those same signed installers. Pass the exact release tag and include each platform's installers together. Upload both `togle-update.json` and `togle-update.json.sig` to the release before publishing.
+
+   ```sh
+   node scripts/release-key.mjs manifest togle-release.key v0.2.0 release Togle.Setup.0.2.0.exe Togle-0.2.0-arm64-mac.zip Togle-0.2.0.AppImage
+   ```
+
+4. Generate the PowerShell and shell scripts with the same public release key. Pin the beta scripts to the tested beta tag. Generate the stable scripts without a tag so they follow GitHub's latest stable release. Copy the generated files to the `beta/` and `stable/` folders in the [install channel deployment](https://github.com/togle-app/togle/tree/deploy/windows-install-channels/install/channels).
 
    ```sh
    node scripts/release-key.mjs installers togle-release.pub <beta-folder> <beta-tag>
    node scripts/release-key.mjs installers togle-release.pub <stable-folder>
    ```
 
-4. Run the published command on each target system with a fresh user profile. For a download and signature check without installing, set `TOGLE_INSTALL_DRY_RUN=1` before running the installer.
+5. For a published download and signature check without installing, set `TOGLE_INSTALL_DRY_RUN=1` before running the installer.
 
    ```cmd
    set "TOGLE_INSTALL_DRY_RUN=1"
@@ -104,8 +116,8 @@ used the regular install identity and keep that behavior when their install scri
 | | Install | Update |
 | --- | --- | --- |
 | Windows Command Prompt | `powershell -NoProfile -Command "iex (irm https://togle.app/stable/install.ps1 -ErrorAction Stop)"` checks the installer with PowerShell's own RSA, then runs it quietly for the current user. | Togle checks the installer, then runs it quietly once it has quit; it opens again |
-| Mac | `curl -fsSL https://togle.app/stable/install.sh \| sh` verifies the ZIP and runs Apple's Gatekeeper check before installing to `~/Applications`. | Togle checks the ZIP and opens its location. |
-| Linux | The same command verifies the x64 AppImage and adds Togle to the user's applications menu. | Togle checks the AppImage, replaces itself and starts again. |
+| Mac | `curl -fsSL https://togle.app/stable/install.sh \| sh` verifies the ZIP and runs Apple's Gatekeeper check before installing to `~/Applications`. | Electron's macOS updater applies the verified ZIP to the signed app when Togle quits. [Electron macOS updates](https://www.electronjs.org/docs/latest/api/auto-updater#macos) |
+| Linux | The same command verifies the x64 AppImage and adds Togle to the user's applications menu. | A writable AppImage is replaced after quit is confirmed. Other installs can open the verified download in the file manager. |
 
 The Beta Linux installer selects the signed host archive when no display is present. Run `npm run build:linux-host` on the target Linux architecture before rebuilding native dependencies for Electron. Sign the host archive with the same release key and attach it with its signature. See [Linux without a desktop](reach.md#linux-without-a-desktop).
 

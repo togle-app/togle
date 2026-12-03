@@ -62,7 +62,6 @@ async function main() {
       '--config.appId=io.togle.app.beta',
       '--config.productName=Togle Beta',
       '--config.extraMetadata.name=togle-beta',
-      '--config.nsis.artifactName=Togle.Setup.${version}.${ext}',
       '--config.appImage.artifactName=Togle-${version}.${ext}',
       '--config.mac.artifactName=Togle-${version}-${arch}-mac.${ext}'
     )

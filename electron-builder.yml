@@ -46,6 +46,7 @@ win:
   target: nsis
 # Installs for the user who runs it, without asking for administrator rights.
 nsis:
+  artifactName: Togle.Setup.${version}.${ext}
   oneClick: true
   perMachine: false
   include: build/installer.nsh
@@ -66,6 +67,10 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   # What macOS asks the user before Togle hears the call: the microphone, and what the Mac plays (macOS 14.2 and later).
   extendInfo:
+    NSAppTransportSecurity:
+      NSExceptionDomains:
+        '127.0.0.1':
+          NSExceptionAllowsInsecureHTTPLoads: true
     NSMicrophoneUsageDescription: Togle hears your side of the call through the microphone.
     NSAudioCaptureUsageDescription: Togle hears the other side of the call in what your Mac plays.
 linux:

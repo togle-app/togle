@@ -1,100 +1,168 @@
-// Togle's own updates: only a newer release, only the build for this system, and only once it is signed by the release
-// key; a forged one is never written to disk, and a file changed after the check never runs.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { generate, sign } from '../scripts/release-key.mjs'
+import { generate, sign, writeUpdateManifest } from '../scripts/release-key.mjs'
 
-const { Updates, newer, assetFor } = await import('./.build/togle.mjs')
+const { Updates, newer, assetFor, releaseFeed, prepareMacUpdate } = await import('./.build/togle.mjs')
+const { key, pub } = generate()
+const manifestName = 'togle-update.json'
+const togle = Buffer.from('a simulated Togle installer')
+const win = version => `Togle.Setup.${version}.exe`
 
-test('which version is newer, and which build is for this system', () => {
-  assert.equal(newer('v0.2.0', '0.1.0'), true)
-  assert.equal(newer('0.1.10', '0.1.9'), true)
-  assert.equal(newer('v0.1.0', '0.1.0'), false)
-  assert.equal(newer('0.1.0', '0.2.0'), false)
-  assert.equal(newer('0.2.0', '0.2.0-beta.1'), true, 'a release is newer than its pre-release')
-  assert.equal(newer('0.2.0-beta.1', '0.1.9'), true)
-  assert.equal(newer('v0.1.0-beta.10', '0.1.0-beta.9'), true)
-  assert.equal(newer('v0.1.0-beta.9', '0.1.0-beta.10'), false)
-  const assets = ['Togle.Setup.0.2.0.exe', 'Togle.Setup.0.2.0.exe.sig', 'Togle-0.2.0-arm64-mac.zip', 'Togle-0.2.0-arm64-mac.zip.sig', 'Togle-0.2.0-mac.zip', 'Togle-0.2.0-mac.zip.sig', 'Togle-0.2.0.AppImage', 'Togle-0.2.0.AppImage.sig', 'togle_0.2.0_amd64.deb']
-    .map((name) => ({ name, browser_download_url: 'https://example.test/' + name }))
-  assert.equal(assetFor('win32', 'x64', assets).build.name, 'Togle.Setup.0.2.0.exe')
-  assert.equal(assetFor('darwin', 'arm64', assets).build.name, 'Togle-0.2.0-arm64-mac.zip')
-  assert.equal(assetFor('darwin', 'x64', assets).build.name, 'Togle-0.2.0-mac.zip', 'an Intel Mac never gets the Apple silicon build')
-  assert.equal(assetFor('linux', 'x64', assets).signature.name, 'Togle-0.2.0.AppImage.sig')
-  assert.equal(assetFor('linux', 'arm64', assets), undefined)
-  assert.equal(assetFor('win32', 'x64', assets.filter((asset) => !asset.name.endsWith('.sig'))), undefined, 'no signature, no update')
-})
-
-function release(files, signer) {
-  const assets = Object.keys(files).flatMap((name) => [name, name + '.sig']).map((name) => ({ name, browser_download_url: 'https://example.test/' + name }))
-  const fetch = async (url) => {
-    if (url === 'https://example.test/latest') return new Response(JSON.stringify({ tag_name: 'v0.2.0', assets }))
-    const name = url.split('/').pop(), base = name.replace(/\.sig$/, '')
-    if (!files[base]) return new Response('', { status: 404 })
-    return new Response(name.endsWith('.sig') ? sign(signer, files[base]) : files[base])
+function release(tag, builds, options = {}) {
+  const assets = Object.fromEntries(Object.entries(builds).map(([name, data]) => [name, {
+    size: data.length,
+    sha256: createHash('sha256').update(data).digest('hex')
+  }]))
+  const manifest = Buffer.from(JSON.stringify({ schema: 1, tag: options.signedTag ?? tag, assets }))
+  const files = { ...builds, [manifestName]: manifest, [`${manifestName}.sig`]: sign(options.signer ?? key, manifest) }
+  return {
+    listing: {
+      tag_name: tag,
+      prerelease: tag.includes('-beta.'),
+      draft: options.draft,
+      assets: Object.keys(files).map(name => ({ name, browser_download_url: `https://example.test/${tag}/${encodeURIComponent(name)}` }))
+    },
+    files
   }
-  return fetch
 }
 
-test('a signed update waits, checked; a forged one is refused and never saved; a changed file never runs', async () => {
-  const { key, pub } = generate()
-  const forger = generate()
-  const files = { 'Togle.Setup.0.2.0.exe': Buffer.from('the next Togle, made up') }
-  const states = []
+function feed(...releases) {
+  const calls = []
+  const fetch = async url => {
+    calls.push(url)
+    if (url === releaseFeed('stable') || url === releaseFeed('beta')) return new Response(JSON.stringify(releases.map(release => release.listing)))
+    const [, tag, name] = new URL(url).pathname.split('/')
+    const bytes = releases.find(release => release.listing.tag_name === tag)?.files[decodeURIComponent(name)]
+    return bytes ? new Response(bytes) : new Response('', { status: 404 })
+  }
+  return { fetch, calls }
+}
+
+function app(t, fetch, options = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-updates-'))
-  const make = (fetch, current = '0.1.0', keyPem = pub) => new Updates({ current, key: keyPem, folder, releases: 'https://example.test/latest', fetch, changed: (state) => states.push(state.phase), platform: 'win32', arch: 'x64' })
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  return { folder, updates: new Updates({ current: '0.1.0', key: pub, folder, channel: 'stable', fetch, platform: 'win32', arch: 'x64', changed() {}, ...options }) }
+}
 
-  const off = make(release(files, key), '0.1.0', '')
-  await off.check()
-  assert.equal(off.status().phase, 'off', 'no release key: Togle never looks')
-
-  const current = make(release(files, key), '0.2.0')
-  await current.check()
-  assert.equal(current.status().phase, 'none', 'already the newest')
-
-  const forged = make(release(files, forger.key))
-  await forged.check()
-  assert.equal(forged.status().phase, 'refused')
-  assert.match(forged.status().message, /isn't signed by Togle's release key, so it was deleted and nothing was installed/)
-  assert.deepEqual(fs.readdirSync(folder), [], 'nothing forged is written')
-  await assert.rejects(forged.install(), /No checked update/)
-
-  const good = make(release(files, key))
-  await good.check()
-  assert.deepEqual([good.status().phase, good.status().version], ['ready', '0.2.0'])
-  const next = await good.install()
-  assert.equal(next.after, 'quit-and-run')
-  assert.deepEqual(next.args, ['/S', '--force-run'], 'quietly, and Togle opens again')
-  assert.equal(fs.readFileSync(next.file, 'utf8'), 'the next Togle, made up')
-  fs.writeFileSync(next.file, 'something else')
-  await assert.rejects(good.install(), /changed after it was checked/)
-  assert.deepEqual(states.filter((phase) => phase !== 'checking' && phase !== 'downloading'), ['none', 'refused', 'ready'])
+test('versions compare numerically and the update asset belongs to the version and platform', () => {
+  assert.equal(newer('v0.2.0', '0.1.9'), true)
+  assert.equal(newer('0.2.0', '0.2.0-beta.1'), true)
+  assert.equal(newer('v0.1.0-beta.10', '0.1.0-beta.9'), true)
+  assert.equal(newer('0.1.0-beta.9', '0.1.0-beta.10'), false)
+  assert.equal(newer('v0.4.0old', '0.1.0'), false)
+  const tag = 'v0.2.0'
+  const assets = release(tag, Object.fromEntries([
+    win('0.1.0'), win('0.2.0'), 'Togle-0.2.0-arm64-mac.zip', 'Togle-0.2.0-mac.zip', 'Togle-0.2.0.AppImage',
+    'Togle-0.2.0-linux-x64-host.tar.gz'
+  ].map(name => [name, togle]))).listing.assets
+  assert.equal(assetFor('win32', 'x64', assets, tag).name, win('0.2.0'))
+  assert.equal(assetFor('darwin', 'arm64', assets, tag).name, 'Togle-0.2.0-arm64-mac.zip')
+  assert.equal(assetFor('darwin', 'x64', assets, tag).name, 'Togle-0.2.0-mac.zip')
+  assert.equal(assetFor('linux', 'x64', assets, tag).name, 'Togle-0.2.0.AppImage')
+  assert.equal(assetFor('linux', 'x64', assets, tag, 'host').name, 'Togle-0.2.0-linux-x64-host.tar.gz')
+  assert.equal(assetFor('linux', 'arm64', assets, tag), undefined)
+  assert.equal(assetFor('win32', 'x64', assets, 'v0.2.1'), undefined)
 })
 
-test('an update that goes in as Togle closes does not open Togle again, and is checked once more first', async () => {
-  const { key, pub } = generate()
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-updates-'))
-  const make = (files, platform, arch = 'x64') => new Updates({ current: '0.1.0', key: pub, folder, releases: 'https://example.test/latest', fetch: release(files, key), changed() {}, platform, arch })
-  // Windows: the installer runs quietly once Togle has gone. Without --force-run it does not start Togle; Restart to update does.
-  const win = make({ 'Togle.Setup.0.2.0.exe': Buffer.from('the next Togle, made up') }, 'win32')
-  await win.check()
-  const quiet = await win.install(undefined, { reopen: false })
-  assert.deepEqual([quiet.after, quiet.args], ['quit-and-run', ['/S']])
-  assert.deepEqual((await win.install()).args, ['/S', '--force-run'], 'Restart to update still opens Togle again')
-  fs.writeFileSync(quiet.file, 'something else')
-  await assert.rejects(win.install(undefined, { reopen: false }), /changed after it was checked/, 'a file changed since the check never goes in, at a quit either')
-  // Linux: the AppImage is replaced where it runs from, and nothing is started.
-  const linux = make({ 'Togle-0.2.0.AppImage': Buffer.from('the next Togle for Linux') }, 'linux')
-  await linux.check()
-  const here = path.join(folder, 'Togle.AppImage')
-  fs.writeFileSync(here, 'the running one')
-  assert.deepEqual(await linux.install(here, { reopen: false }), { after: 'replaced' })
-  assert.equal(fs.readFileSync(here, 'utf8'), 'the next Togle for Linux')
-  // A Mac is only shown the download: there it stays for the person to open.
-  const mac = make({ 'Togle-0.2.0-arm64-mac.zip': Buffer.from('the next Togle for Mac') }, 'darwin', 'arm64')
+test('public and Beta updates stage separately and choose the latest build for their platform', async t => {
+  const catalog = feed(
+    release('v0.1.0-beta.20', { [win('0.1.0-beta.20')]: togle }, { draft: true }),
+    release('v0.1.0-beta.19', { 'Togle-0.1.0-beta.19.AppImage': togle }),
+    release('v0.1.0-beta.18', { [win('0.1.0-beta.18')]: togle }),
+    release('v0.2.0', { [win('0.2.0')]: togle }),
+    release('v0.3.0-beta.1', { 'Togle-0.3.0-beta.1.AppImage': togle })
+  )
+  const stable = app(t, catalog.fetch).updates
+  let betaFeed = catalog.fetch
+  const beta = app(t, url => betaFeed(url), { channel: 'beta', current: '0.1.0-beta.17' }).updates
+  await Promise.all([stable.check(), beta.check()])
+  assert.equal(stable.status().version, '0.2.0')
+  assert.equal(beta.status().version, '0.1.0-beta.18')
+  assert.equal(stable.status().phase, 'ready')
+  assert.equal(beta.status().phase, 'ready')
+  assert.ok(catalog.calls.includes(releaseFeed('stable')) && catalog.calls.includes(releaseFeed('beta')))
+  await beta.check()
+  assert.equal(catalog.calls.filter(url => url.endsWith(win('0.1.0-beta.18'))).length, 1, 'a manual recheck reuses the verified download')
+
+  betaFeed = feed(release('v0.1.0-beta.21', { [win('0.1.0-beta.21')]: togle })).fetch
+  await beta.check()
+  assert.equal(beta.status().version, '0.1.0-beta.21', 'a newer release supersedes an update still waiting to install')
+})
+
+test('a staged update must match its signed version and digest', async t => {
+  const tag = 'v0.2.0', name = win('0.2.0'), files = { [name]: togle }
+  const forged = app(t, feed(release(tag, files, { signer: generate().key })).fetch)
+  await forged.updates.check()
+  assert.equal(forged.updates.status().phase, 'refused')
+  assert.deepEqual(fs.readdirSync(forged.folder), [])
+  const relabelled = app(t, feed(release(tag, files, { signedTag: 'v0.1.0-beta.15' })).fetch)
+  await relabelled.updates.check()
+  assert.equal(relabelled.updates.status().phase, 'refused')
+  assert.deepEqual(fs.readdirSync(relabelled.folder), [])
+  const changed = release(tag, files)
+  changed.files[name] = Buffer.from('different bytes')
+  const damaged = app(t, feed(changed).fetch)
+  await damaged.updates.check()
+  assert.equal(damaged.updates.status().phase, 'refused')
+  assert.deepEqual(fs.readdirSync(damaged.folder), [])
+
+  const good = app(t, feed(release(tag, files)).fetch).updates
+  await good.check()
+  assert.equal(good.status().phase, 'ready')
+  const next = await good.install()
+  assert.equal(next.after, 'quit-and-run')
+  assert.deepEqual(next.args, ['/S', '--force-run'])
+  assert.deepEqual((await good.install(undefined, { reopen: false })).args, ['/S'])
+  fs.writeFileSync(next.file, 'something else')
+  await assert.rejects(good.install(), /changed after it was checked/)
+})
+
+test('Linux replaces a running AppImage and macOS receives the verified ZIP', async t => {
+  const catalog = feed(release('v0.2.0', { 'Togle-0.2.0.AppImage': togle, 'Togle-0.2.0-arm64-mac.zip': togle }))
+  const linux = app(t, catalog.fetch, { platform: 'linux' })
+  await linux.updates.check()
+  const appImage = path.join(linux.folder, 'Running.AppImage')
+  fs.writeFileSync(appImage, 'the running one')
+  assert.deepEqual(await linux.updates.install(appImage, { reopen: false }), { after: 'replaced' })
+  assert.deepEqual(fs.readFileSync(appImage), togle)
+
+  const mac = app(t, catalog.fetch, { platform: 'darwin', arch: 'arm64', nativeMac: true }).updates
   await mac.check()
-  assert.equal((await mac.install(undefined, { reopen: false })).after, 'show')
+  const next = await mac.install()
+  assert.equal(next.after, 'install-mac')
+  const updater = new EventEmitter()
+  let endpoint
+  updater.setFeedURL = ({ url }) => { endpoint = url }
+  updater.checkForUpdates = () => {
+    void (async () => {
+      assert.equal(new URL(endpoint).hostname, '127.0.0.1')
+      const manifest = await (await fetch(endpoint)).json()
+      assert.equal(manifest.name, '0.2.0')
+      assert.deepEqual(Buffer.from(await (await fetch(manifest.url)).arrayBuffer()), togle)
+      updater.emit('update-downloaded')
+    })().catch(error => updater.emit('error', error))
+  }
+  await prepareMacUpdate(updater, next.data, next.version)
+  assert.equal(updater.listenerCount('update-downloaded'), 0)
+})
+
+test('the release tool binds a signed installer to its release tag', async t => {
+  const { folder, updates } = app(t, async (url) => {
+    if (url === releaseFeed('stable')) return new Response(JSON.stringify(published.listing))
+    const name = decodeURIComponent(new URL(url).pathname.split('/').at(-1))
+    return new Response(fs.readFileSync(path.join(folder, name)))
+  })
+  const name = win('0.2.0'), asset = path.join(folder, name), tag = 'v0.2.0'
+  const published = release(tag, { [name]: togle })
+  fs.writeFileSync(asset, togle)
+  fs.writeFileSync(asset + '.sig', sign(key, togle))
+  assert.throws(() => writeUpdateManifest(key, 'v0.2.1', folder, [asset]), /does not name an installer/)
+  writeUpdateManifest(key, tag, folder, [asset])
+  await updates.check()
+  assert.equal(updates.status().phase, 'ready')
 })

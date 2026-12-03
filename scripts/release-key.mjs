@@ -5,6 +5,7 @@
 //   node scripts/release-key.mjs keygen <folder>            togle-release.key (keep it offline) and togle-release.pub
 //   node scripts/release-key.mjs sign <key> <file>...       writes <file>.sig beside each file
 //   node scripts/release-key.mjs verify <pub> <file>        checks <file>.sig
+//   node scripts/release-key.mjs manifest <key> <tag> <folder> <file>...  signs the version and checksums for in-app updates
 //   node scripts/release-key.mjs installers <pub> <folder> [tag]  install.ps1 and install.sh for a tag or the latest stable release
 // Put the public key in src/main/release-key.ts before packaging so the app can check its updates.
 import crypto from 'node:crypto'
@@ -25,6 +26,30 @@ export function generate() {
 
 export const sign = (key, data) => crypto.sign('sha256', data, key)
 export const verify = (pub, data, signature) => crypto.verify('sha256', data, pub, signature)
+
+export function writeUpdateManifest(key, tag, folder, files) {
+  if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !files.length) throw new Error('Provide a release tag and its signed installers.')
+  const version = tag.slice(1)
+  const names = new Set([
+    `Togle.Setup.${version}.exe`, `Togle Setup ${version}.exe`, `Togle-${version}.AppImage`, `Togle-${version}-x64.AppImage`,
+    `Togle-${version}-mac.zip`, `Togle-${version}-arm64-mac.zip`, `Togle-${version}-x64-mac.zip`,
+    `Togle-${version}-linux-x64-host.tar.gz`, `Togle-${version}-linux-arm64-host.tar.gz`, `Togle-Android-${version}.apk`
+  ])
+  const publicKey = crypto.createPublicKey(key)
+  const assets = {}
+  for (const file of files) {
+    const name = path.basename(file)
+    if (!names.delete(name)) throw new Error(`${name} is duplicated or does not name an installer for ${tag}.`)
+    const data = fs.readFileSync(file)
+    if (!data.length || !verify(publicKey, data, fs.readFileSync(file + '.sig'))) throw new Error(`${name} is missing a valid release signature.`)
+    assets[name] = { sha256: crypto.createHash('sha256').update(data).digest('hex'), size: data.length }
+  }
+  const manifest = Buffer.from(JSON.stringify({ schema: 1, tag, assets }, null, 2) + '\n')
+  fs.mkdirSync(folder, { recursive: true })
+  const output = path.join(folder, 'togle-update.json')
+  fs.writeFileSync(output, manifest)
+  fs.writeFileSync(output + '.sig', sign(key, manifest))
+}
 
 /** The public key as PowerShell 5.1 imports it: the modulus and exponent, in base64. */
 export function rsaParameters(pub) {
@@ -74,6 +99,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     const ok = verify(fs.readFileSync(rest[0], 'utf8'), fs.readFileSync(rest[1]), fs.readFileSync(rest[1] + '.sig'))
     console.log(ok ? 'good signature' : 'BAD SIGNATURE')
     process.exitCode = ok ? 0 : 1
+  } else if (command === 'manifest') {
+    if (rest.length < 4) throw new Error('Usage: node scripts/release-key.mjs manifest <key> <tag> <folder> <file>...')
+    const [key, tag, folder, ...files] = rest
+    writeUpdateManifest(fs.readFileSync(key, 'utf8'), tag, folder, files)
+    console.log(`Signed update manifest for ${tag}.`)
   } else if (command === 'installers') {
     if (rest.length < 2 || rest.length > 3) throw new Error('Usage: node scripts/release-key.mjs installers <pub> <folder> [tag]')
     const { ps1, sh } = installers(fs.readFileSync(rest[0], 'utf8'), rest[2])
@@ -82,7 +112,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     fs.writeFileSync(path.join(rest[1], 'install.sh'), sh, { mode: 0o755 })
     console.log('Wrote install.ps1 and install.sh in', rest[1])
   } else {
-    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|installers …')
+    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|manifest|installers …')
     process.exitCode = 2
   }
 }

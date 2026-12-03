@@ -69,8 +69,6 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
         <div className="sets">
           <div className="sets-col">
             <div className="sets-part">
-              {/* An update to tell of is the first group, a group like the others: it is not there otherwise. */}
-              <Update />
               <Keys />
               <Meetings settings={settings} save={save} />
             </div>
@@ -92,37 +90,6 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
         </div>
       </div>
     </div>
-  )
-}
-
-/**
- * Togle's own update, once there is one to tell of: ready (checked against the release key), refused (it wasn't signed
- * by it, so it was deleted) or failed. Until a release key is set, Togle doesn't look, and this stays away.
- */
-function Update() {
-  const [state, setState] = useState<UpdateState>({ phase: 'off' })
-  const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState('')
-  useEffect(() => {
-    let live = true
-    void api.updateStatus().then((value) => { if (live && value?.phase) setState(value) }).catch(() => {})
-    const off = api.onUpdate((value) => { if (live && value?.phase) setState(value) })
-    return () => { live = false; off() }
-  }, [])
-  if (!['ready', 'refused', 'failed'].includes(state.phase)) return null
-  const install = (): void => {
-    setBusy(true); setFailure('')
-    void api.installUpdate().catch((error) => setFailure(errorText(error))).finally(() => setBusy(false))
-  }
-  return (
-    <Section id="settings-update" title="Update">
-      {state.phase === 'ready'
-        ? <Row label={false} name={`Togle ${state.version} is ready`} note="Checked against Togle's release key. Togle closes and opens again.">
-          <button className="primary" disabled={busy} onClick={install}>Restart to update</button>
-        </Row>
-        : <Row label={false} name={state.phase === 'refused' ? 'An update was refused' : 'Togle couldn’t check for an update'} note={state.message} />}
-      {failure && <p className="error" role="alert">{failure}</p>}
-    </Section>
   )
 }
 
@@ -149,38 +116,54 @@ function Appearance({ settings, save }: { settings: Settings; save: (patch: Sett
   )
 }
 
-/**
- * How Togle's own updates go in: a signed update that has been downloaded waits for "Restart to update" (above), or goes in as Togle
- * closes, at a quit the person asked for, when they say so here. What is said under the switch is true of this build: until the
- * maintainer sets the release key, Togle does not look for updates at all.
- */
 function Updates({ settings, save }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void> }) {
-  const [state, setState] = useState<UpdateState>({ phase: 'off' })
+  const [state, setState] = useState<UpdateState>()
+  const [busy, setBusy] = useState<'check' | 'install'>()
+  const [failure, setFailure] = useState('')
   useEffect(() => {
     let live = true
-    void api.updateStatus().then((value) => { if (live && value?.phase) setState(value) }).catch(() => {})
-    const off = api.onUpdate((value) => { if (live && value?.phase) setState(value) })
+    let changed = false
+    const off = api.onUpdate(value => { if (live && value?.phase) { changed = true; setState(value) } })
+    void api.updateStatus().then(value => { if (live && !changed && value?.phase) setState(value) }).catch(() => {})
     return () => { live = false; off() }
   }, [])
   const on = settings.updates?.installOnQuit === true
-  const at = state.checkedAt ? new Date(state.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
-  // The row's value, and what it means in more words.
-  const [value, meaning] =
-    state.phase === 'off' ? ['Not set up in this build', 'This build has no release key yet, so Togle does not look for updates. The switch counts once it does.']
-    : state.phase === 'checking' ? ['Looking…', 'Looking for an update.']
-    : state.phase === 'downloading' ? [`Downloading ${state.version ?? ''}`.trim(), 'An update was found. It is checked against the release key when it has arrived.']
-    : state.phase === 'ready' ? [`${state.version} is ready`, on ? 'It goes in when you quit.' : 'It goes in when you press Restart to update.']
-    : state.phase === 'none' ? [`Up to date${at ? ` · ${at}` : ''}`, 'The newest release is the one you have. Togle looks once a day.']
-    : [state.phase === 'refused' ? 'An update was refused' : 'Could not look', state.message ?? '']
+  const phase = state?.phase ?? 'off'
+  const version = state?.version ?? ''
+  const disabled = !!busy || phase === 'checking' || phase === 'downloading'
+  const check = (): void => {
+    setBusy('check'); setFailure('')
+    void api.checkForUpdates().then(setState).catch(error => setFailure(errorText(error))).finally(() => setBusy(undefined))
+  }
+  const install = (): void => {
+    setBusy('install'); setFailure('')
+    void api.installUpdate().catch(error => setFailure(errorText(error))).finally(() => setBusy(undefined))
+  }
+  const value = phase === 'off' ? 'Updates unavailable in this build'
+    : phase === 'checking' ? 'Checking…'
+    : phase === 'downloading' ? `Downloading ${version}…`
+    : phase === 'ready' ? `${version} is ready to install`
+    : phase === 'refused' ? 'Update could not be verified'
+    : phase === 'failed' ? 'Update check failed'
+    : state?.message ? 'No update available'
+    : state?.checkedAt ? 'Up to date' : 'Checking begins automatically'
   return (
     <Section id="settings-updates" title="Updates">
-      <Row name="Install updates when I quit">
-        <input type="checkbox" role="switch" className="switch" title="An update that has been downloaded and checked against Togle's release key goes in as Togle closes, when you quit it. Togle never closes by itself for it, and does not open again after. Off, it waits until you press Restart to update."
-          checked={on} onChange={(event) => void save({ updates: { installOnQuit: event.target.checked } })} />
+      {state?.current && <Row label={false} name="Installed version">
+        <span>{state.current} · {state.channel === 'beta' ? 'Beta' : 'Public'}</span>
+      </Row>}
+      {state?.canInstallOnQuit && <Toggle name="Install updates when I quit" checked={on} title="Install a signed update the next time you quit Togle."
+        onChange={installOnQuit => void save({ updates: { installOnQuit } })} />}
+      <Row label={false} name="Update check" note={state?.message}>
+        <span className="setting-value" role="status">{value}</span>
+        <button className="small" disabled={disabled || phase === 'off'} onClick={check}>Check for updates</button>
       </Row>
-      <Row label={false} name="Update check">
-        <span className="setting-value" title={meaning}>{value}</span>
-      </Row>
+      {phase === 'ready' && <Row label={false} name="Signed update">
+        <button className="primary small" disabled={disabled} onClick={install}>
+          {busy === 'install' ? 'Preparing…' : state?.canInstallOnQuit ? 'Restart to update' : 'Show installer'}
+        </button>
+      </Row>}
+      {failure && <p className="error" role="alert">{failure}</p>}
     </Section>
   )
 }

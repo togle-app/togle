@@ -36,8 +36,9 @@ export interface TogleApi {
   microphoneStatus(): Promise<TogleMicrophoneStatus>
   /** Togle's own updates: checked against the release key before anything installs. */
   updateStatus(): Promise<import('./updates').UpdateState>
+  checkForUpdates(): Promise<import('./updates').UpdateState>
   onUpdate(cb: (state: import('./updates').UpdateState) => void): Unsubscribe
-  installUpdate(): Promise<'quitting' | 'shown'>
+  installUpdate(): Promise<'quitting' | 'shown' | 'cancelled'>
   onMicrophone(cb: (status: TogleMicrophoneStatus) => void): Unsubscribe
   /** Before a call starts: turns Togle Studio on for it when it's installed and Settings say so. */
   prepareCallMicrophone(): Promise<TogleMicrophoneStatus>

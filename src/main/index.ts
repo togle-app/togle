@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences } from 'electron'
+import { app, autoUpdater, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences } from 'electron'
 import { ApiConnections } from './auth/api-connections'
 import { effectiveAI, effectiveSettings, validateAIProfile } from '@shared/preferences'
 import { meetingBackgroundProvider, routedProvider } from './providers/routed'
@@ -18,6 +18,7 @@ import { WindowsNotices } from './windows-notices'
 import { devNotificationArgument } from './windows-dev-notifications'
 import { applyTheme, themeColors } from './theme'
 import { Updates } from './updates'
+import { prepareMacUpdate } from './update-mac'
 import { RELEASE_KEY } from './release-key'
 import type { HeldKeys } from './desktop-typing'
 import { ShowWindow } from './show-window'
@@ -652,51 +653,62 @@ const updates = new Updates({
   current: app.getVersion(),
   key: !app.isPackaged && process.env.TOGLE_TEST_RELEASE_KEY ? process.env.TOGLE_TEST_RELEASE_KEY : app.isPackaged ? RELEASE_KEY : '',
   folder: path.join(app.getPath('userData'), 'updates'),
-  releases: (!app.isPackaged && process.env.TOGLE_TEST_RELEASES) || 'https://api.github.com/repos/togle-app/togle/releases/latest',
+  releases: (!app.isPackaged && process.env.TOGLE_TEST_RELEASES) || undefined,
+  nativeMac: app.isPackaged && process.platform === 'darwin',
   fetch: (url, init) => net.fetch(url, init),
   changed: (state) => send('updates:changed', state)
 })
+if (process.platform === 'darwin') autoUpdater.on('error', () => console.warn('[updates] macOS could not prepare an update.'))
 /** A checked installer to run once Togle has quit (Windows). */
 let installAfterQuit: { file: string; args: string[] } | undefined
-async function installUpdate(): Promise<'quitting' | 'shown'> {
-  const next = await updates.install()
-  if (next.after === 'show') { shell.showItemInFolder(next.file); return 'shown' }
+let restartAfterMacUpdate = false
+
+async function prepareUpdate(reopen: boolean): Promise<void> {
+  const next = await updates.install(undefined, { reopen })
   if (next.after === 'quit-and-run') installAfterQuit = { file: next.file, args: next.args }
   else if (next.after === 'relaunch') app.relaunch()
-  void requestQuit()
-  return 'quitting'
+  else if (next.after === 'install-mac') {
+    await prepareMacUpdate(autoUpdater, next.data, next.version)
+    restartAfterMacUpdate = reopen
+  }
 }
-/**
- * "Install updates when I quit": a signed update that is waiting goes in as Togle closes, at a quit the person asked for. A
- * shutdown or a log-off never gets here (the window's session-end sets `quitting` first), nothing here quits Togle, and Togle is
- * not opened again after it. It goes through updates.install, so what was checked is checked again. A Mac only shows the file,
- * so there it stays for "Restart to update".
- */
+
+async function installUpdate(): Promise<'quitting' | 'shown' | 'cancelled'> {
+  if (!updates.canSelfInstall()) {
+    const { file } = await updates.checkedInstaller()
+    shell.showItemInFolder(file)
+    return 'shown'
+  }
+  return await requestQuit(false, true) ? 'quitting' : 'cancelled'
+}
+
+/** Install a staged update after an ordinary quit, leaving the app closed. */
 async function installOnQuit(): Promise<void> {
-  if (!getSettings().updates.installOnQuit || installAfterQuit || !updates.ready) return
-  try {
-    const next = await updates.install(undefined, { reopen: false })
-    if (next.after === 'quit-and-run') installAfterQuit = { file: next.file, args: next.args }
-  } catch (error) { console.warn('[updates] not installed as Togle closed:', (error as Error).message) }
+  if (!getSettings().updates.installOnQuit || !updates.ready || !updates.canSelfInstall()) return
+  try { await prepareUpdate(false) }
+  catch (error) { console.warn('[updates] could not update on quit:', (error as Error).message) }
 }
 
 let confirmingQuit = false
-async function requestQuit(confirmed = false): Promise<void> {
-  if (quitting) return
-  if (!confirmed && (process.platform === 'win32' || (!pageDown && !pageFailed))) {
+async function requestQuit(confirmed = false, updating = false): Promise<boolean> {
+  if (quitting || confirmingQuit) return false
+  if (!confirmed && (updating || process.platform === 'win32' || (!pageDown && !pageFailed))) {
     const warning = closeWarning()
     if (warning.call || warning.tasks.length || warning.goesOn?.length) {
-      if (confirmingQuit) return
       openWindow()
-      if (process.platform !== 'win32') { send('window:confirm-close', warning); return }
+      if (process.platform !== 'win32' && !updating) { send('window:confirm-close', warning); return false }
       confirmingQuit = true
-      const options: Electron.MessageBoxOptions = { type: 'question', title: 'Togle', message: 'Quit Togle?', detail: quitQuestion(warning).slice('Quit Togle? '.length), buttons: ['Keep working', 'Quit Togle'], defaultId: 0, cancelId: 0, noLink: true }
+      const options: Electron.MessageBoxOptions = { type: 'question', title: 'Togle', message: updating ? 'Restart Togle to update?' : 'Quit Togle?', detail: quitQuestion(warning).slice('Quit Togle? '.length), buttons: ['Keep working', updating ? 'Restart to update' : 'Quit Togle'], defaultId: 0, cancelId: 0, noLink: true }
       try {
         const answer = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
-        if (answer.response !== 1) { installAfterQuit = undefined; return }
-        if (quitting) return
+        if (answer.response !== 1 || quitting) return false
       } finally { confirmingQuit = false }
     }
+  }
+  if (updating) {
+    confirmingQuit = true
+    try { await prepareUpdate(true) }
+    finally { confirmingQuit = false }
   }
   quitting = true; closeConfirmed = true
   showWindow.cancel(); dictation.dispose(); voices.stop()
@@ -708,7 +720,13 @@ async function requestQuit(confirmed = false): Promise<void> {
   taskSubjects?.stop()
   try { await Promise.all([meetingNotes.stop(), callTitles.stop()]); await voices.flush(); await callFile.flush(); await dictationHistory.flush() }
   catch (error) { console.warn('[quit] could not finish saving:', (error as Error).message) }
-  finally { await agentsEnded; await installOnQuit(); app.quit() }
+  finally {
+    await agentsEnded
+    if (!updating) await installOnQuit()
+    if (restartAfterMacUpdate) autoUpdater.quitAndInstall()
+    else app.quit()
+  }
+  return true
 }
 function dictationEscape(): void {
   if (dictation.active && dictation.status().phase !== 'inserting' && !hotkeysOff) {
@@ -1273,7 +1291,15 @@ function registerIpc(): void {
     if (pendingCallOffer) startOfferedCall(pendingCallOffer)
   })
   ipcMain.handle('updates:status', () => updates.status())
-  ipcMain.handle('updates:install', () => installUpdate())
+  ipcMain.handle('updates:check', async (event) => {
+    if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Open Settings to check for updates.')
+    await updates.check()
+    return updates.status()
+  })
+  ipcMain.handle('updates:install', (event) => {
+    if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Open Settings to install an update.')
+    return installUpdate()
+  })
   ipcMain.handle('microphone:status', () => microphoneLinkOn() ? microphoneLink.refresh() : microphoneLink.status())
   ipcMain.handle('microphone:prepare-call', () => microphoneLinkOn() ? microphoneLink.prepareCall(getSettings().microphone) : microphoneLink.status())
   ipcMain.handle('microphone:turn-on', () => microphoneLink.turnOn('user'))

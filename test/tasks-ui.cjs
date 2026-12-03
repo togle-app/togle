@@ -1232,7 +1232,7 @@ async function checkTaskBox(T, agent) {
 }
 
 async function checkAgentSettings(T, agent) {
-  const ui = await open(T, agent, 1024)
+  const ui = await open(T, agent, 1024, undefined, { update: { channel: 'beta', current: '0.1.0-beta.15' } })
   await ui.evaluate("localStorage.removeItem('togle.ui.fold:settings.names'); localStorage.removeItem('togle.ui.fold:settings.voices')")
   await ui.click('.shell-settings', 'Settings')
   // The agents Togle found, as the design's Settings lists them.
@@ -1250,14 +1250,16 @@ async function checkAgentSettings(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('#settings-appearance input[role=switch]').checked"), false, 'off until it is turned on')
   await ui.evaluate("document.querySelector('#settings-appearance input[role=switch]').click()")
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings'&&call.args?.window?.keepOutOfCaptures===true)")
-  // Updates: one switch, off (an update waits for Restart to update, as it always did), and what is true of this build as a row's
-  // value: with no release key Togle does not look for updates.
-  assert.deepEqual(await texts(ui, '#settings-updates .setting .name'), ['Install updates when I quit', 'Update check'])
+  assert.deepEqual(await texts(ui, '#settings-updates .setting .name'), ['Installed version', 'Install updates when I quit', 'Update check'])
+  assert.match(await ui.evaluate("document.querySelector('#settings-updates .card').textContent"), /0\.1\.0-beta\.15 · Beta/)
   assert.equal(await ui.evaluate("document.querySelector('#settings-updates input[role=switch]').checked"), false, 'off until it is turned on')
-  assert.equal(await ui.evaluate("document.querySelector('#settings-updates .setting-value').textContent"), 'Not set up in this build')
-  assert.match(await ui.evaluate("document.querySelector('#settings-updates .setting-value').title"), /no release key yet, so Togle does not look for updates/)
   await ui.evaluate("document.querySelector('#settings-updates input[role=switch]').click()")
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings'&&call.args?.updates?.installOnQuit===true)")
+  await ui.click('#settings-updates button', 'Check for updates')
+  await ui.wait("document.querySelector('#settings-updates [role=status]').textContent.includes('0.1.0-beta.16')")
+  assert.equal((await ui.calls('installUpdate')).length, 0, 'a check can stage an update while Togle stays open')
+  await ui.click('#settings-updates button', 'Restart to update')
+  assert.equal((await ui.calls('installUpdate')).length, 1)
   // Which view a task opens in: a switch of two, the same as a task has on its own line, Terminal until it is changed.
   const viewSwitch = '#settings-agents [role=radiogroup][aria-label="Tasks open in"]'
   const pickedView = "document.querySelector(" + JSON.stringify(viewSwitch + ' [aria-checked=true]') + ")?.textContent"

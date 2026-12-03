@@ -200,6 +200,15 @@ module.exports = function install(fixture) {
   api.platform = fixture.platform ?? process.platform
   api.listHotkeys = async () => [{ id: 'dictate', keys: 'F9', defaultKeys: 'F9', label: 'Talk', ok: true }, { id: 'show', keys: 'F8', defaultKeys: 'F8', label: 'Show', ok: true }, { id: 'task', keys: 'F10', defaultKeys: 'F10', label: 'Task', ok: true }]
   api.getSettings = async () => clone(fixture.settings)
+  let update = { phase: 'none', channel: 'stable', current: '0.1.0', canInstallOnQuit: true, ...fixture.update }
+  api.updateStatus = async () => clone(update)
+  api.checkForUpdates = async () => {
+    record('checkForUpdates', [])
+    update = { ...update, phase: 'ready', version: update.channel === 'beta' ? '0.1.0-beta.16' : '0.1.1' }
+    emit('onUpdate', update)
+    return clone(update)
+  }
+  api.installUpdate = async () => { record('installUpdate', []); return 'cancelled' }
   api.authStatus = async () => ({ signedIn: false })
   api.sttStatus = async () => {
     // No sign-in hears speech: calls are heard by this PC's models (or a speech API, which these flows don't pick).
