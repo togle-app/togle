@@ -434,6 +434,59 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
 })
 
+test('task sharing starts immediately and combines changes during a slow delivery', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-fast-tasks', 'fast-tasks']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-fast-task-sharing-')))
+  t.after(async () => { await relay.close(); await rm(folder, { recursive: true, force: true }) })
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, state: 'idle', pending: [] }
+  tasks.tasks = [task]
+  const controller = await device('Task reader', 'computer', { courier: relay.url, account: signedIn('token-fast-tasks'), hostedBeta: true })
+  await controller.connectAccount()
+  const host = await device('Task host', 'server', { courier: relay.url, tasks, hostedBeta: true })
+  await add(controller, host)
+  await host.setSharedFolder(folder)
+  const hostId = host.state().me.device
+  const sharedTitle = () => controller.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === task.key)?.title
+  await until(() => sharedTitle() === task.title && !host.sharing, 'the initial task list and a quiet host')
+
+  const snapshots = []
+  tasks.list = async () => {
+    snapshots.push(task.title)
+    return structuredClone(tasks.tasks)
+  }
+  const connection = relay.online.get(hostId)
+  const send = connection.send
+  let held
+  connection.send = frame => {
+    if (frame.t === 'ok' && frame.queued === false && !held) { held = frame; return }
+    send(frame)
+  }
+  try {
+    task.title = 'First update'
+    host.tasksChanged()
+    assert.deepEqual(snapshots, ['First update'], 'the first listing starts without waiting for the batching timer')
+    await until(() => held && sharedTitle() === 'First update', 'the desktop update and outstanding relay acknowledgement')
+
+    task.title = 'Intermediate update'
+    host.tasksChanged()
+    task.title = 'Latest update'
+    host.tasksChanged()
+    await new Promise(resolve => setTimeout(resolve, 450))
+    assert.deepEqual(snapshots, ['First update'], 'a newer listing waits while the previous delivery is outstanding')
+    assert.equal(sharedTitle(), 'First update')
+
+    connection.send = send
+    send(held)
+    await until(() => sharedTitle() === 'Latest update' && !host.sharing, 'the combined update after the acknowledgement')
+    assert.deepEqual(snapshots, ['First update', 'Latest update'])
+  } finally {
+    connection.send = send
+    host.stop()
+    controller.stop()
+  }
+})
+
 test('a remote terminal is opt-in for each desktop, has one controller and rejects replayed keys after revocation', async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-terminal-')))
   t.after(() => rm(root, { recursive: true, force: true }))

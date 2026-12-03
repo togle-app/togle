@@ -121,6 +121,7 @@ const PHONE_RETRY_MS = 24 * 60 * 60_000
 const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
+type TaskSharing = { timer?: ReturnType<typeof setTimeout>; sending: boolean; again: boolean }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
 type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[] }
 type StartedTask = { key: string; title?: string }
@@ -231,8 +232,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }>()
   private readonly phoneSends = new Map<string, { request: string; delivery: Promise<PhoneDelivery> }>()
   private readonly sendingToTasks = new Set<string>()
-  private sharing?: ReturnType<typeof setTimeout>
-  private shareAgain = false
+  private sharing?: TaskSharing
   private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
   private openingRoom?: Promise<void>
@@ -345,9 +345,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.groupRequest?.abort()
     this.endCloudflareInvitation()
     clearInterval(this.renewing)
-    clearTimeout(this.sharing)
+    clearTimeout(this.sharing?.timer)
     this.sharing = undefined
-    this.shareAgain = false
     this.stopCloudflare()
     this.link?.stop()
     this.terminalHost.close()
@@ -990,28 +989,30 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return save
   }
 
-  /** Something changed in this computer's tasks: shared with the person's other devices a moment later. */
+  /** Share the first change right away and combine changes that arrive between snapshots. */
   tasksChanged(): void {
     if (this.standing !== 'member' || !this.options.tasks || !this.online.size) return
     if (this.sharing) {
-      this.shareAgain = true
+      this.sharing.again = true
       return
     }
-    // Continuous agent output must still reach peers. Batch changes while waiting, then serialize
-    // snapshots so an older, slower listing cannot overwrite a newer one.
-    const timer = setTimeout(async () => {
-      this.shareAgain = false
-      try { await this.shareTasks() }
-      catch { /* Reconcile on the next change or when a peer asks for its current list. */ }
-      finally {
-        if (this.sharing === timer) {
-          this.sharing = undefined
-          if (this.shareAgain) this.tasksChanged()
-        }
-      }
+    const sharing: TaskSharing = { sending: true, again: false }
+    this.sharing = sharing
+    const finish = () => {
+      if (this.sharing !== sharing || sharing.timer || sharing.sending) return
+      this.sharing = undefined
+      if (sharing.again) this.tasksChanged()
+    }
+    sharing.timer = setTimeout(() => {
+      sharing.timer = undefined
+      finish()
     }, TASKS_WAIT_MS)
-    this.sharing = timer
-    timer.unref?.()
+    sharing.timer.unref?.()
+    // Changes wait for both the batching window and the previous snapshot's delivery.
+    void this.shareTasks().catch(() => { /* Reconcile on the next change or when a peer asks for its current list. */ }).finally(() => {
+      sharing.sending = false
+      finish()
+    })
   }
 
   /** Sends an action to the device that owns the task and waits for its receipt. */
