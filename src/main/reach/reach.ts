@@ -11,6 +11,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
@@ -145,6 +146,9 @@ type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfol
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
 const TASKS_RECOVERY_MS = 5_000
+const PICTURE_REQUESTS_AT_ONCE = 3
+// Leave room on the relay for Chat, Terminal and other device messages.
+const PICTURE_REQUESTS_PER_SECOND = 20
 
 const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted', muted: 'reach-muted-notifications' }
 
@@ -226,6 +230,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
   private readonly pictureBytes = new Map<string, Promise<PictureData | null>>()
+  private readonly pictureRequests = new Set<Promise<void>>()
+  private readonly pictureRequestTimes: number[] = []
   private readonly sessionReads = new Map<string, {
     device: string
     task: string
@@ -1103,21 +1109,61 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   async readPicture(device: string, task: string, picture: string): Promise<string | null> {
-    if (!pictureId(picture) || !this.canReadSession(device, task) || !this.remote.get(device)?.attachments) return null
-    let size = 0
-    let type = ''
-    const parts: Buffer[] = []
-    for (let offset = 0; offset === 0 || offset < size; offset += ATTACHMENT_CHUNK) {
-      const { picture: chunk } = await this.requestAct(device, { what: 'attachment-picture', task, picture, offset })
-      if (!this.canReadSession(device, task) || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
+    let failed = false
+    const allowed = () => !failed && this.canReadSession(device, task) && this.remote.get(device)?.attachments === true
+    if (!pictureId(picture) || !allowed()) return null
+    const read = async (offset: number) => {
+      const chunk = await this.requestPictureChunk(device, { what: 'attachment-picture', task, picture, offset }, allowed)
+      if (!allowed() || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
           chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES || typeof chunk.data !== 'string' ||
-          chunk.data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(chunk.data)) return null
-      if (!offset) { size = chunk.size; type = chunk.type }
+          chunk.data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(chunk.data)) return
       const bytes = Buffer.from(chunk.data, 'base64url')
-      if (chunk.size !== size || chunk.type !== type || bytes.length !== Math.min(ATTACHMENT_CHUNK, size - offset)) return null
-      parts.push(bytes)
+      if (bytes.length === Math.min(ATTACHMENT_CHUNK, chunk.size - offset)) return { type: chunk.type, size: chunk.size, bytes }
     }
-    return `data:${type};base64,${Buffer.concat(parts, size).toString('base64')}`
+    const first = await read(0)
+    if (!first) return null
+    const { size, type } = first
+    const count = Math.ceil(size / ATTACHMENT_CHUNK)
+    const parts = [first.bytes]
+    let next = 1
+    const receive = async (): Promise<void> => {
+      while (!failed && next < count) {
+        const index = next++
+        const chunk = await read(index * ATTACHMENT_CHUNK)
+        if (!chunk || chunk.size !== size || chunk.type !== type) { failed = true; return }
+        parts[index] = chunk.bytes
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(PICTURE_REQUESTS_AT_ONCE, count - 1) }, receive))
+    } catch (error) {
+      failed = true
+      throw error
+    }
+    return allowed() ? `data:${type};base64,${Buffer.concat(parts, size).toString('base64')}` : null
+  }
+
+  private async requestPictureChunk(device: string, act: Extract<AttachmentAction, { what: 'attachment-picture' }>,
+    allowed: () => boolean): Promise<PictureChunk | null | undefined> {
+    // All previews on this device share the request limit.
+    while (allowed()) {
+      if (this.pictureRequests.size >= PICTURE_REQUESTS_AT_ONCE) {
+        await Promise.race(this.pictureRequests)
+        continue
+      }
+      const now = performance.now()
+      const starts = this.pictureRequestTimes
+      while (starts.length && now - starts[0] >= 1_000) starts.shift()
+      if (starts.length >= PICTURE_REQUESTS_PER_SECOND) {
+        await wait(starts[0] + 1_000 - now)
+        continue
+      }
+      starts.push(now)
+      const request = this.requestAct(device, act)
+      const settled = request.then(() => undefined, () => undefined).finally(() => { this.pictureRequests.delete(settled) })
+      this.pictureRequests.add(settled)
+      return (await request).picture
+    }
   }
 
   async startRemoteTask(device: string, act: RemoteStart, files?: FileInput[]): Promise<string> {

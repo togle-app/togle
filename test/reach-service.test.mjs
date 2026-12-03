@@ -1102,7 +1102,9 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   await mkdir(path.join(profile, 'pasted'))
   const previousPicture = path.join(profile, 'pasted', 'paste-legacy.png')
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(230_000, 0x6c)])
-  await writeFile(previousPicture, png)
+  const chunkSize = 96 * 1024
+  const preview = Buffer.concat([png, Buffer.alloc(chunkSize, 0x21), Buffer.alloc(chunkSize, 0x37), Buffer.alloc(chunkSize, 0x88)])
+  await writeFile(previousPicture, preview)
   const task = { key: 'codex:files', id: 'files', runner: 'codex', agent: 'Codex', title: 'Read screenshots', folder, state: 'idle',
     updatedAt: Date.now(), mine: true, screen: true, commandsRunning: false, line: '', pending: [] }
   const log = [{ id: 1, kind: 'you', at: Date.now(), text: `Picture: "${previousPicture}"` }]
@@ -1133,7 +1135,32 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   assert.ok(!JSON.stringify(report).includes(profile), 'the report contains a reference rather than a host filename')
   const previous = report.activity[0].attachments[0]
   assert.equal(previous.name, 'paste-legacy.png')
-  assert.equal(await owner.readPicture(id, task.key, previous.picture), 'data:image/png;base64,' + png.toString('base64'))
+  const readChunk = host.pictureChunk.bind(host)
+  const firstReply = Promise.withResolvers(), laterReplies = Promise.withResolvers()
+  const offsets = []
+  host.pictureChunk = async (pass, action) => {
+    offsets.push(action.offset)
+    const chunk = await readChunk(pass, action)
+    if (action.offset === chunkSize) await firstReply.promise
+    if (action.offset > chunkSize) await laterReplies.promise
+    return chunk
+  }
+  const reading = owner.readPicture(id, task.key, previous.picture)
+  void reading.catch(() => undefined)
+  try {
+    await until(() => offsets.length >= 4, 'three chunk requests before the held replies', 1500)
+    assert.deepEqual(offsets, [0, chunkSize, 2 * chunkSize, 3 * chunkSize])
+    assert.equal(owner.asked.size, 3, 'preview requests in flight are bounded')
+    laterReplies.resolve()
+    await until(() => offsets.includes(5 * chunkSize), 'later chunks to make progress while the first is held', 1500)
+    firstReply.resolve()
+    assert.ok(await reading === 'data:image/png;base64,' + preview.toString('base64'), 'out-of-order replies form the original image')
+  } finally {
+    firstReply.resolve()
+    laterReplies.resolve()
+    host.pictureChunk = readChunk
+    await reading.catch(() => undefined)
+  }
   assert.equal(await owner.readPicture(id, 'codex:someone-else', previous.picture), null)
   assert.equal(await owner.readPicture(id, task.key, 'z'.repeat(43)), null)
 
