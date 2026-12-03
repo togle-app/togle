@@ -1,5 +1,6 @@
 // Isolated, deterministic renderer fixtures. No real credentials, devices, model requests, or exports.
 const { contextBridge, webUtils } = require('electron')
+const { createHash } = require('node:crypto')
 
 module.exports = function install(fixture) {
   const callbacks = new Map()
@@ -638,19 +639,23 @@ module.exports = function install(fixture) {
       }
       return { lease: terminalLease, data: output.slice(request.from), next: output.length, end: output.length }
     }
-    const readSession = async (device, key, older) => {
-      record('reachSession', older ? [device, key, older] : [device, key])
+    const readSession = async (device, key, older, since) => {
+      record('reachSession', since ? [device, key, older, since] : older ? [device, key, older] : [device, key])
       const host = remote.find(item => item.device === device && item.desktopReports)
       const task = host?.tasks.find(item => item.key === key)
       if (!task) throw new Error('The conversation is unavailable.')
       const at = task.updatedAt
       if (fixture.remoteHistory && key === 'hermes:report') {
-        const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : 49
+        const revised = !older && task.line === 'Revised message 72'
+        const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : revised ? 50 : 49
         const activity = Array.from({ length: 24 }, (_, index) => ({ id: first + index, at: 1_790_000_000_000 + first + index,
-          kind: index % 2 ? 'agent' : 'you', text: `Saved message ${first + index}` }))
-        return clone({ kind: 'session', task: key, activity, usage: { readings: [], limits: [] },
+          kind: (first + index) % 2 ? 'you' : 'agent', text: revised && first + index === 72 ? task.line : `Saved message ${first + index}` }))
+        const cursor = since !== undefined ? activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
+        const updates = since ? activity.filter((_entry, index) => !since.entries.includes(cursor[index])) : activity
+        return clone({ kind: 'session', task: key, activity: updates, usage: { readings: [], limits: [] },
           history: { session: 's'.repeat(43), recorded: true, ...(older ? { before: older.before } : {}),
-            ...(first > 1 ? { earlier: (older ? 'b' : 'a').repeat(43) } : {}) } })
+            ...(first > 1 ? { earlier: (older ? 'b' : 'a').repeat(43) } : {}),
+            ...(cursor ? { cursor } : {}), ...(updates.length < activity.length ? { delta: true } : {}) } })
       }
       const activity = [
         { id: 1, at, kind: 'you', text: 'Use the chart colors from the design.', delivery: 'delivered' },

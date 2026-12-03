@@ -1414,7 +1414,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop report host')
   await host.setActOnThis(false)
-  const other = await device('Desktop report reader', 'computer')
+  const other = await device('Desktop report reader', 'computer', { timing: () => {} })
   const phone = await device('Phone without reports', 'phone')
   await add(host, other)
   await add(host, phone)
@@ -1433,6 +1433,40 @@ test('a paired desktop reads a shared conversation from its host with remote act
   ])
   assert.equal(report.model, 'GPT 6.2 Sol · high · Fast')
   assert.deepEqual(details, [task.key])
+
+  const recent = await other.readSession(hostId, task.key, undefined, undefined, null)
+  assert.deepEqual(recent.activity, report.activity)
+  const { session, recorded, cursor } = recent.history
+  assert.equal(cursor?.length, 3, 'the first recent page provides its refresh cursor')
+  const since = { session, recorded, entries: cursor }
+  const original = log.slice()
+  log.splice(1, 2, { ...log[2], text: 'Updated layout check' }, { id: 4, at, kind: 'agent', text: 'Ready for review' })
+  const reading = Promise.withResolvers(), reply = Promise.withResolvers()
+  const detail = tasks.phone.detail
+  tasks.phone.detail = async key => { reading.resolve(); await reply.promise; return detail(key) }
+  let receivedAt
+  const pending = other.readSession(hostId, task.key, undefined, at => { receivedAt = at }, since)
+  await reading.promise
+  assert.equal(receivedAt, undefined)
+  tasks.phone.detail = detail
+  const releasedAt = performance.timeOrigin + performance.now()
+  reply.resolve()
+  const changed = await pending
+  assert.ok(receivedAt >= releasedAt && receivedAt <= performance.timeOrigin + performance.now())
+  assert.equal(changed.history.delta, true)
+  assert.deepEqual(changed.activity.map(entry => [entry.id, entry.text]), [[3, 'Updated layout check'], [4, 'Ready for review']])
+  assert.equal(changed.history.cursor.length, 3)
+  assert.equal(changed.history.cursor[0], cursor[0], 'unchanged rows can be reused')
+  assert.ok(!changed.history.cursor.includes(cursor[1]), 'removed rows leave the recent page')
+  const unchanged = await other.readSession(hostId, task.key, undefined, undefined, { ...since, entries: changed.history.cursor })
+  assert.equal(unchanged.history.delta, true)
+  assert.deepEqual(unchanged.activity, [])
+  assert.deepEqual(unchanged.usage, report.usage)
+  assert.equal(unchanged.model, report.model)
+  const different = await other.readSession(hostId, task.key, undefined, undefined, { ...since, session: 'x'.repeat(43) })
+  assert.equal(different.history.delta, undefined)
+  assert.deepEqual(different.activity.map(entry => entry.id), [1, 3, 4])
+  log.splice(0, log.length, ...original)
 
   const paragraph = 'The draft lists each change and the verification results.\n'
   const nextStep = 'Next: Review the draft before publishing it.'
@@ -1457,6 +1491,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
     await until(() => !host.reporting.has(`${other.state().me.device}:session`), 'the host to finish the previous reply')
     await other.send(hostId, { kind: 'phone-read', n: nonce, at: Date.now(), query: { kind: 'session', task: task.key, view: 'chat' } })
     const legacy = await until(() => legacyReport, 'the reply to a desktop without long replies')
+    assert.equal(legacy.history.cursor, undefined)
     assert.ok(legacy.activity.every(entry => entry.text.length <= 6_000))
     assert.ok(legacy.activity.at(-1).text.endsWith(nextStep), 'an older desktop still gets the next step')
   } finally { other.link.off('box', oldReader) }

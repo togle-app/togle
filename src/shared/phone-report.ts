@@ -3,9 +3,12 @@ import { chatAttachments, type ChatAttachment } from './remote-attachments'
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
-export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true } | { kind: 'usage' }
+export type ChatCursor = { session: string; recorded: boolean; entries: string[] }
+/** A null cursor requests the recent page with a cursor for later refreshes. */
+export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null } | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
+export const CHAT_PAGE_ENTRIES = 24
 
 export type PhoneActivity = {
   kind: 'you' | 'agent' | 'work'
@@ -41,7 +44,7 @@ export type PhoneSessionReport = {
   usage: PhoneUsage
   queue?: PhoneQueue
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
-  history?: { session: string; recorded: boolean; earlier?: string; before?: string }
+  history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: string[]; delta?: true }
 }
 
 export type PhoneUsageReport = {
@@ -57,6 +60,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
   return query.kind === 'usage' || (query.kind === 'session' && typeof query.task === 'string' &&
     query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
     (query.longReplies === undefined || (query.view === 'chat' && query.longReplies === true)) &&
+    (query.since === undefined || (query.view === 'chat' && query.older === undefined && (query.since === null || isChatCursor(query.since)))) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
@@ -67,6 +71,13 @@ const historyId = (value: unknown): value is string => typeof value === 'string'
 
 export function isHistoryCursor(value: unknown): value is HistoryCursor {
   return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && historyId(value.before)
+}
+
+const chatEntries = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= CHAT_PAGE_ENTRIES && value.every(historyId)
+
+export function isChatCursor(value: unknown): value is ChatCursor {
+  return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries)
 }
 
 const words = (value: unknown, max: number): value is string =>
@@ -111,14 +122,23 @@ export function isUsageReport(value: unknown): value is PhoneUsageReport {
     value.agents.every(agent => record(agent) && words(agent.runner, 80) && words(agent.name, 80) && isUsage(agent.usage))
 }
 
+function isSessionHistory(value: unknown, count: number, since?: ChatCursor | null): boolean {
+  if (!record(value) || !historyId(value.session) || typeof value.recorded !== 'boolean' ||
+    (value.earlier !== undefined && !historyId(value.earlier)) || (value.before !== undefined && !historyId(value.before))) return false
+  if (value.cursor === undefined) return value.delta === undefined
+  if (value.before !== undefined || !chatEntries(value.cursor)) return false
+  if (value.delta === undefined) return count === value.cursor.length
+  if (value.delta !== true || !since || value.session !== since.session || value.recorded !== since.recorded) return false
+  const known = new Set(since.entries)
+  return count === value.cursor.filter(entry => !known.has(entry)).length
+}
+
 /** A reply can open only the conversation the controller asked for. */
-export function isSessionReport(value: unknown, task: string): value is PhoneSessionReport {
-  if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage)) return false
+export function isSessionReport(value: unknown, task: string, since?: ChatCursor | null): value is PhoneSessionReport {
+  if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage) ||
+    !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
-    (value.history === undefined || (record(value.history) && historyId(value.history.session) && typeof value.history.recorded === 'boolean' &&
-      (value.history.earlier === undefined || historyId(value.history.earlier)) &&
-      (value.history.before === undefined || historyId(value.history.before)))) &&
-    Array.isArray(value.activity) && value.activity.length <= 24 && value.activity.every(entry =>
+    (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
       (words(entry.text, entry.kind === 'agent' ? REMOTE_CHAT_REPLY_CHARS : 6_000) ||
         (entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&

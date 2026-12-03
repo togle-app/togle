@@ -13,7 +13,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
-import { isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
+import { isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
@@ -219,6 +219,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     device: string
     task: string
     older?: HistoryCursor
+    since?: ChatCursor | null
     received?: (at: number) => void
     resolve: (report: PhoneSessionReport) => void
     reject: (error: Error) => void
@@ -1190,16 +1191,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
   }
 
-  async readSession(device: string, task: string, older?: unknown, received?: (at: number) => void): Promise<PhoneSessionReport> {
+  async readSession(device: string, task: string, older?: unknown, received?: (at: number) => void, since?: unknown): Promise<PhoneSessionReport> {
     if (!this.canReadSession(device, task)) throw new Error('This device is not sharing that conversation.')
     if (older !== undefined && !isHistoryCursor(older)) throw new Error('The earlier history request is invalid.')
+    if (since !== undefined && (older !== undefined || (since !== null && !isChatCursor(since))))
+      throw new Error('The recent conversation request is invalid.')
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
-      this.sessionReads.set(n, { device, task, older, received, resolve, reject, timer })
+      this.sessionReads.set(n, { device, task, older, since, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now,
-        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}) } })
+        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}), ...(since !== undefined ? { since } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
   }
@@ -1248,7 +1251,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (!read) return
     this.sessionReads.delete(n)
     clearTimeout(read.timer)
-    if (isSessionReport(report, read.task) && this.canReadSession(read.device, read.task) &&
+    if (isSessionReport(report, read.task, read.since) && this.canReadSession(read.device, read.task) &&
       (read.older ? report.history?.before === read.older.before && report.history.session === read.older.session &&
         report.history.recorded === read.older.recorded && report.history.earlier !== read.older.before : report.history?.before === undefined)) {
       if (receivedAt !== undefined) read.received?.(receivedAt)
@@ -2130,7 +2133,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (!this.canShareReports(pass.role) || !this.connectedDevice(pass.device, pass.role) || !isPhoneQuery(query) ||
       typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at) || Math.abs(now - at) > ACT_FRESH_MS) return
     if (pass.role === 'computer' && (query.kind === 'usage' ? !this.desktopUsageFor(pass) : query.view !== 'chat')) return
-    if (query.kind === 'session' && query.older && pass.role !== 'computer') return
+    if (query.kind === 'session' && (query.older || query.since !== undefined) && pass.role !== 'computer') return
     const key = `${pass.device}:${query.kind}`
     const read = { pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS }
     const waiting = this.reporting.get(key)

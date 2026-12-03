@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import { REMOTE_CHAT_REPLY_CHARS, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
+import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
@@ -142,7 +142,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
   let bytes = 0
   let first: LogEntry | undefined
   let index = rows.length - 1
-  for (; index >= 0 && shown.length < 24; index--) {
+  for (; index >= 0 && shown.length < CHAT_PAGE_ENTRIES; index--) {
     const entry = item(rows[index])
     if (!entry) continue
     bytes += Buffer.byteLength(JSON.stringify(entry)) + 1
@@ -194,10 +194,19 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   if (older && (older.recorded !== recorded || boundary < 0)) return
   const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
     desktop && query.longReplies === true, picture)
+  // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
+  const cursor = desktop && !older && query.since !== undefined
+    ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
+  const since = query.since
+  const known = cursor && since?.session === session && since.recorded === recorded ? new Set(since.entries) : undefined
+  const updates = cursor && known ? page.entries.filter((_entry, index) => !known.has(cursor[index])) : page.entries
+  const delta = updates.length < page.entries.length
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
-  return { kind: 'session', task: task.key, activity: page.entries, usage: measured, ...(name ? { model: name } : {}),
-    ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded, ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}) } } : {}),
+  return { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
+    ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded,
+      ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
+      ...(cursor ? { cursor } : {}), ...(delta ? { delta: true } : {}) } } : {}),
     ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
       messages: queue.messages.slice(0, 20).map(message => {
         const words = hideSecrets(message.trim())

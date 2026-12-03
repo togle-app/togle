@@ -126,10 +126,10 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setDeviceNotifications(text(device, 'The device', 22), on)
   })
   handle('reach:change-group', (device, change) => reach.changeRemoteGroups(text(device, 'The host', 22), change as RemoteGroupChange))
-  handle('reach:session', async (device, task, older): Promise<SessionReadResult> => {
+  handle('reach:session', async (device, task, older, since): Promise<SessionReadResult> => {
     let receivedAt: number | undefined
     const report = await reach.readSession(text(device, 'The device', 40), text(task, 'The task'), older,
-      logReachTiming && older === undefined ? at => { receivedAt = at } : undefined)
+      logReachTiming && older === undefined ? at => { receivedAt = at } : undefined, since)
     return { report, ...(receivedAt !== undefined ? { receivedAt } : {}) }
   })
   handle('reach:conversation-timing', value => {

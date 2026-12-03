@@ -11,6 +11,7 @@ import { ThreadRail } from './ThreadRail'
 
 type Reading = {
   report?: PhoneSessionReport
+  recent?: PhoneSessionReport
   revision?: number
   readAt?: number
   pending?: Promise<PhoneSessionReport>
@@ -23,6 +24,18 @@ const readingKey = (device: string, task: string) => JSON.stringify([device, tas
 
 const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionReport['history']): boolean =>
   !!a && !!b && a.session === b.session && a.recorded === b.recorded
+
+function fillRecentReport(report: PhoneSessionReport, recent?: PhoneSessionReport): PhoneSessionReport {
+  const history = report.history
+  if (!history?.delta) return report
+  const cursor = recent?.history?.cursor
+  if (!recent || !cursor || !history.cursor || !sameHistory(recent.history, history)) throw new Error('The conversation is unavailable.')
+  const cached = new Map(cursor.map((entry, index) => [entry, recent.activity[index]]))
+  let next = 0
+  const activity = history.cursor.map(entry => cached.get(entry) ?? report.activity[next++])
+  if (next !== report.activity.length || activity.some(entry => !entry)) throw new Error('The conversation is unavailable.')
+  return { ...report, activity, history: { ...history, delta: undefined } }
+}
 
 export const sharesConversation = (device: DeviceTasks, task: RemoteTask): boolean =>
   device.desktopReports === true && (task.mine || (device.role === 'server' && task.canRead === true))
@@ -43,16 +56,21 @@ function readConversation(device: string, task: string, revision: number, maxAge
   if (reading.pending) return reading.pending
   if (reading.report && reading.revision === revision && Date.now() - (reading.readAt ?? 0) < maxAge)
     return Promise.resolve(reading.report)
-  reading.pending = window.togle.reachSession(device, task).then(({ report, receivedAt }) => {
+  const recent = reading.recent
+  const cached = recent?.history
+  const since = cached?.cursor ? { session: cached.session, recorded: cached.recorded, entries: cached.cursor } : null
+  reading.pending = window.togle.reachSession(device, task, undefined, since).then(({ report: reply, receivedAt }) => {
     const timing = receivedAt === undefined ? undefined : { receivedAt, rendererAt: reachTime() }
     if (readings.get(key) !== reading) throw new Error('The conversation is unavailable.')
+    const report = fillRecentReport(reply, recent)
     const previous = reading.report
     reading.timing = previous ? undefined : timing
     // A short live log may be available while the agent's saved record is being reopened or written.
     const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
       ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
-    reading.report = previous?.history?.recorded && report.history?.recorded === false &&
-      previous.history.session === report.history.session
+    const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
+    if (!keepRecorded) reading.recent = report.history?.cursor ? report : undefined
+    reading.report = keepRecorded
       ? { ...report, usage, history: previous.history, activity: previous.activity }
       : { ...report, usage }
     if (reading.expanded && previous && sameHistory(previous.history, report.history)) {
