@@ -171,7 +171,7 @@ function Member({ reach, busy, run }: PartProps) {
         </Row>
       )}
       {reach.hostedBeta && reach.sharedFolder && <Toggle name="Include subfolders"
-        note="Share agent sessions and let desktops with Terminal access choose a folder inside this project."
+        note="Share sessions in subfolders and let desktops with Terminal access choose or create folders inside this project."
         checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : `${ROLE_WORDS[device.role]}${device.online ? '' : ' · offline'}`}>

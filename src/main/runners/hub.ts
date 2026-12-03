@@ -410,6 +410,25 @@ export class RunnerHub {
     await task?.close()
   }
 
+  async reviewRemoteClaudeFolder(folder: string, checkAccess: () => void): Promise<HostedTerminal> {
+    const backend = this.backend('claude')
+    if (!backend.reviewFolder || this.disposed) throw new Error('The folder review is unavailable.')
+    const task = await backend.reviewFolder(folder, undefined, checkAccess)
+    const terminal = task.terminal
+    if (!terminal || this.disposed) {
+      await task.close()
+      throw new Error('The folder review is unavailable.')
+    }
+    return {
+      active: () => !this.disposed && task.terminal === terminal && task.state !== 'stopped' && task.state !== 'failed',
+      read: () => terminal.read(),
+      ...(terminal.onOutput ? { onOutput: listener => terminal.onOutput!(listener) } : {}),
+      write: data => terminal.write(data),
+      resize: (cols, rows) => terminal.resize(cols, rows),
+      close: () => { void task.close().catch(() => undefined) }
+    }
+  }
+
   /**
    * Picks up a task that was started earlier, so it can be answered here. For an agent with its own screen (Claude Code),
    * that is its screen, opened here: a task in the background is opened by the id the agent gave it, and a session that is

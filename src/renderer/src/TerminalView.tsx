@@ -98,8 +98,8 @@ export function pruneRemoteScreens(devices: DeviceTasks[]): void {
  * `guard` names the agent whose own screen this is (Claude Code, Codex, Hermes): /resume and /exit are not run on it. When Enter is
  * pressed with one of them on the line (see screen-guard.ts), Enter is not sent, the line is emptied, and a note says what to do.
  */
-export function TerminalView({ taskKey, screenId, guard, active = true, remoteDevice, remoteOnline = true, canUpload = false, children }: {
-  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean; canUpload?: boolean; children?: ReactNode
+export function TerminalView({ taskKey, screenId, guard, active = true, remoteDevice, remoteOnline = true, folderReview = false, canUpload = false, children }: {
+  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean; folderReview?: boolean; canUpload?: boolean; children?: ReactNode
 }) {
   const host = useRef<HTMLDivElement>(null)
   // The screen stays in the page while the person is in the other view (Chat) of the task: it goes on reading what the agent prints, and is where it
@@ -220,7 +220,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     const again = shownBefore.has(shown)
     shownBefore.add(shown)
     let replaying = false
-    const key = remoteDevice ? screenKey(remoteDevice, taskKey) : undefined
+    const key = remoteDevice && !folderReview ? screenKey(remoteDevice, taskKey) : undefined
     const saved = key ? savedScreens.get(key) : undefined
     let savedData = saved?.data ?? ''
     let stream = saved?.stream
@@ -364,7 +364,9 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       const cursor = saved?.stream ? { stream: saved.stream, from: saved.end } : undefined
       pause.current = () => disconnect(new Error('The terminal is reconnecting.'))
       if (reachable.current) {
-        void exchange({ op: 'open', task: taskKey, ...(cursor ? { cursor } : {}) }).then(async () => {
+        const request: RemoteTerminalRequest = folderReview ? { op: 'open', review: taskKey }
+          : { op: 'open', task: taskKey, ...(cursor ? { cursor } : {}) }
+        void exchange(request).then(async () => {
           if (streaming) await watchOutput()
           flushKeys()
           scheduleRead()
@@ -538,7 +540,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       else scrolledUp.delete(shown)
       term.dispose()
     }
-  }, [taskKey, screenId, remoteDevice, reconnect])
+  }, [taskKey, screenId, remoteDevice, folderReview, reconnect])
   const attachFiles = (files: File[]): void => {
     if (remoteDevice) {
       void upload.current?.(files.map(file => ({ path: '', name: file.name, file })))

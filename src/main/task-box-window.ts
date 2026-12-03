@@ -61,10 +61,13 @@ export class TaskBoxWindow {
   }
 
   hide(): void {
-    if (this.opened) this.hidden?.()
+    const win = this.window
+    if (this.opened) {
+      this.hidden?.()
+      if (win && !win.isDestroyed()) win.webContents.send('taskbox:hidden')
+    }
     this.opened = false
     this.opening = null
-    const win = this.window
     if (win && !win.isDestroyed() && win.isVisible()) win.hide()
   }
 

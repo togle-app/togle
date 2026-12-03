@@ -14,8 +14,8 @@ import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
-import { remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
-import type { RunnerStatus, StartRequest, TaskView, ViewRequest } from '@shared/runner'
+import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
+import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
@@ -32,7 +32,7 @@ import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestClo
 import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
-import { FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
+import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
 import { ReplyOutbox, RemoteReplyRefused } from './reply-outbox'
 import { nodeRelayPost } from './relay-http'
@@ -48,6 +48,7 @@ export interface ReachTasks {
   list(): Promise<TaskView[]>
   status?(): Promise<RunnerStatus[]>
   start?(request: StartRequest, checkAccess: () => void): Promise<TaskView>
+  reviewFolder?(folder: string, checkAccess: () => void): Promise<HostedTerminal>
   groups?: { get(): TaskGroups; change(change: GroupChange): Promise<unknown> | unknown }
   answer(key: string, request: string, decision: 'refuse'): void
   approve?(key: string, request: string, matches: (request: ViewRequest) => boolean): void
@@ -99,7 +100,7 @@ export interface ReachOptions {
 }
 
 /** What passes between two devices, inside a locked box. */
-type DeviceAction = RemoteAct | RemoteStart | RemoteGroupAction | RemoteFolderRead | AttachmentAction
+type DeviceAction = RemoteAct | RemoteStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction
 type Note =
   | { kind: 'book'; book: BookData; relayPass?: RelayPass }
   | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean; desktopReports?: boolean; attachments?: boolean; fileActions?: boolean; agentUsage?: boolean; start?: RemoteStartOffer; groups?: RemoteTaskGroup[] }
@@ -116,7 +117,13 @@ type Note =
 const ACT_FRESH_MS = 2 * 60_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
-type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; picture?: PictureChunk | null; paths?: string[] }
+type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[] }
+type RemoteStartReceipt = {
+  request: string
+  until: number
+  task: Promise<TaskView>
+  review?: { folder: string; until: number; checkAccess(): void }
+}
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
 type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalPeers?: string[]; terminalOwner?: string }
 const RENEW_EVERY_MS = 6 * 3600_000
@@ -182,7 +189,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private sharingKey?: string
   private sharingRevision = 0
   private readonly startEpoch = randomBytes(16).toString('hex')
-  private readonly remoteStarts = new Map<string, { request: string; until: number; task: Promise<TaskView> }>()
+  private readonly remoteStarts = new Map<string, RemoteStartReceipt>()
   private acted: ActedHere[] = []
   private readonly online = new Set<string>()
   private readonly receivedReports = new Set<string>()
@@ -1124,6 +1131,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return folders
   }
 
+  async createRemoteFolder(device: string, token: string, parent: string, name: string): Promise<string> {
+    const offer = this.remote.get(device)?.start
+    if (this.options.kind !== 'computer' || offer?.createFolders !== true || offer.token !== token)
+      throw new Error('This host is not allowing new folders in the shared project.')
+    const folder = remoteChildFolder(parent, name)
+    if (!folder) throw new Error('Enter a valid folder name.')
+    const { createdFolder } = await this.requestAct(device, { what: 'create-folder', token, parent, name })
+    if (createdFolder !== folder) throw new Error('The host did not confirm the new folder.')
+    return createdFolder
+  }
+
   private async requestAct(device: string, act: DeviceAction): Promise<ActResult> {
     if (this.options.kind === 'server') throw new Error('A server only runs agents. It can’t act on your other devices.')
     if (this.standing !== 'member') throw new Error('This device is not one of your devices.')
@@ -1232,8 +1250,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
 
   async remoteTerminal(device: string, request: RemoteTerminalRequest): Promise<RemoteTerminalFrame | undefined> {
     if (!terminalRequest(request) || !this.terminalLink(device)) throw new Error('The remote terminal is unavailable.')
-    if (request.op === 'open' && !this.remote.get(device)?.tasks.some(task => task.key === request.task && task.remoteTerminal === true))
-      throw new Error('This device has not shared that terminal with you.')
+    if (request.op === 'open') {
+      const host = this.remote.get(device)
+      if ('review' in request) {
+        if (host?.start?.reviewClaudeFolder !== true) throw new Error('This host cannot review folders from Togle.')
+      } else if (!host?.tasks.some(task => task.key === request.task && task.remoteTerminal === true)) {
+        throw new Error('This device has not shared that terminal with you.')
+      }
+    }
     const id = randomBytes(16).toString('base64url')
     const note: Note = { kind: 'terminal-request', id, request, at: this.now }
     if (request.op === 'close') {
@@ -1329,7 +1353,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       .slice(0, 40).map(({ runner, name }) => ({ runner, name: hideSecrets(name).slice(0, 120) }))
     if (agents.length && this.canHostTerminal(device) && this.startToken(device, folder) === token)
       return { token, folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents,
-        ...(this.shareSubfolders ? { browseFolders: true } : {}) }
+        ...(this.shareSubfolders ? { browseFolders: true, createFolders: true } : {}),
+        ...(tasks.reviewFolder && agents.some(agent => agent.runner === 'claude') ? { reviewClaudeFolder: true } : {}) }
   }
 
   private async foldersFrom(pass: Pass, act: RemoteFolderRead): Promise<RemoteFolders> {
@@ -1366,7 +1391,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     for (const [id, entry] of this.remoteStarts) if (entry.until <= this.now) this.remoteStarts.delete(id)
     if (this.remoteStarts.size >= 2_048) throw new Error('This host has received too many task requests. Try again later.')
-    const task = (async (): Promise<TaskView> => {
+    const startTask = async (): Promise<TaskView> => {
       const offer = await this.startOffer(pass.device)
       if (!offer?.agents.some(agent => agent.runner === act.runner)) throw new Error('That agent is unavailable on the host.')
       const group = act.group === undefined ? undefined
@@ -1380,13 +1405,21 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       }
       const paths = profile && act.attachments ? await this.attachmentInbox.save(profile, pass.device, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, this.now) : []
       checkAccess()
-      const view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
+      let view: TaskView
+      try {
+        view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
+      } catch (error) {
+        if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
+          receipt.review = { folder, checkAccess, until: this.now + ACT_FRESH_MS }
+        throw error
+      }
       if (group && (group.group.kind !== 'project' || act.folder !== undefined && act.folder !== group.group.startFolder))
         await this.options.tasks?.groups?.change({ kind: 'place', task: view.key, group: group.key })
       return view
-    })()
-    this.remoteStarts.set(key, { request, task, until: this.now + PHONE_RETRY_MS })
-    return { task: await task, repeated: false }
+    }
+    const receipt: RemoteStartReceipt = { request, until: this.now + PHONE_RETRY_MS, task: startTask() }
+    this.remoteStarts.set(key, receipt)
+    return { task: await receipt.task, repeated: false }
   }
 
   private async terminalFrom(pass: Pass, { id, at, request }: Extract<Note, { kind: 'terminal-request' }>): Promise<void> {
@@ -1416,6 +1449,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const listed = await this.link!.request({ t: 'devices' }).catch(() => undefined)
         if (!listed?.devices?.some(item => item.device === pass.device && item.kind === 'computer' && item.online))
           throw new Error('Could not verify this desktop’s connection.')
+        if ('review' in request) {
+          const review = this.remoteStarts.get(`${pass.device}:${request.review}`)?.review
+          const openReview = this.options.tasks?.reviewFolder
+          if (!review || !openReview || review.until <= this.now) throw new Error('Start the task again to review its folder.')
+          review.checkAccess()
+          const allowed = () => {
+            try { review.checkAccess(); return true } catch { return false }
+          }
+          return { terminal: await openReview(review.folder, review.checkAccess), allowed }
+        }
         const task = (await this.localTasks()).find(item => item.key === request.task && item.mine && (item.screen || item.terminal))
         if (!task) throw new Error('This session has no terminal shared with your desktop.')
         const root = this.sharingFolder()!
@@ -2001,7 +2044,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (!waiter || waiter.device !== pass.device) return
         this.asked.delete(note.n)
         clearTimeout(waiter.timer)
-        if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders, picture: note.picture, paths: note.paths })
+        if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders,
+          createdFolder: note.createdFolder, picture: note.picture, paths: note.paths })
         else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
@@ -2242,6 +2286,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       let result: ActResult | undefined
       if (act.what === 'list-folders') {
         return answer(true, undefined, { folders: await this.foldersFrom(pass, act) })
+      } else if (act.what === 'create-folder') {
+        const root = this.sharingFolder()
+        if (!root || !this.shareSubfolders) throw new Error('The host isn’t sharing subfolders.')
+        this.groupAccess(pass, root, act.token)
+        const { folder, created } = createSharedFolder(root, act.parent, act.name)
+        result = { createdFolder: folder }
+        if (!created) return answer(true, undefined, result)
+        what = `Created folder ${hideSecrets(act.name)}`
       } else if (act.what === 'start-task') {
         const started = await this.startFrom(pass, act)
         result = { startedTask: started.task.key }

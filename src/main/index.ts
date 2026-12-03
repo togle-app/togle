@@ -51,7 +51,7 @@ import type { Reach } from './reach/reach'
 import { hideSecrets } from './reach/share'
 import { remoteWaitingNotices } from './reach/notices'
 import { isDeviceId } from '@shared/courier-protocol'
-import { remoteFolderPath, remoteTaskKey, type RemoteAssignment } from '@shared/reach'
+import { remoteFolderName, remoteFolderPath, remoteTaskKey, type RemoteAssignment } from '@shared/reach'
 import type { FileInput } from '@shared/remote-attachments'
 import { ROOM_MS } from '@shared/courier-protocol'
 import { betaBuild } from './release-channel'
@@ -1934,6 +1934,13 @@ function registerIpc(): void {
       throw new Error('Choose a shared folder.')
     return reach.readRemoteFolders(device, token, folder, offset)
   })
+  ipcMain.handle('taskbox:remote-create-folder', (event, device, token, parent, name) => {
+    if (!taskBox.owns(event.sender) || event.senderFrame !== event.sender.mainFrame || !taskBox.isOpen || !reach)
+      throw new Error('Open Give to an agent in Togle first.')
+    if (!isDeviceId(device) || typeof token !== 'string' || !remoteFolderPath(parent) || !remoteFolderName(name))
+      throw new Error('Enter a valid folder name.')
+    return reach.createRemoteFolder(device, token, parent, name)
+  })
   // Every way of giving work to an agent opens the same box: from a to-do item with its words, or empty.
   ipcMain.handle('taskbox:open', (_e, value: unknown) => taskBox.show(taskBoxOpening(value)))
   ipcMain.handle('taskbox:assign-remote', async (event, value: unknown, files?: FileInput[]): Promise<{ todoProblem?: string }> => {
@@ -2229,15 +2236,16 @@ if (process.argv.includes('--togle-hook')) {
     const hubForReach = runners
     reach = registerReach({
       handle: (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
-        const taskBoxRead = channel === 'reach:remote-tasks' && taskBox.owns(event.sender)
-        if ((!taskBoxRead && (!win || event.sender !== win.webContents)) || event.senderFrame !== event.sender.mainFrame)
+        const fromTaskBox = (channel === 'reach:remote-tasks' || channel === 'reach:terminal') && taskBox.owns(event.sender)
+        if ((!fromTaskBox && (!win || event.sender !== win.webContents)) || event.senderFrame !== event.sender.mainFrame)
           throw new Error('Open Devices in Togle to manage remote access.')
         return listener(...args)
       }),
       send: (channel, payload) => {
         send(channel, payload)
         const box = taskBox.window
-        if (channel === 'reach:changed' && taskBox.isOpen && box && !box.isDestroyed()) box.webContents.send(channel, payload)
+        if ((channel === 'reach:changed' || channel === 'reach:terminal-output') && taskBox.isOpen && box && !box.isDestroyed())
+          box.webContents.send(channel, payload)
       },
       tasks: {
         groups: {
@@ -2251,6 +2259,7 @@ if (process.argv.includes('--togle-hook')) {
         list: () => hubForReach.list(),
         status: () => hubForReach.status(),
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
+        reviewFolder: (folder, checkAccess) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess),
         terminal: (key, folder) => hubForReach.acquireRemoteTerminal(key, folder),
         answer: (key, request, decision) => hubForReach.answer(key, request, decision),
         approve: (key, request, matches) => hubForReach.approveFromDevice(key, request, matches),

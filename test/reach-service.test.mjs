@@ -102,7 +102,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -630,11 +630,26 @@ test('only Terminal access can start a new task on the host, in its current shar
   assert.deepEqual(offer.agents, [{ runner: 'codex', name: 'Codex' }])
   assert.equal(offer.folder, path.basename(root))
   assert.equal(offer.browseFolders, true)
+  assert.equal(offer.createFolders, true)
+  assert.equal(offer.reviewClaudeFolder, undefined)
   assert.deepEqual(await owner.readRemoteFolders(id, offer.token, '', 0), { path: '', names: ['Projects'] })
   assert.deepEqual(await owner.readRemoteFolders(id, offer.token, 'Projects', 0), { path: 'Projects', names: ['Backend'] })
   await assert.rejects(owner.readRemoteFolders(id, offer.token, '..', 0), /Choose a folder shared/)
   await assert.rejects(owner.readRemoteFolders(id, offer.token, 'Outside', 0), /unavailable/)
   await assert.rejects(viewer.act(id, { what: 'list-folders', token: offer.token, folder: '', offset: 0 }), /Terminal access changed/)
+  const newFolder = { what: 'create-folder', token: offer.token, parent: 'Projects', name: 'vsms' }
+  await assert.rejects(viewer.act(id, newFolder), /Terminal access changed/)
+  await assert.rejects(phone.act(id, newFolder), /phone can only/)
+  await assert.rejects(owner.act(id, { ...newFolder, name: '../Elsewhere' }), /valid folder name/)
+  await assert.rejects(owner.act(id, { ...newFolder, parent: 'Outside' }), /unavailable/)
+  await assert.rejects(owner.act(id, { ...newFolder, parent: '', name: 'Outside' }), /already in use/)
+  await assert.rejects(realpath(path.join(outside, 'vsms')), { code: 'ENOENT' })
+  assert.deepEqual(await Promise.all([
+    owner.createRemoteFolder(id, offer.token, 'Projects', 'vsms'),
+    owner.createRemoteFolder(id, offer.token, 'Projects', 'vsms')
+  ]), ['Projects/vsms', 'Projects/vsms'])
+  assert.deepEqual(await owner.readRemoteFolders(id, offer.token, 'Projects', 0), { path: 'Projects', names: ['Backend', 'vsms'] })
+  assert.equal(host.state().acted.filter(entry => entry.what === 'Created folder vsms').length, 1)
   assert.equal(report(viewer)?.start, undefined)
   assert.equal(report(phone)?.start, undefined)
   assert.equal(report(owner).agentUsage, true)
@@ -711,6 +726,81 @@ test('only Terminal access can start a new task on the host, in its current shar
   await inFlight
   await until(() => !report(owner)?.start, 'the grant to disappear')
   assert.equal(tasks.done.length, 1)
+})
+
+test('a remote Claude folder review opens only for the desktop whose task needs it', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-remote-folder-review-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const folder = path.join(root, 'New project')
+  await mkdir(folder)
+  const tasks = new Tasks()
+  tasks.tasks = []
+  tasks.status = async () => [{ runner: 'claude', name: 'Claude Code', installed: true }]
+  tasks.terminal = async () => { throw new Error('No other terminal is shared') }
+  let approved = false
+  let closed = 0
+  let finishOpening
+  tasks.reviewFolder = async (directory, checkAccess) => {
+    assert.equal(directory, folder)
+    await new Promise(resolve => { finishOpening = resolve })
+    checkAccess()
+    const text = 'Trust this folder?'
+    return {
+      active: () => true, read: () => ({ text, end: text.length }),
+      write: input => { if (input === 'y') approved = true }, resize() {}, close: () => { closed++ }
+    }
+  }
+  tasks.start = async (request, checkAccess) => {
+    checkAccess()
+    if (!approved) throw new Error('Review this folder in Claude Code before starting the task.')
+    tasks.done.push(request)
+    const task = { key: 'claude:started', runner: 'claude', agent: 'Claude Code', title: request.prompt, folder: request.folder,
+      state: 'idle', updatedAt: Date.now(), mine: true, commandsRunning: false, line: '', pending: [] }
+    tasks.tasks.push(task)
+    return task
+  }
+  const owner = await device('Starting computer', 'computer', { account: signedIn('token-folder-review'), hostedBeta: true })
+  await owner.connectAccount()
+  const host = await device('Claude host', 'server', { hostedBeta: true, tasks })
+  const other = await device('Another desktop')
+  await add(owner, host)
+  await add(owner, other)
+  const id = host.state().me.device
+  const offerOf = peer => peer.remoteTasks().find(host => host.device === id)?.start
+  await host.setSharedFolder(root, { actOnThis: true, includeSubfolders: true })
+  for (const peer of [owner, other]) await host.setTerminalAccess(peer.state().me.device, true)
+  const offer = await until(() => offerOf(owner), 'the Claude start offer')
+  await until(() => offerOf(other)?.reviewClaudeFolder, 'the second desktop’s start offer')
+  assert.equal(offer.reviewClaudeFolder, true)
+  const request = { what: 'start-task', id: 'a'.repeat(24), token: offer.token, runner: 'claude', text: 'Read my draft', folder: 'New project' }
+  const review = { op: 'open', review: request.id }
+  await assert.rejects(owner.remoteTerminal(id, review), /Start the task again/)
+  await assert.rejects(owner.startRemoteTask(id, request), /Review this folder in Claude Code/)
+  await assert.rejects(other.remoteTerminal(id, review), /Start the task again/)
+  const opening = owner.remoteTerminal(id, review)
+  await until(() => finishOpening, 'the host to begin opening the native review')
+  assert.deepEqual(tasks.done, [])
+  assert.equal(approved, false)
+  finishOpening()
+  const frame = await opening
+  assert.equal(frame.data, 'Trust this folder?')
+  await owner.remoteTerminal(id, { op: 'sync', lease: frame.lease, sequence: 1, from: frame.next, input: 'y' })
+  await owner.remoteTerminal(id, { op: 'close', lease: frame.lease })
+  await until(() => closed === 1, 'the review terminal to close')
+  const retry = { ...request, id: 'b'.repeat(24) }
+  assert.deepEqual(await Promise.all([owner.startRemoteTask(id, retry), owner.startRemoteTask(id, retry)]), ['claude:started', 'claude:started'])
+  assert.deepEqual(tasks.done, [{ folder, runner: 'claude', prompt: 'Read my draft', asks: true }])
+
+  finishOpening = undefined
+  const interrupted = assert.rejects(owner.remoteTerminal(id, review), /Terminal access changed/)
+  await until(() => finishOpening, 'the next review terminal to start opening')
+  await host.setSharedFolder(root, { includeSubfolders: false })
+  finishOpening()
+  await interrupted
+  const restricted = await until(() => offerOf(owner)?.token !== offer.token && offerOf(owner), 'the restricted shared project')
+  assert.equal(restricted.createFolders, undefined)
+  await assert.rejects(owner.act(id, { what: 'create-folder', token: restricted.token, parent: '', name: 'Blocked' }), /isn’t sharing subfolders/)
+  await assert.rejects(realpath(path.join(root, 'Blocked')), { code: 'ENOENT' })
 })
 
 test('a paired desktop reads scoped pictures and sends actual file bytes to the agent on a headless host', async t => {

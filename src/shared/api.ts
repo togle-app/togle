@@ -364,12 +364,14 @@ export interface TogleApi {
   answerKeysNotice(choice: 'change' | 'keep'): void
   /** The box opened, with what it was opened with (a saved call, a to-do item, an agent and a folder), or null. */
   onTaskBoxShown(cb: (opening: import('./runner').TaskBoxOpen | null) => void): Unsubscribe
+  onTaskBoxHidden(cb: () => void): Unsubscribe
   /** Opens the task box: every way of giving work to an agent does, from a to-do item with its words, or empty. */
   openTaskBox(opening: import('./runner').TaskBoxOpen): Promise<void>
   /** What the task box is open with now, asked by its page when it loads. */
   taskBoxOpening(): Promise<import('./runner').TaskBoxOpen | null>
   assignRemoteTask(request: import('./reach').RemoteAssignment, files?: import('./remote-attachments').FileInput[]): Promise<{ todoProblem?: string }>
   taskBoxRemoteFolders(device: string, token: string, folder: string, offset: number): Promise<import('./reach').RemoteFolders>
+  taskBoxCreateRemoteFolder(device: string, token: string, parent: string, name: string): Promise<string>
   /** Puts the task box away. */
   closeTaskBox(): void
   /** The task box's window, as tall as what is in it. */

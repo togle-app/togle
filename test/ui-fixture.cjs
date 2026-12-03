@@ -20,6 +20,8 @@ module.exports = function install(fixture) {
   let setReachLink = () => {}
   let setRemoteTask = () => {}
   let releaseRemoteReply = () => {}
+  let finishFolderCreation = () => {}
+  let remoteFolderApproved = false
   let recordRemoteReply = () => {}
   const apiConnections = []
   const emit = (name, value) => {
@@ -453,6 +455,9 @@ module.exports = function install(fixture) {
     ] }, { device: 'travel', name: 'Travel laptop', role: 'computer', online: false, at: 0, tasks: [] }]
     if (fixture.remoteAssignment) {
       remote[0].start = { token: 'b'.repeat(43), folder: 'shared-project', browseFolders: true, agents: [{ runner: 'hermes', name: 'Hermes' }] }
+      if (fixture.remoteFolderSetup) Object.assign(remote[0].start, {
+        createFolders: true, reviewClaudeFolder: true, agents: [{ runner: 'claude', name: 'Claude Code' }]
+      })
       remote[0].fileActions = true
       remote[1].attachments = true
       remote[0].groups = [{ id: 'g'.repeat(43), name: 'Nightly reports', kind: 'made', tasks: ['hermes:report'], startIn: 'shared-project' }]
@@ -460,6 +465,11 @@ module.exports = function install(fixture) {
       api.taskBoxRemoteFolders = async (device, token, path, offset) => {
         record('taskBoxRemoteFolders', [device, token, path, offset])
         return { path, names: path ? [] : ['Reports'] }
+      }
+      api.taskBoxCreateRemoteFolder = async (device, token, parent, name) => {
+        record('taskBoxCreateRemoteFolder', [device, token, parent, name])
+        await new Promise(resolve => { finishFolderCreation = resolve })
+        return parent ? parent + '/' + name : name
       }
       api.reachChangeGroup = async (device, change) => {
         record('reachChangeGroup', [device, change])
@@ -568,6 +578,7 @@ module.exports = function install(fixture) {
     api.reachTerminal = async (device, request) => {
       record('reachTerminal', [device, request])
       if (request.op === 'open') {
+        if (fixture.remoteFolderSetup && request.review) output = 'Trust this folder? Press y to approve.'
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}), data: output.slice(from ?? 0),
           next: output.length, end: output.length, ...(from === undefined ? { reset: true } : {}) }
@@ -580,6 +591,7 @@ module.exports = function install(fixture) {
       }
       if (fixture.liveTerminal) {
         if (request.input) {
+          if (fixture.remoteFolderSetup && request.input === 'y') remoteFolderApproved = true
           output += '\r\nheard: ' + request.input
           queueMicrotask(pushOutput)
         }
@@ -903,6 +915,8 @@ module.exports = function install(fixture) {
   api.openTaskBox = async opening => { record('openTaskBox', [opening]) }
   api.assignRemoteTask = async (request, files) => {
     record('assignRemoteTask', files ? [request, files.map(file => [file.name, file.bytes.length])] : [request])
+    if (fixture.remoteFolderSetup && request.kind === 'new' && request.runner === 'claude' && !remoteFolderApproved)
+      throw new Error('Review this folder in Claude Code before starting the task.')
     return {}
   }
   // What the box was opened with before its page listened (its first opening), when a test gives it one.
@@ -982,6 +996,7 @@ module.exports = function install(fixture) {
     setReachLink: link => setReachLink(link),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     releaseRemoteReply: error => releaseRemoteReply(error),
+    finishFolderCreation: () => finishFolderCreation(),
     recordRemoteReply: text => recordRemoteReply(text),
     setExtraTokens: n => { extraTokens = n },
     changeNativeSession: (key, id) => { runnerFind(key).sessionId = id; runnerChanged() },

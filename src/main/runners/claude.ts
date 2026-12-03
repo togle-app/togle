@@ -418,12 +418,13 @@ export class ClaudeBackend implements Backend {
     return task
   }
 
-  async reviewFolder(folder: string, output?: (chunk: TerminalChunk) => void): Promise<TaskHandle> {
-    if (folder !== this.folderNeedingReview) throw new Error('Start a Claude Code task in this folder first.')
+  async reviewFolder(folder: string, output?: (chunk: TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle> {
+    if (!checkAccess && folder !== this.folderNeedingReview) throw new Error('Start a Claude Code task in this folder first.')
     const [pty, context] = await Promise.all([loadPty(), this.context()])
     if (!pty) throw new Error('Togle cannot open the Claude Code terminal on this computer.')
     const [program, ...args] = context.command
     // Claude Code shows and records its own decision. The composer keeps the draft until a normal start succeeds.
+    checkAccess?.()
     const terminal = openTerminal(pty, program, args, folder, screenEnv(context.env))
     return new TerminalTask('claude', randomUUID(), 'Review folder trust', folder, 'Claude Code', terminal, undefined,
       output ?? (() => undefined), () => undefined)

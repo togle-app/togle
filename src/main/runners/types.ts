@@ -145,8 +145,8 @@ export interface Backend {
   /** The tasks this agent has on this computer, newest first. */
   list(): Promise<TaskInfo[]>
   start(options: StartOptions): Promise<TaskHandle>
-  /** Opens the agent's own folder trust prompt after a local start requested it. */
-  reviewFolder?(folder: string, output?: (chunk: import('./terminal').TerminalChunk) => void): Promise<TaskHandle>
+  /** Opens the agent's own folder trust prompt for a start that needs approval. */
+  reviewFolder?(folder: string, output?: (chunk: import('./terminal').TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle>
   /** Picks up a task that was started earlier, here or in the agent's own app. */
   resume(id: string, options?: ResumeOptions): Promise<TaskHandle>
   takeOverSession?(info: TaskInfo, token: string, allowed: () => boolean): Promise<TaskHandle>

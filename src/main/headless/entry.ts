@@ -300,6 +300,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         groups,
         status: () => hostHub.status(),
         start: (request, checkAccess) => hostHub.start(request, checkAccess),
+        reviewFolder: (folder, checkAccess) => hostHub.reviewRemoteClaudeFolder(folder, checkAccess),
         list: async () => {
           const folder = host.state().sharedFolder
           return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list() : []

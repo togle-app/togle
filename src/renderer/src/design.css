@@ -1463,8 +1463,13 @@ body.taskbox-surface { background: transparent; color: var(--ink); overflow: hid
 /* An agent that wants the person signed in before it starts a task: each way it offers is a chip like the agent's and the folder's. */
 .taskbox-signin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .taskbox-signin .hint { margin: 0; color: var(--muted); font-size: 12px; }
-.taskbox-trust-terminal { display: flex; min-width: 0; height: 240px; contain: size; }
+.taskbox-review-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbox-trust-terminal { display: flex; min-width: 0; height: 216px; contain: size; }
 .taskbox-trust-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.taskbox-folder-create { display: grid; gap: 6px; min-width: 0; }
+.taskbox-folder-create label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.taskbox-folder-field { display: flex; align-items: center; gap: 6px; }
+.taskbox-folder-field input { flex: 1; min-width: 0; padding: 4px 8px; }
 .taskbox-none { margin: 0; padding: 12px 2px; color: var(--muted); font-size: 13px; }
 .taskbox-attach, .taskbox-todo { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 12px; }
 .taskbox-attach span, .taskbox-todo span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

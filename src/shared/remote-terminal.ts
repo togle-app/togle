@@ -1,6 +1,7 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
 export type RemoteTerminalRequest =
   | { op: 'open'; task: string; cursor?: TerminalCursor }
+  | { op: 'open'; review: string; cursor?: never }
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
   | { op: 'keep'; lease: string; from: number }
@@ -38,6 +39,8 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   if (!value || typeof value !== 'object') return false
   const given = value as Record<string, unknown>
   if (given.op === 'open') {
+    if ('review' in given) return typeof given.review === 'string' && /^[a-f0-9]{24}$/.test(given.review) &&
+      given.task === undefined && given.cursor === undefined
     const cursor = given.cursor as Partial<TerminalCursor> | null | undefined
     return typeof given.task === 'string' && given.task.length > 0 && given.task.length <= 200 &&
       (cursor === undefined || (!!cursor && terminalId(cursor.stream) && counter(cursor.from)))

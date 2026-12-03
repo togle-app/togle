@@ -487,6 +487,32 @@ test('an untrusted folder shows Claude Code’s prompt before the draft starts i
   }
 })
 
+test('a remote review uses the native trust prompt and checks access before opening it', { timeout: 40_000 }, async () => {
+  const folder = scratch()
+  const { backend, home } = claude({ env: { FAKE_UNTRUSTED: '1' } })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  const draft = { runner: 'claude', folder, prompt: 'Read my draft' }
+  const allow = () => undefined
+  let review
+  try {
+    await assert.rejects(() => hub.start(draft, allow), /Review this folder in Claude Code/)
+    await assert.rejects(() => hub.reviewClaudeFolder(folder), /Start a Claude Code task/)
+    await assert.rejects(() => hub.reviewRemoteClaudeFolder(folder, () => { throw new Error('Terminal access ended') }), /Terminal access ended/)
+    review = await hub.reviewRemoteClaudeFolder(folder, allow)
+    await until(() => review.read().text.includes('Trust this folder?'), 'the remote native trust prompt')
+    assert.ok(!review.read().text.includes(draft.prompt))
+    review.write('y')
+    await until(() => review.read().text.includes('Folder approved'), 'Claude Code to persist its decision')
+    review.close()
+    review = undefined
+    await hub.start(draft, allow)
+    assert.equal(readdirSync(path.join(home, 'jobs')).filter(name => name.endsWith('.json')).length, 1)
+  } finally {
+    review?.close()
+    await hub.dispose()
+  }
+})
+
 test('words too long for a command line are not started with', async () => {
   const { backend } = claude()
   try {

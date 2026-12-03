@@ -4,7 +4,7 @@ import { Icon } from './Icon'
 import { Menu, type MenuItem } from './Menu'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type TaskBoxOpen, type TaskView } from '@shared/runner'
 import type { TodoRef } from '@shared/todo'
-import type { RemoteAssignment, RemoteFolders } from '@shared/reach'
+import { remoteChildFolder, type RemoteAssignment, type RemoteFolders } from '@shared/reach'
 import { useHotkeys } from './hotkeys'
 import { AttachButton, PictureChips, attachmentMessage, fileDrop, readSelectedAttachments, useAttached } from './ReplyPictures'
 import { canAssign, useAssignmentDevices } from './AssignmentDevices'
@@ -58,6 +58,7 @@ export function TaskBox() {
   const [remoteRunner, setRemoteRunner] = useState('')
   const [remoteFolder, setRemoteFolder] = useState<{ token: string; path: string }>()
   const [browsing, setBrowsing] = useState<{ path: string; page?: RemoteFolders; error?: string }>()
+  const [folderDraft, setFolderDraft] = useState<{ parent: string; token: string; name: string; error?: string }>()
   const folderRead = useRef(0)
   const lastRemote = useRef<RemoteAssignment | undefined>(undefined)
   const remote = !!deviceId || !!remoteCall
@@ -71,6 +72,7 @@ export function TaskBox() {
   const [recipient, setRecipient] = useState('')
   const [sentNotice, setSentNotice] = useState('')
   const source = useRef('')
+  const showing = useRef(true)
   const submitting = useRef(false)
   const taskRead = useRef(0)
   const folders = useMemo(() => [...new Set(tasks.map(task => task.folder).filter(Boolean))].slice(0, 6), [tasks])
@@ -100,7 +102,7 @@ export function TaskBox() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [trustFolder, setTrustFolder] = useState('')
-  const [review, setReview] = useState('')
+  const [review, setReview] = useState<{ key: string; device?: string }>()
   const [loaded, setLoaded] = useState(false)
   // An agent that would not start the task until the person signs in: the ways it offered, for that agent, and the one in progress.
   const [signIns, setSignIns] = useState<{ runner: string; choices: SignInChoice[] } | null>(null)
@@ -123,6 +125,7 @@ export function TaskBox() {
   const resetBrowser = useCallback(() => {
     folderRead.current++
     setBrowsing(undefined)
+    setFolderDraft(undefined)
   }, [])
 
   // A list of choices (the agents, the folders) opens over the box, in the same window: how far down it reaches, so that the
@@ -217,16 +220,22 @@ export function TaskBox() {
     void load()
     const stop = api.onTaskBoxShown((shown) => {
       shownEvent = true
+      showing.current = true
       void load()
       apply(shown)
       setError('')
       setTrustFolder('')
-      setReview('')
+      setReview(undefined)
       input.current?.focus()
+    })
+    const stopHidden = api.onTaskBoxHidden(() => {
+      showing.current = false
+      resetBrowser()
+      setReview(undefined)
     })
     // Opened for the first time, the box can be told before this page listens: it asks.
     void api.taskBoxOpening().then(opening => { if (!shownEvent) apply(opening) }, () => undefined)
-    return () => { shownEvent = true; taskRead.current++; stop() }
+    return () => { shownEvent = true; taskRead.current++; stop(); stopHidden() }
   }, [load, clearFiles, resetBrowser])
 
   // The folder last used, else the one a task was most recently in.
@@ -254,6 +263,7 @@ export function TaskBox() {
     : existing ? !!selected && !taskHandoffProblem(selected) : !!runner && !!folder
   const changeDestination = (next: 'new' | 'existing'): void => {
     setDestination(next)
+    resetBrowser()
     setError('')
     if (next === 'existing' && !remote) loadTasks()
   }
@@ -261,7 +271,7 @@ export function TaskBox() {
   const start = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault()
     const prompt = remote ? text.trim() : attachmentMessage(text.trim(), attached.pictures)
-    if (submitting.current || sentNotice || !ready || (!prompt && !attached.pictures.length)) return
+    if (submitting.current || sentNotice || folderDraft || !ready || (!prompt && !attached.pictures.length)) return
     submitting.current = true
     const sendingFrom = source.current
     setBusy(true)
@@ -284,7 +294,8 @@ export function TaskBox() {
         const fileKey = JSON.stringify(attached.pictures.map(item => [item.path, item.file?.size, item.file?.lastModified]))
         const same = sentFiles.current === fileKey && prior?.device === base.device && prior.prompt === prompt && JSON.stringify(prior.context) === JSON.stringify(context) &&
           (prior.kind === 'existing' && target.kind === 'existing' && prior.task === target.task ||
-           prior.kind === 'new' && target.kind === 'new' && prior.runner === target.runner && prior.group === target.group && prior.folder === target.folder)
+           prior.kind === 'new' && target.kind === 'new' && prior.token === target.token && prior.runner === target.runner &&
+             prior.group === target.group && prior.folder === target.folder)
         const request = same ? prior : { ...base, ...target, id: crypto.randomUUID().replaceAll('-', '').slice(0, 24) }
         lastRemote.current = request
         sentFiles.current = fileKey
@@ -317,9 +328,20 @@ export function TaskBox() {
     } catch (caught) {
       if (source.current !== sendingFrom) return
       const message = errorText(caught)
-      if (!remote && !selected && runner === 'claude' && message === CLAUDE_FOLDER_TRUST_REQUIRED) {
-        setTrustFolder(folder)
-        return
+      if (message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+        const attempt = lastRemote.current
+        if (remote && attempt?.kind === 'new' && attempt.runner === 'claude') {
+          // Claude Code refused before making a task. It is safe to send a new task request after approval.
+          lastRemote.current = undefined
+          if (offer?.reviewClaudeFolder === true) {
+            if (showing.current) setReview({ key: attempt.id, device: attempt.device })
+          } else setError(`Approve this folder in Claude Code on ${device?.name ?? 'the host'}, then try again. Update Togle on the host to review it here.`)
+          return
+        }
+        if (!remote && !selected && runner === 'claude') {
+          setTrustFolder(folder)
+          return
+        }
       }
       setError(message)
       if (remote) return
@@ -339,7 +361,7 @@ export function TaskBox() {
     setError('')
     try {
       const key = await api.reviewClaudeFolder(folder)
-      if (source.current === reviewingFrom) setReview(key)
+      if (source.current === reviewingFrom && showing.current) setReview({ key })
       else await api.closeFolderReview(key)
     } catch (caught) {
       if (source.current === reviewingFrom) setError(errorText(caught))
@@ -353,9 +375,9 @@ export function TaskBox() {
     const reviewingFrom = source.current
     setBusy(true)
     try {
-      await api.closeFolderReview(review)
+      if (!review.device) await api.closeFolderReview(review.key)
       if (source.current !== reviewingFrom) return
-      setReview('')
+      setReview(undefined)
       if (startTask) await start()
     } catch (caught) {
       setError(errorText(caught))
@@ -410,14 +432,48 @@ export function TaskBox() {
     resetBrowser()
     input.current?.focus()
   }
+  const cancelFolder = (): void => {
+    setFolderDraft(undefined)
+    input.current?.focus()
+  }
+  const canCreateFolder = device?.online === true && offer?.createFolders === true && folderDraft?.token === offer.token
+  const createFolder = async (): Promise<void> => {
+    if (!folderDraft || !device || !canCreateFolder || submitting.current) return
+    const { parent, token } = folderDraft
+    const name = folderDraft.name.trim()
+    if (!remoteChildFolder(parent, name)) {
+      setFolderDraft({ ...folderDraft, error: 'Enter a valid folder name.' })
+      return
+    }
+    const read = ++folderRead.current
+    submitting.current = true
+    setBusy(true)
+    setFolderDraft({ ...folderDraft, error: undefined })
+    try {
+      const path = await api.taskBoxCreateRemoteFolder(device.device, token, parent, name)
+      if (read === folderRead.current) pickRemoteFolder(path)
+    } catch (caught) {
+      if (read === folderRead.current) setFolderDraft({ ...folderDraft, error: errorText(caught) })
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
   const defaultFolder = remoteGroup?.startIn ?? offer?.folder
   const folderLabel = remote
     ? staleFolder ? 'Choose folder again' : remoteFolder ? (remoteFolder.path.split('/').at(-1) || offer?.folder) : defaultFolder
     : folder ? label(folder) : undefined
   const relativeLocation = (path: string): string => [offer?.folder, path].filter(Boolean).join('/')
+  const folderStart = remoteFolder && !staleFolder ? remoteFolder.path : remoteGroup?.startFolder ?? ''
+  const newFolderItems = offer?.createFolders === true && (!browsing || browsing.page) ? [{ label: 'New folder…', onSelect: () => {
+    const parent = browsing?.path ?? folderStart
+    resetBrowser()
+    setFolderDraft({ parent, token: offer.token, name: '' })
+  } }] : []
   const folderItems: MenuItem[] = remote ? browsing ? [
     { heading: relativeLocation(browsing.path) },
     { label: 'Choose this folder', disabled: !browsing.page, onSelect: () => pickRemoteFolder(browsing.path) },
+    ...newFolderItems,
     ...(browsing.path ? [{
       label: 'Up one folder', keepOpen: true, onSelect: () => void browseFolder(browsing.path.split('/').slice(0, -1).join('/'))
     }] : []),
@@ -428,7 +484,8 @@ export function TaskBox() {
   ] : [
     ...(defaultFolder ? [{ label: defaultFolder, checked: !remoteFolder, onSelect: () => pickRemoteFolder() }] : []),
     ...(remoteFolder && !staleFolder ? [{ label: folderLabel, detail: relativeLocation(remoteFolder.path), checked: true, onSelect: () => pickRemoteFolder(remoteFolder.path) }] : []),
-    ...(offer?.browseFolders ? [{ label: 'Choose…', keepOpen: true, onSelect: () => void browseFolder(remoteFolder && !staleFolder ? remoteFolder.path : remoteGroup?.startFolder ?? '') }] : [])
+    ...(offer?.browseFolders ? [{ label: 'Choose…', keepOpen: true, onSelect: () => void browseFolder(folderStart) }] : []),
+    ...newFolderItems
   ] : [
     ...options.map(path => ({ label: label(path), detail: path, checked: path === folder, onSelect: () => setFolder(path) })),
     ...(options.length ? ['divider' as const] : []),
@@ -440,19 +497,23 @@ export function TaskBox() {
   const recipientWhere = sharedTask ? [sharedTask.agent, sharedTask.folder]
     : selected ? [agentOf(selected), selected.folder || 'Everyday', taskHandoffProblem(selected)] : []
   const sendAction = existing || !!todo || !!attach || !!remoteCall
+  const sendingTask = busy && !folderDraft
   if (review) return (
     <form ref={form} className="taskbox" aria-label="Review Claude Code folder trust" onSubmit={event => { event.preventDefault(); void finishReview(true) }}>
-      <strong title={folder}>Review folder trust for {folderLabel}</strong>
-      <p className="taskbox-context">Choose whether to trust this folder in Claude Code. After approving, start the task with your saved draft.</p>
+      <strong className="taskbox-review-title" title={review.device ? relativeLocation(folderStart) : folder}>
+        Review folder trust for {folderLabel}{review.device && device ? ` on ${device.name}` : ''}
+      </strong>
+      <p className="taskbox-context">Approve the folder in Claude Code, then start your saved draft.</p>
       <div className="taskbox-trust-terminal">
         <Suspense fallback={<p className="taskbox-context" role="status">Opening Claude Code…</p>}>
-          <FolderReviewTerminal taskKey={review} />
+          <FolderReviewTerminal taskKey={review.key} remoteDevice={review.device} folderReview={!!review.device}
+            remoteOnline={!review.device || device?.online === true} />
         </Suspense>
       </div>
       {error && <p className="taskbox-error" role="alert">{error}</p>}
       <div className="taskbox-trust-actions">
         <button type="button" className="small" disabled={busy} onClick={() => void finishReview(false)}>Back to draft</button>
-        <button className="small primary" disabled={busy}>Start task</button>
+        <button className="small primary" disabled={busy || !ready}>Start task</button>
       </div>
     </form>
   )
@@ -496,20 +557,41 @@ export function TaskBox() {
                 onSelect: () => { if (remote) setRemoteRunner(agent.runner); else setRunner(agent.runner); setError('') } })) : [{ label: 'Looking for agents…', disabled: true, onSelect: () => undefined }]} />
             <Menu className="pick-chip" ariaLabel="Folder" title={remote ? relativeLocation(remoteFolder?.path ?? remoteGroup?.startFolder ?? '') : folder || 'The folder it works in'}
               disabled={busy || remote && (!device?.online || !offer)} onOpen={remote ? resetBrowser : undefined}
-              label={<span className="cut">{folderLabel || 'Pick a folder'}</span>} items={folderItems} />
+              label={<><span className="cut">{folderLabel || 'Pick a folder'}</span>{remote && <Icon name="chevron" size={12} />}</>} items={folderItems} />
           </div>}
           {!existing && (fromGroup || (!!offer && remoteGroups.length > 0)) && <div className="taskbox-group">
             <Menu className="pick-chip" ariaLabel="Group" title="Where the task appears in Agents" choice disabled={busy}
               label={<><span className="cut">{remote ? remoteGroup?.name ?? (groupId ? 'Group unavailable' : 'Choose a group') : localGroupLabel ?? 'Choose a group'}</span><Icon name="chevron" size={12} /></>}
               items={[
-                { label: 'Automatic group', checked: !groupId, onSelect: () => { setGroupId(''); setRemoteFolder(undefined); setError('') } },
+                { label: 'Automatic group', checked: !groupId, onSelect: () => { setGroupId(''); setRemoteFolder(undefined); resetBrowser(); setError('') } },
                 ...(remote ? remoteGroups : localGroups).map(group => ({ label: group.name, checked: group.id === groupId, onSelect: () => {
                   setGroupId(group.id)
                   setRemoteFolder(undefined)
+                  resetBrowser()
                   if ('folder' in group && group.folder) setFolder(group.folder)
                   setError('')
                 } }))
               ]} />
+          </div>}
+          {folderDraft && <div className="taskbox-folder-create">
+            <label className="taskbox-context" htmlFor="taskbox-folder-name">New folder in {relativeLocation(folderDraft.parent)}</label>
+            <div className="taskbox-folder-field">
+              <input id="taskbox-folder-name" aria-label="Folder name" placeholder="Folder name" autoFocus maxLength={255}
+                value={folderDraft.name} readOnly={busy}
+                onChange={event => setFolderDraft({ ...folderDraft, name: event.target.value, error: undefined })}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void createFolder() }
+                  if (event.key === 'Escape' && !busy) { event.preventDefault(); cancelFolder() }
+                }} />
+              <button type="button" className="small" disabled={busy} onClick={cancelFolder}>Cancel</button>
+              <button type="button" className="small primary" disabled={busy || !canCreateFolder || !folderDraft.name.trim()} onClick={() => void createFolder()}>
+                {busy ? 'Creating…' : 'Create folder'}
+              </button>
+            </div>
+            {folderDraft.error && <p className="taskbox-error" role="alert">{folderDraft.error}</p>}
+            {!canCreateFolder && <p className="taskbox-context" role="status">
+              {device?.online ? 'Folder sharing changed. Choose a folder again.' : 'This device is offline.'}
+            </p>}
           </div>}
           {attach && (
             <div className="taskbox-attach">
@@ -549,8 +631,8 @@ export function TaskBox() {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) void start(event)
               }}
             />
-            <button className="primary" disabled={busy || !ready || (!text.trim() && !attached.pictures.length)} title={!existing && runner && asksEveryTime(runner) ? 'It asks before every command and every change.' : undefined}>
-              {sendAction ? (busy ? 'Sending…' : 'Send') : (busy ? 'Starting…' : 'Start')}
+            <button className="primary" disabled={busy || !!folderDraft || !ready || (!text.trim() && !attached.pictures.length)} title={!existing && runner && asksEveryTime(runner) ? 'It asks before every command and every change.' : undefined}>
+              {sendAction ? (sendingTask ? 'Sending…' : 'Send') : (sendingTask ? 'Starting…' : 'Start')}
             </button>
           </div>
           {error && (

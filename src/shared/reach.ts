@@ -92,6 +92,8 @@ export interface RemoteStartOffer {
   folder: string
   agents: { runner: string; name: string }[]
   browseFolders?: true
+  createFolders?: true
+  reviewClaudeFolder?: true
 }
 
 /** A page of directories directly inside a shared-folder-relative path. */
@@ -105,6 +107,12 @@ export const remoteFolderName = (value: unknown): value is string => typeof valu
   value.length > 0 && value.length <= 255 && value !== '.' && value !== '..' && !/[\\/\x00-\x1f\x7f]/.test(value)
 export const remoteFolderPath = (value: unknown): value is string => typeof value === 'string' &&
   value.length <= 2_000 && (value === '' || value.split('/').every(remoteFolderName))
+
+export function remoteChildFolder(parent: unknown, name: unknown): string | undefined {
+  if (!remoteFolderPath(parent) || !remoteFolderName(name) || !name.trim()) return
+  const folder = parent ? `${parent}/${name}` : name
+  if (remoteFolderPath(folder)) return folder
+}
 
 export interface RemoteTaskGroup {
   id: string
@@ -165,6 +173,7 @@ export type RemoteAct = {
 
 export type RemoteStart = { what: 'start-task'; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
 export type RemoteFolderRead = { what: 'list-folders'; folder: string; offset: number; token: string }
+export type RemoteFolderCreate = { what: 'create-folder'; parent: string; name: string; token: string }
 export type RemoteGroupAction = { what: 'task-group'; token: string; change: RemoteGroupChange }
 
 /** Something another device did on this computer, for the record this computer keeps. */
