@@ -49,11 +49,12 @@ import { registerReach } from './reach/register'
 import { codeFromDeviceLink, deviceLinkStep } from './reach/device-link'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
+import { RemoteStartUnconfirmed } from './reach/start-receipts'
 import { hideSecrets } from './reach/share'
 import { remoteWaitingNotices } from './reach/notices'
 import { isDeviceId } from '@shared/courier-protocol'
-import { remoteFolderName, remoteFolderPath, remoteTaskKey, type RemoteAssignment } from '@shared/reach'
-import type { FileInput } from '@shared/remote-attachments'
+import { remoteFolderName, remoteFolderPath, remoteTaskKey, type RemoteAssignment, type RemoteAssignmentResult, type RemoteStartCheck } from '@shared/reach'
+import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import { ROOM_MS } from '@shared/courier-protocol'
 import { betaBuild } from './release-channel'
 import { StoredFresh, StoredGroups, StoredRecords, StoredTitles } from './runners/titles'
@@ -1969,19 +1970,29 @@ function registerIpc(): void {
   })
   // Every way of giving work to an agent opens the same box: from a to-do item with its words, or empty.
   ipcMain.handle('taskbox:open', (_e, value: unknown) => taskBox.show(taskBoxOpening(value)))
-  ipcMain.handle('taskbox:assign-remote', async (event, value: unknown, files?: FileInput[]): Promise<{ todoProblem?: string }> => {
+  ipcMain.handle('taskbox:assign-remote', async (event, value: unknown, files?: FileInput[]): Promise<RemoteAssignmentResult> => {
     if (!taskBox.owns(event.sender) || event.senderFrame !== event.sender.mainFrame || !taskBox.isOpen)
       throw new Error('Open Give to an agent in Togle first.')
     if (!reach) throw new Error('Remote devices are unavailable.')
-    const request = (value ?? {}) as Partial<RemoteAssignment>
+    const request = (value ?? {}) as Partial<RemoteAssignment | RemoteStartCheck>
     const opening = taskBoxOpening(request.context)
-    if (typeof request.device !== 'string' || !isDeviceId(request.device) ||
-      typeof request.id !== 'string' || !/^[a-f0-9]{24}$/.test(request.id) ||
-      typeof request.prompt !== 'string' || request.prompt.length > 4_000 ||
-      (files !== undefined && !Array.isArray(files)) || (!request.prompt.trim() && !files?.length))
-      throw new Error('Choose a device and enter a task of up to 4,000 characters.')
+    if (!isDeviceId(request.device) || !attachmentId(request.id)) throw new Error('Choose a device and enter a task.')
     const host = reach.remoteTasks().find(peer => peer.device === request.device && peer.online)
     if (!host) throw new Error('That device is offline.')
+    const complete = async (task: string): Promise<RemoteAssignmentResult> => {
+      if (opening?.todo && todo) {
+        try { await todo.link(opening.todo, remoteTaskKey(host.device, task), true) }
+        catch (error) { return { todoProblem: (error as Error).message } }
+      }
+      return {}
+    }
+    if (request.kind === 'check-start') {
+      const task = await reach.checkRemoteStart(host.device, request.id)
+      return task ? complete(task) : { startPending: true }
+    }
+    if (!('prompt' in request) || typeof request.prompt !== 'string' || request.prompt.length > 4_000 ||
+      (files !== undefined && !Array.isArray(files)) || (!request.prompt.trim() && !files?.length))
+      throw new Error('Choose a device and enter a task of up to 4,000 characters.')
     const prompt = request.prompt.trim()
     let message = prompt
     if (opening?.remoteCall) {
@@ -2010,14 +2021,15 @@ function registerIpc(): void {
         throw new Error('That group is unavailable on the host.')
       if (request.folder !== undefined && (offer.browseFolders !== true || !remoteFolderPath(request.folder)))
         throw new Error('Choose a folder shared by the host.')
-      task = await reach.startRemoteTask(host.device, { what: 'start-task', runner: request.runner, id: request.id, token: request.token, text: message,
-        ...(request.group ? { group: request.group } : {}), ...(request.folder !== undefined ? { folder: request.folder } : {}) }, files)
+      try {
+        task = await reach.startRemoteTask(host.device, { what: 'start-task', runner: request.runner, id: request.id, token: request.token, text: message,
+          ...(request.group ? { group: request.group } : {}), ...(request.folder !== undefined ? { folder: request.folder } : {}) }, files)
+      } catch (error) {
+        if (offer.startReceipts === true && error instanceof RemoteStartUnconfirmed) return { startPending: true }
+        throw error
+      }
     } else throw new Error('Choose a task or an agent on the device.')
-    if (opening?.todo && todo) {
-      try { await todo.link(opening.todo, remoteTaskKey(host.device, task), true) }
-      catch (error) { return { todoProblem: (error as Error).message } }
-    }
-    return {}
+    return complete(task)
   })
 }
 

@@ -35,6 +35,7 @@ import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
 import { ReplyOutbox, RemoteReplyRefused } from './reply-outbox'
+import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -100,7 +101,8 @@ export interface ReachOptions {
 }
 
 /** What passes between two devices, inside a locked box. */
-type DeviceAction = RemoteAct | RemoteStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction
+type CheckStart = { what: 'check-start'; id: string; token: string }
+type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction
 type Note =
   | { kind: 'book'; book: BookData; relayPass?: RelayPass }
   | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean; desktopReports?: boolean; attachments?: boolean; fileActions?: boolean; agentUsage?: boolean; start?: RemoteStartOffer; groups?: RemoteTaskGroup[] }
@@ -116,12 +118,14 @@ type Note =
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
+const START_RECEIPT_MS = 24 * 60 * 60_000
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
 type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk | null; paths?: string[] }
-type RemoteStartReceipt = {
+type StartedTask = { key: string; title?: string }
+type RunningStart = {
   request: string
   until: number
-  task: Promise<TaskView>
+  task: Promise<StartedTask>
   review?: { folder: string; until: number; checkAccess(): void }
 }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
@@ -189,7 +193,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private sharingKey?: string
   private sharingRevision = 0
   private readonly startEpoch = randomBytes(16).toString('hex')
-  private readonly remoteStarts = new Map<string, RemoteStartReceipt>()
+  private readonly remoteStarts = new Map<string, RunningStart>()
+  private readonly startReceipts: StartReceipts
   private acted: ActedHere[] = []
   private readonly online = new Set<string>()
   private readonly receivedReports = new Set<string>()
@@ -246,6 +251,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   constructor(options: ReachOptions) {
     super()
     this.options = options
+    this.startReceipts = new StartReceipts(options.store, () => this.now)
     this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
       (device, task) => this.queuedReplyReadiness(device, task), async (device, message) => (await this.requestAct(device, message)).delivery)
   }
@@ -1107,10 +1113,21 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       const attachments = await this.uploadFiles(device, act.token, act.id, files, 'start')
       act = { ...act, attachments }
     }
-    const { startedTask } = await this.requestAct(device, act)
-    if (typeof startedTask !== 'string' || !/^[^\s<>]{1,240}$/.test(startedTask))
-      throw new Error('The host did not confirm the new task. Check its tasks before retrying.')
-    return startedTask
+    try {
+      const { startedTask } = await this.requestAct(device, act)
+      if (!startedTaskKey(startedTask)) throw new RemoteStartUnconfirmed()
+      return startedTask
+    } catch (error) {
+      if (host.start.startReceipts === true && !(error instanceof RemoteReplyRefused)) throw new RemoteStartUnconfirmed()
+      throw error
+    }
+  }
+
+  async checkRemoteStart(device: string, id: string): Promise<string | undefined> {
+    const offer = this.remote.get(device)?.start
+    if (this.options.kind !== 'computer' || offer?.startReceipts !== true || !attachmentId(id)) return
+    const { startedTask } = await this.requestAct(device, { what: 'check-start', token: offer.token, id })
+    if (startedTaskKey(startedTask)) return startedTask
   }
 
   async changeRemoteGroups(device: string, change: RemoteGroupChange): Promise<void> {
@@ -1155,10 +1172,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       timer.unref?.()
       this.asked.set(n, { device, resolve, reject, timer })
     })
+    const startDisconnected = act.what === 'start-task' || act.what === 'check-start' ? (): void => {
+      const token = this.remote.get(device)?.start?.token
+      if (!this.online.has(device) || (token && token !== act.token)) this.asked.get(n)?.reject(new Error(`The connection to ${pass.name} changed.`))
+    } : undefined
+    if (startDisconnected) this.on('changed', startDisconnected)
     try {
       const [result] = await Promise.all([answered, this.send(device, { kind: 'act', act, n, at: this.now })])
       return result
     } finally {
+      if (startDisconnected) this.off('changed', startDisconnected)
       clearTimeout(this.asked.get(n)?.timer)
       this.asked.delete(n)
     }
@@ -1352,7 +1375,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const agents = status.filter(agent => agent.installed && /^[\w.-]{1,100}$/.test(agent.runner))
       .slice(0, 40).map(({ runner, name }) => ({ runner, name: hideSecrets(name).slice(0, 120) }))
     if (agents.length && this.canHostTerminal(device) && this.startToken(device, folder) === token)
-      return { token, folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents,
+      return { token, folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents, startReceipts: true,
         ...(this.shareSubfolders ? { browseFolders: true, createFolders: true } : {}),
         ...(tasks.reviewFolder && agents.some(agent => agent.runner === 'claude') ? { reviewClaudeFolder: true } : {}) }
   }
@@ -1370,7 +1393,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return folders
   }
 
-  private async startFrom(pass: Pass, act: RemoteStart): Promise<{ task: TaskView; repeated: boolean }> {
+  private startReceiptScope(root: string): string {
+    return createHash('sha256').update(JSON.stringify([this.managingDesktop(), root, this.shareSubfolders])).digest('base64url')
+  }
+
+  private async checkStartFrom(pass: Pass, act: CheckStart): Promise<string | undefined> {
+    const root = this.sharingFolder()
+    if (!root || !attachmentId(act.id)) throw new Error('This task start is unavailable.')
+    this.groupAccess(pass, root, act.token)
+    const receipt = await this.startReceipts.find(`${pass.device}:${act.id}`)
+    this.groupAccess(pass, root, act.token)
+    if (receipt?.scope === this.startReceiptScope(root)) return receipt.task
+  }
+
+  private async startFrom(pass: Pass, act: RemoteStart): Promise<StartedTask> {
     const root = this.sharingFolder()
     const start = this.options.tasks?.start
     if (!root || !start || !this.canHostTerminal(pass.device)) throw new Error('This host has not granted Terminal access to your desktop.')
@@ -1384,42 +1420,72 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.groupAccess(pass, root, act.token)
     const request = createHash('sha256').update(JSON.stringify([act.token, act.runner, act.text, act.group, act.folder, ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
     const key = `${pass.device}:${act.id}`
+    const saved: StartReceipt = { request, scope: this.startReceiptScope(root), until: this.now + START_RECEIPT_MS }
+    for (const [id, entry] of this.remoteStarts) if (entry.until <= this.now) this.remoteStarts.delete(id)
     const previous = this.remoteStarts.get(key)
     if (previous) {
       if (previous.request !== request) throw new Error('This task request changed. Review the host’s tasks before starting again.')
-      return { task: await previous.task, repeated: true }
+      const { key: task } = await previous.task
+      this.groupAccess(pass, root, act.token)
+      return { key: task }
     }
-    for (const [id, entry] of this.remoteStarts) if (entry.until <= this.now) this.remoteStarts.delete(id)
     if (this.remoteStarts.size >= 2_048) throw new Error('This host has received too many task requests. Try again later.')
-    const startTask = async (): Promise<TaskView> => {
-      const offer = await this.startOffer(pass.device)
-      if (!offer?.agents.some(agent => agent.runner === act.runner)) throw new Error('That agent is unavailable on the host.')
-      const group = act.group === undefined ? undefined
-        : this.groupList(recentTasks(await this.localTasks(), this.now), root).find(row => row.group.id === act.group)
-      if (act.group !== undefined && !group?.folder) throw new Error('That group cannot start a task in the shared project.')
-      const ref = act.folder ?? sharedFolderRef(root, group?.folder ?? root)
-      const folder = resolveSharedFolder(root, ref, this.shareSubfolders)
-      const checkAccess = (): void => {
-        this.groupAccess(pass, root, act.token)
-        if (resolveSharedFolder(root, ref, this.shareSubfolders) !== folder) throw new Error('The project folder changed on the host.')
+    const startTask = async (): Promise<StartedTask> => {
+      // Reserve before calling the runner. An interrupted start stays reserved until its receipt expires.
+      const stored = await this.startReceipts.reserve(key, saved).catch(error => {
+        this.remoteStarts.delete(key)
+        throw error
+      })
+      if (stored) {
+        if (stored.request !== request || stored.scope !== saved.scope)
+          throw new Error('This task request changed. Review the host’s tasks before starting again.')
+        if (!stored.task) throw new RemoteStartUnconfirmed()
+        return { key: stored.task }
       }
-      const paths = profile && act.attachments ? await this.attachmentInbox.save(profile, pass.device, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, this.now) : []
-      checkAccess()
-      let view: TaskView
+      let enteredRunner = false
       try {
-        view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
+        const offer = await this.startOffer(pass.device)
+        if (!offer?.agents.some(agent => agent.runner === act.runner)) throw new Error('That agent is unavailable on the host.')
+        const group = act.group === undefined ? undefined
+          : this.groupList(recentTasks(await this.localTasks(), this.now), root).find(row => row.group.id === act.group)
+        if (act.group !== undefined && !group?.folder) throw new Error('That group cannot start a task in the shared project.')
+        const ref = act.folder ?? sharedFolderRef(root, group?.folder ?? root)
+        const folder = resolveSharedFolder(root, ref, this.shareSubfolders)
+        const checkAccess = (): void => {
+          this.groupAccess(pass, root, act.token)
+          if (resolveSharedFolder(root, ref, this.shareSubfolders) !== folder) throw new Error('The project folder changed on the host.')
+        }
+        const paths = profile && act.attachments ? await this.attachmentInbox.save(profile, pass.device, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, this.now) : []
+        checkAccess()
+        enteredRunner = true
+        let view: TaskView
+        try {
+          view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
+        } catch (error) {
+          if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
+            receipt.review = { folder, checkAccess, until: this.now + ACT_FRESH_MS }
+          throw error
+        }
+        // Save the task key before group placement or the reply to the desktop.
+        try {
+          await this.startReceipts.finish(key, saved, view.key)
+          if (group && (group.group.kind !== 'project' || act.folder !== undefined && act.folder !== group.group.startFolder))
+            await this.options.tasks?.groups?.change({ kind: 'place', task: view.key, group: group.key })
+        } catch { throw new RemoteStartUnconfirmed() }
+        return { key: view.key, title: view.title }
       } catch (error) {
-        if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
-          receipt.review = { folder, checkAccess, until: this.now + ACT_FRESH_MS }
+        if (!enteredRunner || receipt.review) {
+          await this.startReceipts.finish(key, saved).catch(() => undefined)
+          if (!receipt.review) this.remoteStarts.delete(key)
+        }
         throw error
       }
-      if (group && (group.group.kind !== 'project' || act.folder !== undefined && act.folder !== group.group.startFolder))
-        await this.options.tasks?.groups?.change({ kind: 'place', task: view.key, group: group.key })
-      return view
     }
-    const receipt: RemoteStartReceipt = { request, until: this.now + PHONE_RETRY_MS, task: startTask() }
+    const receipt: RunningStart = { request, until: saved.until, task: startTask() }
     this.remoteStarts.set(key, receipt)
-    return { task: await receipt.task, repeated: false }
+    const started = await receipt.task
+    this.groupAccess(pass, root, act.token)
+    return started
   }
 
   private async terminalFrom(pass: Pass, { id, at, request }: Extract<Note, { kind: 'terminal-request' }>): Promise<void> {
@@ -2296,9 +2362,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         what = `Created folder ${hideSecrets(act.name)}`
       } else if (act.what === 'start-task') {
         const started = await this.startFrom(pass, act)
-        result = { startedTask: started.task.key }
-        if (started.repeated) return answer(true, undefined, result)
-        what = `Started ${started.task.title}`
+        result = { startedTask: started.key }
+        if (started.title === undefined) return answer(true, undefined, result)
+        what = `Started ${started.title}`
+      } else if (act.what === 'check-start') {
+        return answer(true, undefined, { startedTask: await this.checkStartFrom(pass, act) })
       } else if (act.what === 'task-group') {
         await this.changeGroupsFrom(pass, act)
         what = 'Updated an agent group'
@@ -2386,7 +2454,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.emit('changed')
       await answer(true, undefined, result)
     } catch (error) {
-      await answer(false, (error as Error).message)
+      if (act.what === 'start-task' && error instanceof RemoteStartUnconfirmed) await answer(true)
+      else await answer(false, (error as Error).message)
     }
   }
 

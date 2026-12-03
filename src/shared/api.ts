@@ -370,7 +370,7 @@ export interface TogleApi {
   openTaskBox(opening: import('./runner').TaskBoxOpen): Promise<void>
   /** What the task box is open with now, asked by its page when it loads. */
   taskBoxOpening(): Promise<import('./runner').TaskBoxOpen | null>
-  assignRemoteTask(request: import('./reach').RemoteAssignment, files?: import('./remote-attachments').FileInput[]): Promise<{ todoProblem?: string }>
+  assignRemoteTask(request: import('./reach').RemoteAssignment | import('./reach').RemoteStartCheck, files?: import('./remote-attachments').FileInput[]): Promise<import('./reach').RemoteAssignmentResult>
   taskBoxRemoteFolders(device: string, token: string, folder: string, offset: number): Promise<import('./reach').RemoteFolders>
   taskBoxCreateRemoteFolder(device: string, token: string, parent: string, name: string): Promise<string>
   /** Puts the task box away. */

@@ -740,6 +740,81 @@ test('only Terminal access can start a new task on the host, in its current shar
   assert.equal(tasks.done.length, 1)
 })
 
+test('a remote task start can be confirmed after the reply is lost and the server restarts', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-receipt', 'receipt']]) })
+  t.after(() => relay.close())
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-start-receipt-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tasks = new Tasks()
+  tasks.tasks = []
+  tasks.status = async () => [{ runner: 'codex', name: 'Codex', installed: true }]
+  tasks.terminal = async () => { throw new Error('No terminal needed') }
+  tasks.start = async (request, checkAccess) => {
+    checkAccess()
+    const task = { key: `codex:started-${tasks.tasks.length + 1}`, runner: 'codex', agent: 'Codex', title: request.prompt,
+      folder: request.folder, state: 'idle', updatedAt: Date.now(), mine: true, commandsRunning: false, line: '', pending: [] }
+    tasks.tasks.push(task)
+    return task
+  }
+  const store = memoryStore()
+  const hostOptions = { courier: relay.url, tasks, store, hostedBeta: true }
+  const owner = await device('Starting PC', 'computer', { courier: relay.url, account: signedIn('token-receipt'), hostedBeta: true })
+  await owner.connectAccount()
+  const host = await device('Starting server', 'server', hostOptions)
+  await add(owner, host)
+  const ownerId = owner.state().me.device
+  const hostId = host.state().me.device
+  await host.setSharedFolder(root, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
+  const offer = () => owner.remoteTasks().find(peer => peer.device === hostId && peer.online)?.start
+  const { token } = await until(offer, 'the start offer')
+  const start = { what: 'start-task', id: 'a'.repeat(24), token, runner: 'codex', text: 'Run the release checks' }
+  const target = relay.online.get(ownerId)
+  const send = target.send
+  let held
+  target.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId) {
+      const note = unlock(owner.keyFor(owner.book.get(hostId)), frame.box)
+      if (note.kind === 'acted' && note.startedTask === 'codex:started-1') { held = frame; return }
+    }
+    send(frame)
+  }
+  const interrupted = owner.startRemoteTask(hostId, start).then(() => 'confirmed', error => error.message)
+  await until(() => held, 'the relay to hold the start confirmation')
+  const saved = await store.read('reach-start-receipts')
+  assert.ok(saved, 'the task receipt is written before its reply')
+  assert.equal(saved.find(([key]) => key === `${ownerId}:${start.id}`)[1].task, 'codex:started-1')
+  assert.ok(!JSON.stringify(saved).includes(start.text))
+  assert.ok(!JSON.stringify(saved).includes(token))
+  assert.equal(tasks.tasks.length, 1)
+  target.send = send
+
+  const partial = { ...start, id: 'd'.repeat(24), text: 'Check the deployment' }
+  const write = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-start-receipts' && value.some(([, receipt]) => receipt.task === 'codex:started-2'))
+      throw new Error('disk unavailable after the runner started')
+    await write(name, value)
+  }
+  await assert.rejects(owner.startRemoteTask(hostId, partial), /did not confirm the new task/)
+  store.write = write
+  assert.equal(tasks.tasks.length, 2)
+  host.stop()
+  assert.match(await interrupted, /did not confirm the new task/)
+
+  const restarted = await device('Starting server', 'server', hostOptions)
+  const after = await until(() => offer()?.token !== token && offer(), 'the restarted server’s start offer')
+  assert.equal(restarted.state().me.device, hostId)
+  assert.equal(await owner.checkRemoteStart(hostId, start.id), 'codex:started-1')
+  assert.equal(await owner.checkRemoteStart(hostId, 'b'.repeat(24)), undefined)
+  assert.equal(await owner.checkRemoteStart(hostId, partial.id), undefined)
+  await assert.rejects(owner.startRemoteTask(hostId, { ...start, token: after.token }), /task request changed/)
+  await assert.rejects(owner.startRemoteTask(hostId, { ...partial, token: after.token }), /task request changed/)
+  await assert.rejects(owner.act(hostId, { ...start, id: 'c'.repeat(24) }), /Terminal access changed/)
+  assert.equal(tasks.tasks.length, 2)
+  await restarted.setTerminalAccess(ownerId, false)
+  await assert.rejects(owner.act(hostId, { what: 'check-start', token: after.token, id: start.id }), /Terminal access changed/)
+})
+
 test('a remote Claude folder review opens only for the desktop whose task needs it', async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-remote-folder-review-')))
   t.after(() => rm(root, { recursive: true, force: true }))

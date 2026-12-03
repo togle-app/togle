@@ -962,6 +962,26 @@ async function checkRemoteAssignment(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteStartRecovery(T, agent) {
+  const ui = await open(T, agent, 600, 'taskbox', {
+    reach: true, remoteAssignment: true, remoteStartRecovery: true, taskBoxOpening: { device: 'srv', prompt: 'Check the report' }
+  })
+  await ui.wait("document.querySelector('.taskbox-field button.primary')?.disabled === false")
+  await ui.click('.taskbox-field button.primary', 'Start')
+  await ui.wait("document.querySelector('.taskbox-field button.primary')?.textContent === 'Starting…'")
+  await ui.evaluate('window.togleUITest.loseStartReply()')
+  await ui.wait("document.querySelector('[role=status]')?.textContent === 'Waiting for build-server to reconnect.'")
+  assert.equal((await ui.calls('assignRemoteTask')).length, 1)
+  await ui.evaluate('window.togleUITest.reconnectStartHost()')
+  await ui.wait("document.querySelector('[role=status]')?.textContent === 'Task started on build-server.'")
+  const [requested, checked] = (await ui.calls('assignRemoteTask')).map(call => call.args)
+  assert.equal(requested[0].kind, 'new')
+  assert.deepEqual(checked, [{ kind: 'check-start', device: 'srv', id: requested[0].id, context: {} }])
+  assert.equal((await ui.calls('assignRemoteTask')).length, 2)
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
 async function checkRemoteFolderSetup(T, agent) {
   const ui = await open(T, agent, 600, 'taskbox', {
     reach: true, remoteAssignment: true, remoteFolderSetup: true, liveTerminal: true,
@@ -5198,6 +5218,7 @@ app.whenReady().then(async () => {
     await go(checkNoChanges)
     await go(checkTaskBoxWaits)
     await go(checkRemoteAssignment)
+    await go(checkRemoteStartRecovery)
     await go(checkRemoteFolderSetup)
     await go(checkAccountTaskActions)
     await go(checkTaskBox)

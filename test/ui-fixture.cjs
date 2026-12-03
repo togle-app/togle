@@ -23,6 +23,8 @@ module.exports = function install(fixture) {
   let holdTerminalResponse = () => {}
   let releaseTerminalResponse = () => {}
   let finishFolderCreation = () => {}
+  let loseStartReply = () => {}
+  let setStartHostOnline = () => {}
   let remoteFolderApproved = false
   let recordRemoteReply = () => {}
   const apiConnections = []
@@ -511,6 +513,14 @@ module.exports = function install(fixture) {
       pending: [], updatedAt: Date.now(), handoff: { kind: 'terminal', token: 'h'.repeat(43), interrupts: true }
     })
     const reachChanged = () => emit('onReachChanged')
+    if (fixture.remoteStartRecovery) {
+      remote[0].start.startReceipts = true
+      setStartHostOnline = online => {
+        remote[0].online = online
+        if (online) remote[0].start.token = 'c'.repeat(43)
+        reachChanged()
+      }
+    }
     setReachLink = link => { reach = { ...reach, link }; reachChanged() }
     const queuedReplies = []
     api.queueReachReply = async (device, act) => {
@@ -933,6 +943,9 @@ module.exports = function install(fixture) {
   api.openTaskBox = async opening => { record('openTaskBox', [opening]) }
   api.assignRemoteTask = async (request, files) => {
     record('assignRemoteTask', files ? [request, files.map(file => [file.name, file.bytes.length])] : [request])
+    if (fixture.remoteStartRecovery && request.kind === 'new') return new Promise(resolve => {
+      loseStartReply = () => { setStartHostOnline(false); resolve({ startPending: true }) }
+    })
     if (fixture.remoteFolderSetup && request.kind === 'new' && request.runner === 'claude' && !remoteFolderApproved)
       throw new Error('Review this folder in Claude Code before starting the task.')
     return {}
@@ -1017,6 +1030,8 @@ module.exports = function install(fixture) {
     holdTerminalResponse: op => holdTerminalResponse(op),
     releaseTerminalResponse: error => releaseTerminalResponse(error),
     finishFolderCreation: () => finishFolderCreation(),
+    loseStartReply: () => loseStartReply(),
+    reconnectStartHost: () => setStartHostOnline(true),
     recordRemoteReply: text => recordRemoteReply(text),
     setExtraTokens: n => { extraTokens = n },
     changeNativeSession: (key, id) => { runnerFind(key).sessionId = id; runnerChanged() },

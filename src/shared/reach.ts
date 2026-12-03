@@ -94,6 +94,7 @@ export interface RemoteStartOffer {
   browseFolders?: true
   createFolders?: true
   reviewClaudeFolder?: true
+  startReceipts?: true
 }
 
 /** A page of directories directly inside a shared-folder-relative path. */
@@ -133,6 +134,9 @@ export type RemoteGroupChange = { kind: 'make'; id: string; name: string } |
 export type RemoteAssignment = { device: string; id: string; prompt: string; context?: { todo?: TodoRef; remoteCall?: string } } & (
   { kind: 'existing'; task: string } | { kind: 'new'; runner: string; token: string; group?: string; folder?: string }
 )
+
+export type RemoteStartCheck = Pick<RemoteAssignment, 'device' | 'id' | 'context'> & { kind: 'check-start' }
+export type RemoteAssignmentResult = { todoProblem?: string; startPending?: true }
 
 export const remoteTaskKey = (device: string, task: string): string => `remote:${device}:${task}`
 
