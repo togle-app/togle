@@ -142,13 +142,15 @@ type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
+type TaskPublication = TaskReportBase & { snapshot: string; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
   changeOptions?: TaskChangeOptions
   canResume?: true
   waitingForResume?: ReturnType<typeof setTimeout>
   awaitingReport?: { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }
   greeted?: true
-  sent?: TaskReportBase & { snapshot: string; resumeReply?: TaskListCurrent | TaskListDelta }
+  sent?: TaskPublication
+  unconfirmed?: TaskPublication
   sending?: Promise<void>
   updatePending?: boolean
   requests?: Set<string>
@@ -2327,12 +2329,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
     const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
+    const unconfirmed = peer.unconfirmed
+    // A reader can confirm it received the report even if the relay's acknowledgment was lost.
+    if (unconfirmed?.revision === revision && unconfirmed.at === (resume?.base ?? deltaFrom)) {
+      peer.sent = unconfirmed
+      peer.unconfirmed = undefined
+      this.retainedTaskReports.delete(pass.device)
+    }
     const previous = peer.sent?.revision === revision ? peer.sent : undefined
-    const resumeReply = previous?.resumeReply
+    const previousReply = previous?.resumeReply
     const timeout = this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined
     // A retry of the same greeting keeps the report's version in case both replies arrive.
-    if (resume && resumeReply && previous?.snapshot === snapshot && matchesTaskResume(resumeReply.resume, resume, resume.base) &&
-        (resumeReply.kind === 'tasks-current' || resume.changes === true)) return this.send(pass.device, resumeReply, timeout)
+    if (resume && previousReply && previous?.snapshot === snapshot && matchesTaskResume(previousReply.resume, resume, resume.base) &&
+        (previousReply.kind === 'tasks-current' || resume.changes === true)) return this.send(pass.device, previousReply, timeout)
     // A matching base confirms the peer already has this snapshot.
     if (!resume && previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
     const { tasks: published, ...publishedSettings } = report
@@ -2355,12 +2364,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(resumeBase && confirmation ? { resume: confirmation } : {}) } : undefined
     const note: Note = unchanged && confirmation ? { kind: 'tasks-current', at, resume: confirmation } :
       delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot) ? delta : { kind: 'tasks', ...report, at }
-    // A failed delivery leaves an uncertain base. The next publication starts with a full list.
+    const resumeReply = note.kind === 'tasks-current' || (note.kind === 'task-changes' && note.resume) ? note : undefined
+    const publication = { at, revision, snapshot, metadata, tasks: published, resumeReply }
     peer.sent = undefined
+    peer.unconfirmed = publication
     await this.send(pass.device, note, timeout)
     if (current()) {
-      const resumeReply = note.kind === 'tasks-current' || (note.kind === 'task-changes' && note.resume) ? note : undefined
-      peer.sent = { at, revision, snapshot, metadata, tasks: published, resumeReply }
+      peer.sent = publication
+      peer.unconfirmed = undefined
       this.retainedTaskReports.delete(pass.device)
     }
   }

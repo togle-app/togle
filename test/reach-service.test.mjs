@@ -829,6 +829,46 @@ test('a phone receives task changes and can refresh against its current list', {
     host.send = send
     host.link.off('box', observe)
   }
+
+  const acknowledgments = [Promise.withResolvers(), Promise.withResolvers()]
+  const delivered = []
+  host.send = async (device, note, timeout) => {
+    await send(device, note, timeout)
+    if (device === phoneId && note.kind === 'task-changes' && delivered.length < acknowledgments.length) {
+      const acknowledgment = acknowledgments[delivered.length]
+      delivered.push(note)
+      await acknowledgment.promise
+    }
+  }
+  try {
+    first.title = 'An update received before its acknowledgment'
+    await ask(shown().at)
+    const received = await until(() => delivered[0]?.at === shown().at && delivered[0], 'the phone to receive the change')
+    acknowledgments[0].reject(new Error('The relay acknowledgment timed out'))
+    await until(() => !host.taskPeers.get(phoneId)?.sending, 'the host to stop waiting for the acknowledgment')
+
+    const reportCount = reports.length
+    await ask(received.at)
+    await until(() => host.taskPeers.get(phoneId)?.sent?.at === received.at, 'the refresh to confirm the received version')
+    assert.equal(reports.length, reportCount)
+
+    first.title = 'Only the change since the received update'
+    await ask(received.at)
+    const refreshed = await until(() => reports.at(-1)?.at > received.at && reports.at(-1), 'the phone to receive the refreshed list')
+    assert.equal(refreshed.kind, 'task-changes')
+    assert.equal(refreshed.base, received.at)
+    await until(() => delivered[1], 'the next acknowledgment to be held')
+    acknowledgments[1].reject(new Error('The relay acknowledgment timed out'))
+    await until(() => !host.taskPeers.get(phoneId)?.sending, 'the second acknowledgment to time out')
+
+    first.title = 'A fresh list without a confirmed base'
+    host.tasksChanged()
+    const pushed = await until(() => reports.at(-1)?.at > refreshed.at && reports.at(-1), 'the phone to receive the next push')
+    assert.equal(pushed.kind, 'tasks')
+  } finally {
+    for (const acknowledgment of acknowledgments) acknowledgment.resolve()
+    host.send = send
+  }
 })
 
 test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {
