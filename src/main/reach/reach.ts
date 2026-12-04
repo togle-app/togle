@@ -135,10 +135,12 @@ const TERMINAL_REQUEST_MS = 25_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
 const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
+const REPORTS_AT_ONCE = 2
 const CHAT_CURSOR_LIMIT = 128
 const TASK_GREETING_WAIT_MS = 500
 const RETAINED_TASK_LIST_LIMIT = 8
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
+type ReportQueue = { reads: QueuedReport[]; active: Set<string | undefined> }
 type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
@@ -315,7 +317,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly retainedTaskReports = new Map<string, { at: number; digest: string; report?: TaskReportBase }>()
   private lastTaskReportAt = 0
   private lastWakeTaskCheckAt?: number
-  private readonly reporting = new Map<string, QueuedReport[]>()
+  private readonly reporting = new Map<string, ReportQueue>()
   private readonly chatCursors = new Map<string, ChatCursor>()
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
@@ -2782,24 +2784,28 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (pass.role === 'computer' && (query.kind === 'usage' ? !this.desktopUsageFor(pass) : query.view !== 'chat')) return
     if (query.kind === 'session' && query.older && pass.role !== 'computer') return
     const key = `${pass.device}:${query.kind}`
-    const waiting = this.reporting.get(key)
-    if (waiting?.some(read => read.n === n)) return
+    const queue: ReportQueue = this.reporting.get(key) ?? { reads: [], active: new Set() }
+    if (queue.reads.some(read => read.n === n)) return
     if (!requestIsFresh(at, now, ACT_FRESH_MS)) return this.send(pass.device, { kind: 'phone-report', n, error: 'request-time' })
-    const read = { pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS }
-    if (waiting) {
-      if (waiting.length >= REPORT_QUEUE_LIMIT) await this.send(pass.device, { kind: 'phone-report', n })
-      else waiting.push(read)
-      return
-    }
-    const queue = [read]
+    if (queue.reads.length >= REPORT_QUEUE_LIMIT) return this.send(pass.device, { kind: 'phone-report', n })
+    queue.reads.push({ pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS })
     this.reporting.set(key, queue)
-    try {
-      while (queue.length) {
-        await this.replyToReport(queue[0]).catch(() => undefined)
-        queue.shift()
-      }
-    } finally {
-      this.reporting.delete(key)
+    this.replyToQueuedReports(key, queue)
+  }
+
+  private replyToQueuedReports(key: string, queue: ReportQueue): void {
+    // Another conversation can load while a read for this one is still in flight.
+    for (const read of queue.reads) {
+      if (queue.active.size >= REPORTS_AT_ONCE) break
+      const task = read.query.kind === 'session' ? read.query.task : undefined
+      if (queue.active.has(task)) continue
+      queue.active.add(task)
+      void this.replyToReport(read).finally(() => {
+        queue.active.delete(task)
+        queue.reads.splice(queue.reads.indexOf(read), 1)
+        if (queue.reads.length) this.replyToQueuedReports(key, queue)
+        else this.reporting.delete(key)
+      }).catch(() => undefined)
     }
   }
 

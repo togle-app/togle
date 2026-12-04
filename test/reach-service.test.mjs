@@ -2180,6 +2180,67 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.equal(messages.length, 3)
 })
 
+test('opening another remote Chat can finish while the previous conversation is still loading', async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-chat-reads', 'chat-reads']]) })
+  t.after(() => relay.close())
+  const tasks = new Tasks()
+  const earlier = { ...tasks.tasks[0], folder: path.resolve(tasks.tasks[0].folder) }
+  const opened = { ...earlier, key: 'codex:opened', id: 'opened' }
+  tasks.tasks = [earlier, opened]
+  tasks.phone = {
+    history: async () => null,
+    model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
+    limits: () => []
+  }
+  const host = await device('Chat host', 'computer', {
+    courier: relay.url, account: signedIn('token-chat-reads'), tasks, pilotFolder: earlier.folder,
+    desktopActivity: true, phonePilot: true, phoneActivity: true
+  })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the Chat host')
+  const hostId = host.state().me.device
+
+  for (const role of ['computer', 'phone']) {
+    await t.test(role, async t => {
+      const reader = await device('Chat reader', role, { courier: relay.url })
+      await add(host, reader)
+      await until(() => reader.remoteTasks().some(peer => peer.device === hostId &&
+        (role === 'phone' ? peer.phoneReports : peer.desktopReports)), 'the shared conversations')
+
+      const release = Promise.withResolvers()
+      t.after(() => release.resolve())
+      const details = []
+      tasks.phone.detail = async key => {
+        details.push(key)
+        if (key === earlier.key) await release.promise
+        return { task: tasks.tasks.find(task => task.key === key), log: [] }
+      }
+      const replies = new Map()
+      const receive = box => {
+        if (box.from !== hostId) return
+        const note = unlock(reader.keyFor(reader.book.get(hostId)), box)
+        if (note.kind === 'phone-report') replies.set(note.n, note.report)
+      }
+      reader.link.on('box', receive)
+      t.after(() => reader.link.off('box', receive))
+      const ask = (n, task) => reader.send(hostId, { kind: 'phone-read', n, at: Date.now(), query: { kind: 'session', task, view: 'chat' } })
+
+      await ask('earlier', earlier.key)
+      await until(() => details.length, 'the first conversation to start loading')
+      await ask('earlier-again', earlier.key)
+      await ask('opened', opened.key)
+      const current = await until(() => replies.get('opened'), 'the newly opened conversation while the earlier read is held', 2000)
+      assert.equal(current.task, opened.key)
+      assert.deepEqual(details, [earlier.key, opened.key])
+      assert.equal(replies.has('earlier'), false)
+      release.resolve()
+      await until(() => replies.get('earlier-again'), 'the queued read for the earlier conversation')
+      assert.deepEqual([...replies.keys()], ['opened', 'earlier', 'earlier-again'])
+    })
+  }
+})
+
 test('a paired desktop reads a shared conversation from its host with remote actions off', async t => {
   const tasks = new Tasks()
   const task = tasks.tasks[0]
