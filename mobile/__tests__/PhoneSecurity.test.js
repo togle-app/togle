@@ -279,6 +279,32 @@ test('overlapping phone summary checks share a request for the same host revisio
   }
 });
 
+test('a phone retries a missing first task list and accepts a delayed older host report', async () => {
+  jest.useFakeTimers();
+  const { phone, host, receive } = pairedPhone();
+  const wants = () => phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'want');
+  try {
+    await phone.greet(host);
+    expect(wants()).toHaveLength(1);
+    expect(wants()[0].greeting).toBe(true);
+    await jest.advanceTimersByTimeAsync(1_999);
+    await phone.greet(host);
+    expect(wants()).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(wants()).toHaveLength(2);
+    expect(wants()[1].greeting).toBeUndefined();
+    expect(wants()[1].resume).toBeUndefined();
+
+    await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true });
+    expect(phone.remoteTasks()[0].tasks).toEqual([expect.objectContaining({ key: task.key })]);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(wants()).toHaveLength(2);
+  } finally {
+    phone.stop();
+    jest.useRealTimers();
+  }
+});
+
 test('a phone resumes current task lists and applies authenticated changes after reconnecting', async () => {
   jest.useFakeTimers();
   const { phone, host, receive, link } = pairedPhone();

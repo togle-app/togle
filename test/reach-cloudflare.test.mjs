@@ -611,10 +611,21 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   let reportDropped = false
   let acknowledgeChanges
   let heldConfirmation
+  let waitingForFirstRetry = true
+  let droppedFirstList = false
   const held = []
   const frames = []
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
     const socket = fast.members.get(manager.device)
+    if (waitingForFirstRetry) {
+      const note = unlock(key, box)
+      if (box.from === manager.device && note.kind === 'want' && !note.greeting) waitingForFirstRetry = false
+      if (box.from === device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
+        droppedFirstList = true
+        reply()
+        return
+      }
+    }
     if (previousSocket && socket && socket !== previousSocket) {
       const note = unlock(key, box)
       frames.push({ from: box.from, note })
@@ -675,7 +686,8 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   await until(() => fast.members.has(device), 'the host to connect first')
   await desktop.start()
   const title = () => desktop.remoteTasks().find(row => row.device === device)?.tasks[0]?.title
-  await until(() => title() === task.title, 'the initial host task list')
+  await until(() => title() === task.title, 'a retry of the missing first task list')
+  assert.equal(droppedFirstList, true)
 
   const notesFrom = sender => frames.filter(frame => frame.from === sender).map(frame => frame.note)
   const kinds = notes => notes.map(note => note.kind)

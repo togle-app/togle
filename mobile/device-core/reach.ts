@@ -22,7 +22,7 @@ import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from 
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
-import { applyTaskChanges, matchesTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '../../src/shared/task-changes'
+import { applyTaskChanges, matchesTaskResume, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
@@ -62,7 +62,7 @@ export interface ReachOptions {
 }
 
 type DeviceTasks = SharedDeviceTasks & { deltaBase?: true }
-type TaskRecovery = { at: number; timer?: ReturnType<typeof setTimeout> }
+type TaskRecovery = { at: number; firstReport?: true; timer?: ReturnType<typeof setTimeout> }
 type PhoneRead = {
   device: string
   query: PhoneQuery
@@ -109,7 +109,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly remote = new Map<string, DeviceTasks>()
   /** A cached list becomes readable again after a report or confirmation on the current connection. */
   private readonly receivedReports = new Set<string>()
-  private readonly taskResumes = new Map<string, TaskResume & { timer: ReturnType<typeof setTimeout> }>()
+  private readonly awaitingTaskReports = new Map<string, { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }>()
   private readonly taskRecoveries = new Map<string, TaskRecovery>()
   private readonly taskRefreshes = new Map<string, { base?: number; sent: Promise<void> }>()
   private readonly keys = new Map<string, Buffer>()
@@ -527,7 +527,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.book.remove(this.identity!, device, this.now)
     this.remote.delete(device)
     this.receivedReports.delete(device)
-    this.clearTaskResume(device)
+    this.clearAwaitingTaskReport(device)
     this.clearTaskRecovery(device)
     this.taskRefreshes.delete(device)
     this.keys.delete(device)
@@ -580,7 +580,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
     await Promise.all([...this.online].map(async device => {
       const peer = this.book?.trusted(device, this.now)
-      if (device === this.identity?.device || !peer || peer.role === 'phone' || this.taskRecoveries.has(device) || this.taskResumes.has(device)) return
+      if (device === this.identity?.device || !peer || peer.role === 'phone' || this.taskRecoveries.has(device) || this.awaitingTaskReports.has(device)) return
       const snapshot = this.remote.get(device)
       const base = snapshot?.deltaBase && this.receivedReports.has(device) ? snapshot.at : undefined
       const pending = this.taskRefreshes.get(device)
@@ -662,30 +662,34 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private clearTaskSync(): void {
     this.taskRefreshes.clear()
     this.receivedReports.clear()
-    for (const device of this.taskResumes.keys()) this.clearTaskResume(device)
+    for (const device of this.awaitingTaskReports.keys()) this.clearAwaitingTaskReport(device)
     for (const device of this.taskRecoveries.keys()) this.clearTaskRecovery(device)
   }
 
-  private clearTaskResume(device: string): void {
-    clearTimeout(this.taskResumes.get(device)?.timer)
-    this.taskResumes.delete(device)
+  private clearAwaitingTaskReport(device: string): void {
+    clearTimeout(this.awaitingTaskReports.get(device)?.timer)
+    this.awaitingTaskReports.delete(device)
   }
 
   private acceptTaskReport(report: DeviceTasks): void {
     this.clearTaskRecovery(report.device)
-    this.clearTaskResume(report.device)
+    this.clearAwaitingTaskReport(report.device)
     this.remote.set(report.device, report)
     this.receivedReports.add(report.device)
     this.checkPhoneRequests()
     this.emit('changed')
   }
 
-  private recoverTaskReport(device: string, at: number): void {
-    this.clearTaskResume(device)
+  private recoverTaskReport(device: string, at: number, firstReport = false): void {
+    this.clearAwaitingTaskReport(device)
     const current = this.taskRecoveries.get(device)
-    if (current) { current.at = Math.max(current.at, at); return }
+    if (current) {
+      current.at = Math.max(current.at, at)
+      if (!firstReport) current.firstReport = undefined
+      return
+    }
     if (!this.online.has(device)) return
-    const recovery: TaskRecovery = { at }
+    const recovery: TaskRecovery = { at, ...(firstReport ? { firstReport: true } : {}) }
     this.taskRecoveries.set(device, recovery)
     this.checkPhoneRequests()
     this.emit('changed')
@@ -709,7 +713,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.online.delete(device)
       if (!this.options.cloudflareOnly || this.options.kind !== 'phone') this.remote.delete(device)
       this.receivedReports.delete(device)
-      this.clearTaskResume(device)
+      this.clearAwaitingTaskReport(device)
       this.clearTaskRecovery(device)
       this.taskRefreshes.delete(device)
     }
@@ -935,14 +939,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     try {
       const book = this.send(device, this.bookNote(pass))
       if (this.options.cloudflareOnly && this.options.kind === 'phone') {
+        if (pass.role === 'phone' || this.awaitingTaskReports.has(device) || this.taskRecoveries.has(device)) {
+          await book
+          return
+        }
         const cached = this.remote.get(device)
         let resume: TaskResumeRequest | undefined
-        if (cached?.deltaBase && !this.receivedReports.has(device)) {
-          this.clearTaskResume(device)
-          resume = { base: cached.at, nonce: randomBytes(12).toString('base64url'), changes: true }
-          const timer = setTimeout(() => this.recoverTaskReport(device, 0), TASK_RESUME_WAIT_MS)
+        if (!this.receivedReports.has(device)) {
+          if (cached?.deltaBase) resume = { base: cached.at, nonce: randomBytes(12).toString('base64url'), changes: true }
+          const timer = setTimeout(() => this.recoverTaskReport(device, 0, resume === undefined), TASK_REPORT_WAIT_MS)
           timer.unref?.()
-          this.taskResumes.set(device, { ...resume, timer })
+          this.awaitingTaskReports.set(device, { resume, timer })
         }
         await Promise.allSettled([book, this.wantTasks(device, { greeting: true, ...(resume ? { resume } : {}) })])
         return
@@ -1022,7 +1029,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           if (!this.book!.wasRemoved(device)) continue
           this.remote.delete(device)
           this.receivedReports.delete(device)
-          this.clearTaskResume(device)
+          this.clearAwaitingTaskReport(device)
         }
         const me = this.book!.trusted(this.identity.device, this.now)
         const incoming = this.options.cloudflareOnly && me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
@@ -1040,7 +1047,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const recovery = this.taskRecoveries.get(pass.device)
         if (note.at < Math.max(previous?.at ?? 0, recovery?.at ?? 0)) return
         const snapshot = readTaskSnapshot(note.tasks)
-        if (recovery && (!snapshot.deltaBase || !taskReportTime(note.at))) return
+        // Older hosts can supply the first list even if it cannot serve as a base for changes.
+        if (recovery && !recovery.firstReport && (!snapshot.deltaBase || !taskReportTime(note.at))) return
         this.acceptTaskReport({
           device: pass.device, name: pass.name, role: pass.role, online: true, at: note.at, tasks: snapshot.tasks,
           ...(snapshot.deltaBase && taskReportTime(note.at) ? { deltaBase: true } : {}),
@@ -1055,7 +1063,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           !taskReportTime(note.base) || note.at <= note.base) return
         const resumed = note.resume !== undefined
         if (resumed && (!this.online.has(pass.device) ||
-            !matchesTaskResume(note.resume, this.taskResumes.get(pass.device), note.base))) return
+            !matchesTaskResume(note.resume, this.awaitingTaskReports.get(pass.device)?.resume, note.base))) return
         const previous = resumed || this.receivedReports.has(pass.device) ? this.remote.get(pass.device) : undefined
         if (previous && note.at <= previous.at) return
         if (!validTaskChanges(note)) return this.recoverTaskReport(pass.device, previous?.at ?? 0)
@@ -1070,7 +1078,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       case 'tasks-current': {
         if (this.options.kind !== 'phone' || pass.role === 'phone' || !this.online.has(pass.device) ||
             !taskReportTime(note.at)) return
-        const pending = this.taskResumes.get(pass.device)
+        const pending = this.awaitingTaskReports.get(pass.device)?.resume
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })

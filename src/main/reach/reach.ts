@@ -40,7 +40,7 @@ import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPictur
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
-import { applyTaskChanges, isTaskResume, matchesTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '@shared/task-changes'
+import { applyTaskChanges, isTaskResume, matchesTaskResume, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -141,7 +141,7 @@ type TaskPeer = {
   changeOptions?: TaskChangeOptions
   canResume?: true
   waitingForResume?: ReturnType<typeof setTimeout>
-  resuming?: TaskResume & { timer: ReturnType<typeof setTimeout> }
+  awaitingReport?: { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }
   greeted?: true
   sent?: TaskReportBase & { snapshot: string }
   sending?: Promise<void>
@@ -2172,7 +2172,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         await Promise.allSettled([
           book,
           pass.role !== 'server' && this.options.tasks ? this.greetTasks(pass) : undefined,
-          this.options.kind !== 'server' ? this.wantTasks(device, true) : undefined
+          this.options.kind !== 'server' && pass.role !== 'phone' ? this.wantTasks(device, true) : undefined
         ])
         return
       }
@@ -2215,7 +2215,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private resetTaskPeer(device: string, reconnecting = false): void {
     const peer = this.taskPeers.get(device)
     clearTimeout(peer?.recovery?.timer)
-    clearTimeout(peer?.resuming?.timer)
+    clearTimeout(peer?.awaitingReport?.timer)
     clearTimeout(peer?.waitingForResume)
     if (!reconnecting || !this.options.cloudflareOnly) this.retainedTaskReports.delete(device)
     else if (peer?.canResume && peer.sent && this.book?.trusted(device, this.now)) {
@@ -2239,16 +2239,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private wantTasks(device: string, greeting = false): Promise<void> {
     const computer = this.options.kind === 'computer'
     const pass = this.book?.trusted(device, this.now)
-    const base = this.remote.get(device)?.at
     let resume: TaskResumeRequest | undefined
     if (computer && greeting && this.options.cloudflareOnly && pass && pass.role !== 'phone' &&
-        !this.receivedReports.has(device) && taskReportTime(base)) {
+        !this.receivedReports.has(device)) {
       const peer = this.taskPeer(device)
-      clearTimeout(peer.resuming?.timer)
-      resume = { base, nonce: randomBytes(12).toString('base64url'), changes: true }
-      const timer = setTimeout(() => this.recoverTaskReport(pass, 0), TASK_RESUME_WAIT_MS)
+      if (peer.awaitingReport || peer.recovery) return Promise.resolve()
+      const base = this.remote.get(device)?.at
+      if (taskReportTime(base)) resume = { base, nonce: randomBytes(12).toString('base64url'), changes: true }
+      const timer = setTimeout(() => this.recoverTaskReport(pass, 0), TASK_REPORT_WAIT_MS)
       timer.unref?.()
-      peer.resuming = { ...resume, timer }
+      peer.awaitingReport = { resume, timer }
     }
     return this.send(device, { kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
       ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {}) })
@@ -2459,8 +2459,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const { device } = report
     const peer = this.taskPeers.get(device)
     if (peer) {
-      clearTimeout(peer.resuming?.timer)
-      peer.resuming = undefined
+      clearTimeout(peer.awaitingReport?.timer)
+      peer.awaitingReport = undefined
     }
     if (peer?.recovery) {
       clearTimeout(peer.recovery.timer)
@@ -2476,8 +2476,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private recoverTaskReport(pass: Pass, at: number): void {
     const { device, role } = pass
     const peer = this.taskPeer(device)
-    clearTimeout(peer.resuming?.timer)
-    peer.resuming = undefined
+    clearTimeout(peer.awaitingReport?.timer)
+    peer.awaitingReport = undefined
     if (peer.recovery) {
       peer.recovery.at = Math.max(peer.recovery.at, at)
       return
@@ -2583,7 +2583,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           !taskReportTime(note.base) || note.at <= note.base) return
         const resumed = note.resume !== undefined
         if (resumed && (!this.online.has(pass.device) ||
-            !matchesTaskResume(note.resume, this.taskPeers.get(pass.device)?.resuming, note.base))) return
+            !matchesTaskResume(note.resume, this.taskPeers.get(pass.device)?.awaitingReport?.resume, note.base))) return
         const previous = this.remote.get(pass.device)
         if (previous && note.at <= previous.at) return
         // A malformed report must not set the minimum version of its replacement.
@@ -2598,7 +2598,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       case 'tasks-current': {
         if (this.options.kind !== 'computer' || pass.role === 'phone' || !this.online.has(pass.device) ||
             !taskReportTime(note.at)) return
-        const pending = this.taskPeers.get(pass.device)?.resuming
+        const pending = this.taskPeers.get(pass.device)?.awaitingReport?.resume
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })
