@@ -279,7 +279,7 @@ test('overlapping phone summary checks share a request for the same host revisio
   }
 });
 
-test('a phone waits for its current task confirmation and recovers when it is missed', async () => {
+test('a phone resumes current task lists and applies authenticated changes after reconnecting', async () => {
   jest.useFakeTimers();
   const { phone, host, receive, link } = pairedPhone();
   const row = { ...task, pending: [], commandsRunning: false, updatedAt: 3, canSend: true };
@@ -306,14 +306,22 @@ test('a phone waits for its current task confirmation and recovers when it is mi
     const next = reconnect();
     expect(next.base).toBe(11);
     expect(next.nonce).not.toBe(resume.nonce);
-    await receive(confirmation);
+    const change = { kind: 'task-changes', at: 12, base: next.base, resume: { base: next.base, nonce: next.nonce },
+      changed: [], status: [{ key: row.key, title: 'Updated while away' }] };
+    await receive({ ...change, resume: { ...change.resume, nonce: resume.nonce } });
+    expect(phone.remoteTasks()).toEqual([]);
+    await receive(change);
+    expect(phone.remoteTasks()[0]).toMatchObject({ at: 12, tasks: [{ title: 'Updated while away' }] });
+
+    expect(reconnect().base).toBe(12);
+    await receive(change);
     expect(phone.remoteTasks()).toEqual([]);
     await jest.advanceTimersByTimeAsync(2_000);
     expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want' });
     expect(phone.send.mock.lastCall[1].resume).toBeUndefined();
 
-    await receive({ kind: 'tasks', at: 12, tasks: [row], phoneReports: true, canAct: false });
-    expect(phone.remoteTasks()[0]).toMatchObject({ at: 12, canAct: false });
+    await receive({ kind: 'tasks', at: 13, tasks: [row], phoneReports: true, canAct: false });
+    expect(phone.remoteTasks()[0]).toMatchObject({ at: 13, canAct: false });
   } finally {
     phone.stop();
     jest.useRealTimers();

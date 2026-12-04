@@ -40,7 +40,7 @@ import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPictur
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
-import { applyTaskChanges, isTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskSyncFeatures } from '@shared/task-changes'
+import { applyTaskChanges, isTaskResume, matchesTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -131,17 +131,19 @@ const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
 const CHAT_CURSOR_LIMIT = 128
 const TASK_GREETING_WAIT_MS = 500
+const RETAINED_TASK_LIST_LIMIT = 8
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
 type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
+type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
 type TaskPeer = {
   changeOptions?: TaskChangeOptions
   canResume?: true
   waitingForResume?: ReturnType<typeof setTimeout>
   resuming?: TaskResume & { timer: ReturnType<typeof setTimeout> }
   greeted?: true
-  sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
+  sent?: TaskReportBase & { snapshot: string }
   sending?: Promise<void>
   updatePending?: boolean
   requests?: Set<string>
@@ -300,7 +302,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }>()
   private readonly outbox: ReplyOutbox
   private readonly taskPeers = new Map<string, TaskPeer>()
-  private readonly retainedTaskReports = new Map<string, { at: number; digest: string }>()
+  private readonly retainedTaskReports = new Map<string, { at: number; digest: string; report?: TaskReportBase }>()
   private lastTaskReportAt = 0
   private readonly reporting = new Map<string, QueuedReport[]>()
   private readonly chatCursors = new Map<string, ChatCursor>()
@@ -2217,8 +2219,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     clearTimeout(peer?.waitingForResume)
     if (!reconnecting || !this.options.cloudflareOnly) this.retainedTaskReports.delete(device)
     else if (peer?.canResume && peer.sent && this.book?.trusted(device, this.now)) {
-      const { at, snapshot } = peer.sent
-      this.retainedTaskReports.set(device, { at, digest: createHash('sha256').update(snapshot).digest('base64url') })
+      const { snapshot, ...report } = peer.sent
+      const digest = createHash('sha256').update(snapshot).digest('base64url')
+      this.retainedTaskReports.delete(device)
+      this.retainedTaskReports.set(device, { at: report.at, digest, report })
+      // Older entries can still confirm a match using their digest.
+      for (const older of [...this.retainedTaskReports.values()].slice(0, -RETAINED_TASK_LIST_LIMIT)) older.report = undefined
     }
     this.taskPeers.delete(device)
     this.receivedReports.delete(device)
@@ -2234,12 +2240,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const computer = this.options.kind === 'computer'
     const pass = this.book?.trusted(device, this.now)
     const base = this.remote.get(device)?.at
-    let resume: TaskResume | undefined
+    let resume: TaskResumeRequest | undefined
     if (computer && greeting && this.options.cloudflareOnly && pass && pass.role !== 'phone' &&
         !this.receivedReports.has(device) && taskReportTime(base)) {
       const peer = this.taskPeer(device)
       clearTimeout(peer.resuming?.timer)
-      resume = { base, nonce: randomBytes(12).toString('base64url') }
+      resume = { base, nonce: randomBytes(12).toString('base64url'), changes: true }
       const timer = setTimeout(() => this.recoverTaskReport(pass, 0), TASK_RESUME_WAIT_MS)
       timer.unref?.()
       peer.resuming = { ...resume, timer }
@@ -2249,7 +2255,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, deltaFrom = updated ? true : undefined, resume }: {
-    updated?: () => Promise<TaskView[]>; revision?: number; deltaFrom?: true | number; resume?: TaskResume
+    updated?: () => Promise<TaskView[]>; revision?: number; deltaFrom?: true | number; resume?: TaskResumeRequest
   } = {}): Promise<void> {
     const peer = this.taskPeer(pass.device)
     // A publication queued behind a full reply reads the tasks after that reply.
@@ -2264,7 +2270,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     })
   }
 
-  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number, deltaFrom?: true | number, resume?: TaskResume): Promise<void> {
+  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number, deltaFrom?: true | number, resume?: TaskResumeRequest): Promise<void> {
     const canAct = this.canActFrom(pass.device)
     const current = () => revision === this.sharingRevision && this.taskPeers.get(pass.device) === peer && canAct === this.canActFrom(pass.device)
     if (!current()) return
@@ -2317,14 +2323,21 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const { tasks: published, ...publishedSettings } = report
     const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
+    const confirmation = resume && at > resume.base ? { base: resume.base, nonce: resume.nonce } : undefined
+    const retained = confirmation && !peer.sent ? this.retainedTaskReports.get(pass.device) : undefined
+    const retainedBase = retained?.at === confirmation?.base ? retained : undefined
+    const sentBase = previous?.at === confirmation?.base ? previous : undefined
+    const unchanged = confirmation && (sentBase?.snapshot === snapshot ||
+      (retainedBase && retainedBase.digest === createHash('sha256').update(snapshot).digest('base64url')))
+    const cached = sentBase ?? retainedBase?.report
+    const resumeBase = resume?.changes === true && cached?.revision === revision ? cached : undefined
     const allowChanges = deltaFrom === true || (deltaFrom !== undefined && deltaFrom === previous?.at)
-    const changes = allowChanges && peer.changeOptions && previous?.metadata === metadata
-      ? taskChanges(previous.tasks, published, peer.changeOptions) : undefined
-    const delta: Note | undefined = changes && previous ? { kind: 'task-changes', at, base: previous.at, ...changes } : undefined
-    const retained = resume && !peer.sent ? this.retainedTaskReports.get(pass.device) : undefined
-    const unchanged = resume && at > resume.base && (previous?.at === resume.base && previous.snapshot === snapshot ||
-      (retained?.at === resume.base && retained.digest === createHash('sha256').update(snapshot).digest('base64url')))
-    const note: Note = unchanged ? { kind: 'tasks-current', at, resume } :
+    const base = resumeBase ?? (allowChanges ? previous : undefined)
+    const changes = !unchanged && peer.changeOptions && base?.metadata === metadata
+      ? taskChanges(base.tasks, published, peer.changeOptions) : undefined
+    const delta: Note | undefined = changes && base ? { kind: 'task-changes', at, base: base.at, ...changes,
+      ...(resumeBase && confirmation ? { resume: confirmation } : {}) } : undefined
+    const note: Note = unchanged && confirmation ? { kind: 'tasks-current', at, resume: confirmation } :
       delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot) ? delta : { kind: 'tasks', ...report, at }
     // A failed delivery leaves an uncertain base. The next publication starts with a full list.
     peer.sent = undefined
@@ -2568,6 +2581,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       case 'task-changes': {
         if (this.options.kind === 'server' || pass.role === 'phone' || !taskReportTime(note.at) ||
           !taskReportTime(note.base) || note.at <= note.base) return
+        const resumed = note.resume !== undefined
+        if (resumed && (!this.online.has(pass.device) ||
+            !matchesTaskResume(note.resume, this.taskPeers.get(pass.device)?.resuming, note.base))) return
         const previous = this.remote.get(pass.device)
         if (previous && note.at <= previous.at) return
         // A malformed report must not set the minimum version of its replacement.
@@ -2575,16 +2591,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (!previous || previous.at !== note.base) return this.recoverTaskReport(pass, note.at)
         const tasks = applyTaskChanges(previous.tasks, note)
         if (!tasks) return this.recoverTaskReport(pass, previous.at)
-        if (!this.receivedReports.has(pass.device)) return this.recoverTaskReport(pass, note.at)
-        this.acceptTaskReport({ ...previous, tasks, at: note.at })
+        if (!resumed && !this.receivedReports.has(pass.device)) return this.recoverTaskReport(pass, note.at)
+        this.acceptTaskReport({ ...previous, name: pass.name, role: pass.role, online: true, tasks, at: note.at })
         return
       }
       case 'tasks-current': {
         if (this.options.kind !== 'computer' || pass.role === 'phone' || !this.online.has(pass.device) ||
-            !isTaskResume(note.resume) || !taskReportTime(note.at) || note.at <= note.resume.base) return
+            !taskReportTime(note.at)) return
         const pending = this.taskPeers.get(pass.device)?.resuming
         const cached = this.remote.get(pass.device)
-        if (pending?.nonce === note.resume.nonce && pending.base === note.resume.base && cached?.at === pending.base)
+        if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })
         return
       }
@@ -2595,8 +2611,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         peer.canResume = this.options.cloudflareOnly && note.taskResume === true ? true : undefined
         clearTimeout(peer.waitingForResume)
         peer.waitingForResume = undefined
-        const resume = peer.canResume && note.greeting === true && isTaskResume(note.resume)
-          ? { base: note.resume.base, nonce: note.resume.nonce } : undefined
+        const resume: TaskResumeRequest | undefined = peer.canResume && note.greeting === true && isTaskResume(note.resume)
+          ? { base: note.resume.base, nonce: note.resume.nonce, ...(note.resume.changes === true ? { changes: true } : {}) } : undefined
         const deltaFrom = peer.changeOptions && (peer.greeted && note.greeting === true ? true
           : taskReportTime(note.base) ? note.base : undefined)
         peer.greeted = undefined

@@ -598,7 +598,7 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.deepEqual(store.values.get('reach-book'), saved)
 })
 
-test('Cloudflare confirms unchanged tasks on reconnect and repairs missed reports', async t => {
+test('Cloudflare confirms or updates cached tasks on reconnect and repairs missed reports', async t => {
   const manager = makeIdentity()
   const hostIdentity = makeIdentity()
   const { device, sign, agree } = hostIdentity
@@ -619,7 +619,11 @@ test('Cloudflare confirms unchanged tasks on reconnect and repairs missed report
       const note = unlock(key, box)
       frames.push({ from: box.from, note })
       if (note.kind === 'book') { forward(); held.push(reply); return }
-      if (note.kind === 'tasks-current') { heldConfirmation = forward; reply(); return }
+      if (note.kind === 'tasks-current' || (note.kind === 'task-changes' && note.resume)) {
+        heldConfirmation = forward
+        reply()
+        return
+      }
       if (skipReport && note.kind === 'tasks') { skipReport = false; reportDropped = true; reply(); return }
       if (reportDropped && note.kind === 'task-changes') { forward(); acknowledgeChanges = reply; return }
       if (note.kind === 'want' && !note.greeting && acknowledgeChanges) {
@@ -641,21 +645,30 @@ test('Cloudflare confirms unchanged tasks on reconnect and repairs missed report
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
   let resumeEnabled = false
+  let resumeChangesEnabled = true
   const send = desktop.send.bind(desktop)
   desktop.send = (device, note) => {
-    if (resumeEnabled || note.kind !== 'want') return send(device, note)
-    const { taskResume: _capability, resume: _request, ...legacy } = note
-    return send(device, legacy)
+    if (note.kind !== 'want') return send(device, note)
+    if (!resumeEnabled) {
+      const { taskResume: _capability, resume: _request, ...legacy } = note
+      return send(device, legacy)
+    }
+    if (note.resume && !resumeChangesEnabled) {
+      const { changes: _unsupported, ...resume } = note.resume
+      return send(device, { ...note, resume })
+    }
+    return send(device, note)
   }
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
   const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder: os.tmpdir(), mine: true,
     state: 'working', commandsRunning: false, pending: [], line: 'Working', updatedAt: Date.now() }
+  const quiet = { ...task, key: 'codex:quiet', id: 'quiet', title: 'Quiet task', updatedAt: task.updatedAt - 1 }
   hostStore.values.set('reach-identity', hostIdentity)
   hostStore.values.set('reach-book', { standing: 'member', book: book.for(hostPass), relayPass: issueRelayPass(manager, account, hostPass), sharingKey })
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: task.folder, actOnThis: true })
   const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
-    tasks: { list: async () => [{ ...task }] } })
+    tasks: { list: async () => [{ ...task }, quiet] } })
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
   fast.allowServer()
   await host.start()
@@ -722,11 +735,31 @@ test('Cloudflare confirms unchanged tasks on reconnect and repairs missed report
     const want = notesFrom(manager.device).find(note => note.kind === 'want')
     const confirmation = notesFrom(device).find(note => note.kind === 'tasks-current')
     assert.equal(want.resume.base, cached.at)
-    assert.deepEqual(confirmation.resume, want.resume)
+    assert.deepEqual(confirmation.resume, { base: want.resume.base, nonce: want.resume.nonce })
     assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks-current'])
     heldConfirmation()
     await until(() => view().online && view().at === confirmation.at, 'the confirmed list to become current')
     assert.equal(view().tasks, cached.tasks)
+  } finally { finish() }
+
+  const beforeChange = view()
+  disconnect()
+  try {
+    await until(() => !host.online.has(manager.device), 'the reader to go offline before a task changes')
+    task.title = 'Work changed while offline'
+    task.updatedAt = Date.now()
+    await until(() => notesFrom(device).length >= 2, 'the host to reply to the reconnect')
+    const [, change] = notesFrom(device)
+    assert.equal(change.kind, 'task-changes')
+    assert.equal(change.base, beforeChange.at)
+    assert.equal(change.resume.base, beforeChange.at)
+    assert.equal(change.resume.nonce, notesFrom(manager.device).find(note => note.kind === 'want').resume.nonce)
+    assert.deepEqual(change.changed, [])
+    assert.deepEqual(change.status, [{ key: task.key, title: task.title, updatedAt: task.updatedAt }])
+    assert.equal(view().online, false, 'the reader waits for the changed list to arrive')
+    heldConfirmation()
+    await until(() => view().online && title() === task.title, 'the change to make the cached list current')
+    assert.equal(view().tasks.find(row => row.key === quiet.key), beforeChange.tasks.find(row => row.key === quiet.key))
   } finally { finish() }
 
   disconnect()
@@ -743,6 +776,17 @@ test('Cloudflare confirms unchanged tasks on reconnect and repairs missed report
     await host.setActOnThis(false)
     await until(() => view().online && view().canAct === false, 'the changed access to reach the reader')
     assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
+  } finally { finish() }
+
+  resumeChangesEnabled = false
+  disconnect()
+  try {
+    await until(() => !host.online.has(manager.device), 'the confirmation-only reader to go offline')
+    task.title = 'Full update for an older reader'
+    task.updatedAt = Date.now()
+    await until(() => view().online && title() === task.title, 'the full list to reach the older reader')
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
+    assert.ok(notesFrom(manager.device).find(note => note.kind === 'want')?.resume)
   } finally { finish() }
   assert.deepEqual(fast.errors, [])
 })

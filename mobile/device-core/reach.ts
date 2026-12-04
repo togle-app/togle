@@ -22,7 +22,7 @@ import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from 
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
-import { applyTaskChanges, isTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskSyncFeatures } from '../../src/shared/task-changes'
+import { applyTaskChanges, matchesTaskResume, TASK_RESUME_WAIT_MS, TASK_SYNC_FEATURES, validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
@@ -936,10 +936,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       const book = this.send(device, this.bookNote(pass))
       if (this.options.cloudflareOnly && this.options.kind === 'phone') {
         const cached = this.remote.get(device)
-        let resume: TaskResume | undefined
+        let resume: TaskResumeRequest | undefined
         if (cached?.deltaBase && !this.receivedReports.has(device)) {
           this.clearTaskResume(device)
-          resume = { base: cached.at, nonce: randomBytes(12).toString('base64url') }
+          resume = { base: cached.at, nonce: randomBytes(12).toString('base64url'), changes: true }
           const timer = setTimeout(() => this.recoverTaskReport(device, 0), TASK_RESUME_WAIT_MS)
           timer.unref?.()
           this.taskResumes.set(device, { ...resume, timer })
@@ -1053,7 +1053,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       case 'task-changes': {
         if (this.options.kind !== 'phone' || pass.role === 'phone' || !taskReportTime(note.at) ||
           !taskReportTime(note.base) || note.at <= note.base) return
-        const previous = this.receivedReports.has(pass.device) ? this.remote.get(pass.device) : undefined
+        const resumed = note.resume !== undefined
+        if (resumed && (!this.online.has(pass.device) ||
+            !matchesTaskResume(note.resume, this.taskResumes.get(pass.device), note.base))) return
+        const previous = resumed || this.receivedReports.has(pass.device) ? this.remote.get(pass.device) : undefined
         if (previous && note.at <= previous.at) return
         if (!validTaskChanges(note)) return this.recoverTaskReport(pass.device, previous?.at ?? 0)
         if (!previous?.deltaBase || previous.at !== note.base || this.taskRecoveries.has(pass.device))
@@ -1061,15 +1064,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const merged = applyTaskChanges(previous.tasks, note)
         const snapshot = merged && readTaskSnapshot(merged)
         if (!snapshot?.deltaBase) return this.recoverTaskReport(pass.device, previous.at)
-        this.acceptTaskReport({ ...previous, ...snapshot, at: note.at })
+        this.acceptTaskReport({ ...previous, ...snapshot, name: pass.name, role: pass.role, online: true, at: note.at })
         return
       }
       case 'tasks-current': {
         if (this.options.kind !== 'phone' || pass.role === 'phone' || !this.online.has(pass.device) ||
-            !isTaskResume(note.resume) || !taskReportTime(note.at) || note.at <= note.resume.base) return
+            !taskReportTime(note.at)) return
         const pending = this.taskResumes.get(pass.device)
         const cached = this.remote.get(pass.device)
-        if (pending?.nonce === note.resume.nonce && pending.base === note.resume.base && cached?.at === pending.base)
+        if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })
         return
       }
