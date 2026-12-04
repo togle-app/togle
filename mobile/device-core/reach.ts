@@ -107,6 +107,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
   private readonly taskRecoveries = new Map<string, TaskRecovery>()
+  private readonly taskRefreshes = new Map<string, { base?: number; sent: Promise<void> }>()
   private readonly keys = new Map<string, Buffer>()
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
@@ -179,7 +180,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     clearInterval(this.renewing)
     clearTimeout(this.sharing)
     this.link?.stop()
-    this.clearTaskRecoveries()
+    this.clearTaskSync()
     this.cancelPhoneReads()
     for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Togle is closing.')) }
     this.asked.clear()
@@ -517,6 +518,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.book.remove(this.identity!, device, this.now)
     this.remote.delete(device)
     this.clearTaskRecovery(device)
+    this.taskRefreshes.delete(device)
     this.keys.delete(device)
     await this.saveBook()
     await this.sendBookToAll()
@@ -567,10 +569,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
     await Promise.all([...this.online].map(async device => {
       const peer = this.book?.trusted(device, this.now)
-      if (device !== this.identity?.device && peer && peer.role !== 'phone' && !this.taskRecoveries.has(device)) {
-        const snapshot = this.remote.get(device)
-        await this.wantTasks(device, { base: snapshot?.deltaBase ? snapshot.at : undefined }).catch(() => undefined)
-      }
+      if (device === this.identity?.device || !peer || peer.role === 'phone' || this.taskRecoveries.has(device)) return
+      const snapshot = this.remote.get(device)
+      const base = snapshot?.deltaBase ? snapshot.at : undefined
+      const pending = this.taskRefreshes.get(device)
+      if (pending && pending.base === base) return pending.sent
+      const refresh = { base, sent: this.wantTasks(device, { base }).catch(() => undefined) }
+      this.taskRefreshes.set(device, refresh)
+      await refresh.sent
+      if (this.taskRefreshes.get(device) === refresh) this.taskRefreshes.delete(device)
     }))
   }
 
@@ -640,7 +647,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.taskRecoveries.delete(device)
   }
 
-  private clearTaskRecoveries(): void {
+  private clearTaskSync(): void {
+    this.taskRefreshes.clear()
     for (const device of this.taskRecoveries.keys()) this.clearTaskRecovery(device)
   }
 
@@ -679,6 +687,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.online.delete(device)
       this.remote.delete(device)
       this.clearTaskRecovery(device)
+      this.taskRefreshes.delete(device)
     }
   }
 
@@ -687,7 +696,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (link.state !== 'member') {
         this.online.clear()
         this.remote.clear()
-        this.clearTaskRecoveries()
+        this.clearTaskSync()
         this.checkPhoneRequests()
       }
       if (this.invitation?.joining && (link.state === 'connecting' || link.state === 'refused' || link.state === 'off')) {
@@ -748,7 +757,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   private async welcomed(member: boolean, first: boolean, group: boolean, online: string[], owner?: string): Promise<void> {
     const identity = this.identity!
-    this.clearTaskRecoveries()
+    this.clearTaskSync()
     this.online.clear()
     for (const device of online) this.online.add(device)
     this.addFromAnother = !member && group
@@ -1144,7 +1153,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.code = undefined
     this.codeWanted = false
     this.remote.clear()
-    this.clearTaskRecoveries()
+    this.clearTaskSync()
     this.shared.clear()
     this.online.clear()
     this.keys.clear()

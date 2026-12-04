@@ -242,6 +242,42 @@ test('the phone starts task sync before the greeting reply and repairs a missed 
   }
 });
 
+test('overlapping phone summary checks share a request for the same host revision', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const requests = [];
+  phone.send.mockImplementation((_device, note) => new Promise((resolve, reject) => {
+    requests.push({ base: note.base, resolve, reject });
+  }));
+  const row = { ...task, pending: [], commandsRunning: false, updatedAt: 3 };
+  try {
+    await receive({ kind: 'tasks', at: 10, phoneReports: true, tasks: [row] });
+    const first = phone.refreshSessionSummaries();
+    const repeated = phone.refreshSessionSummaries();
+    expect(requests.map(request => request.base)).toEqual([10]);
+    requests[0].reject(new Error('The relay did not reply.'));
+    await Promise.all([first, repeated]);
+
+    const retry = phone.refreshSessionSummaries();
+    await receive({ kind: 'task-changes', at: 11, base: 10, changed: [], status: [{ key: row.key, title: 'Updated task' }] });
+    const current = phone.refreshSessionSummaries();
+    expect(requests.map(request => request.base)).toEqual([10, 10, 11]);
+
+    requests[1].resolve();
+    await retry;
+    const repeatedCurrent = phone.refreshSessionSummaries();
+    expect(requests.map(request => request.base)).toEqual([10, 10, 11]);
+    requests[2].resolve();
+    await Promise.all([current, repeatedCurrent]);
+
+    const later = phone.refreshSessionSummaries();
+    expect(requests.map(request => request.base)).toEqual([10, 10, 11, 11]);
+    requests[3].resolve();
+    await later;
+  } finally {
+    phone.stop();
+  }
+});
+
 test('phone Chat refreshes with a short cursor and restores the unchanged rows', async () => {
   const { phone, host, receive } = pairedPhone();
   const query = { kind: 'session', task: task.key, view: 'chat' };
