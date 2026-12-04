@@ -221,6 +221,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly remoteStarts = new Map<string, RunningStart>()
   private readonly startReceipts: StartReceipts
   private acted: ActedHere[] = []
+  private savingActivity: Promise<void> = Promise.resolve()
   private readonly online = new Set<string>()
   private readonly receivedReports = new Set<string>()
   private mutedNotifications = new Set<string>()
@@ -1620,7 +1621,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           this.groupAccess(pass, root, act.token)
           if (resolveSharedFolder(root, ref, this.shareSubfolders) !== folder) throw new Error('The project folder changed on the host.')
         }
-        const paths = profile && act.attachments ? await this.attachmentInbox.save(profile, pass.device, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, this.now) : []
+        const paths = profile && act.attachments
+          ? await this.saveAttachments(profile, pass, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, 'a new task') : []
         checkAccess()
         enteredRunner = true
         let view: TaskView
@@ -1703,6 +1705,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (!allowed()) throw new Error('Terminal access ended on the host.')
         return { terminal: await this.options.tasks!.terminal!(task.key, task.folder), allowed }
       }, request.cursor, request.resume)
+      if (request.resume === undefined) {
+        this.recordActivity(pass, 'review' in request ? 'Opened remote Terminal for folder review' : 'Opened remote Terminal')
+        this.emit('changed')
+      }
       await respond({ frame })
     } catch (error) {
       await respond({ error: ((error as Error).message || 'The remote terminal could not open.').slice(0, 240) })
@@ -2495,6 +2501,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return { type: found.type, size: found.bytes.length, data }
   }
 
+  private async saveAttachments(
+    profile: string, pass: Pass, id: string, slot: string, revision: number, offers: FileOffer[], purpose: 'Chat' | 'Terminal' | 'a new task'
+  ): Promise<string[]> {
+    const { paths, firstSave } = await this.attachmentInbox.save(profile, pass.device, id, slot, revision, offers, this.now)
+    if (firstSave) {
+      const files = paths.length === 1 ? 'file' : 'files'
+      this.recordActivity(pass, `Uploaded ${paths.length} ${files} for ${purpose}`)
+      this.emit('changed')
+    }
+    return paths
+  }
+
   private async sendPhoneMessage(pass: Pass, act: Extract<RemoteAct, { what: 'send-message' }>): Promise<{ delivery: PhoneDelivery; repeated: boolean }> {
     const profile = this.options.attachmentFolder
     if (act.attachments !== undefined && (!profile || pass.role !== 'computer' || !fileOffers(act.attachments)))
@@ -2517,7 +2535,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const revision = this.sharingRevision
     let repeated = false
     const dispatch = async (): Promise<PhoneDelivery> => {
-      const paths = profile && act.attachments ? await this.attachmentInbox.save(profile, pass.device, act.id, act.task, revision, act.attachments, this.now) : []
+      const paths = profile && act.attachments
+        ? await this.saveAttachments(profile, pass, act.id, act.task, revision, act.attachments, 'Chat') : []
       const prior = await this.phoneReceipt(key, request, created + PHONE_RETRY_MS)
       if (prior) {
         repeated = true
@@ -2606,6 +2625,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
   }
 
+  private recordActivity(pass: Pass, what: string): { record: ActedHere; saved: Promise<void> } {
+    const record: ActedHere = { at: this.now, device: pass.device, name: pass.name, what }
+    const entries = [record, ...this.acted].slice(0, 50)
+    this.acted = entries
+    const saved = this.savingActivity.then(() => this.options.store.write(FILES.acted, entries)).catch(() => undefined)
+    this.savingActivity = saved
+    return { record, saved }
+  }
+
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
     const answer = (ok: boolean, message?: string, result?: ActResult): Promise<void> =>
       this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), ...result, at: this.now }).catch(() => undefined)
@@ -2645,7 +2673,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         }
         if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision || (scope === undefined && !this.deviceAllowed('chat', pass.device))) return fail()
         if (act.what === 'attachment-terminal') {
-          const paths = await this.attachmentInbox.save(profile, pass.device, act.id, slot, revision, act.files, this.now)
+          const paths = await this.saveAttachments(profile, pass, act.id, slot, revision, act.files, 'Terminal')
           return revision === this.sharingRevision && this.canHostTerminal(pass.device) ? answer(true, undefined, { paths }) : fail()
         }
         this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now, act.transfer)
@@ -2766,9 +2794,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         await tasks.endCommands(task.key)
         what = `Ended the commands of ${task.title}`
       } else return answer(false, 'From another device, a task can be refused or stopped.')
-      const record: ActedHere = { at: this.now, device: pass.device, name: pass.name, what }
-      this.acted = [record, ...this.acted].slice(0, 50)
-      await this.options.store.write(FILES.acted, this.acted).catch(() => undefined)
+      const { record, saved } = this.recordActivity(pass, what)
+      await saved
       this.emit('acted', record)
       this.tasksChanged()
       this.emit('changed')

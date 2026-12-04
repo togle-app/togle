@@ -739,7 +739,15 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await until(() => owner.state().standing === 'member', 'the terminal group')
   const desktop = await device('Second desktop')
   const phone = await device('Terminal phone', 'phone')
-  const host = await device('Terminal host', 'server', { tasks, hostedBeta: true })
+  const store = memoryStore()
+  const save = store.write
+  const activityWrite = Promise.withResolvers()
+  store.write = async (name, value) => {
+    if (name === 'reach-acted') await activityWrite.promise
+    await save(name, value)
+  }
+  t.after(() => activityWrite.resolve())
+  const host = await device('Terminal host', 'server', { tasks, hostedBeta: true, store })
   for (const peer of [desktop, phone, host]) await add(owner, peer)
   const id = host.state().me.device
   await host.setSharedFolder(root, { includeTerminal: true })
@@ -763,7 +771,20 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await assert.rejects(phone.remoteTerminal(id, { op: 'open', task: task.key }), /unavailable/)
   await host.setTerminalAccess(desktop.state().me.device, true)
   await until(() => offered(desktop)?.[0] === task.key, 'the independently granted desktop')
-  const first = await owner.remoteTerminal(id, { op: 'open', task: task.key })
+  let first
+  const opening = owner.remoteTerminal(id, { op: 'open', task: task.key })
+    .then(frame => { first = frame })
+  void opening.catch(() => undefined)
+  try {
+    await until(() => first, 'Terminal to open while saving activity is held', 1500)
+    assert.deepEqual(host.state().acted.map(({ device, name, what }) => ({ device, name, what })), [
+      { device: owner.state().me.device, name: 'Terminal controller', what: 'Opened remote Terminal' }
+    ])
+    assert.equal(await store.read('reach-acted'), null)
+  } finally {
+    activityWrite.resolve()
+    await opening
+  }
   assert.equal(first.reset, true)
   assert.equal(first.read, true)
   assert.equal(first.pipelined, true)
@@ -823,6 +844,14 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key })
   await host.setActOnThis(false)
   await assert.rejects(desktop.remoteTerminal(id, { op: 'sync', lease: held.lease, sequence: 1, from: held.next }), /has not allowed/)
+  const activity = host.state().acted
+  assert.deepEqual(activity.map(({ name, what }) => [name, what]), [
+    ['Second desktop', 'Opened remote Terminal'],
+    ['Terminal controller', 'Opened remote Terminal'],
+    ['Terminal controller', 'Opened remote Terminal']
+  ])
+  await until(async () => (await store.read('reach-acted'))?.length === activity.length, 'the activity to be saved')
+  assert.deepEqual(await store.read('reach-acted'), activity)
 })
 
 test('remote approval needs a Terminal grant and the current reviewable request', async t => {
@@ -1275,6 +1304,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   const files = [{ name: 'screenshot.png', bytes: png }, { name: '../ notes.txt', bytes: Buffer.from('Some notes') }, { name: 'COM¹.txt', bytes: Buffer.from('Device logs') }]
   const reply = { what: 'send-message', task: task.key, id: 'f'.repeat(24), createdAt: Date.now(), text: '' }
   const ownerId = owner.state().me.device
+  const uploads = () => host.state().acted.filter(row => row.what.startsWith('Uploaded '))
   const connection = courier.online.get(id)
   const sendToHost = connection.send
   const sendFromOwner = owner.send.bind(owner)
@@ -1299,6 +1329,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
       if (parallel) await until(() => later === 4 && owner.asked.size === 1, 'all later chunks to be accepted before the first', 1500)
       else assert.equal(owner.asked.size, 1, 'the older host gets one chunk at a time')
       assert.equal(log.length, parallel ? 1 : 2, 'an incomplete upload is not handed to the agent')
+      assert.equal(uploads().length, parallel ? 0 : 1)
       connection.send = sendToHost
       sendToHost(held)
       held = undefined
@@ -1333,6 +1364,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   try {
     await assert.rejects(owner.terminalFiles(id, task.key, [{ name: 'integrity.txt', bytes: Buffer.from('abc') }]), /files did not reach the device intact/)
   } finally { owner.send = sendFromOwner }
+  assert.deepEqual(uploads().map(row => row.what), ['Uploaded 3 files for Chat'])
   const transfer = 'b'.repeat(24)
   assert.equal((await owner.requestAct(id, { ...incomplete, transfer })).attachmentTransfer, transfer)
   await assert.rejects(owner.requestAct(id, staleChunk), /attachment transfer was interrupted/)
@@ -1345,6 +1377,11 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   assert.equal(await owner.startRemoteTask(id, start, files), 'codex:new-files')
   assert.equal(await owner.startRemoteTask(id, start, files), 'codex:new-files')
   assert.equal(tasks.done.length, 1)
+  assert.deepEqual(uploads().map(({ device, name, what }) => [device, name, what]), [
+    [ownerId, 'Attachment desktop', 'Uploaded 3 files for a new task'],
+    [ownerId, 'Attachment desktop', 'Uploaded 3 files for Terminal'],
+    [ownerId, 'Attachment desktop', 'Uploaded 3 files for Chat']
+  ])
   const startedWith = tasks.done[0].prompt.split('\n')
   assert.equal(startedWith[0], start.text)
   assert.deepEqual(await readFile(startedWith[3]), png)

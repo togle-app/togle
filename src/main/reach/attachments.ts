@@ -35,7 +35,7 @@ export async function readAttachmentPicture(file: string, profile: string, older
 }
 
 type UploadFile = { offer: FileOffer; bytes: Buffer; written: number; received?: Uint8Array }
-type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; transfer?: string }
+type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; transfer?: string; saved?: boolean }
 const TRANSFER_MS = 10 * 60_000
 
 /** Incomplete uploads stay in memory. Only complete verified files are written for the agent. */
@@ -76,7 +76,7 @@ export class AttachmentInbox {
     upload.expires = now + TRANSFER_MS
   }
 
-  async save(profile: string, device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): Promise<string[]> {
+  async save(profile: string, device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): Promise<{ paths: string[]; firstSave: boolean }> {
     const upload = this.find(device, id, task, revision, now)
     if (offers.length !== upload.files.length || upload.files.some(({ offer, bytes, written }, index) => {
       const expected = offers[index]
@@ -85,6 +85,7 @@ export class AttachmentInbox {
     })) throw new Error('The files did not reach the device intact. Try again.')
     const root = path.join(profile, 'received-attachments', device, id)
     const paths: string[] = []
+    let wroteFile = false
     for (const [index, { bytes, offer }] of upload.files.entries()) {
       const directory = path.join(root, String(index + 1))
       await fs.mkdir(directory, { recursive: true, mode: 0o700 })
@@ -92,6 +93,7 @@ export class AttachmentInbox {
       const file = path.join(directory, offer.name)
       try {
         await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+        wroteFile = true
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         const stat = await fs.lstat(file)
@@ -99,8 +101,11 @@ export class AttachmentInbox {
       }
       paths.push(file)
     }
+    // Retrying a request can reuse the same files on disk, even after a restart.
+    const firstSave = wroteFile && !upload.saved
+    if (firstSave) upload.saved = true
     if (this.uploads.get(`${device}:${id}`) === upload) this.uploads.delete(`${device}:${id}`)
-    return paths
+    return { paths, firstSave }
   }
 
   private find(device: string, id: string, task: string, revision: number, now: number): Upload {
