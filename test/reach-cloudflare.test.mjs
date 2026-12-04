@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
-import { Book, CourierLink, Reach, issuePass, makeIdentity } from './.build/togle.mjs'
+import { Book, CourierLink, Reach, issuePass, issueRelayPass, makeIdentity, pairKey, unlock } from './.build/togle.mjs'
 
 const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const access = 'fixture-account-token'
@@ -370,7 +370,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
   assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
 })
 
-async function fastCourier(now = Date.now) {
+async function fastCourier(now = Date.now, acknowledge = (_box, reply) => reply()) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const credentials = new Map()
@@ -457,7 +457,7 @@ async function fastCourier(now = Date.now) {
             if (!peer) return send({ t: 'error', id: frame.id, code: 'later', message: 'The peer is offline.' })
             deliveries.push(frame.box)
             peer.send(JSON.stringify({ t: 'box', box: frame.box, at: Date.now() }))
-            send({ t: 'ok', id: frame.id, queued: false })
+            acknowledge(frame.box, () => send({ t: 'ok', id: frame.id, queued: false }))
           } catch (error) { errors.push(error); ws.close(1008) }
         })
         ws.on('close', () => {
@@ -596,6 +596,66 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.equal(host.state().sharedFolder, os.tmpdir())
   assert.equal(host.state().shareSubfolders, true)
   assert.deepEqual(store.values.get('reach-book'), saved)
+})
+
+test('a reconnecting Cloudflare desktop syncs host tasks while device-list acknowledgements are held', async t => {
+  const manager = makeIdentity()
+  const hostIdentity = makeIdentity()
+  const { device, sign, agree } = hostIdentity
+  const book = Book.start(manager, 'Managing PC')
+  const hostPass = issuePass(manager, { device, sign, agree, name: 'Linux host', role: 'server' })
+  assert.ok(book.add(hostPass))
+  const key = pairKey(manager, hostPass)
+  let previousSocket
+  const held = []
+  const frames = []
+  const fast = await fastCourier(Date.now, (box, reply) => {
+    const socket = fast.members.get(manager.device)
+    if (previousSocket && socket && socket !== previousSocket) {
+      const { kind } = unlock(key, box)
+      frames.push({ from: box.from, kind })
+      if (kind === 'book') { held.push(reply); return }
+    }
+    reply()
+  })
+  const desktopStore = memoryStore()
+  desktopStore.values.set('reach-identity', manager)
+  desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const desktop = new Reach({
+    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore, hostedBeta: true,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  const hostStore = memoryStore()
+  const sharingKey = 'fixture-sharing-key'
+  const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder: os.tmpdir(), mine: true,
+    state: 'working', commandsRunning: false, pending: [], line: 'Working', updatedAt: Date.now() }
+  hostStore.values.set('reach-identity', hostIdentity)
+  hostStore.values.set('reach-book', { standing: 'member', book: book.for(hostPass), relayPass: issueRelayPass(manager, account, hostPass), sharingKey })
+  hostStore.values.set('reach-settings', { sharingKey, sharedFolder: task.folder, actOnThis: true })
+  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
+    tasks: { list: async () => [{ ...task }] } })
+  t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
+  fast.allowServer()
+  await host.start()
+  await until(() => fast.members.has(device), 'the host to connect first')
+  await desktop.start()
+  const title = () => desktop.remoteTasks().find(row => row.device === device)?.tasks[0]?.title
+  await until(() => title() === task.title, 'the initial host task list')
+
+  previousSocket = fast.members.get(manager.device)
+  task.title = 'Updated while reconnecting'
+  task.updatedAt = Date.now()
+  previousSocket.terminate()
+  try {
+    await until(() => held.length === 2, 'both device lists to be sent after reconnecting')
+    await until(() => title() === task.title, 'the updated list before either acknowledgement')
+    assert.deepEqual(frames.filter(frame => frame.from === manager.device).map(frame => frame.kind), ['book', 'want'])
+    assert.deepEqual(frames.filter(frame => frame.from === device).map(frame => frame.kind).slice(0, 2), ['book', 'tasks'])
+    assert.deepEqual(fast.errors, [])
+  } finally {
+    previousSocket = undefined
+    held.forEach(reply => reply())
+  }
 })
 
 test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {

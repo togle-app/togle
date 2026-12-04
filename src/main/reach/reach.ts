@@ -2150,7 +2150,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const pass = this.book?.trusted(device, this.now)
     if (!pass) return
     try {
-      await this.send(device, this.bookNote(pass))
+      const book = this.send(device, this.bookNote(pass))
+      if (this.options.cloudflareOnly) {
+        // The book is already first on the same socket. Task sync can start while the relay replies.
+        await Promise.allSettled([
+          book,
+          pass.role !== 'server' && this.options.tasks ? this.sendTasks(pass) : undefined,
+          this.options.kind !== 'server' ? this.wantTasks(device) : undefined
+        ])
+        return
+      }
+      await book
       if (pass.role !== 'server' && this.options.tasks) await this.sendTasks(pass)
       if (this.options.kind !== 'server') await this.wantTasks(device)
     } catch { /* offline again; it is greeted when it is back */ }
