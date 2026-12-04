@@ -1414,8 +1414,10 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   await mkdir(folder)
   await mkdir(path.join(profile, 'pasted'))
   const previousPicture = path.join(profile, 'pasted', 'paste-legacy.png')
-  const chunkSize = 96 * 1024
+  const legacyChunkSize = 96 * 1024
+  const chunkSize = 128 * 1024
   const binaryBoxLimit = Math.ceil((chunkSize + 512) * 4 / 3)
+  const smallBinaryBoxLimit = Math.ceil((legacyChunkSize + 512) * 4 / 3)
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(chunkSize - 8, 0x6c),
     Buffer.alloc(chunkSize), Buffer.alloc(33_400, 0x65)])
   const preview = Buffer.concat([png, Buffer.alloc(chunkSize, 0x21), Buffer.alloc(chunkSize, 0x37), Buffer.alloc(chunkSize, 0x88)])
@@ -1473,6 +1475,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     await until(() => offsets.includes(5 * chunkSize), 'later chunks to make progress while the first is held', 1500)
     firstReply.resolve()
     assert.ok(await reading === 'data:image/png;base64,' + preview.toString('base64'), 'out-of-order replies form the original image')
+    assert.equal(offsets.length, Math.ceil(preview.length / chunkSize), 'the larger chunks require fewer preview requests')
     assert.ok(largestPreviewBox >= chunkSize && largestPreviewBox <= binaryBoxLimit,
       `a full preview chunk is encoded once (${largestPreviewBox} characters)`)
   } finally {
@@ -1495,7 +1498,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   for (const parallel of [true, false]) {
     let held, later = 0
     if (!parallel) owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-begin'
-      ? { ...note, act: { ...note.act, transfer: undefined, binary: undefined } } : note)
+      ? { ...note, act: { ...note.act, transfer: undefined, binary: undefined, largeChunks: undefined } } : note)
     connection.send = frame => {
       if (frame.t === 'box' && frame.box.from === ownerId) {
         const note = openReachNote(host.keyFor(host.book.get(ownerId)), frame.box)
@@ -1510,7 +1513,11 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     void uploading.catch(() => undefined)
     try {
       await until(() => held, 'the first upload chunk to be held')
-      assert.equal(held.box.box.length <= binaryBoxLimit, parallel, 'the upload uses raw bytes only after negotiation')
+      const { data } = openReachNote(host.keyFor(host.book.get(ownerId)), held.box).act
+      assert.equal(Buffer.isBuffer(data), parallel, 'the upload uses raw bytes only after negotiation')
+      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, 'base64url')
+      assert.equal(bytes.length, parallel ? chunkSize : legacyChunkSize)
+      assert.ok(held.box.box.length <= binaryBoxLimit, 'the larger upload fits the earlier frame budget')
       if (parallel) await until(() => later === 4 && owner.asked.size === 1, 'all later chunks to be accepted before the first', 1500)
       else assert.equal(owner.asked.size, 1, 'the older host gets one chunk at a time')
       assert.equal(log.length, parallel ? 1 : 2, 'an incomplete upload is not handed to the agent')
@@ -1535,13 +1542,16 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   const sent = (await owner.readSession(id, task.key)).activity.at(-1)
   assert.equal(sent.text, '')
   assert.deepEqual(sent.attachments.map(file => file.name), ['screenshot.png', '.._ notes.txt', '_COM¹.txt'])
-  largestPreviewBox = 0
   owner.link.on('box', inspectPreviewBox)
-  owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-picture'
-    ? { ...note, act: { ...note.act, binary: undefined } } : note)
   try {
-    assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
-    assert.ok(largestPreviewBox > binaryBoxLimit, 'a viewer without binary capability receives the legacy encoding')
+    for (const binary of [true, undefined]) {
+      largestPreviewBox = 0
+      owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-picture'
+        ? { ...note, act: { ...note.act, binary, largeChunks: undefined } } : note)
+      assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
+      assert.equal(largestPreviewBox <= smallBinaryBoxLimit, binary === true, 'older previews use the supported chunk size and encoding')
+      assert.ok(largestPreviewBox <= binaryBoxLimit)
+    }
   } finally {
     owner.send = sendFromOwner
     owner.link.off('box', inspectPreviewBox)

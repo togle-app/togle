@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { isChatPicture } from '@shared/pasted-pictures'
-import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, attachmentPictureType, type FileOffer } from '@shared/remote-attachments'
+import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, LARGE_ATTACHMENT_CHUNK, attachmentPictureType, type FileOffer } from '@shared/remote-attachments'
 
 export type PictureSource = { kind: 'record' | 'file'; value: string }
 export type PictureData = { type: string; bytes: Buffer }
@@ -35,7 +35,7 @@ export async function readAttachmentPicture(file: string, profile: string, older
 }
 
 type UploadFile = { offer: FileOffer; bytes: Buffer; written: number; received?: Uint8Array }
-type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; transfer?: string; saved?: boolean }
+type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; chunkSize: number; transfer?: string; saved?: boolean }
 const TRANSFER_MS = 10 * 60_000
 const STAGING_KEEP_MS = 24 * 3600_000
 
@@ -81,7 +81,7 @@ async function writeFiles(root: string, files: UploadFile[]): Promise<boolean> {
 
 /** Read a single chunk in either negotiated format. */
 export function attachmentChunkBytes(data: unknown): Buffer | undefined {
-  if (Buffer.isBuffer(data)) return data.length > 0 && data.length <= ATTACHMENT_CHUNK ? data : undefined
+  if (Buffer.isBuffer(data)) return data.length > 0 && data.length <= LARGE_ATTACHMENT_CHUNK ? data : undefined
   if (typeof data !== 'string' || data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(data)) return
   const bytes = Buffer.from(data, 'base64url')
   if (bytes.length) return bytes
@@ -92,29 +92,31 @@ export class AttachmentInbox {
   private readonly uploads = new Map<string, Upload>()
   private readonly staging = new Set<string>()
 
-  begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number, transfer?: string): void {
+  begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number, transfer?: string, largeChunks = false): void {
     this.expire(now)
     const key = `${device}:${id}`
     this.uploads.delete(key)
     const totals = [...this.uploads.values()].flatMap(upload => upload.files).reduce((sum, file) => sum + file.bytes.length, 0)
     const size = offers.reduce((sum, file) => sum + file.size, 0)
     if (this.uploads.size >= 8 || totals + size > ATTACHMENT_BYTES * 3) throw new Error('This device is receiving other files. Try again in a moment.')
+    const chunkSize = transfer && largeChunks ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
     const files = offers.map(offer => ({ offer, bytes: Buffer.alloc(offer.size), written: 0,
-      received: transfer ? new Uint8Array(Math.ceil(offer.size / ATTACHMENT_CHUNK)) : undefined }))
-    this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, transfer, files })
+      received: transfer ? new Uint8Array(Math.ceil(offer.size / chunkSize)) : undefined }))
+    this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, transfer, chunkSize, files })
   }
 
   chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string | Buffer, now: number, transfer?: string): void {
     const upload = this.find(device, id, task, revision, now)
     const file = upload.files[index]
+    const { chunkSize } = upload
     if (upload.transfer !== transfer || !file || offset < 0 || offset >= file.bytes.length ||
-        (file.received ? offset % ATTACHMENT_CHUNK !== 0 : offset !== file.written))
+        (file.received ? offset % chunkSize !== 0 : offset !== file.written))
       throw new Error('The attachment transfer was interrupted. Try again.')
     const bytes = attachmentChunkBytes(data)
-    const length = Math.min(ATTACHMENT_CHUNK, file.bytes.length - offset)
+    const length = Math.min(chunkSize, file.bytes.length - offset)
     if (!bytes || (file.received ? bytes.length !== length : bytes.length > length))
       throw new Error('The attachment transfer was interrupted. Try again.')
-    const chunk = offset / ATTACHMENT_CHUNK
+    const chunk = offset / chunkSize
     if (!file.received?.[chunk]) {
       bytes.copy(file.bytes, offset)
       file.written += bytes.length

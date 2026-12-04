@@ -20,7 +20,7 @@ import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, 
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
-import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
+import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
@@ -140,7 +140,17 @@ type TaskPeer = {
   recovery?: { at: number; timer?: ReturnType<typeof setTimeout> }
 }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
-type ActResult = { delivery?: PhoneDelivery; startedTask?: string; folders?: RemoteFolders; createdFolder?: string; picture?: PictureChunk<AttachmentData> | null; paths?: string[]; attachmentTransfer?: string; attachmentBinary?: true }
+type ActResult = {
+  delivery?: PhoneDelivery
+  startedTask?: string
+  folders?: RemoteFolders
+  createdFolder?: string
+  picture?: PictureChunk<AttachmentData> | null
+  paths?: string[]
+  attachmentTransfer?: string
+  attachmentBinary?: true
+  largeAttachmentChunks?: true
+}
 type StartedTask = { key: string; title?: string }
 type RunningStart = {
   request: string
@@ -169,7 +179,7 @@ const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach
 /** A binary attachment has a NUL, its JSON header, another NUL, and the raw chunk inside the authenticated box. */
 function lockAttachmentNote(key: Uint8Array, from: string, to: string, note: unknown, data: Buffer): Box {
   const header = Buffer.from(`\0${JSON.stringify(note)}\0`)
-  if (header.length > ATTACHMENT_HEADER_BYTES + 2 || !data.length || data.length > ATTACHMENT_CHUNK)
+  if (header.length > ATTACHMENT_HEADER_BYTES + 2 || !data.length || data.length > LARGE_ATTACHMENT_CHUNK)
     throw new Error('That attachment chunk is invalid.')
   return lockBytes(key, from, to, Buffer.concat([header, data]))
 }
@@ -191,7 +201,7 @@ export function openReachNote(key: Uint8Array, box: Box): Note {
   if (plain[0] !== 0) return JSON.parse(plain.toString('utf8')) as Note
   const end = plain.indexOf(0, 1)
   const length = plain.length - end - 1
-  if (end <= 1 || end - 1 > ATTACHMENT_HEADER_BYTES || length <= 0 || length > ATTACHMENT_CHUNK)
+  if (end <= 1 || end - 1 > ATTACHMENT_HEADER_BYTES || length <= 0 || length > LARGE_ATTACHMENT_CHUNK)
     throw new Error('That attachment chunk is invalid.')
   const note = JSON.parse(plain.toString('utf8', 1, end)) as Note
   const bytes = plain.subarray(end + 1)
@@ -1220,15 +1230,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const offers = files.map(file => ({ name: attachmentName(file.name), size: file.bytes.byteLength, digest: fileDigest(file.bytes) }))
     const target = { task, id, ...(scope ? { scope } : {}) }
     const transfer = randomBytes(12).toString('hex')
-    const { attachmentTransfer, attachmentBinary } = await this.requestAct(device, { what: 'attachment-begin', ...target, files: offers, transfer, binary: true })
+    const { attachmentTransfer, attachmentBinary, largeAttachmentChunks } = await this.requestAct(device, {
+      what: 'attachment-begin', ...target, files: offers, transfer, binary: true, largeChunks: true
+    })
     // The echo confirms that the host accepts chunks by offset for this attempt.
     const parallel = attachmentTransfer === transfer
     const binary = parallel && attachmentBinary === true
+    const chunkSize = binary && largeAttachmentChunks === true ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
     const chunks: { file: number; offset: number; bytes: Buffer }[] = []
     for (const [file, { bytes }] of files.entries()) {
       const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      for (let offset = 0; offset < buffer.length; offset += ATTACHMENT_CHUNK)
-        chunks.push({ file, offset, bytes: buffer.subarray(offset, offset + ATTACHMENT_CHUNK) })
+      for (let offset = 0; offset < buffer.length; offset += chunkSize)
+        chunks.push({ file, offset, bytes: buffer.subarray(offset, offset + chunkSize) })
     }
     let next = 0
     let failed = false
@@ -1253,25 +1266,28 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     let failed = false
     const allowed = () => !failed && this.canReadSession(device, task) && this.remote.get(device)?.attachments === true
     if (!pictureId(picture) || !allowed()) return null
-    const read = async (offset: number) => {
-      const reply = await this.requestAttachmentChunk(device, { what: 'attachment-picture', task, picture, offset, binary: true }, allowed)
+    const read = async (offset: number, largeChunks: boolean) => {
+      const reply = await this.requestAttachmentChunk(device, { what: 'attachment-picture', task, picture, offset, binary: true,
+        ...(largeChunks ? { largeChunks: true } : {}) }, allowed)
       const chunk = reply?.picture
       if (!allowed() || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
-          chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES) return
+          chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES || (chunk.largeChunks === true && (!largeChunks || !Buffer.isBuffer(chunk.data)))) return
+      const chunkSize = chunk.largeChunks === true ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
       const bytes = attachmentChunkBytes(chunk.data)
-      if (bytes?.length === Math.min(ATTACHMENT_CHUNK, chunk.size - offset)) return { type: chunk.type, size: chunk.size, bytes }
+      if (bytes?.length === Math.min(chunkSize, chunk.size - offset)) return { type: chunk.type, size: chunk.size, bytes, chunkSize }
     }
-    const first = await read(0)
+    const first = await read(0, true)
     if (!first) return null
-    const { size, type } = first
-    const count = Math.ceil(size / ATTACHMENT_CHUNK)
+    const { size, type, chunkSize } = first
+    const largeChunks = chunkSize === LARGE_ATTACHMENT_CHUNK
+    const count = Math.ceil(size / chunkSize)
     const parts = [first.bytes]
     let next = 1
     const receive = async (): Promise<void> => {
       while (!failed && next < count) {
         const index = next++
-        const chunk = await read(index * ATTACHMENT_CHUNK)
-        if (!chunk || chunk.size !== size || chunk.type !== type) { failed = true; return }
+        const chunk = await read(index * chunkSize, largeChunks)
+        if (!chunk || chunk.size !== size || chunk.type !== type || chunk.chunkSize !== chunkSize) { failed = true; return }
         parts[index] = chunk.bytes
       }
     }
@@ -2496,7 +2512,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.takeActionReply(note.n)
         if (note.ok) waiter.resolve({ delivery: note.delivery, startedTask: note.startedTask, folders: note.folders,
           createdFolder: note.createdFolder, picture: note.picture, paths: note.paths, attachmentTransfer: note.attachmentTransfer,
-          attachmentBinary: note.attachmentBinary })
+          attachmentBinary: note.attachmentBinary, largeAttachmentChunks: note.largeAttachmentChunks })
         else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
@@ -2597,9 +2613,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     const found = await reading.catch(() => null)
     if (!found || act.offset >= found.bytes.length || offered.revision !== this.sharingRevision || !this.connectedDevice(pass.device, pass.role)) return null
-    const bytes = found.bytes.subarray(act.offset, act.offset + ATTACHMENT_CHUNK)
-    if (act.offset + ATTACHMENT_CHUNK >= found.bytes.length) this.pictureBytes.delete(act.picture)
-    return { type: found.type, size: found.bytes.length, data: act.binary === true ? bytes : bytes.toString('base64url') }
+    const largeChunks = act.binary === true && act.largeChunks === true
+    const chunkSize = largeChunks ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
+    const bytes = found.bytes.subarray(act.offset, act.offset + chunkSize)
+    if (act.offset + chunkSize >= found.bytes.length) this.pictureBytes.delete(act.picture)
+    return { type: found.type, size: found.bytes.length, data: act.binary === true ? bytes : bytes.toString('base64url'),
+      ...(largeChunks ? { largeChunks: true } : {}) }
   }
 
   private async saveAttachments(
@@ -2781,8 +2800,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           const paths = await this.saveAttachments(profile, pass, act.id, slot, revision, act.files, 'Terminal')
           return revision === this.sharingRevision && this.canHostTerminal(pass.device) ? answer(true, undefined, { paths }) : fail()
         }
-        this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now, act.transfer)
-        return answer(true, undefined, { attachmentTransfer: act.transfer, ...(act.binary === true ? { attachmentBinary: true } : {}) })
+        const largeChunks = act.transfer !== undefined && act.binary === true && act.largeChunks === true
+        this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now, act.transfer, largeChunks)
+        return answer(true, undefined, { attachmentTransfer: act.transfer, ...(act.binary === true ? { attachmentBinary: true } : {}),
+          ...(largeChunks ? { largeAttachmentChunks: true } : {}) })
       } catch (error) {
         return answer(false, error instanceof Error ? error.message : 'The attachments could not be received.')
       }

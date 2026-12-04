@@ -66,7 +66,7 @@ test('a binary attachment requires a chunk header and a bounded payload', () => 
   const key = pairKey(sender, publicKeys(host))
   const validHeader = Buffer.from('\0{"kind":"act","act":{"what":"attachment-chunk"}}\0')
   for (const plain of [Buffer.from('\0{"kind":"book"}\0bytes'), validHeader,
-    Buffer.concat([validHeader, Buffer.alloc(96 * 1024 + 1)])]) {
+    Buffer.concat([validHeader, Buffer.alloc(128 * 1024 + 1)])]) {
     const box = lockBytes(key, sender.device, host.device, plain)
     assert.throws(() => openReachNote(key, box), /attachment chunk is invalid/)
   }

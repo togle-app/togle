@@ -1,17 +1,19 @@
 export const ATTACHMENT_BYTES = 16 * 1024 * 1024
 export const ATTACHMENT_COUNT = 8
 export const ATTACHMENT_CHUNK = 96 * 1024
+/** With one Base64 encoding, this fits the frame budget of a legacy 96 KiB chunk. */
+export const LARGE_ATTACHMENT_CHUNK = 128 * 1024
 
 export type FileInput = { name: string; bytes: Uint8Array }
 export type FileOffer = { name: string; size: number; digest: string }
 export type ChatAttachment = { name: string; picture?: string }
-export type PictureChunk<Data extends string | Uint8Array = string> = { type: string; size: number; data: Data }
+export type PictureChunk<Data extends string | Uint8Array = string> = { type: string; size: number; data: Data; largeChunks?: true }
 export type AttachmentScope = 'terminal' | 'start'
 export type AttachmentAction<Data extends string | Uint8Array = string> =
-  | { what: 'attachment-begin'; task: string; id: string; files: FileOffer[]; scope?: AttachmentScope; transfer?: string; binary?: true }
+  | { what: 'attachment-begin'; task: string; id: string; files: FileOffer[]; scope?: AttachmentScope; transfer?: string; binary?: true; largeChunks?: true }
   | { what: 'attachment-chunk'; task: string; id: string; file: number; offset: number; data: Data; scope?: AttachmentScope; transfer?: string }
   | { what: 'attachment-terminal'; task: string; id: string; files: FileOffer[] }
-  | { what: 'attachment-picture'; task: string; picture: string; offset: number; binary?: true }
+  | { what: 'attachment-picture'; task: string; picture: string; offset: number; binary?: true; largeChunks?: true }
 
 export function attachmentName(name: string): string {
   const clean = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '_').trim().replace(/[. ]+$/, '') || 'Attachment'
