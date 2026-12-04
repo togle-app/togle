@@ -36,6 +36,65 @@ const hubWith = (rest) => {
 }
 const seen = async (hub, key) => (await hub.list()).find((task) => task.key === key)
 
+async function watchTerminal(t, send) {
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  let printed = '', changed
+  const { lease } = await host.open('desktop', async () => ({
+    allowed: () => true,
+    terminal: {
+      active: () => true,
+      read: () => ({ text: printed, end: printed.length }),
+      onOutput: listener => { changed = listener; return () => { changed = undefined } },
+      write() {}, resize() {}, close() {}
+    }
+  }))
+  host.watch('desktop', lease, 0, send)
+  return { lease, print: text => { printed += text; changed?.() } }
+}
+
+test('busy remote terminal output is paced as the relay acknowledges it', async t => {
+  const firstAck = Promise.withResolvers()
+  t.after(() => firstAck.resolve())
+  const sent = []
+  const { print } = await watchTerminal(t, async frame => {
+    sent.push({ frame, at: performance.now() })
+    if (sent.length === 1) await firstAck.promise
+  })
+  const first = 'Build started\n'
+  const burst = 'Compiled a build module\n'.repeat(2000)
+  print(first)
+  assert.equal(sent.length, 1, 'the first output starts immediately')
+  print(burst)
+  assert.equal(sent.length, 1, 'the relay acknowledgement remains in flight')
+  firstAck.resolve()
+  await until(() => sent.at(-1).frame.next === first.length + burst.length, 'all output to arrive', 3000)
+  assert.ok(sent.length > 3)
+  assert.ok(sent.every(({ at }, index) => index === 0 || at - sent[index - 1].at >= 50), 'the host spaces out successive frames')
+  assert.ok(sent.map(({ frame }) => frame.data).join('') === first + burst, 'all the output arrives in order')
+})
+
+test('rate-limited terminal output resumes on the same lease', async t => {
+  const attempts = [], delivered = []
+  const { lease, print } = await watchTerminal(t, async frame => {
+    attempts.push({ frame, at: performance.now() })
+    if (attempts.length === 2) throw new T.CourierError('too-many', 'Slow down and retry.', true)
+    delivered.push(frame)
+  })
+  const first = 'Build started\n'
+  const blocked = 'Compiled a build module\n'
+  const more = 'Build finished\n'
+  print(first)
+  print(blocked)
+  await until(() => attempts.length === 2, 'the relay to reject the second frame', 1500)
+  print(more)
+  await until(() => delivered.length === 2, 'the host to retry without a viewer keepalive', 3000)
+  assert.equal(attempts.length, 3)
+  assert.ok(attempts[2].at - attempts[1].at >= 950, 'the retry waits for the rate window to reset')
+  assert.deepEqual(delivered.map(frame => frame.data), [first, blocked + more])
+  assert.ok(delivered.every(frame => frame.lease === lease))
+})
+
 test('a failed terminal output delivery is retried on the same lease', async t => {
   const host = new T.TerminalHost()
   t.after(() => host.close())

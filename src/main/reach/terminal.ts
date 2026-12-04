@@ -1,5 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
+import { CourierError } from './link'
+
+// Leave relay capacity for keystrokes, keepalives and other device traffic during a burst of output.
+const TERMINAL_OUTPUT_INTERVAL_MS = 60
+const TERMINAL_OUTPUT_BACKOFF_MS = 1_000
 
 export interface HostedTerminal {
   firstReader?: boolean
@@ -24,6 +29,7 @@ type Output = {
   from: number
   sending: boolean
   awaitingKeep: boolean
+  timer?: ReturnType<typeof setTimeout>
   send(frame: RemoteTerminalFrame): Promise<void>
   off(): void
 }
@@ -42,6 +48,7 @@ type Lease = {
 export class TerminalHost {
   private held?: Lease
   private expired?: { device: string; id: string; until: number }
+  private nextOutputAt = 0
 
   async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string): Promise<RemoteTerminalFrame> {
     this.check()
@@ -92,7 +99,7 @@ export class TerminalHost {
     const lease = this.leaseOf(device, id)
     const terminal = lease.access.terminal
     if (!terminal.onOutput) throw new Error('Live terminal output is unavailable.')
-    lease.output?.off()
+    this.stopOutput(lease.output)
     const output: Output = {
       from, sending: false, awaitingKeep: false, send,
       off: terminal.onOutput(() => { void this.push(lease, output) })
@@ -118,9 +125,18 @@ export class TerminalHost {
   }
 
   private async push(lease: Lease, output: Output): Promise<void> {
-    if (output.sending || output.awaitingKeep || this.held !== lease || lease.output !== output) return
+    if (output.sending || output.awaitingKeep || output.timer || this.held !== lease || lease.output !== output) return
     this.check()
     if (this.held !== lease) return
+    const delay = Math.ceil(this.nextOutputAt - performance.now())
+    if (delay > 0) {
+      output.timer = setTimeout(() => {
+        output.timer = undefined
+        void this.push(lease, output)
+      }, delay)
+      output.timer.unref?.()
+      return
+    }
     let frame: RemoteTerminalFrame
     try {
       frame = this.frame(lease, output.from)
@@ -130,16 +146,28 @@ export class TerminalHost {
     }
     if (!frame.data && !frame.reset) return
     output.sending = true
+    this.nextOutputAt = performance.now() + TERMINAL_OUTPUT_INTERVAL_MS
     try {
       await output.send(frame)
       output.from = frame.next
-    } catch {
-      output.awaitingKeep = true
-      return
+    } catch (error) {
+      if (error instanceof CourierError && error.fromRelay && error.code === 'too-many') {
+        // The relay rejected the frame before forwarding it. Retry from the same offset after its rate window resets.
+        this.nextOutputAt = Math.max(this.nextOutputAt, performance.now() + TERMINAL_OUTPUT_BACKOFF_MS)
+      } else {
+        output.awaitingKeep = true
+        return
+      }
     } finally {
       output.sending = false
     }
     void this.push(lease, output)
+  }
+
+  private stopOutput(output?: Output): void {
+    if (!output) return
+    clearTimeout(output.timer)
+    output.off()
   }
 
   async sync(device: string, request: Sync): Promise<RemoteTerminalFrame> {
@@ -214,7 +242,7 @@ export class TerminalHost {
     this.expired = undefined
     if (lease) {
       clearTimeout(lease.timer)
-      lease.output?.off()
+      this.stopOutput(lease.output)
       for (const waiting of lease.pending.values()) {
         clearTimeout(waiting.timer)
         waiting.reject(new Error('Terminal access ended on the host.'))
