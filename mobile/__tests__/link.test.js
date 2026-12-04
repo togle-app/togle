@@ -38,7 +38,7 @@ function fixture(options = {}, initialNetwork = { type: 'wifi', isConnected: tru
   return {
     link, sockets, unsubscribe, appSubscription,
     foreground: () => { appState?.('background'); appState?.('active'); },
-    network: (type, isConnected = true) => network?.({ type, isConnected }),
+    network: (type, isConnected = true, details) => network?.({ type, isConnected, details }),
   };
 }
 
@@ -106,6 +106,40 @@ test('a phone opened offline reconnects as soon as a network returns before its 
     link.stop();
   }
   expect(unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+test('incomplete network details leave a live socket open and a real IP change replaces it', async () => {
+  const admission = jest.fn(async () => 'relay-admission');
+  const { link, sockets, network } = fixture({ admission }, { type: 'wifi', isConnected: true, details: { ipAddress: null } });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [first] = sockets;
+    welcome(first);
+
+    network('wifi', true, { ipAddress: '192.0.2.10' });
+    network('wifi', true, { ipAddress: null });
+    network('unknown');
+    network('wifi', true, { ipAddress: '192.0.2.10' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(1);
+    expect(first.close).not.toHaveBeenCalled();
+
+    network('wifi', true, { ipAddress: null });
+    network('wifi', true, { ipAddress: '192.0.2.11' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(2);
+
+    welcome(sockets[1]);
+    network('none', false);
+    network('wifi', true, { ipAddress: '192.0.2.11' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(3);
+    expect(sockets).toHaveLength(3);
+  } finally {
+    link.stop();
+  }
 });
 
 test.each([false, true])('a silent socket is replaced by the liveness deadline (automatic keepalive %s)', async autoPong => {

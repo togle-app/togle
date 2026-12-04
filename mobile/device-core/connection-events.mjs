@@ -12,10 +12,19 @@ export function watchConnection(wake) {
   let previous
   const unwatch = NetInfo.addEventListener(({ type, isConnected, details }) => {
     if (isConnected === null) return
-    const network = isConnected ? `${type}:${details?.ipAddress ?? ''}` : 'offline'
-    const changed = previous !== undefined && previous !== network
-    previous = network
-    if (changed && isConnected) wake('network')
+    if (!isConnected) {
+      previous = null
+      return
+    }
+    // Keep known route details when a connected update temporarily omits them.
+    const networkType = type === 'unknown' ? previous?.type : type
+    const typeChanged = previous?.type !== undefined && networkType !== previous.type
+    const lastAddress = typeChanged ? undefined : previous?.address
+    const address = details?.ipAddress || lastAddress
+    const addressChanged = lastAddress !== undefined && address !== lastAddress
+    const changed = previous === null || typeChanged || addressChanged
+    previous = { type: networkType, address }
+    if (changed) wake('network')
   })
   return () => {
     app.remove()
