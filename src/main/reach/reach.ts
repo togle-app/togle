@@ -112,7 +112,7 @@ type Note =
   | { kind: 'book'; book: BookData; relayPass?: RelayPass; taskChanges?: true }
   | ({ kind: 'tasks'; at: number } & TaskReport)
   | ({ kind: 'task-changes'; base: number; at: number } & TaskChanges)
-  | { kind: 'want'; at: number; taskChanges?: true }
+  | { kind: 'want'; at: number; taskChanges?: true; greeting?: true }
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
@@ -134,6 +134,7 @@ type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskPeer = {
   acceptsChanges?: boolean
+  greeted?: true
   sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
   sending?: Promise<void>
   requested?: Promise<void>
@@ -2153,10 +2154,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       const book = this.send(device, this.bookNote(pass))
       if (this.options.cloudflareOnly) {
         // The book is already first on the same socket. Task sync can start while the relay replies.
+        if (pass.role === 'computer' && this.options.tasks) this.taskPeer(device).greeted = true
         await Promise.allSettled([
           book,
           pass.role !== 'server' && this.options.tasks ? this.sendTasks(pass) : undefined,
-          this.options.kind !== 'server' ? this.wantTasks(device) : undefined
+          this.options.kind !== 'server' ? this.wantTasks(device, true) : undefined
         ])
         return
       }
@@ -2190,21 +2192,25 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.receivedReports.clear()
   }
 
-  private wantTasks(device: string): Promise<void> {
-    return this.send(device, { kind: 'want', at: this.now, ...(this.options.kind === 'computer' ? { taskChanges: true } : {}) })
+  private wantTasks(device: string, greeting = false): Promise<void> {
+    const computer = this.options.kind === 'computer'
+    return this.send(device, { kind: 'want', at: this.now, ...(computer ? { taskChanges: true } : {}),
+      ...(computer && greeting ? { greeting: true } : {}) })
   }
 
-  private sendTasks(pass: Pass, updated?: () => Promise<TaskView[]>, revision = this.sharingRevision): Promise<void> {
+  private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, allowChanges = !!updated }: {
+    updated?: () => Promise<TaskView[]>; revision?: number; allowChanges?: boolean
+  } = {}): Promise<void> {
     const peer = this.taskPeer(pass.device)
     // A publication queued behind a full reply reads the tasks after that reply.
     const read = peer.sending && updated ? () => this.localTasks() : updated
-    const publish = () => this.publishTasks(pass, peer, read, revision)
+    const publish = () => this.publishTasks(pass, peer, read, revision, allowChanges)
     const sending = peer.sending ? peer.sending.catch(() => undefined).then(publish) : publish()
     peer.sending = sending
     return sending.finally(() => { if (peer.sending === sending) peer.sending = undefined })
   }
 
-  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number): Promise<void> {
+  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number, allowChanges: boolean): Promise<void> {
     const canAct = this.canActFrom(pass.device)
     const current = () => revision === this.sharingRevision && this.taskPeers.get(pass.device) === peer && canAct === this.canActFrom(pass.device)
     if (!current()) return
@@ -2256,7 +2262,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const { tasks: published, ...publishedSettings } = report
     const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
-    const changes = updated && peer.acceptsChanges && previous?.metadata === metadata ? taskChanges(previous.tasks, published) : undefined
+    const changes = allowChanges && peer.acceptsChanges && previous?.metadata === metadata ? taskChanges(previous.tasks, published) : undefined
     const delta: Note | undefined = changes && previous ? { kind: 'task-changes', at, base: previous.at, ...changes } : undefined
     const note: Note = delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot)
       ? delta : { kind: 'tasks', ...report, at }
@@ -2349,7 +2355,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     let list: Promise<TaskView[]> | undefined
     const read = () => list ??= this.localTasks()
     // Finish this snapshot's sends before the next snapshot starts.
-    await Promise.allSettled(peers.map(pass => this.sendTasks(pass, read, revision)))
+    await Promise.allSettled(peers.map(pass => this.sendTasks(pass, { updated: read, revision })))
   }
 
   private acceptTaskReport(report: DeviceTasks): void {
@@ -2486,10 +2492,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (pass.role !== 'server' && this.options.tasks) {
           const peer = this.taskPeer(pass.device)
           peer.acceptsChanges = pass.role === 'computer' && note.taskChanges === true
+          const allowChanges = peer.acceptsChanges && peer.greeted === true && note.greeting === true
+          peer.greeted = undefined
           if (!peer.requested) {
-            peer.requested = this.sendTasks(pass)
-            try { await peer.requested } catch { /* The peer can request another full list. */ }
-            finally { peer.requested = undefined }
+            const sending = this.sendTasks(pass, { allowChanges })
+            // Keep a full recovery request eligible while the greeting reply is being sent.
+            if (!allowChanges) peer.requested = sending
+            try { await sending } catch { /* The peer can request another full list. */ }
+            finally { if (peer.requested === sending) peer.requested = undefined }
           }
         }
         return

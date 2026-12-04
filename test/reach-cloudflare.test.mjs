@@ -370,7 +370,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
   assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
 })
 
-async function fastCourier(now = Date.now, acknowledge = (_box, reply) => reply()) {
+async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const credentials = new Map()
@@ -456,8 +456,8 @@ async function fastCourier(now = Date.now, acknowledge = (_box, reply) => reply(
             const peer = members.get(frame.box.to)
             if (!peer) return send({ t: 'error', id: frame.id, code: 'later', message: 'The peer is offline.' })
             deliveries.push(frame.box)
-            peer.send(JSON.stringify({ t: 'box', box: frame.box, at: Date.now() }))
-            acknowledge(frame.box, () => send({ t: 'ok', id: frame.id, queued: false }))
+            deliver(frame.box, () => peer.send(JSON.stringify({ t: 'box', box: frame.box, at: Date.now() })),
+              () => send({ t: 'ok', id: frame.id, queued: false }))
           } catch (error) { errors.push(error); ws.close(1008) }
         })
         ws.on('close', () => {
@@ -598,7 +598,7 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.deepEqual(store.values.get('reach-book'), saved)
 })
 
-test('a reconnecting Cloudflare desktop syncs host tasks while device-list acknowledgements are held', async t => {
+test('Cloudflare reconnects with one full task list and repairs a missing list', async t => {
   const manager = makeIdentity()
   const hostIdentity = makeIdentity()
   const { device, sign, agree } = hostIdentity
@@ -607,15 +607,28 @@ test('a reconnecting Cloudflare desktop syncs host tasks while device-list ackno
   assert.ok(book.add(hostPass))
   const key = pairKey(manager, hostPass)
   let previousSocket
+  let skipReport = false
+  let reportDropped = false
+  let acknowledgeChanges
   const held = []
   const frames = []
-  const fast = await fastCourier(Date.now, (box, reply) => {
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
     const socket = fast.members.get(manager.device)
     if (previousSocket && socket && socket !== previousSocket) {
-      const { kind } = unlock(key, box)
-      frames.push({ from: box.from, kind })
-      if (kind === 'book') { held.push(reply); return }
+      const note = unlock(key, box)
+      frames.push({ from: box.from, note })
+      if (note.kind === 'book') { forward(); held.push(reply); return }
+      if (skipReport && note.kind === 'tasks') { skipReport = false; reportDropped = true; reply(); return }
+      if (reportDropped && note.kind === 'task-changes') { forward(); acknowledgeChanges = reply; return }
+      if (note.kind === 'want' && !note.greeting && acknowledgeChanges) {
+        forward()
+        reply()
+        acknowledgeChanges()
+        acknowledgeChanges = undefined
+        return
+      }
     }
+    forward()
     reply()
   })
   const desktopStore = memoryStore()
@@ -642,20 +655,39 @@ test('a reconnecting Cloudflare desktop syncs host tasks while device-list ackno
   const title = () => desktop.remoteTasks().find(row => row.device === device)?.tasks[0]?.title
   await until(() => title() === task.title, 'the initial host task list')
 
-  previousSocket = fast.members.get(manager.device)
-  task.title = 'Updated while reconnecting'
-  task.updatedAt = Date.now()
-  previousSocket.terminate()
-  try {
-    await until(() => held.length === 2, 'both device lists to be sent after reconnecting')
-    await until(() => title() === task.title, 'the updated list before either acknowledgement')
-    assert.deepEqual(frames.filter(frame => frame.from === manager.device).map(frame => frame.kind), ['book', 'want'])
-    assert.deepEqual(frames.filter(frame => frame.from === device).map(frame => frame.kind).slice(0, 2), ['book', 'tasks'])
-    assert.deepEqual(fast.errors, [])
-  } finally {
-    previousSocket = undefined
-    held.forEach(reply => reply())
+  const notesFrom = sender => frames.filter(frame => frame.from === sender).map(frame => frame.note)
+  const kinds = notes => notes.map(note => note.kind)
+  const reconnect = async (nextTitle, missFirstReport) => {
+    frames.length = 0
+    skipReport = missFirstReport
+    reportDropped = false
+    previousSocket = fast.members.get(manager.device)
+    task.title = nextTitle
+    task.updatedAt = Date.now()
+    previousSocket.terminate()
+    try {
+      await until(() => held.length === 2, 'both device lists to be sent after reconnecting')
+      await until(() => title() === nextTitle && notesFrom(device).length >= 3, 'the updated list before either acknowledgement')
+      assert.deepEqual(fast.errors, [])
+      return { requests: notesFrom(manager.device), replies: notesFrom(device) }
+    } finally {
+      previousSocket = undefined
+      held.splice(0).forEach(reply => reply())
+      acknowledgeChanges?.()
+      acknowledgeChanges = undefined
+    }
   }
+
+  const normal = await reconnect('Updated while reconnecting', false)
+  assert.deepEqual(kinds(normal.requests), ['book', 'want'])
+  assert.deepEqual(kinds(normal.replies), ['book', 'tasks', 'task-changes'])
+  assert.equal(normal.replies[2].base, normal.replies[1].at)
+  assert.deepEqual(normal.replies[2].changed, [])
+
+  const repaired = await reconnect('Recovered after a missing report', true)
+  assert.deepEqual(kinds(repaired.requests), ['book', 'want', 'want'])
+  assert.equal(repaired.requests[2].greeting, undefined, 'recovery requests a full list')
+  assert.deepEqual(kinds(repaired.replies), ['book', 'tasks', 'task-changes', 'tasks'])
 })
 
 test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {
