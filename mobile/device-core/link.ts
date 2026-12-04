@@ -151,6 +151,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     clearTimeout(this.retry)
     if (!this.wanted || this.socket || this.pendingAdmission) return
     this.set('connecting')
+    if (!this.wanted) return
+    if (this.options.kind === 'phone') this.unwatch ??= watchConnection(reason => this.wake(reason))
     if (!this.options.admission) { this.openSocket(); return }
     const pending = new AbortController()
     this.pendingAdmission = pending
@@ -185,7 +187,6 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     })
     socket.on('close', () => this.closed(socket))
     socket.on('error', () => { /* close follows */ })
-    if (kind === 'phone') this.unwatch ??= watchConnection(reason => this.wake(reason))
   }
 
   private async prove(socket: WebSocket, nonce: string): Promise<void> {
@@ -282,7 +283,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private wake(reason: 'foreground' | 'network'): void {
-    if (!this.wanted) return
+    if (!this.wanted || (reason === 'foreground' && this.pendingAdmission)) return
     const socket = this.socket
     if (!socket || reason === 'network') {
       this.resetSocket(true)

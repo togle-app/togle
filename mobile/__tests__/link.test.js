@@ -15,7 +15,7 @@ class Socket extends EventEmitter {
   receive(frame) { this.emit('message', JSON.stringify(frame), false); }
 }
 
-function fixture(options = {}) {
+function fixture(options = {}, initialNetwork = { type: 'wifi', isConnected: true }) {
   const sockets = [];
   const unsubscribe = jest.fn();
   const appSubscription = { remove: jest.fn() };
@@ -26,7 +26,7 @@ function fixture(options = {}) {
   });
   NetInfo.addEventListener.mockImplementation(listener => {
     network = listener;
-    listener({ type: 'wifi', isConnected: true });
+    listener(initialNetwork);
     return unsubscribe;
   });
   const link = new CourierLink({
@@ -37,8 +37,8 @@ function fixture(options = {}) {
   link.start();
   return {
     link, sockets, unsubscribe, appSubscription,
-    foreground: () => { appState('background'); appState('active'); },
-    network: (type, isConnected = true) => network({ type, isConnected }),
+    foreground: () => { appState?.('background'); appState?.('active'); },
+    network: (type, isConnected = true) => network?.({ type, isConnected }),
   };
 }
 
@@ -71,6 +71,41 @@ test('stopping cancels a pending Cloudflare admission without opening a late soc
   grant('late-admission');
   await jest.advanceTimersByTimeAsync(0);
   expect(open).not.toHaveBeenCalled();
+});
+
+test('a phone opened offline reconnects as soon as a network returns before its first socket', async () => {
+  const attempts = [];
+  const { link, sockets, foreground, network, unsubscribe } = fixture({
+    delays: [15_000],
+    admission: signal => new Promise((resolve, reject) => attempts.push({ signal, resolve, reject })),
+  }, { type: 'none', isConnected: false });
+  try {
+    attempts[0].reject(new Error('Offline'));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(0);
+
+    network('wifi');
+    expect(attempts).toHaveLength(2);
+    foreground();
+    network('wifi');
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].signal.aborted).toBe(false);
+
+    network('cellular');
+    expect(attempts[1].signal.aborted).toBe(true);
+    expect(attempts).toHaveLength(3);
+    attempts[1].resolve('stale-admission');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(0);
+    attempts[2].resolve('current-admission');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    welcome(sockets[0]);
+    expect(link.state).toBe('member');
+  } finally {
+    link.stop();
+  }
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
 test('a socket that looks open is replaced if the relay keeps a liveness reply waiting', async () => {
