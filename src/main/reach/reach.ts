@@ -24,7 +24,7 @@ import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_
 import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
-import { CourierError, CourierLink, type LinkOptions } from './link'
+import { CourierError, CourierLink, type ConnectionResumeReason, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { chatCursorToken } from '@shared/chat-cursor-token'
@@ -454,9 +454,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.emit('changed')
   }
 
-  resumeConnection(): void {
-    this.link?.resumeConnection()
-    this.cloudflare?.resumeConnection()
+  resumeConnection(reason: ConnectionResumeReason = 'wake'): void {
+    this.link?.resumeConnection(reason)
+    this.cloudflare?.resumeConnection(reason)
     if (!this.options.cloudflareOnly || this.options.kind !== 'computer' || this.accountPaused() ||
         this.legacyBinding || this.receivedReports.size === 0) return
     const now = this.now

@@ -1300,7 +1300,7 @@ async function setHotkey(id: HotkeyId, keys: string): Promise<HotkeyInfo[]> {
 function registerIpc(): void {
   ipcMain.on('reach:network-online', event => {
     if (!quitting && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame)
-      reach?.resumeConnection()
+      reach?.resumeConnection('network')
   })
   ipcMain.on('notices:ready', event => {
     if (event.sender !== win?.webContents) return

@@ -6,12 +6,13 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 import { relayAgent } from './relay-http'
 
 export type LinkState = 'off' | 'connecting' | 'guest' | 'member' | 'refused'
+export type ConnectionResumeReason = 'wake' | 'network'
 
 /** An error the courier answered with, or one of the connection's own ('later'). */
 export class CourierError extends Error {
@@ -86,7 +87,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
   private activityRevision = 0
-  private probing?: WebSocket
+  private probing?: { socket: WebSocket; deadline: number; activity: number }
   private pingsSinceRoster = 0
   private expectedPong?: Buffer
   private pongUnavailable = false
@@ -106,10 +107,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   /** Check an open socket after waking, or try now if a reconnect is waiting. */
-  resumeConnection(): void {
+  resumeConnection(reason: ConnectionResumeReason = 'wake'): void {
     if (!this.wanted) return
-    if (!this.socket) this.connect()
-    else void this.checkPresence(this.socket, Math.min(RESUME_TIMEOUT_MS, (this.options.presence ?? PRESENCE).timeout))
+    if (!this.socket) { this.connect(); return }
+    const timeout = reason === 'network' ? NETWORK_CHECK_TIMEOUT_MS : RESUME_TIMEOUT_MS
+    void this.checkPresence(this.socket, Math.min(timeout, (this.options.presence ?? PRESENCE).timeout))
   }
 
   /**
@@ -288,6 +290,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.tries = 0
         this.welcome = frame
         this.presenceRevision++
+        this.probing = undefined
         this.pingsSinceRoster = 0
         this.pongUnavailable = false
         this.refusal = undefined
@@ -402,11 +405,25 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     const welcome = this.welcome
     const current = () => this.wanted && socket === this.socket && welcome === this.welcome &&
       this.state === 'member' && welcome?.connection === 'on'
-    if (!current() || this.probing === socket) return
+    if (!current()) return
+    const deadline = Date.now() + timeout
+    const pending = this.probing
+    if (pending?.socket === socket) {
+      if (deadline < pending.deadline) {
+        pending.deadline = deadline
+        pending.activity = this.activityRevision
+        this.clearPresenceCheck()
+        this.presenceTimer = setTimeout(() => {
+          if (current() && this.probing === pending) this.presenceTimedOut(socket, pending.activity)
+        }, timeout)
+        this.presenceTimer.unref?.()
+      }
+      return
+    }
     this.clearPresenceCheck()
-    this.probing = socket
+    const check = { socket, deadline, activity: this.activityRevision }
+    this.probing = check
     const before = this.presenceRevision
-    const activity = this.activityRevision
     try {
       const reply = await this.request({ t: 'devices' }, timeout)
       if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) {
@@ -415,13 +432,17 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       }
     } catch (error) {
       if (current() && error instanceof CourierError && error.code === 'later' && !error.fromRelay) {
-        if (activity === this.activityRevision) socket.terminate()
-        else this.pingsSinceRoster = PINGS_BETWEEN_ROSTER_CHECKS
+        this.presenceTimedOut(socket, check.activity)
       }
     } finally {
-      if (this.probing === socket) this.probing = undefined
+      if (this.probing === check) this.probing = undefined
       if (current()) this.checkPresenceLater(socket)
     }
+  }
+
+  private presenceTimedOut(socket: WebSocket, activity: number): void {
+    if (socket.readyState !== WebSocket.OPEN || activity === this.activityRevision) socket.terminate()
+    else this.pingsSinceRoster = PINGS_BETWEEN_ROSTER_CHECKS
   }
 
   private failWaiting(): void {

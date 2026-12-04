@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -62,7 +62,6 @@ export interface LinkOptions {
 const LIVENESS = { every: 30_000, timeout: 10_000 }
 const ADMISSION_TIMEOUT_MS = 15_000
 const KEEPALIVE_REPLY_MS = 5_000
-const NETWORK_CHECK_TIMEOUT_MS = 2_000
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
 

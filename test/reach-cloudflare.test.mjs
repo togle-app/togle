@@ -335,6 +335,43 @@ test('a desktop wake keeps an active socket and reconnects when the relay goes s
   assert.equal(admissions, 2, 'a stopped connection stays off')
 })
 
+test('desktop network return shortens a pending check and keeps responsive Cloudflare sockets', async t => {
+  const sent = []
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, close() {},
+    send(data) { sent.push(JSON.parse(data)) },
+    terminate() { this.readyState = 3; this.emit('close') }
+  })
+  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'computer',
+    admission: async () => 'fixture-admission', open: () => socket })
+  t.after(() => link.stop())
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const tick = ms => t.mock.timers.tick(ms)
+  const receive = frame => socket.emit('message', JSON.stringify(frame), false)
+  link.start()
+  await Promise.resolve()
+  receive({ t: 'welcome', member: true, connection: 'on', online: [] })
+
+  link.resumeConnection('network')
+  const lookup = link.request({ t: 'devices', device: makeIdentity().device })
+  receive({ t: 'ok', id: sent.at(-1).id, devices: [] })
+  await lookup
+  tick(2_000)
+  await Promise.resolve()
+  assert.equal(link.state, 'member', 'the other reply establishes liveness')
+
+  link.resumeConnection()
+  assert.equal(sent.length, 3, 'the previous network check finished at its short deadline')
+  tick(100)
+  link.resumeConnection('network')
+  tick(1_999)
+  link.resumeConnection('network')
+  assert.equal(sent.length, 3, 'the network events share the pending check')
+  assert.equal(link.state, 'member')
+  tick(1)
+  await Promise.resolve()
+  assert.equal(link.state, 'connecting', 'the network event shortens the earlier wake deadline')
+})
+
 test('Cloudflare uses control pings between roster checks and falls back if pongs are lost', async t => {
   const sent = []
   const pings = []
@@ -990,7 +1027,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     task.title = 'Updated while the reader slept'
     task.updatedAt = Date.now()
     desktop.resumeConnection()
-    desktop.resumeConnection()
+    desktop.resumeConnection('network')
     await until(() => releaseRoster && title() === task.title, 'a session update while the wake roster reply is held')
     assert.equal(fast.members.get(manager.device), socket)
     assert.deepEqual(kinds(notesFrom(manager.device)), ['want'])
