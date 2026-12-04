@@ -108,11 +108,13 @@ export interface ReachOptions {
 type CheckStart = { what: 'check-start'; id: string; token: string }
 type AttachmentData = string | Buffer
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
+type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true }
+const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true } as const
 type Note =
-  | { kind: 'book'; book: BookData; relayPass?: RelayPass; taskChanges?: true }
+  | ({ kind: 'book'; book: BookData; relayPass?: RelayPass } & TaskSyncFeatures)
   | ({ kind: 'tasks'; at: number } & TaskReport)
   | ({ kind: 'task-changes'; base: number; at: number } & TaskChanges)
-  | { kind: 'want'; at: number; taskChanges?: true; greeting?: true }
+  | ({ kind: 'want'; at: number; greeting?: true } & TaskSyncFeatures)
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
@@ -134,6 +136,7 @@ type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskPeer = {
   acceptsChanges?: boolean
+  acceptsStatusChanges?: boolean
   greeted?: true
   sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
   sending?: Promise<void>
@@ -2125,7 +2128,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const relayPass = (this.options.cloudflareOnly || (this.options.cloudflareRelay && member.role === 'server')) && this.identity && this.boundAccount &&
       this.book?.manages(this.identity.device) ? issueRelayPass(this.identity, this.boundAccount, member) : undefined
     return { kind: 'book', book: this.book!.for(member), ...(relayPass ? { relayPass } : {}),
-      ...(this.options.kind === 'computer' && member.role !== 'phone' ? { taskChanges: true } : {}) }
+      ...(this.options.kind === 'computer' && member.role !== 'phone' ? TASK_SYNC_FEATURES : {}) }
   }
 
   private async send(device: string, note: Note): Promise<void> {
@@ -2194,7 +2197,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
 
   private wantTasks(device: string, greeting = false): Promise<void> {
     const computer = this.options.kind === 'computer'
-    return this.send(device, { kind: 'want', at: this.now, ...(computer ? { taskChanges: true } : {}),
+    return this.send(device, { kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
       ...(computer && greeting ? { greeting: true } : {}) })
   }
 
@@ -2262,7 +2265,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const { tasks: published, ...publishedSettings } = report
     const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
-    const changes = allowChanges && peer.acceptsChanges && previous?.metadata === metadata ? taskChanges(previous.tasks, published) : undefined
+    const changes = allowChanges && peer.acceptsChanges && previous?.metadata === metadata
+      ? taskChanges(previous.tasks, published, peer.acceptsStatusChanges) : undefined
     const delta: Note | undefined = changes && previous ? { kind: 'task-changes', at, base: previous.at, ...changes } : undefined
     const note: Note = delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot)
       ? delta : { kind: 'tasks', ...report, at }
@@ -2431,8 +2435,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       case 'book': {
         const changed = this.book!.merge(note.book, this.now)
         if (this.book!.wasRemoved(this.identity.device)) return this.letGo()
-        if (pass.role === 'computer' && this.options.tasks && this.book!.trusted(pass.device, this.now))
-          this.taskPeer(pass.device).acceptsChanges = note.taskChanges === true
+        if (pass.role === 'computer' && this.options.tasks && this.book!.trusted(pass.device, this.now)) {
+          const peer = this.taskPeer(pass.device)
+          peer.acceptsChanges = note.taskChanges === true
+          peer.acceptsStatusChanges = peer.acceptsChanges && note.taskStatusChanges === true
+        }
         const me = this.book!.trusted(this.identity.device, this.now)
         const incoming = (this.options.cloudflareOnly || (this.options.cloudflareRelay && this.options.kind === 'server')) &&
           me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
@@ -2492,6 +2499,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (pass.role !== 'server' && this.options.tasks) {
           const peer = this.taskPeer(pass.device)
           peer.acceptsChanges = pass.role === 'computer' && note.taskChanges === true
+          peer.acceptsStatusChanges = peer.acceptsChanges && note.taskStatusChanges === true
           const allowChanges = peer.acceptsChanges && peer.greeted === true && note.greeting === true
           peer.greeted = undefined
           if (!peer.requested) {

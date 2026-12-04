@@ -15,6 +15,22 @@ function taskState(value: unknown): boolean {
   return value === 'working' || value === 'waiting' || value === 'idle' || value === 'stopped' || value === 'failed'
 }
 
+const statusFields = {
+  title: text,
+  state: taskState,
+  line: text,
+  commandsRunning: (value: unknown) => typeof value === 'boolean',
+  updatedAt: timestamp
+}
+export type TaskStatusChange = Pick<RemoteTask, 'key'> & Partial<Pick<RemoteTask, keyof typeof statusFields>>
+
+export function isTaskStatusChange(value: unknown): value is TaskStatusChange {
+  if (!record(value) || !taskKey(value.key)) return false
+  const fields = Object.entries(value).filter(([name]) => name !== 'key')
+  return fields.length > 0 && fields.every(([name, field]) =>
+    Object.hasOwn(statusFields, name) && statusFields[name as keyof typeof statusFields](field))
+}
+
 function request(value: unknown): value is RemoteRequest {
   if (!record(value) || !taskKey(value.id)) return false
   const { kind, files, choices } = value

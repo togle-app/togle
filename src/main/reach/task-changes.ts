@@ -1,33 +1,67 @@
 import type { RemoteTask } from '@shared/reach'
-import { isTaskList, RECEIVED_TASK_LIMIT, taskKey } from './task-summaries'
+import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, type TaskStatusChange } from './task-summaries'
 
-export type TaskChanges = { changed: RemoteTask[]; order?: string[] }
+export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] }
 
-export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[]): TaskChanges | undefined {
-  const known = new Map(previous.map(task => [task.key, JSON.stringify(task)]))
-  const order = tasks.map(task => task.key)
-  if (known.size !== previous.length || new Set(order).size !== tasks.length) return
-  const changed = tasks.filter(task => known.get(task.key) !== JSON.stringify(task))
-  // When the order changes, the new order also identifies additions and removals.
-  const sameOrder = order.length === previous.length && order.every((key, index) => key === previous[index].key)
-  return sameOrder ? { changed } : { changed, order }
+function statusChange(before: RemoteTask, task: RemoteTask, encoded: string): TaskStatusChange | undefined {
+  const { key, title, state, line, commandsRunning, updatedAt } = task
+  const change: TaskStatusChange = {
+    key,
+    ...(title !== before.title ? { title } : {}),
+    ...(state !== before.state ? { state } : {}),
+    ...(line !== before.line ? { line } : {}),
+    ...(commandsRunning !== before.commandsRunning ? { commandsRunning } : {}),
+    ...(updatedAt !== before.updatedAt ? { updatedAt } : {})
+  }
+  // A change to any other field, including a removed permission, needs the whole row.
+  if (JSON.stringify({ ...before, ...change }) === encoded) return change
 }
 
-export function validTaskChanges({ changed, order }: TaskChanges): boolean {
+export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[], allowStatus = false): TaskChanges | undefined {
+  const known = new Map(previous.map(task => [task.key, task]))
+  const order = tasks.map(task => task.key)
+  if (known.size !== previous.length || new Set(order).size !== tasks.length) return
+  const changed: RemoteTask[] = []
+  const status: TaskStatusChange[] = []
+  for (const task of tasks) {
+    const before = known.get(task.key)
+    const encoded = JSON.stringify(task)
+    if (before && JSON.stringify(before) === encoded) continue
+    const change = allowStatus && before ? statusChange(before, task, encoded) : undefined
+    if (change) status.push(change)
+    else changed.push(task)
+  }
+  // When the order changes, the new order also identifies additions and removals.
+  const sameOrder = order.length === previous.length && order.every((key, index) => key === previous[index].key)
+  return { changed, ...(status.length ? { status } : {}), ...(sameOrder ? {} : { order }) }
+}
+
+export function validTaskChanges({ changed, status, order }: TaskChanges): boolean {
   if (!isTaskList(changed)) return false
+  const updated = new Set(changed.map(task => task.key))
+  if (status !== undefined) {
+    if (!Array.isArray(status) || changed.length + status.length > RECEIVED_TASK_LIMIT || !status.every(isTaskStatusChange)) return false
+    for (const task of status) updated.add(task.key)
+    if (updated.size !== changed.length + status.length) return false
+  }
   if (order === undefined) return true
   if (!Array.isArray(order) || order.length > RECEIVED_TASK_LIMIT || !order.every(taskKey)) return false
   const keys = new Set(order)
-  return keys.size === order.length && changed.every(task => keys.has(task.key))
+  return keys.size === order.length && [...updated].every(key => keys.has(key))
 }
 
 /** Apply validated changes to the exact list they were based on. */
-export function applyTaskChanges(previous: RemoteTask[], { changed, order = previous.map(task => task.key) }: TaskChanges): RemoteTask[] | undefined {
+export function applyTaskChanges(previous: RemoteTask[], { changed, status = [], order = previous.map(task => task.key) }: TaskChanges): RemoteTask[] | undefined {
   const keys = new Set(order)
   const tasks = new Map(previous.map(task => [task.key, task]))
   for (const task of changed) {
     if (!keys.has(task.key)) return
     tasks.set(task.key, task)
+  }
+  for (const change of status) {
+    const task = tasks.get(change.key)
+    if (!task || !keys.has(change.key)) return
+    tasks.set(change.key, { ...task, ...change })
   }
   const next: RemoteTask[] = []
   for (const key of order) {
