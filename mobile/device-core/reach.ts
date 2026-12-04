@@ -22,7 +22,11 @@ import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from 
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
-import { applyTaskChanges, matchesTaskResume, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '../../src/shared/task-changes'
+import {
+  applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
+  validTaskChanges, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest,
+  type TaskSyncFeatures
+} from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
@@ -89,7 +93,6 @@ type Note =
 const ACT_FRESH_MS = 2 * 60_000
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
-const TASKS_RECOVERY_MS = 5_000
 
 const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted' }
 
@@ -693,13 +696,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.taskRecoveries.set(device, recovery)
     this.checkPhoneRequests()
     this.emit('changed')
+    let retryMs = TASK_REPORT_RETRY_MS
     const request = () => {
       if (this.taskRecoveries.get(device) !== recovery) return
       if (!this.online.has(device) || !this.book?.trusted(device, this.now)) { this.clearTaskRecovery(device); return }
       void this.wantTasks(device).catch(() => undefined).finally(() => {
         if (this.taskRecoveries.get(device) !== recovery) return
-        recovery.timer = setTimeout(request, TASKS_RECOVERY_MS)
+        recovery.timer = setTimeout(request, retryMs)
         recovery.timer.unref?.()
+        retryMs = Math.min(retryMs * 2, TASK_REPORT_MAX_RETRY_MS)
       })
     }
     request()

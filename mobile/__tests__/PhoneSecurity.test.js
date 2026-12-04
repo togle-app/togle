@@ -337,11 +337,15 @@ test('a phone retries a missing first task list while relay acknowledgments are 
     await jest.advanceTimersByTimeAsync(1);
     expect(wants()).toHaveLength(3);
     await greeting;
+    await jest.advanceTimersByTimeAsync(11_999);
+    expect(wants()).toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(wants()).toHaveLength(4);
 
     await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true });
     expect(phone.remoteTasks()[0].tasks).toEqual([expect.objectContaining({ key: task.key })]);
-    await jest.advanceTimersByTimeAsync(10_000);
-    expect(wants()).toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(wants()).toHaveLength(4);
   } finally {
     phone.stop();
     jest.useRealTimers();

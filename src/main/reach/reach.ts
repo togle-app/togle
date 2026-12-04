@@ -40,7 +40,11 @@ import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPictur
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
-import { applyTaskChanges, isTaskResume, matchesTaskResume, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures } from '@shared/task-changes'
+import {
+  applyTaskChanges, isTaskResume, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS,
+  TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent,
+  type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
+} from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -178,7 +182,6 @@ const CHAT_REPLIES_OFF = 'This host has turned off Chat replies from this device
 const VIEW_ONLY = 'This device has view-only access on the host.'
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
-const TASKS_RECOVERY_MS = 5_000
 const ATTACHMENT_REQUESTS_AT_ONCE = 3
 // Leave room on the relay for Chat, Terminal and other device messages.
 const ATTACHMENT_REQUESTS_PER_SECOND = 20
@@ -2492,13 +2495,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const recovery: NonNullable<TaskPeer['recovery']> = { at }
     peer.recovery = recovery
     if (this.receivedReports.delete(device)) this.emit('changed')
+    let retryMs = TASK_REPORT_RETRY_MS
     const request = () => {
       if (peer.recovery !== recovery || this.taskPeers.get(device) !== peer) return
       if (!this.connectedDevice(device, role)) { peer.recovery = undefined; return }
       void this.wantTasks(device).catch(() => undefined).finally(() => {
         if (peer.recovery !== recovery || this.taskPeers.get(device) !== peer) return
-        recovery.timer = setTimeout(request, TASKS_RECOVERY_MS)
+        recovery.timer = setTimeout(request, retryMs)
         recovery.timer.unref?.()
+        retryMs = Math.min(retryMs * 2, TASK_REPORT_MAX_RETRY_MS)
       })
     }
     request()

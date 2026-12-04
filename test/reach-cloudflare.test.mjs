@@ -642,6 +642,67 @@ test('a Cloudflare desktop starts task sync when an online host becomes trusted'
   assert.equal(sent.length, 2)
 })
 
+test('a Cloudflare desktop spaces out unanswered task-list requests and retries promptly on reconnect', async t => {
+  const manager = makeIdentity()
+  const host = makeIdentity()
+  const { device, sign, agree } = host
+  const book = Book.start(manager, 'Managing PC')
+  assert.ok(book.add(issuePass(manager, { device, sign, agree, name: 'Linux host', role: 'server' })))
+  const desktop = new Reach({
+    courier: 'wss://relay.example.test/v1', cloudflareOnly: true, kind: 'computer', store: memoryStore(), hostedBeta: true,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop() {} })
+  desktop.identity = manager
+  desktop.book = book
+  desktop.boundAccount = account
+  desktop.standing = 'member'
+  desktop.link = link
+  desktop.wire(link)
+  const wants = []
+  desktop.send = async (_, note) => { if (note.kind === 'want') wants.push(note) }
+  t.after(() => desktop.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const advance = async ms => {
+    t.mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+
+  link.emit('online', device, true)
+  assert.equal(wants.length, 1)
+  assert.equal(wants[0].greeting, true)
+  await advance(2_000)
+  assert.equal(wants.length, 2, 'the first retry is immediate when the greeting deadline expires')
+  await advance(5_000)
+  assert.equal(wants.length, 3)
+  await advance(9_999)
+  assert.equal(wants.length, 3)
+  await advance(1)
+  assert.equal(wants.length, 4)
+  await advance(14_999)
+  assert.equal(wants.length, 4)
+  await advance(1)
+  assert.equal(wants.length, 5)
+  await advance(15_000)
+  assert.equal(wants.length, 6, 'the retry interval caps at fifteen seconds')
+
+  link.emit('online', device, false)
+  await advance(30_000)
+  assert.equal(wants.length, 6)
+  link.emit('online', device, true)
+  assert.equal(wants.length, 7)
+  assert.equal(wants[6].greeting, true)
+  await advance(2_000)
+  await advance(5_000)
+  assert.equal(wants.length, 9, 'the new connection starts with a quick retry')
+
+  const at = Date.now()
+  await desktop.received(lock(pairKey(host, book.get(manager.device)), device, manager.device, { kind: 'tasks', at, tasks: [] }))
+  assert.equal(desktop.remoteTasks()[0]?.at, at)
+  await advance(30_000)
+  assert.equal(wants.length, 9)
+})
+
 test('Cloudflare confirms or updates cached tasks on reconnect and repairs missed reports', async t => {
   const manager = makeIdentity()
   const hostIdentity = makeIdentity()
