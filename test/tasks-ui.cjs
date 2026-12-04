@@ -4703,6 +4703,42 @@ async function checkRemoteEarlierHistory(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteChatBatchesUpdates(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true })
+  const thread = 'document.querySelector(".task-log")'
+  let updatedAt = Date.now() + 1000
+  const update = change => ui.evaluate(`window.togleUITest.setRemoteTask('hermes:report', ${JSON.stringify({ ...change, updatedAt: ++updatedAt })})`)
+  const count = async () => (await ui.calls('reachSession')).length
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.wait(`${thread}?.textContent.includes('Reading the logs') && window.togleUITest.calls().some(call => call.name === 'reachConversationTiming')`)
+    const opened = await count()
+
+    await update({ line: 'First streaming update' })
+    await ui.wait(`window.togleUITest.calls().filter(call => call.name === 'reachSession').length === ${opened + 1}`)
+    await update({ line: 'Intermediate streaming update' })
+    await ui.paint()
+    await update({ line: 'Latest streaming update' })
+    await ui.wait(`${thread}?.textContent.includes('First streaming update')`)
+    assert.equal(await count(), opened + 1, 'a slow reply does not make a burst of snapshots start more reads')
+
+    await ui.wait(`${thread}?.textContent.includes('Latest streaming update')`)
+    assert.equal(await count(), opened + 2, 'the burst results in one read of the latest update')
+
+    await update({ line: 'Finishing the report' })
+    await ui.paint()
+    assert.equal(await count(), opened + 2)
+    await update({ state: 'idle', line: 'The report is finished' })
+    await ui.paint()
+    assert.equal(await count(), opened + 3, 'a finished turn reads immediately')
+    await ui.wait(`${thread}?.textContent.includes('The report is finished')`)
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteBackgroundWork(T, agent) {
   const ui = await open(T, agent, 1180, undefined, { reach: true, liveTerminal: true })
   const setTask = change => ui.evaluate(`window.togleUITest.setRemoteTask('hermes:report', ${JSON.stringify(change)})`)
@@ -5341,6 +5377,7 @@ app.whenReady().then(async () => {
     await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
+    await go(checkRemoteChatBatchesUpdates)
     await go(checkRemoteBackgroundWork)
     await go(checkRemoteTerminalAttachments)
     await go(checkTerminalReconnectLayout)

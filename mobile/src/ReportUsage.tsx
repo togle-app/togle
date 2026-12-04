@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { REQUEST_TIME_ERROR, requestTimeMessage } from '../../src/shared/reach-time';
+import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
 import { isAppVisible, refreshWhileVisible } from './refresh';
@@ -86,8 +86,6 @@ export function usePhoneReportState(
     let viewing = true;
     let pending = false;
     let reread: 'requested' | 'after-failure' | undefined;
-    let nextPushRead = 0;
-    let trailing: ReturnType<typeof setTimeout> | undefined;
     const refresh = (scheduled = false) => {
       if (!viewing || !isAppVisible()) return;
       if (pending) {
@@ -114,23 +112,8 @@ export function usePhoneReportState(
           if (reread) refresh();
         });
     };
-    // A streaming agent can publish several snapshots per second. Follow the first immediately,
-    // then reconcile the latest one. Local actions, status transitions and explicit retries stay immediate.
-    const request = (coalesce = false) => {
-      const delay = coalesce ? nextPushRead - Date.now() : 0;
-      if (delay > 0) {
-        if (trailing === undefined) trailing = setTimeout(() => {
-          trailing = undefined;
-          request(true);
-        }, Math.min(delay, 2_000));
-        return;
-      }
-      clearTimeout(trailing);
-      trailing = undefined;
-      nextPushRead = coalesce ? Date.now() + 2_000 : 0;
-      refresh();
-    };
-    refreshRef.current = request;
+    const reads = coalesceChatReads(refresh);
+    refreshRef.current = reads.request;
     const cached = kept?.get(keptKey);
     const readAhead = cached?.readAhead;
     const age = readAhead ? Date.now() - readAhead.at : Infinity;
@@ -142,11 +125,14 @@ export function usePhoneReportState(
       setFailure(undefined);
     }
     // Reconcile a quiet conversation after a minute, or account limits after three.
-    const fallback = refreshWhileVisible(refresh, session ? 60_000 : 180_000, !reuse);
+    const fallback = refreshWhileVisible(scheduled => {
+      if (scheduled) refresh(true);
+      else reads.request();
+    }, session ? 60_000 : 180_000, !reuse);
     return () => {
       viewing = false;
       refreshRef.current = undefined;
-      clearTimeout(trailing);
+      reads.cancel();
       fallback.stop();
       load.cancelWaiting?.(device, query);
     };

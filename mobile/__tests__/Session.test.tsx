@@ -430,15 +430,15 @@ describe('reading a conversation', () => {
     }
   });
 
-  test('coalesces streaming snapshots, preserves the composer, and reads a finished turn immediately', async () => {
+  test('coalesces streaming snapshots and reads questions and finished turns immediately', async () => {
     jest.useFakeTimers();
     const load = jest.fn().mockResolvedValue(report);
     let tree!: Renderer.ReactTestRenderer;
     const at = Date.now();
-    const page = (second: number, state: Task['state'] = 'working') => {
-      const current = { ...task, canSend: true, updatedAt: at + second * 1000, state };
+    const page = (second: number, state: Task['state'] = 'working', question?: Request) => {
+      const current = { ...task, canSend: true, updatedAt: at + second * 1000, state, pending: question ? [question] : [] };
       return element(load, {
-        task: current, host: { ...host, tasks: [current] },
+        task: current, host: { ...host, tasks: [current] }, request: question,
         draft: { text: 'Keep my draft' }, changeDraft: jest.fn(), onChat: jest.fn(),
       });
     };
@@ -452,8 +452,10 @@ describe('reading a conversation', () => {
       await Renderer.act(async () => jest.advanceTimersByTime(2000));
       expect(load).toHaveBeenCalledTimes(3);
       await Renderer.act(async () => tree.update(page(4)));
-      await Renderer.act(async () => tree.update(page(5, 'idle')));
+      await Renderer.act(async () => tree.update(page(5, 'working', { id: 'next-step', kind: 'question', question: 'Keep going?', choices: ['Continue', 'Stop'] })));
       expect(load).toHaveBeenCalledTimes(4);
+      await Renderer.act(async () => tree.update(page(6, 'idle')));
+      expect(load).toHaveBeenCalledTimes(5);
       expect(tree.root.findAll(node => node.props.value === 'Keep my draft').length).toBeGreaterThan(0);
     } finally {
       await Renderer.act(() => tree?.unmount());

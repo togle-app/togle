@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { fillRecentReport, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
-import { REQUEST_TIME_ERROR, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
+import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
 import type { LogEntry, TaskState } from '@shared/runner'
 import { SharedUsageValue, UsageLimits } from './AgentUsage'
@@ -99,11 +99,15 @@ export function warmSharedConversation(device: DeviceTasks, task: RemoteTask): v
 }
 
 /** Render the last reading first. Refresh it while this session is open or its summary changes. */
-export function useSharedConversation(device: string, task: string, revision: number, shared: boolean, online: boolean, visible: boolean) {
-  const key = readingKey(device, task)
+export function useSharedConversation(device: string, task: RemoteTask, shared: boolean, online: boolean, visible: boolean) {
+  const { key: taskKey, updatedAt: revision } = task
+  const key = readingKey(device, taskKey)
+  const priority = JSON.stringify([task.state, task.pending.map(item => item.id)])
+  const streaming = task.state === 'working' && task.pending.length === 0
   const [, draw] = useState(0)
   const [failure, setFailure] = useState<'unavailable' | 'request-time'>()
-  const request = useRef<() => void>(undefined)
+  const request = useRef<((coalesce?: boolean) => void)>(undefined)
+  const previous = useRef({ key, revision, priority })
   const openedAt = useRef(0)
   const revisionNow = useRef(revision)
   revisionNow.current = revision
@@ -122,13 +126,13 @@ export function useSharedConversation(device: string, task: string, revision: nu
       pending = true
       refreshAgain = undefined
       try {
-        const revision = revisionNow.current
-        await readConversation(device, task, revision, maxAge)
+        const requestedRevision = revisionNow.current
+        await readConversation(device, taskKey, requestedRevision, maxAge)
         if (active) {
           timer.reset()
           draw(value => value + 1)
           setFailure(undefined)
-          if (readings.get(key)?.revision !== revisionNow.current) refreshAgain = 'requested'
+          if (readings.get(key)?.revision !== requestedRevision) refreshAgain = 'requested'
           else if (refreshAgain === 'after-failure') refreshAgain = undefined
         }
       } catch (error) {
@@ -138,21 +142,28 @@ export function useSharedConversation(device: string, task: string, revision: nu
         if (refreshAgain) void refresh()
       }
     }
-    const read = () => { void refresh() }
-    request.current = read
+    const reads = coalesceChatReads(() => { void refresh() })
+    const read = () => reads.request()
+    request.current = reads.request
     const timer = startRefreshTimer(() => { void refresh(0, true) }, 60_000)
     void refresh(1_000)
     document.addEventListener('visibilitychange', read)
     return () => {
       active = false
       request.current = undefined
+      reads.cancel()
       timer.stop()
       document.removeEventListener('visibilitychange', read)
     }
-  }, [device, task, key, shared, online, visible])
+  }, [device, taskKey, key, shared, online, visible])
   useEffect(() => {
-    if (readings.get(key)?.revision !== revision && !readings.get(key)?.pending) request.current?.()
-  }, [key, revision])
+    const before = previous.current
+    previous.current = { key, revision, priority }
+    if (before.key !== key) return
+    const urgent = before.priority !== priority
+    if (urgent || (before.revision !== revision && readings.get(key)?.revision !== revision))
+      request.current?.(!urgent && streaming)
+  }, [key, priority, revision, streaming])
   const report = shared ? readings.get(key)?.report ?? (failure ? null : undefined) : undefined
   const clockProblem = shared && online && visible && failure === 'request-time' ? REQUEST_TIME_ERROR : undefined
   useLayoutEffect(() => { openedAt.current = reachTime() }, [key, visible])
@@ -180,7 +191,7 @@ export function useSharedConversation(device: string, task: string, revision: nu
     }
   }, [key, report, visible])
   return { report, clockProblem, retry: () => request.current?.(), loadEarlier: online && report?.history?.earlier ? async () => {
-    await readEarlier(device, task)
+    await readEarlier(device, taskKey)
     draw(value => value + 1)
   } : undefined }
 }

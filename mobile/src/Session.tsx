@@ -391,7 +391,7 @@ export function Session({
     key,
     task?.updatedAt?.toString(),
     kept,
-    task && `${task.state}:${activityRevision}`,
+    task && JSON.stringify([task.state, activityRevision, task.pending.map(item => item.id)]),
   );
   // What was read stays while the computer is offline. A session an online computer no longer lists is not shown.
   const details =

@@ -7,6 +7,37 @@ export const RELAY_RETRY_DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 export const CLOUDFLARE_RETRY_DELAYS = [250, ...RELAY_RETRY_DELAYS.slice(1)]
 export const RELAY_HANDSHAKE_TIMEOUT_MS = 15_000
 export const RESUME_TIMEOUT_MS = 5_000
+const CHAT_UPDATE_INTERVAL_MS = 2_000
+
+/** Read the first streaming update immediately and combine the rest until the next read. */
+export function coalesceChatReads(read: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let queued = false
+
+  function cancel() {
+    clearTimeout(timer)
+    timer = undefined
+    queued = false
+  }
+
+  function request(coalesce = false) {
+    if (!coalesce) cancel()
+    else if (timer !== undefined) {
+      queued = true
+      return
+    } else {
+      timer = setTimeout(() => {
+        timer = undefined
+        if (!queued) return
+        queued = false
+        request(true)
+      }, CHAT_UPDATE_INTERVAL_MS)
+    }
+    read()
+  }
+
+  return { request, cancel }
+}
 
 export function startRefreshTimer(refresh: () => void, interval: number) {
   let timer: ReturnType<typeof setInterval> | undefined = setInterval(refresh, interval)
