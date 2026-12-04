@@ -200,14 +200,15 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
   const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
-  const since = query.since
+  const recent = cursor && query.cursorToken !== undefined ? { session, recorded, entries: cursor, compact: true as const } : undefined
+  const cached = recent && { ...recent, token: chatCursorToken(recent) }
+  // A matching token reconstructs the reader's cursor even after the host has evicted it.
+  const since = query.since ?? (cached && cached.token === query.cursorToken ? cached : undefined)
   const known = cursor && since?.session === session && since.recorded === recorded
     ? new Map(since.entries.map((entry, index) => [entry, index])) : undefined
   const updates = cursor && known ? page.entries.filter((_entry, index) => !known.has(cursor[index])) : page.entries
   const delta = updates.length < page.entries.length
   const replyCursor = delta && since?.compact && cursor && known ? cursor.map(entry => known.get(entry) ?? entry) : cursor
-  const recent = cursor && query.cursorToken !== undefined ? { session, recorded, entries: cursor, compact: true as const } : undefined
-  const cached = recent && { ...recent, token: chatCursorToken(recent) }
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
   const report: PhoneReport = { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
