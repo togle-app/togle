@@ -15,6 +15,8 @@ export interface ReachDevice {
   online: boolean
   /** Whether this managing computer shows approval notifications for the paired host. */
   notifications?: boolean
+  /** Whether this host permits Chat replies from the paired device when remote control is enabled. */
+  chatReplies?: boolean
   /** A phone may type to agents and start tasks (set when it was added). */
   starts?: boolean
 }

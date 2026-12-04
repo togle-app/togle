@@ -1482,7 +1482,7 @@ async function checkAgentSettings(T, agent) {
 
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, chatAccess: true })
   await ui.click('.workspace-nav button', 'Agents')
   await ui.wait("[...document.querySelectorAll('.task-device .tasks-label')].some(e=>e.textContent==='build-server · server')")
   assert.deepEqual(await texts(ui, '.task-local-device .tasks-head .tasks-label'), ['This computer'])
@@ -1588,6 +1588,11 @@ async function checkReach(T, agent) {
   await ui.click('#settings-accounts .setting-detail button', 'Cancel')
   await ui.wait("!document.querySelector('#settings-accounts .setting-detail')")
   assert.deepEqual(await texts(ui, '#settings-devices .reach-device'), ['Windows PC', 'MacBook', 'build-server', 'Travel laptop'])
+  const chatSwitch = '#settings-devices input[aria-label="Chat replies from MacBook"]'
+  await ui.click(chatSwitch, 'Chat replies from MacBook')
+  await ui.wait(`document.querySelector(${JSON.stringify(chatSwitch)})?.checked === false`)
+  assert.deepEqual((await ui.calls('reachChatAccess')).map(call => call.args), [['mac', false]])
+  assert.equal(await ui.evaluate("document.querySelector('[aria-label=\"Chat replies from Travel laptop\"]').checked"), true)
   assert.match(await ui.evaluate("document.querySelector('#settings-devices').innerText"), /MacBook: Stopped Write the release notes/, 'what other devices did here is listed')
   // The form for a device's code is a dialog over the window: its row stays, and so does every other.
   const deviceRows = "(()=>{const top=document.querySelector('.sets').getBoundingClientRect().top;return [...document.querySelectorAll('.sets .setting, .sets .section-head')].filter(e=>!e.closest('.setting-detail')).map(e=>{const r=e.getBoundingClientRect();return [e.textContent.trim().slice(0,20),Math.round(r.left),Math.round(r.top-top),Math.round(r.width),Math.round(r.height)].join(' ')})})()"

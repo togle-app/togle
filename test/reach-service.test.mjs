@@ -102,7 +102,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -142,6 +142,82 @@ test('hosted beta shares only the selected folder, with remote actions off until
   assert.equal(store.files.get('reach-settings').sharedFolder, tasks.tasks[0].folder)
   await host.setSharedFolder(null)
   await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
+})
+
+test('a host can revoke Chat during a pending reply while keeping the terminal and other devices working', { timeout: 30_000 }, async t => {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-chat-access-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const controller = await device('Chat controller', 'computer', { account: signedIn('token-chat-access'), hostedBeta: true })
+  await controller.connectAccount()
+  await until(() => controller.state().standing === 'member', 'the device group')
+  const phone = await device('Chat phone', 'phone')
+  await add(controller, phone)
+
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, screen: true }
+  tasks.tasks = [task]
+  tasks.phone = {
+    detail: async () => ({ task, log: [{ id: 1, kind: 'agent', at: Date.now(), text: 'Ready to help' }] }),
+    history: async () => null,
+    model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+  }
+  tasks.phoneMessage = async (_key, text) => { tasks.done.push(text); return 'sent' }
+  tasks.terminal = async () => ({
+    active: () => true, read: () => ({ text: 'prompt> ', end: 8 }), write() {}, resize() {}, close() {}
+  })
+  const store = memoryStore()
+  const options = { store, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
+  const host = await device('Chat host', 'server', options)
+  await add(controller, host)
+  const hostId = host.state().me.device, phoneId = phone.state().me.device, controllerId = controller.state().me.device
+  const canSend = viewer => viewer.remoteTasks().find(item => item.device === hostId)?.tasks[0]?.canSend === true
+  const send = (viewer, id, text) => viewer.act(hostId, { what: 'send-message', task: task.key, id: id.repeat(24), text })
+  await host.setSharedFolder(folder, { actOnThis: true })
+  await host.setTerminalAccess(controllerId, true)
+  await until(() => canSend(phone) && canSend(controller), 'the initial Chat composers')
+  const { lease, next: from } = await controller.remoteTerminal(hostId, { op: 'open', task: task.key })
+
+  const write = store.write, held = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  store.write = async (name, value) => {
+    if (name === 'reach-phone-receipts' && value.some(([, receipt]) => !receipt.delivery)) {
+      held.resolve()
+      await release.promise
+    }
+    return write(name, value)
+  }
+  const pending = send(controller, 'a', 'Held reply')
+  void pending.catch(() => undefined)
+  await held.promise
+  try { await host.setChatAccess(controllerId, false) }
+  finally { release.resolve() }
+  await assert.rejects(pending, /turned off Chat replies/)
+  store.write = write
+  assert.deepEqual(tasks.done, [])
+  await until(() => !canSend(controller), 'the revoked composer to disappear')
+  assert.equal(canSend(phone), true)
+  assert.equal((await controller.remoteTerminal(hostId, { op: 'read', lease, from })).lease, lease)
+  assert.equal((await controller.readSession(hostId, task.key)).activity[0].text, 'Ready to help')
+  await assert.rejects(send(controller, 'b', 'Revoked reply'), /turned off Chat replies/)
+  assert.equal(await send(phone, 'c', 'Allowed reply'), 'sent')
+
+  const laptop = await device('New Chat laptop')
+  await add(controller, laptop)
+  await until(() => laptop.remoteTasks().find(item => item.device === hostId)?.tasks.length, 'the newly paired laptop to see the shared session')
+  assert.equal(canSend(laptop), false)
+  const laptopId = laptop.state().me.device
+  await host.setChatAccess(laptopId, true)
+  await until(() => canSend(laptop), 'the granted laptop composer')
+  assert.equal(await send(laptop, 'd', 'New grant'), 'sent')
+
+  host.stop()
+  await until(() => !controller.state().devices.find(item => item.device === hostId)?.online, 'the host to stop')
+  const restarted = await device('Chat host', 'server', options)
+  const access = Object.fromEntries(restarted.state().devices.map(peer => [peer.device, peer.chatReplies]))
+  assert.equal(access[phoneId], true)
+  assert.equal(access[controllerId], false)
+  assert.equal(access[laptopId], true)
+  assert.deepEqual(tasks.done, ['Allowed reply', 'New grant'])
 })
 
 test('paired controllers read and steer only the opted-in Linux host sessions', async t => {

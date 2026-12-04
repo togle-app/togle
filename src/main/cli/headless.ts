@@ -322,7 +322,14 @@ async function main([command, ...args]: string[]) {
   if (command === 'actions' && args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     const on = args[0] === 'on'
     await request('host-actions', { on })
-    say(on ? 'Paired devices can send messages and stop shared tasks.' : 'Shared tasks are read-only from other devices.')
+    say(on ? 'Remote control is on. Run togle-beta chat-access to see who can send Chat replies.' : 'Shared tasks are read-only from other devices.')
+    return
+  }
+  if (command === 'chat-access' && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
+    const peers = await request<Array<{ id: string; name: string; allowed: boolean }>>('host-chat-access',
+      args.length ? { on: args[0] === 'allow', device: args[1] } : {})
+    for (const peer of peers) say(`${peer.allowed ? 'Allowed' : 'Off'} · ${desktopName(peer.name)} · ${peer.id}`)
+    if (!peers.length) say('Pair a desktop or phone to manage Chat replies.')
     return
   }
   if (command === 'terminal-access' && (args.length === 0 || (args.length <= 2 && ['allow', 'revoke'].includes(args[0])))) {
@@ -389,6 +396,9 @@ togle-beta share <folder|--off>   Set the folder available to paired devices
 togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
                                    Include terminal summaries or conversations and choose whether to include subfolders
 togle-beta actions on|off         Allow or pause remote actions
+togle-beta chat-access            List which devices can send Chat replies when remote control is on
+togle-beta chat-access allow|revoke <device ID>
+                                   Change Chat replies for a paired desktop or phone
 togle-beta terminal-access [allow|revoke] [device ID]
                                    Manage full terminal access. Omit the ID to choose the managing desktop.
 togle-beta run codex <prompt>     Start an agent in the current folder

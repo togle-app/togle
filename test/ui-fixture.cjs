@@ -461,6 +461,11 @@ module.exports = function install(fixture) {
       actOnThis: true,
       acted: [{ at: Date.UTC(2026, 10, 13, 9, 12), device: 'mac', name: 'MacBook', what: 'Stopped Write the release notes' }]
     }
+    if (fixture.chatAccess) {
+      for (const peer of reach.devices) {
+        if (!peer.me && peer.role === 'computer') peer.chatReplies = true
+      }
+    }
     const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:apply', title: 'Apply the staging plan', agent: 'Codex', folder: 'infra', state: 'waiting', line: 'The plan is ready. 3 resources change and none are destroyed.', pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', danger: 'It changes what runs in a live environment.' }], mine: true, commandsRunning: false, updatedAt: Date.now() },
       { key: 'hermes:report', title: 'Write the nightly report', agent: 'Hermes', folder: 'reports', state: 'working', line: 'Reading the logs', pending: [], mine: true, canSend: true, remoteTerminal: true, commandsRunning: false, updatedAt: Date.now() }
@@ -746,6 +751,12 @@ module.exports = function install(fixture) {
       return clone(reach)
     }
     api.reachActOnThis = async on => { record('reachActOnThis', [on]); reach = { ...reach, actOnThis: on }; reachChanged(); return clone(reach) }
+    api.reachChatAccess = async (device, allow) => {
+      record('reachChatAccess', [device, allow])
+      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, chatReplies: allow } : peer) }
+      reachChanged()
+      return clone(reach)
+    }
   }
   api.runnerTasks = async () => clone(runnerTasks.map(runnerView)).sort((a, b) => runnerRank(a) - runnerRank(b) || b.updatedAt - a.updatedAt)
   api.runnerDetail = async key => { const found = runnerFind(key); return clone({ task: runnerView(found), log: found.log }) }

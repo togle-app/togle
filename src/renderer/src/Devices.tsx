@@ -176,13 +176,23 @@ function Member({ reach, busy, run }: PartProps) {
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : `${ROLE_WORDS[device.role]}${device.online ? '' : ' · offline'}`}>
           {device.notifications !== undefined && (
-            <label className="reach-notifications" title="Show approval requests and questions from this device on this computer.">
+            <label className="reach-device-switch" title="Show approval requests and questions from this device on this computer.">
               <span>Notifications</span>
               <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
                 checked={device.notifications} disabled={!!busy}
                 onChange={event => {
                   const on = event.target.checked
                   void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
+                }} />
+            </label>
+          )}
+          {device.chatReplies !== undefined && (
+            <label className="reach-device-switch" title="Allow this device to send Chat replies when remote control is on.">
+              <span>Chat replies</span>
+              <input type="checkbox" role="switch" className="switch" aria-label={`Chat replies from ${device.name}`}
+                checked={device.chatReplies} disabled={!!busy} onChange={event => {
+                  const allow = event.target.checked
+                  void run(`chat-${device.device}`, () => api.reachChatAccess(device.device, allow))
                 }} />
             </label>
           )}

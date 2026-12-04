@@ -323,6 +323,7 @@ export interface TogleApi {
   reachActOnThis(on: boolean): Promise<import('./reach').ReachState>
   reachShareFolder(choose: boolean): Promise<import('./reach').ReachState>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
+  reachChatAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */

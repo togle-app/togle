@@ -9,7 +9,7 @@ import { terminalRequest } from '@shared/remote-terminal'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing'
 import { readSecret, writeSecret } from '../storage'
-import { Reach, type ReachStore, type ReachTasks } from './reach'
+import { CHAT_ACCESS_FILE, Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
@@ -32,7 +32,8 @@ export function reachConfig(): { courier: string; hostedBeta?: boolean } | undef
 const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text')
 
 const store: ReachStore = {
-  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`, name === 'reach-phone-receipts' || name === OUTBOX_FILE || name === START_RECEIPTS_FILE) : null),
+  read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`,
+    name === CHAT_ACCESS_FILE || name === 'reach-phone-receipts' || name === OUTBOX_FILE || name === START_RECEIPTS_FILE) : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
     await writeSecret(`${name}.bin`, value)
@@ -168,6 +169,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })
   handle('reach:remove', async (device) => { await reach.remove(text(device, 'The device', 40)); return reach.state() })
   handle('reach:act-on-this', async (on) => { await reach.setActOnThis(on === true); return reach.state() })
+  handle('reach:chat-access', async (device, allow) => {
+    if (typeof allow !== 'boolean') throw new Error('Choose whether to allow Chat replies.')
+    await reach.setChatAccess(text(device, 'The device', 40), allow)
+    return reach.state()
+  })
   handle('reach:terminal-access', async (device, allow) => {
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
