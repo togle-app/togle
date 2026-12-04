@@ -84,6 +84,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
   private retryStarted?: number
+  private lastNetworkRestartAt?: number
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
   private activityRevision = 0
@@ -109,6 +110,10 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   /** Check an open socket after waking, or try now if a reconnect is waiting. */
   resumeConnection(reason: ConnectionResumeReason = 'wake'): void {
     if (!this.wanted) return
+    if (reason === 'network' && this.options.admission && this.state === 'connecting') {
+      this.restartAfterNetworkReturn()
+      return
+    }
     if (!this.socket) { this.connect(); return }
     const timeout = reason === 'network' ? NETWORK_CHECK_TIMEOUT_MS : RESUME_TIMEOUT_MS
     void this.checkPresence(this.socket, Math.min(timeout, (this.options.presence ?? PRESENCE).timeout))
@@ -139,6 +144,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.wanted = false
     clearTimeout(this.retry)
     this.retryStarted = undefined
+    this.lastNetworkRestartAt = undefined
     this.clearPresenceCheck()
     const old = this.socket
     this.socket = undefined
@@ -204,8 +210,24 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private cancelAdmission(): void {
-    this.pendingAdmission?.abort()
+    const pending = this.pendingAdmission
     this.pendingAdmission = undefined
+    pending?.abort()
+  }
+
+  private restartAfterNetworkReturn(): void {
+    const now = performance.now()
+    const previous = this.lastNetworkRestartAt
+    if ((this.socket || this.pendingAdmission) && previous !== undefined && now - previous < NETWORK_CHECK_TIMEOUT_MS) return
+    this.lastNetworkRestartAt = now
+    this.cancelAdmission()
+    const socket = this.socket
+    this.socket = undefined
+    this.clearPresenceCheck()
+    socket?.terminate()
+    this.failWaiting()
+    this.tries = 0
+    this.connect()
   }
 
   private openSocket(token?: string, timing?: ConnectionAttempt): void {
@@ -222,9 +244,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       handshakeTimeout: RELAY_HANDSHAKE_TIMEOUT_MS
     })
     this.socket = socket
-    const handshake = token ? setTimeout(() => socket.terminate(), RELAY_HANDSHAKE_TIMEOUT_MS) : undefined
+    const handshake = token ? setTimeout(() => {
+      if (socket === this.socket) socket.terminate()
+    }, RELAY_HANDSHAKE_TIMEOUT_MS) : undefined
     handshake?.unref?.()
     socket.on('open', () => {
+      if (socket !== this.socket) return
       if (timing) timing.opened = performance.now()
       if (!token) socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
     })
@@ -288,6 +313,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         // Each reconnect fetches a current token for an account-bound desktop.
         this.signIn = undefined
         this.tries = 0
+        this.lastNetworkRestartAt = undefined
         this.welcome = frame
         this.presenceRevision++
         this.probing = undefined

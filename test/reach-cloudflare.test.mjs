@@ -559,6 +559,59 @@ test('stopping aborts timed Cloudflare admission before a socket can open', asyn
   assert.equal(link.state, 'off')
 })
 
+test('desktop network return replaces a pending Cloudflare connection and ignores late replies', async t => {
+  for (const phase of ['admission', 'handshake']) {
+    await t.test(phase, async t => {
+      const attempts = [], sockets = []
+      const link = new CourierLink({
+        url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'computer',
+        admission: signal => {
+          const grant = Promise.withResolvers()
+          attempts.push({ signal, grant })
+          return grant.promise
+        },
+        open: (_url, headers) => {
+          const socket = Object.assign(new EventEmitter(), { readyState: 1, headers, send() {}, close() {},
+            terminate() { this.readyState = 3; this.emit('close') }
+          })
+          sockets.push(socket)
+          return socket
+        }
+      })
+      t.after(() => link.stop())
+      const welcome = socket => socket.emit('message', JSON.stringify({ t: 'welcome', member: true, connection: 'on', online: [] }), false)
+      link.start()
+      if (phase === 'handshake') {
+        attempts[0].grant.resolve('previous-attempt')
+        await Promise.resolve()
+        assert.equal(sockets.length, 1)
+      }
+
+      link.resumeConnection()
+      assert.equal(attempts.length, 1, 'a wake can share a pending attempt')
+      link.resumeConnection('network')
+      link.resumeConnection('network')
+      assert.equal(attempts.length, 2, 'network return starts one fresh attempt')
+      if (phase === 'admission') {
+        assert.equal(attempts[0].signal.aborted, true)
+        attempts[0].grant.resolve('previous-attempt')
+        await Promise.resolve()
+        assert.equal(sockets.length, 0)
+      } else {
+        assert.equal(sockets[0].readyState, 3)
+        welcome(sockets[0])
+        assert.equal(link.state, 'connecting')
+      }
+
+      attempts[1].grant.resolve('current-attempt')
+      await Promise.resolve()
+      assert.equal(sockets.at(-1).headers.Authorization, 'Bearer current-attempt')
+      welcome(sockets.at(-1))
+      assert.equal(link.state, 'member')
+    })
+  }
+})
+
 test('a Cloudflare-only desktop registers before opening its primary connection', async t => {
   const fast = await fastCourier()
   const store = memoryStore()
