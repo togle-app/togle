@@ -788,10 +788,16 @@ test('a phone receives task changes and can refresh against its current list', {
   assert.equal(change.order, 'recent')
   assert.deepEqual(shown().tasks.map(task => task.key), [second.key, first.key])
   await ask(change.at)
-  const current = await until(() => reports[2], 'a refresh against the current list')
-  assert.deepEqual(current, { kind: 'task-changes', at: current.at, base: change.at, changed: [] })
   await ask(initial.at)
-  assert.equal((await until(() => reports[3], 'a refresh against a stale list')).kind, 'tasks')
+  const recovered = await until(() => reports.slice(2).find(note => note.kind === 'tasks'), 'a refresh against a stale list')
+  assert.deepEqual(reports.slice(2), [recovered], 'only the stale refresh needs a reply')
+
+  first.title = 'Verify the release'
+  await ask(recovered.at)
+  const missed = await until(() => reports[3], 'a refresh to pick up the unsent change')
+  assert.equal(missed.kind, 'task-changes')
+  assert.equal(missed.base, recovered.at)
+  assert.deepEqual(missed.status, [{ key: first.key, title: first.title }])
 })
 
 test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {

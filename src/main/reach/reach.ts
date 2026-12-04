@@ -2260,7 +2260,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
     const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
     const previous = peer.sent?.revision === revision ? peer.sent : undefined
-    if (updated && previous?.snapshot === snapshot) return
+    // A matching base confirms the peer already has this snapshot.
+    if (previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
     const { tasks: published, ...publishedSettings } = report
     const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
