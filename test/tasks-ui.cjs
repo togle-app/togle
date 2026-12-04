@@ -4704,7 +4704,7 @@ async function checkRemoteEarlierHistory(T, agent) {
 }
 
 async function checkRemoteChatBatchesUpdates(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true, remoteLiveHistory: true })
   const thread = 'document.querySelector(".task-log")'
   let updatedAt = Date.now() + 1000
   const update = change => ui.evaluate(`window.togleUITest.setRemoteTask('hermes:report', ${JSON.stringify({ ...change, updatedAt: ++updatedAt })})`)
@@ -4733,6 +4733,15 @@ async function checkRemoteChatBatchesUpdates(T, agent) {
     await ui.paint()
     assert.equal(await count(), opened + 3, 'a finished turn reads immediately')
     await ui.wait(`${thread}?.textContent.includes('The report is finished')`)
+
+    await update({ line: '' })
+    await ui.wait("document.querySelector('.status-model')?.textContent === 'Updated model'")
+    assert.ok(await ui.evaluate(`${thread}?.textContent.includes('The report is finished')`), 'an empty live read keeps the conversation visible')
+    const empty = (await ui.calls('reachSession')).at(-1)
+    await update({ line: 'The new report is ready' })
+    await ui.wait(`${thread}?.textContent.includes('The new report is ready')`)
+    const recovered = (await ui.calls('reachSession')).at(-1)
+    assert.deepEqual(recovered.args[3], empty.args[3], 'the next refresh reuses the last visible page cursor')
     assert.deepEqual(ui.errors, [])
   } finally {
     ui.window.destroy()

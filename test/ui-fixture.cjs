@@ -661,6 +661,14 @@ module.exports = function install(fixture) {
       const task = host?.tasks.find(item => item.key === key)
       if (!task) throw new Error('The conversation is unavailable.')
       const at = task.updatedAt
+      if (fixture.remoteLiveHistory && key === 'hermes:report') {
+        const activity = task.line ? [{ id: 1, at, kind: 'agent', text: task.line }] : []
+        const cursor = activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url'))
+        const session = 's'.repeat(43)
+        const token = createHash('sha256').update(JSON.stringify([session, false, cursor])).digest('base64url')
+        return clone({ kind: 'session', task: key, activity, ...(activity.length ? {} : { model: 'Updated model' }),
+          usage: { readings: [], limits: [] }, history: { session, recorded: false, cursor, token } })
+      }
       if (fixture.remoteHistory && key === 'hermes:report') {
         const revised = !older && task.line === 'Revised message 72'
         const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : revised ? 50 : 49

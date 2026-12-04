@@ -185,8 +185,16 @@ export function decodeSessionReport(value: unknown, task: string, since?: ChatCu
 export const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionReport['history']): boolean =>
   !!a && !!b && a.session === b.session && a.recorded === b.recorded
 
+type ChatPage = Pick<PhoneSessionReport, 'activity' | 'history'>
+
+/** An empty live page for the same conversation leaves the cached rows and their cursor usable. */
+export function shouldKeepCachedChatRows(report: ChatPage, cached: ChatPage): boolean {
+  return report.activity.length === 0 && cached.activity.length > 0 && report.history?.recorded === false &&
+    report.history.session === cached.history?.session
+}
+
 /** Restore the unchanged rows of a validated recent page before showing it. */
-export function fillRecentReport<T extends Pick<PhoneSessionReport, 'activity' | 'history'>>(report: T, recent?: T): T {
+export function fillRecentReport<T extends ChatPage>(report: T, recent?: T): T {
   const history = report.history
   if (!history?.delta) return report
   const cursor = recent?.history?.cursor

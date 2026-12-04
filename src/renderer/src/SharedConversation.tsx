@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { fillRecentReport, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
+import { fillRecentReport, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -55,11 +55,12 @@ function readConversation(device: string, task: string, revision: number, maxAge
     const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
       ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
     const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
-    if (!keepRecorded) reading.recent = report.history?.cursor ? report : undefined
-    reading.report = keepRecorded
+    const keepRows = previous && (keepRecorded || shouldKeepCachedChatRows(report, previous))
+    if (!keepRows) reading.recent = report.history?.cursor ? report : undefined
+    reading.report = keepRows
       ? { ...report, usage, history: previous.history, activity: previous.activity }
       : { ...report, usage }
-    if (reading.expanded && previous && sameHistory(previous.history, report.history)) {
+    if (!keepRows && reading.expanded && previous && sameHistory(previous.history, report.history)) {
       const first = report.activity[0]
       const overlap = first?.id === undefined ? -1 : previous.activity.findIndex(entry =>
         entry.id === first.id && entry.kind === first.kind && entry.at === first.at)

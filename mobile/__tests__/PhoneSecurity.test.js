@@ -572,12 +572,23 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     request = phone.send.mock.lastCall[1];
     const live = { ...full, activity: [{ kind: 'agent', text: 'Next steps' }],
       history: { session, recorded: false, cursor: ['d'.repeat(43)] } };
+    live.history.token = createHash('sha256').update(JSON.stringify([session, false, live.history.cursor])).digest('base64url');
     await receive({ kind: 'phone-report', n: request.n, report: live });
-    await expect(followingLive).resolves.toEqual(live);
+    const lastLive = await followingLive;
+    expect(lastLive).toEqual(live);
 
-    const replaced = phone.readPhoneReport(host, query, refreshed);
+    const emptyLive = phone.readPhoneReport(host, query, lastLive);
+    void emptyLive.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    await receive({ kind: 'phone-report', n: request.n, report: { ...live, model: 'Current model', activity: [], queue: emptyQueue,
+      history: { session, recorded: false, cursor: [] } } });
+    const keptLive = await emptyLive;
+    expect(keptLive).toEqual({ ...live, model: 'Current model', queue: emptyQueue });
+
+    const replaced = phone.readPhoneReport(host, query, keptLive);
     void replaced.catch(() => undefined);
     request = phone.send.mock.lastCall[1];
+    expect(request.query.cursorToken).toBe(live.history.token);
     const nextSession = { ...full, activity: [], history: { session: 't'.repeat(43), recorded: false, cursor: [] } };
     await receive({ kind: 'phone-report', n: request.n, report: nextSession });
     await expect(replaced).resolves.toEqual(nextSession);

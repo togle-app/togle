@@ -16,7 +16,7 @@ import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
-import { expandSessionCursor, fillRecentReport, isChatCursor, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
+import { expandSessionCursor, fillRecentReport, isChatCursor, shouldKeepCachedChatRows, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -1233,9 +1233,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         try {
           const current = fillRecentReport(report, read.recent)
           const cached = read.recent
-          // An empty live log can arrive while the saved record is being reopened. Keep its rows and cursor.
-          if (!current.activity.length && current.history?.recorded === false && cached?.activity.length &&
-            cached.history?.recorded && current.history.session === cached.history.session) {
+          if (cached && shouldKeepCachedChatRows(current, cached)) {
             return this.finishPhoneRead(note.n, { ...current, activity: cached.activity, history: cached.history })
           }
           this.finishPhoneRead(note.n, current)
