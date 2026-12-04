@@ -315,18 +315,6 @@ export function Workspace({
     setSelected(undefined);
   }
 
-  const openSession = useCallback((device: Device, next: Task) => {
-    Keyboard.dismiss();
-    setClosing(undefined);
-    setSelected({
-      host: device.device,
-      task: next.key,
-      title: next.title,
-      agent: next.agent,
-    });
-    setTab('Agents');
-  }, []);
-
   const closePaste = useCallback(() => {
     Keyboard.dismiss();
     setShowPaste(false);
@@ -487,8 +475,7 @@ export function Workspace({
     }));
   };
 
-  // A finger on a session, or a question waiting in To-do: its conversation is asked for now, so it is there when
-  // the page opens. One kept already is read again by the page itself.
+  // Start an uncached conversation when its row is pressed or the user opens it from To-do.
   const peek = useCallback(
     (device: Device, next: Task) => {
       if (!device.online || device.phoneReports !== true ||
@@ -512,15 +499,19 @@ export function Workspace({
     },
     [kept, loadReport, prefetches],
   );
-  const toAnswer = waiting
-    .slice(0, 3)
-    .map(item => sessionKey(item.host.device, item.task.key))
-    .join('\n');
-  useEffect(() => {
-    for (const item of waiting.slice(0, 3)) peek(item.host, item.task);
-    // The list is rebuilt on every draw: its first three sessions, by name, say when it changed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toAnswer, peek]);
+
+  const openSession = useCallback((device: Device, next: Task) => {
+    peek(device, next);
+    Keyboard.dismiss();
+    setClosing(undefined);
+    setSelected({
+      host: device.device,
+      task: next.key,
+      title: next.title,
+      agent: next.agent,
+    });
+    setTab('Agents');
+  }, [peek]);
 
   const chatClient = client.current;
   async function chat(action: PhoneChatAction) {

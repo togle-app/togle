@@ -353,9 +353,10 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
   }
 });
 
-test('a session opened before opens filled the second time and is read again behind what it shows', async () => {
+test('a To-do reply reads only its conversation and keeps it ready for the next visit', async () => {
   const original = state.devices[0];
-  const host = { ...original, phoneReports: true };
+  const other = { ...original.tasks[0], key: 'other', title: 'Review an earlier release' };
+  const host = { ...original, phoneReports: true, tasks: [other, ...original.tasks] };
   let arrive: ((value: unknown) => void) | undefined;
   const conversation = {
     kind: 'session',
@@ -364,7 +365,9 @@ test('a session opened before opens filled the second time and is read again beh
     usage: { readings: [], limits: [] },
     history: { session: 's'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] },
   };
-  const readReport = jest.fn().mockResolvedValue(conversation);
+  const readReport = jest.fn().mockImplementation((_device, query) =>
+    query.task === other.key ? new Promise(() => {}) : Promise.resolve(conversation),
+  );
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     onChange({ ...state, devices: [host] });
     return {
@@ -403,13 +406,14 @@ test('a session opened before opens filled the second time and is read again beh
       tree.root
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
-    // A question waits in To-do, so its conversation was asked for before anybody opened it.
-    expect(readReport).toHaveBeenCalledWith('host', {
+    await press('To-do');
+    await press('Reply to Review a release');
+    expect(readReport).toHaveBeenCalledTimes(1);
+    expect(readReport).toHaveBeenLastCalledWith('host', {
       kind: 'session',
       task: 'session',
       view: 'chat',
     });
-    await press('Review a release');
     expect(said('Both releases build.')).toBe(true);
     await press('Back to Agents');
     expect(said('Both releases build.')).toBe(false);
@@ -496,6 +500,7 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
       tree.root
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
+    await Renderer.act(async () => tree.root.findByType(AgentsView).props.onPeek(host, host.tasks[0]));
     await press('Review a release');
     // The page joins the read that was started for it. A real computer answers a second read of the same kind,
     // asked while the first is on its way, with nothing: the page then said "Could not load the conversation."
