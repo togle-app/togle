@@ -712,6 +712,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   assert.ok(book.add(hostPass))
   const key = pairKey(manager, hostPass)
   let previousSocket
+  let observingRestart = false
   let skipReport = false
   let reportDropped = false
   let acknowledgeChanges
@@ -730,7 +731,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
         return
       }
     }
-    if (previousSocket && socket && socket !== previousSocket) {
+    if (observingRestart || (previousSocket && socket && socket !== previousSocket)) {
       const note = unlock(key, box)
       frames.push({ from: box.from, note })
       if (note.kind === 'book') { forward(); held.push(reply); return }
@@ -769,7 +770,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
       return send(device, legacy, timeout)
     }
     if (note.resume && !resumeChangesEnabled) {
-      const { changes: _unsupported, ...resume } = note.resume
+      const { changes: _unsupported, snapshotToken: _snapshotToken, ...resume } = note.resume
       return send(device, { ...note, resume }, timeout)
     }
     return send(device, note, timeout)
@@ -782,8 +783,9 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   hostStore.values.set('reach-identity', hostIdentity)
   hostStore.values.set('reach-book', { standing: 'member', book: book.for(hostPass), relayPass: issueRelayPass(manager, account, hostPass), sharingKey })
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: task.folder, actOnThis: true })
-  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
-    tasks: { list: async () => [{ ...task }, quiet] } })
+  const hostOptions = { courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
+    tasks: { list: async () => [{ ...task }, quiet] } }
+  let host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
   fast.allowServer()
   await host.start()
@@ -842,6 +844,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   }
   const finish = () => {
     previousSocket = undefined
+    observingRestart = false
     held.splice(0).forEach(reply => reply())
   }
   const cached = view()
@@ -913,6 +916,41 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     await until(() => view().online && title() === task.title, 'the full list to reach the older reader')
     assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
     assert.ok(notesFrom(manager.device).find(note => note.kind === 'want')?.resume)
+  } finally { finish() }
+
+  resumeChangesEnabled = true
+  await host.setActOnThis(true)
+  await until(() => view().canAct === true, 'the latest sharing settings')
+  task.title = 'Latest session status before restart'
+  task.updatedAt = Date.now()
+  host.tasksChanged()
+  await until(() => title() === task.title, 'the latest session change')
+  const beforeRestart = view()
+  const restartHost = async () => {
+    host.stop()
+    await until(() => !view().online, 'the host to disconnect')
+    frames.length = 0
+    heldConfirmation = undefined
+    observingRestart = true
+    host = new Reach(hostOptions)
+    await host.start()
+    await until(() => notesFrom(device).some(note => note.kind !== 'book'), 'the restarted host to report its tasks')
+  }
+  try {
+    await restartHost()
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks-current'])
+    assert.match(notesFrom(manager.device).find(note => note.kind === 'want').resume.snapshotToken, /^[A-Za-z0-9_-]{43}$/)
+    assert.equal(view().online, false)
+    heldConfirmation()
+    await until(() => view().online && view().at > beforeRestart.at, 'the restarted host to confirm the cached tasks')
+    assert.equal(view().tasks, beforeRestart.tasks)
+  } finally { finish() }
+
+  hostStore.values.set('reach-settings', { ...hostStore.values.get('reach-settings'), actOnThis: false })
+  try {
+    await restartHost()
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
+    await until(() => view().online && view().canAct === false, 'the changed sharing settings to reach the reader')
   } finally { finish() }
   assert.deepEqual(fast.errors, [])
 })

@@ -24,8 +24,8 @@ import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
 import {
   applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
-  validTaskChanges, waitForTaskReport, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest,
-  type TaskSyncFeatures
+  taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListCurrent, type TaskListDelta, type TaskListRequest,
+  type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
@@ -954,7 +954,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         let resume: TaskResumeRequest | undefined
         const send = () => this.wantTasks(device, { greeting: true, ...(resume ? { resume } : {}) })
         if (!this.receivedReports.has(device)) {
-          if (cached?.deltaBase) resume = { base: cached.at, nonce: randomBytes(12).toString('base64url'), changes: true }
+          if (cached?.deltaBase) {
+            const { deltaBase: _deltaBase, ...snapshot } = cached
+            resume = taskResumeRequest(snapshot)
+          }
           this.awaitingTaskReports.set(device, waitForTaskReport(() => this.recoverTaskReport(device, 0, !resume), resume, send))
         }
         await Promise.allSettled([book, send()])

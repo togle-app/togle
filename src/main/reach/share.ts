@@ -4,7 +4,8 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRequest, type SessionYolo, type TaskView } from '@shared/runner'
-import type { DeviceTasks, RemoteTask, RemoteTaskGroup } from '@shared/reach'
+import type { RemoteTask, RemoteTaskGroup } from '@shared/reach'
+import type { TaskReport } from '@shared/task-changes'
 import { hideSecrets } from '@shared/secret-redaction'
 
 export { hideSecrets }
@@ -150,8 +151,6 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
     }
   })
 }
-
-export type TaskReport = Omit<DeviceTasks, 'device' | 'name' | 'role' | 'online' | 'at'>
 
 // The relay limit is 256 KiB, including the JSON envelope, encryption tag and Base64 encoding.
 const TASK_REPORT_BYTES = 160 * 1024

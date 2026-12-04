@@ -1,4 +1,6 @@
-import type { RemoteTask } from './reach'
+import { createHash, randomBytes } from 'node:crypto'
+import { canonical } from './canonical-json'
+import type { DeviceTasks, RemoteTask } from './reach'
 import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, taskReportTime, type TaskStatusChange } from './task-summaries'
 
 // A recent order sorts the existing tasks by their updated timestamps.
@@ -6,7 +8,8 @@ export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; 
 export type TaskChangeOptions = { status?: boolean; recentOrder?: boolean }
 export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true; taskResume?: true }
 export type TaskResume = { base: number; nonce: string }
-export type TaskResumeRequest = TaskResume & { changes?: true }
+export type TaskResumeRequest = TaskResume & { changes?: true; snapshotToken?: string }
+export type TaskReport = Omit<DeviceTasks, 'device' | 'name' | 'role' | 'online' | 'at'>
 export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number; resume?: TaskResumeRequest } & TaskSyncFeatures
 export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume }
 export type TaskListDelta = { kind: 'task-changes'; base: number; at: number; resume?: TaskResume } & TaskChanges
@@ -15,6 +18,22 @@ export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, 
 export const TASK_REPORT_WAIT_MS = 2_000
 export const TASK_REPORT_RETRY_MS = 5_000
 export const TASK_REPORT_MAX_RETRY_MS = 15_000
+
+export function taskReportToken(report: TaskReport): string {
+  return createHash('sha256').update('togle-task-report-v1\n').update(canonical(report)).digest().toString('base64url')
+}
+
+export function isTaskReportToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
+}
+
+export function taskResumeRequest(cached: DeviceTasks): TaskResumeRequest | undefined {
+  const { at: base, device: _device, name: _name, role: _role, online: _online, ...report } = cached
+  if (!taskReportTime(base)) return
+  const resume: TaskResumeRequest = { base, nonce: randomBytes(12).toString('base64url'), changes: true }
+  try { resume.snapshotToken = taskReportToken(report) } catch { /* The host can still match the report version. */ }
+  return resume
+}
 
 /** Give a reconnect with a cached list one more chance to receive a compact reply. */
 export function waitForTaskReport(recover: () => void, resume: TaskResumeRequest | undefined, retry: () => Promise<void>) {

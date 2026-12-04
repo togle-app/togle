@@ -10,6 +10,9 @@
 // Not reviewed yet: Reach stays out of every release until an outside review has tried to break it.
 import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign as signData, timingSafeEqual, verify as verifyData, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto'
 import { ristretto255, ristretto255_hasher } from '@noble/curves/ed25519.js'
+import { canonical } from '../../src/shared/canonical-json'
+
+export { canonical }
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url')
 const unb64 = (text: string): Buffer => Buffer.from(text, 'base64url')
@@ -46,16 +49,6 @@ export function makeIdentity(): Identity {
 }
 export const publicKeys = ({ device, sign, agree }: DeviceKeys): DeviceKeys => ({ device, sign, agree })
 const privateKey = (pkcs8: string): KeyObject => createPrivateKey({ key: unb64(pkcs8), format: 'der', type: 'pkcs8' })
-
-/** Canonical JSON: keys sorted at every level, so a signature covers one exact text. */
-export function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).filter((key) => (value as Record<string, unknown>)[key] !== undefined).sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
 
 export const signWith = (identity: Identity, what: string, value: unknown): string =>
   b64(signData(null, utf8(`${what}\n${canonical(value)}`), privateKey(identity.signKey)))

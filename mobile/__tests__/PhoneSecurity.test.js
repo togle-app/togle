@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { createPhoneClient } from '../device-core/native-client.mjs';
 import { readTaskSummaries } from '../device-core/task-summaries';
+import { taskReportToken } from '../../src/shared/task-changes';
 
 let mockReach;
 const mockLink = jest.fn();
@@ -356,6 +357,7 @@ test('a phone resumes current task lists and applies authenticated changes after
   jest.useFakeTimers();
   const { phone, host, receive, link } = pairedPhone();
   const row = { ...task, pending: [], commandsRunning: false, updatedAt: 3, canSend: true };
+  const report = { tasks: [row], phoneReports: true, canAct: true };
   const reconnect = () => {
     link.state = 'connecting';
     link.emit('state');
@@ -364,10 +366,10 @@ test('a phone resumes current task lists and applies authenticated changes after
     return phone.send.mock.lastCall[1].resume;
   };
   try {
-    await receive({ kind: 'tasks', at: 10, tasks: [row], phoneReports: true, canAct: true });
+    await receive({ kind: 'tasks', at: 10, ...report });
     const cached = phone.remoteTasks()[0].tasks;
     const resume = reconnect();
-    expect(resume).toMatchObject({ base: 10, nonce: expect.any(String) });
+    expect(resume).toMatchObject({ base: 10, nonce: expect.any(String), snapshotToken: taskReportToken(report) });
     expect(phone.remoteTasks()).toEqual([]);
     await expect(phone.readPhoneReport(host, { kind: 'usage' })).rejects.toThrow('That report is unavailable.');
 
@@ -384,6 +386,7 @@ test('a phone resumes current task lists and applies authenticated changes after
     const next = reconnect();
     expect(next.base).toBe(11);
     expect(next.nonce).not.toBe(resume.nonce);
+    expect(next.snapshotToken).toBe(resume.snapshotToken);
     const change = { kind: 'task-changes', at: 12, base: next.base, resume: { base: next.base, nonce: next.nonce },
       changed: [], status: [{ key: row.key, title: 'Updated while away' }] };
     await receive({ ...change, resume: { ...change.resume, nonce: resume.nonce } });
@@ -395,6 +398,7 @@ test('a phone resumes current task lists and applies authenticated changes after
 
     const stalled = reconnect();
     expect(stalled.base).toBe(12);
+    expect(stalled.snapshotToken).not.toBe(next.snapshotToken);
     await receive(change);
     expect(phone.remoteTasks()).toEqual([]);
     await jest.advanceTimersByTimeAsync(2_000);
