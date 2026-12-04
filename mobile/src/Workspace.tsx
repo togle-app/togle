@@ -74,17 +74,19 @@ function withoutSessions<T>(values: Record<string, T>, removed: Set<string>) {
  * What a computer no longer shares is not kept on the phone: a report goes when its computer stops sharing reports or
  * no longer lists the session, and all of a computer's reports go with the computer. An offline computer's stay.
  */
-function prune<T>(kept: Map<string, T>, devices: Device[]) {
-  for (const key of [...kept.keys()]) {
+function prune<T>(kept: Map<string, T>, devices: Device[], onUnconfirmed?: (value: T, key: string) => void) {
+  for (const [key, value] of kept) {
     const [device, session] = JSON.parse(key) as [string, string];
     const host = devices.find(item => item.device === device);
+    const unconfirmed = host && (!host.online || host.tasksPending);
     const shared =
       host &&
-      (!host.online || host.tasksPending ||
+      (unconfirmed ||
         (host.phoneReports === true &&
           (!session || host.tasks.some(task =>
             task.key === session && (task.mine || (host.role === 'server' && task.canRead === true))))));
     if (!shared) kept.delete(key);
+    else if (unconfirmed) onUnconfirmed?.(value, key);
   }
 }
 
@@ -271,8 +273,8 @@ export function Workspace({
           setSent(values => withoutSessions(values, removed));
           setAnswers(values => withoutSessions(values, removed));
         }
-        prune(kept, nextDevices);
-        prune(prefetches, nextDevices);
+        prune(kept, nextDevices, cached => { cached.lastRead = undefined; });
+        prune(prefetches, nextDevices, (_pending, place) => { prefetches.delete(place); });
         setPhone({ ...state, devices: nextDevices });
         setShowingCode(false);
         setInvitation('');
@@ -488,7 +490,7 @@ export function Workspace({
       const place = reportKey(device.device, next.key);
       if (kept.has(place) || prefetches.has(place)) return;
       const pendingRead = Symbol();
-      const revision = next.updatedAt ? next.updatedAt.toString() : undefined;
+      const revision = next.updatedAt?.toString();
       prefetches.set(place, pendingRead);
       loadReport(device.device, {
         kind: 'session',

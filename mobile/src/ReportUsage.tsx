@@ -13,15 +13,14 @@ export type LoadReport = {
 };
 
 /**
- * Reports read before, kept while the app runs (never saved): a place opens with what was read last and is read again
- * behind it. Whoever holds the map takes out what a computer no longer shares.
+ * Reports kept in memory so a place can open with what was read last. The workspace removes reports a computer stops sharing.
  */
 export type KeptReports = Map<string, {
   report: PhoneReport;
-  readAhead?: { revision: string; at: number };
+  lastRead?: { revision: string; at: number };
 }>;
 const KEPT_MOST = 12;
-const READ_AHEAD_FRESH_MS = 1_000;
+const CHAT_REOPEN_FRESH_MS = 1_000;
 
 export const reportKey = (device: string, session?: string) =>
   JSON.stringify([device, session ?? '']);
@@ -30,12 +29,14 @@ export function keepReport(
   kept: KeptReports,
   key: string,
   report: PhoneReport,
-  readAheadRevision?: string,
+  revision?: string,
 ) {
+  // The preview and the open conversation can both receive the same reply.
+  const cached = kept.get(key);
   kept.delete(key);
-  kept.set(key, {
+  kept.set(key, cached?.report === report ? cached : {
     report,
-    readAhead: readAheadRevision === undefined ? undefined : { revision: readAheadRevision, at: Date.now() },
+    lastRead: revision === undefined ? undefined : { revision, at: Date.now() },
   });
   for (const oldest of kept.keys()) {
     if (kept.size <= KEPT_MOST) break;
@@ -99,10 +100,11 @@ export function usePhoneReportState(
       }
       pending = true;
       reread = undefined;
+      const requestedRevision = latest.current.revision;
       load(device, query)
         .then(value => {
           if (!viewing) return;
-          if (kept) keepReport(kept, keptKey, value);
+          if (kept) keepReport(kept, keptKey, value, requestedRevision);
           if (reread === 'after-failure') reread = undefined;
           fallback.reset();
           setReport(value);
@@ -120,10 +122,10 @@ export function usePhoneReportState(
     const reads = coalesceChatReads(refresh);
     refreshRef.current = reads.request;
     const cached = kept?.get(keptKey);
-    const readAhead = cached?.readAhead;
-    const age = readAhead ? Date.now() - readAhead.at : Infinity;
-    const reuse = !previous.current.confirmedReply && kept && cached && readAhead && readAhead.revision === previous.current.revision &&
-      age >= 0 && age < READ_AHEAD_FRESH_MS;
+    const lastRead = cached?.lastRead;
+    const age = lastRead ? Date.now() - lastRead.at : Infinity;
+    const reuse = query.kind === 'session' && !previous.current.confirmedReply && kept && cached &&
+      lastRead?.revision === previous.current.revision && age >= 0 && age < CHAT_REOPEN_FRESH_MS;
     if (reuse) {
       keepReport(kept, keptKey, cached.report);
       setReport(cached.report);

@@ -424,10 +424,13 @@ test.each(['already offline', 'disconnects during Send'])('a session that %s kee
 });
 
 test('a To-do reply reads only its conversation and keeps it ready for the next visit', async () => {
+  jest.useFakeTimers();
   const original = state.devices[0];
   const other = { ...original.tasks[0], key: 'other', title: 'Review an earlier release' };
-  const host = { ...original, phoneReports: true, tasks: [other, ...original.tasks] };
+  const task = { ...original.tasks[0], updatedAt: 100 };
+  const host = { ...original, phoneReports: true, tasks: [other, task] };
   let arrive: ((value: unknown) => void) | undefined;
+  let update!: (value: PhoneState) => void;
   const conversation = {
     kind: 'session',
     task: 'session',
@@ -439,6 +442,7 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
     query.task === other.key ? new Promise(() => {}) : Promise.resolve(conversation),
   );
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(),
@@ -452,12 +456,12 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
     };
   });
   let tree!: Renderer.ReactTestRenderer;
-  await Renderer.act(async () => {
-    tree = Renderer.create(
-      <Workspace userId="account" email="test@example.test" plan="pro" />,
-    );
-  });
   try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <Workspace userId="account" email="test@example.test" plan="pro" />,
+      );
+    });
     const press = async (label: string) => {
       const targets = tree.root.findAll(
         node => typeof node.props.onPress === 'function',
@@ -488,7 +492,13 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
     await press('Back to Agents');
     expect(said('Both releases build.')).toBe(false);
 
-    // The next read does not come back: the page still opens with what was read before.
+    await press('Review a release');
+    expect(said('Both releases build.')).toBe(true);
+    expect(readReport).toHaveBeenCalledTimes(1);
+    await press('Back to Agents');
+    await Renderer.act(async () => jest.advanceTimersByTime(1_000));
+
+    // After the cache window, the conversation stays visible while the next read is pending.
     readReport.mockImplementation(
       () => new Promise(resolve => (arrive = resolve)),
     );
@@ -513,8 +523,15 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
       }),
     );
     expect(said('The notes are written.')).toBe(true);
+
+    // A reconnect needs a new read even when the last answer was just received.
+    await Renderer.act(async () => update({ ...state, devices: [{ ...host, online: false }] }));
+    await Renderer.act(async () => update({ ...state, devices: [host] }));
+    expect(readReport).toHaveBeenCalledTimes(reads + 2);
+    expect(said('The notes are written.')).toBe(true);
   } finally {
-    await Renderer.act(() => tree.unmount());
+    await Renderer.act(() => tree?.unmount());
+    jest.useRealTimers();
   }
 });
 
