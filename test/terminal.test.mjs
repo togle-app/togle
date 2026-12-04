@@ -95,6 +95,61 @@ test('rate-limited terminal output resumes on the same lease', async t => {
   assert.ok(delivered.every(frame => frame.lease === lease))
 })
 
+test('reopening a remote terminal jumps over a large backlog and follows live output', async t => {
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  const stream = 's'.repeat(22)
+  const modes = '\x1b[?1049h\x1b[?2004h'
+  let output = modes + 'Build started\r\n', changed, firstReader = true
+  const open = cursor => host.open('desktop', async () => ({
+    allowed: () => true,
+    terminal: {
+      active: () => true, stream, firstReader,
+      read: () => ({ text: output, end: output.length }),
+      onOutput: listener => { changed = listener; return () => { changed = undefined } },
+      write() {}, resize() {}, close() {}
+    }
+  }), cursor)
+  const first = await open()
+  host.release('desktop', first.lease)
+  firstReader = false
+  output += 'Config loaded\r\n'
+  const short = await open({ stream, from: first.next })
+  assert.equal(short.reset, undefined)
+  assert.equal(short.data, 'Config loaded\r\n')
+  host.release('desktop', short.lease)
+
+  const latest = '\x1b[2J\x1b[HBuild finished\r\nexit status 0\r\n'
+  output += 'Compiling another module\r\n'.repeat(1800) + latest
+  const caughtUp = await open({ stream, from: short.next })
+  assert.equal(caughtUp.reset, true)
+  assert.equal(caughtUp.data, modes + latest)
+  assert.equal(caughtUp.next, output.length)
+
+  const sent = []
+  const ack = Promise.withResolvers()
+  t.after(() => ack.resolve())
+  host.watch('desktop', caughtUp.lease, caughtUp.next, async frame => {
+    sent.push(frame.data)
+    if (sent.length === 1) await ack.promise
+  })
+  output += 'New output\r\n'
+  changed()
+  await until(() => sent.length === 1, 'the first live frame')
+  output += 'More output\r\n'
+  changed()
+  ack.resolve()
+  await until(() => sent.length === 2, 'the second live frame')
+  assert.deepEqual(sent, ['New output\r\n', 'More output\r\n'])
+  host.release('desktop', caughtUp.lease)
+
+  const plainTail = 'x'.repeat(11_989) + 'Finished\r\n'
+  output += 'Old output\r\n'.repeat(2500) + '😀' + plainTail
+  const withoutCursor = await open()
+  assert.equal(withoutCursor.data, modes + plainTail)
+  assert.equal(withoutCursor.next, withoutCursor.end)
+})
+
 test('a failed terminal output delivery is retried on the same lease', async t => {
   const host = new T.TerminalHost()
   t.after(() => host.close())

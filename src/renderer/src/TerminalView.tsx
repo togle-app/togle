@@ -256,7 +256,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           term.reset()
           savedData = ''
           saveable = true
-          restoreScroll = opening
+          restoreScroll = opening && end < 0
           replayUntil = frame.reply ? undefined : frame.end
           if (frame.reply) term.options.disableStdin = false
         }

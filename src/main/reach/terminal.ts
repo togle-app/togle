@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
+import { safeCut, TerminalModes } from '../runners/terminal-modes'
 import { CourierError } from './link'
 
 // Leave relay capacity for keystrokes, keepalives and other device traffic during a burst of output.
@@ -44,6 +45,19 @@ type Lease = {
   timer?: ReturnType<typeof setTimeout>
 }
 
+function recentTerminalData(text: string): string {
+  const tail = text.slice(-TERMINAL_CHUNK)
+  // Start at a recent clear and cursor home when the program has redrawn its screen.
+  const redraw = Math.max(0, tail.lastIndexOf('\x1b[2J\x1b[H'), tail.lastIndexOf('\x1b[H\x1b[2J'), tail.lastIndexOf('\x1bc'))
+  let cut = safeCut(text, text.length - tail.length + redraw)
+  const first = text.charCodeAt(cut)
+  const previous = text.charCodeAt(cut - 1)
+  if (first >= 0xdc00 && first <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff) cut++
+  const modes = new TerminalModes()
+  modes.feed(text.slice(0, cut))
+  return modes.restore() + text.slice(cut)
+}
+
 /** One remote desktop holds the keyboard on a host. Output is paged from the same buffer as the local terminal. */
 export class TerminalHost {
   private held?: Lease
@@ -70,8 +84,9 @@ export class TerminalHost {
       this.refresh(lease)
       const stream = access.terminal.stream
       const from = cursor && cursor.stream === stream ? cursor.from : undefined
+      const returning = from !== undefined || access.terminal.firstReader === false
       return {
-        ...this.frame(lease, from), read: true, pipelined: true,
+        ...this.frame(lease, from, returning), read: true, pipelined: true,
         ...(access.terminal.onOutput ? { streaming: true } : {}),
         ...(stream ? { stream } : {})
       }
@@ -259,10 +274,13 @@ export class TerminalHost {
     lease.timer.unref?.()
   }
 
-  private frame(lease: Lease, from: number | undefined): RemoteTerminalFrame {
+  private frame(lease: Lease, from: number | undefined, returning = false): RemoteTerminalFrame {
     const { text, end, start = Math.max(0, end - text.length) } = lease.access!.terminal.read()
     const reset = from === undefined || from < start || from > end
     const at = reset ? start : from
+    if (returning && end - at > TERMINAL_CHUNK) {
+      return { lease: lease.id, data: recentTerminalData(text), next: end, end, reset: true }
+    }
     const prefix = Math.max(0, text.length - (end - start))
     const offset = prefix + at - start
     let count = Math.min(TERMINAL_CHUNK, end - at)
