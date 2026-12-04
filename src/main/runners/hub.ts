@@ -154,6 +154,7 @@ export class RunnerHub {
   private readonly resuming = new Map<string, Promise<TaskView>>()
   private readonly terminalLeases = new Map<string, symbol>()
   private readonly terminalReaders = new WeakMap<TerminalSide, string>()
+  private readonly historyReads = new WeakMap<Backend, Map<string, Promise<TaskHistory | null>>>()
   /** The model and effort each task was last read with, and when (see `model`). */
   private readonly models = new Map<string, { at: number; info: ModelInfo | null; running?: Promise<ModelInfo | null> }>()
   private cache: { at: number; infos: TaskInfo[] } | null = null
@@ -1014,7 +1015,16 @@ export class RunnerHub {
    */
   async history(key: string, all: boolean): Promise<TaskHistory | null> {
     const kept = await this.recordOf(key)
-    return (kept && (await kept.backend.history?.(kept.id, all).catch(() => null))) ?? null
+    if (!kept?.backend.history) return null
+    const { backend, id, updatedAt } = kept
+    const reads = this.historyReads.get(backend) ?? new Map<string, Promise<TaskHistory | null>>()
+    const readKey = JSON.stringify([id, updatedAt, all])
+    const pending = reads.get(readKey)
+    if (pending) return pending
+    const reading = kept.backend.history(id, all).catch(() => null).finally(() => { reads.delete(readKey) })
+    reads.set(readKey, reading)
+    this.historyReads.set(backend, reads)
+    return reading
   }
 
   /**
@@ -1051,13 +1061,13 @@ export class RunnerHub {
   }
 
   /** Whose record a task's conversation is in, and under which id: the session a task Togle runs is in now. */
-  private async recordOf(key: string): Promise<{ backend: Backend; id: string } | null> {
+  private async recordOf(key: string): Promise<{ backend: Backend; id: string; updatedAt: number } | null> {
     const owned = this.owned.get(key)
     const info = owned ? undefined : (await this.infos()).find((task) => keyOf(task.runner, task.id) === key)
     const runner = owned?.handle.runner ?? info?.runner
     const id = owned ? (owned.handle.screen?.session() || owned.handle.id) : info?.id
     const backend = this.options.backends.find((one) => one.runner === runner)
-    return backend && id ? { backend, id } : null
+    return backend && id ? { backend, id, updatedAt: owned?.updatedAt ?? info?.updatedAt ?? 0 } : null
   }
 
   /** What the tasks Togle runs need now. Asks the agents nothing, so it is cheap enough to ask at every change. */

@@ -2042,3 +2042,52 @@ test('a task’s conversation is asked of its agent by the session the task is i
     await hub.dispose()
   }
 })
+
+test('overlapping history reads share the same session, revision and page', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  const claude = new FakeBackend('claude', { screens: true })
+  const { hub } = hubOf([claude])
+  const held = Promise.withResolvers()
+  const asked = []
+  const page = (text, more) => ({ entries: [{ id: 1, at: Date.now(), kind: 'agent', text }], more })
+  const previous = page('Before the update', true)
+  claude.history = async (id, all) => {
+    asked.push([id, all])
+    return asked.length === 1 ? held.promise : page(`Read ${asked.length} for ${id}`, !all)
+  }
+  const started = []
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  try {
+    const { key } = await hub.start({ runner: 'claude', folder: scratch(), prompt: 'Review the change' })
+    const [task] = claude.started
+    const read = all => {
+      const pending = hub.history(key, all)
+      started.push(pending)
+      return pending
+    }
+    const desktop = read(false)
+    const phone = read(false)
+    const older = read(true)
+    await settle()
+    assert.deepEqual(asked, [[task.id, false], [task.id, true]])
+    assert.equal((await older).more, false)
+
+    t.mock.timers.tick(1)
+    task.say('The review is ready')
+    const changed = read(false)
+    task.sessionNow = 'updated-session'
+    const changedSession = read(false)
+    await settle()
+    assert.deepEqual(asked.slice(2), [[task.id, false], ['updated-session', false]])
+    assert.equal((await changed).entries[0].text, `Read 3 for ${task.id}`)
+    assert.equal((await changedSession).entries[0].text, 'Read 4 for updated-session')
+
+    held.resolve(previous)
+    assert.deepEqual(await Promise.all([desktop, phone]), [previous, previous])
+    assert.equal((await read(false)).entries[0].text, 'Read 5 for updated-session')
+  } finally {
+    held.resolve(previous)
+    await Promise.allSettled(started)
+    await hub.dispose()
+  }
+})
