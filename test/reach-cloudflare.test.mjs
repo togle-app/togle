@@ -318,6 +318,58 @@ test('a desktop wake checks the current relay right away and reconnects if its r
   assert.equal(admissions, 2, 'a stopped connection stays off')
 })
 
+test('Cloudflare uses control pings between roster checks and falls back if pongs are lost', async t => {
+  const sent = []
+  const pings = []
+  const socket = Object.assign(new EventEmitter(), { readyState: 1, close() {},
+    send(data) { sent.push(JSON.parse(data)) },
+    ping(data) { pings.push(data) },
+    terminate() { this.emit('close') }
+  })
+  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'server',
+    admission: async () => 'fixture-admission', open: () => socket })
+  t.after(() => link.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = ms => t.mock.timers.tick(ms)
+  const receive = frame => socket.emit('message', JSON.stringify(frame), false)
+  const roster = () => receive({ t: 'ok', id: sent.at(-1).id, devices: [] })
+  const pong = () => socket.emit('pong', pings.at(-1))
+  link.start()
+  await Promise.resolve()
+  receive({ t: 'welcome', member: true, connection: 'on', online: [] })
+
+  tick(20_000)
+  assert.equal(pings.length, 1)
+  assert.deepEqual(sent, [], 'idle keepalive leaves the application channel quiet')
+  socket.emit('pong', Buffer.from('unrelated'))
+  tick(4_999)
+  assert.equal(pings.length, 1)
+  pong()
+  tick(20_000)
+  assert.equal(pings.length, 2)
+  assert.deepEqual(sent, [])
+  pong()
+  tick(20_000)
+  assert.deepEqual(sent.map(frame => frame.t), ['devices'], 'periodic reconciliation still refreshes the roster')
+  roster()
+  await Promise.resolve()
+
+  tick(20_000)
+  assert.equal(pings.length, 3)
+  tick(5_000)
+  assert.deepEqual(sent.map(frame => frame.t), ['devices', 'devices'], 'a lost pong falls back to the application check')
+  pong()
+  roster()
+  await Promise.resolve()
+  assert.equal(link.state, 'member', 'a successful roster reply keeps the connection open')
+  tick(20_000)
+  assert.equal(pings.length, 3, 'the socket keeps using the compatible check')
+  assert.equal(sent.length, 3)
+  tick(12_000)
+  await Promise.resolve()
+  assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
+})
+
 async function fastCourier(now = Date.now) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()

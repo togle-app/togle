@@ -1,6 +1,7 @@
 // Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on and tried again after it drops.
 // It says hello with this device's public keys and signs the courier's challenge
 // with its key. An account-bound connection also proves account sign-in.
+import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
@@ -58,6 +59,8 @@ const DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 const CLOUDFLARE_DELAYS = [250, ...DELAYS.slice(1)]
 const PRESENCE = { every: 20_000, timeout: 12_000 }
 const RESUME_TIMEOUT_MS = 5_000
+const PONG_TIMEOUT_MS = 5_000
+const PINGS_BETWEEN_ROSTER_CHECKS = 2
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version', 'account', 'recovery']
 
@@ -85,6 +88,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
   private probing?: WebSocket
+  private pingsSinceRoster = 0
+  private expectedPong?: Buffer
+  private pongUnavailable = false
   private signIn?: { account: string; pairOnly?: boolean; recovery?: string; previous?: RecoveryKey }
   private ids = 0
   private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; accept?: (frame: Ok) => void }>()
@@ -117,7 +123,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.refusal = undefined
     const old = this.socket
     this.socket = undefined
-    clearTimeout(this.presenceTimer)
+    this.clearPresenceCheck()
     old?.removeAllListeners()
     old?.on('error', () => {})
     old?.close()
@@ -132,7 +138,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.wanted = false
     clearTimeout(this.retry)
     this.retryStarted = undefined
-    clearTimeout(this.presenceTimer)
+    this.clearPresenceCheck()
     const old = this.socket
     this.socket = undefined
     old?.removeAllListeners()
@@ -227,6 +233,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       if (frame.t === 'refused') this.finishTiming(timing, 'refused')
       this.receive(socket, frame, receivedAt)
     })
+    socket.on('pong', data => {
+      if (socket !== this.socket || !this.expectedPong?.equals(data)) return
+      this.pingsSinceRoster++
+      this.checkPresenceLater(socket)
+    })
     socket.on('close', () => {
       clearTimeout(handshake)
       this.finishTiming(timing, 'socket-closed')
@@ -271,6 +282,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.tries = 0
         this.welcome = frame
         this.presenceRevision++
+        this.pingsSinceRoster = 0
+        this.pongUnavailable = false
         this.refusal = undefined
         this.set(frame.member ? 'member' : 'guest')
         this.emit('welcome', frame)
@@ -312,7 +325,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private closed(socket: WebSocket): void {
     if (socket !== this.socket) return
     this.socket = undefined
-    clearTimeout(this.presenceTimer)
+    this.clearPresenceCheck()
     this.failWaiting()
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.retryLater(this.state === 'member' || this.state === 'guest')
@@ -342,11 +355,36 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private checkPresenceLater(socket: WebSocket): void {
-    clearTimeout(this.presenceTimer)
+    this.clearPresenceCheck()
     if (this.state !== 'member' || this.welcome?.connection !== 'on') return
     const { every, timeout } = this.options.presence ?? PRESENCE
-    this.presenceTimer = setTimeout(() => void this.checkPresence(socket, timeout), every)
+    // Cloudflare answers protocol pings while the object is hibernating. Refresh the roster periodically as well.
+    const canPing = this.options.admission && !this.pongUnavailable && this.pingsSinceRoster < PINGS_BETWEEN_ROSTER_CHECKS
+    this.presenceTimer = setTimeout(() => {
+      if (canPing && socket === this.socket && this.state === 'member' && socket.readyState === WebSocket.OPEN)
+        this.ping(socket, timeout)
+      else void this.checkPresence(socket, timeout)
+    }, every)
     this.presenceTimer.unref?.()
+  }
+
+  private ping(socket: WebSocket, timeout: number): void {
+    const nonce = randomBytes(8)
+    this.expectedPong = nonce
+    const pongTimeout = Math.min(PONG_TIMEOUT_MS, timeout / 2)
+    const fallback = () => {
+      if (socket !== this.socket || this.expectedPong !== nonce) return
+      this.pongUnavailable = true
+      void this.checkPresence(socket, timeout - pongTimeout)
+    }
+    this.presenceTimer = setTimeout(fallback, pongTimeout)
+    this.presenceTimer.unref?.()
+    socket.ping(nonce, true, error => { if (error) fallback() })
+  }
+
+  private clearPresenceCheck(): void {
+    clearTimeout(this.presenceTimer)
+    this.expectedPong = undefined
   }
 
   private async checkPresence(socket: WebSocket, timeout: number): Promise<void> {
@@ -354,12 +392,15 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     const current = () => this.wanted && socket === this.socket && welcome === this.welcome &&
       this.state === 'member' && welcome?.connection === 'on'
     if (!current() || this.probing === socket) return
-    clearTimeout(this.presenceTimer)
+    this.clearPresenceCheck()
     this.probing = socket
     const before = this.presenceRevision
     try {
       const reply = await this.request({ t: 'devices' }, timeout)
-      if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) this.emit('presence', reply.devices)
+      if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) {
+        this.pingsSinceRoster = 0
+        this.emit('presence', reply.devices)
+      }
     } catch (error) {
       // Only a failed connection check warrants reconnecting. A matching relay error proves the socket works.
       if (current() && error instanceof CourierError && error.code === 'later' && !error.fromRelay) socket.terminate()
