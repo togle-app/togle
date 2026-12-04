@@ -1,0 +1,55 @@
+import type { RemoteRequest, RemoteTask } from '@shared/reach'
+
+export const RECEIVED_TASK_LIMIT = 60
+
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+const text = (value: unknown): value is string => typeof value === 'string'
+export const taskKey = (value: unknown): value is string => text(value) && !!value.trim()
+const timestamp = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 8.64e15
+export const taskReportTime = (value: unknown): value is number => timestamp(value) && Number.isSafeInteger(value)
+const flag = (value: unknown): boolean => value === undefined || typeof value === 'boolean'
+const token = (value: unknown): boolean => value === undefined || (text(value) && /^[A-Za-z0-9_-]{43}$/.test(value))
+
+function taskState(value: unknown): boolean {
+  return value === 'working' || value === 'waiting' || value === 'idle' || value === 'stopped' || value === 'failed'
+}
+
+function request(value: unknown): value is RemoteRequest {
+  if (!record(value) || !taskKey(value.id)) return false
+  const { kind, files, choices } = value
+  return (kind === 'command' || kind === 'edit' || kind === 'question') &&
+    [value.command, value.folder, value.question, value.danger].every(field => field === undefined || text(field)) &&
+    (files === undefined || (Array.isArray(files) && files.length <= 20 && files.every(text))) &&
+    (choices === undefined || (kind === 'question' && Array.isArray(choices) && choices.length > 0 && choices.length <= 10 &&
+      choices.every(choice => text(choice) && choice.length <= 200 && !!choice.trim()))) &&
+    token(value.approval)
+}
+
+const background = (value: unknown): boolean =>
+  value === undefined || (Array.isArray(value) && value.every(item => record(item) && text(item.label)))
+
+function handoff(value: unknown): boolean {
+  return value === undefined || (record(value) && (value.kind === 'terminal' || value.kind === 'background' || value.kind === 'saved') &&
+    (value.interrupts === undefined || value.interrupts === true) && (value.needsTerminal === undefined || value.needsTerminal === true) &&
+    token(value.token))
+}
+
+function task(value: unknown): value is RemoteTask {
+  if (!record(value) || !taskKey(value.key) || !taskState(value.state) || !timestamp(value.updatedAt)) return false
+  const { pending, setup, yolo } = value
+  return [value.title, value.agent, value.folder, value.line].every(text) &&
+    typeof value.mine === 'boolean' && typeof value.commandsRunning === 'boolean' &&
+    Array.isArray(pending) && pending.every(request) && new Set(pending.map(item => item.id)).size === pending.length &&
+    (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&
+    (value.waitingFor === undefined || text(value.waitingFor)) && background(value.monitors) && background(value.shells) &&
+    [value.turnOver, value.terminal, value.canRead, value.remoteTerminal, value.canSend, value.canStop].every(flag) &&
+    handoff(value.handoff) && token(value.takeOverToken) &&
+    (yolo === undefined || (record(yolo) && typeof yolo.enabled === 'boolean' && token(yolo.token)))
+}
+
+/** A snapshot or change is applied as a unit so one bad row cannot advance the receiver's version. */
+export function isTaskList(value: unknown): value is RemoteTask[] {
+  return Array.isArray(value) && value.length <= RECEIVED_TASK_LIMIT && value.every(task) &&
+    new Set(value.map(item => item.key)).size === value.length
+}

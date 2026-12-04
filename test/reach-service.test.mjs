@@ -710,6 +710,60 @@ test('task lists send only changes to compatible desktops and recover from a mis
   assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), keys)
 })
 
+test('a desktop keeps its last valid task list while a malformed report is replaced', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-task-validation', 'task-validation']]) })
+  const gate = Promise.withResolvers()
+  const tasks = new Tasks()
+  const reader = await device('Task list reader', 'computer', { courier: relay.url, account: signedIn('token-task-validation') })
+  const host = await device('Task list host', 'computer', { courier: relay.url, tasks })
+  t.after(async () => {
+    gate.resolve()
+    reader.stop()
+    host.stop()
+    await relay.close()
+  })
+  await reader.connectAccount()
+  await add(reader, host)
+  const readerId = reader.state().me.device, hostId = host.state().me.device
+  const report = () => reader.remoteTasks().find(peer => peer.device === hostId)
+  const initial = await until(() => report()?.tasks.length === tasks.tasks.length && report(), 'the initial task list')
+  const send = host.send.bind(host)
+  let replacement
+  host.send = (device, note) => {
+    if (device === readerId && note.kind === 'tasks') {
+      replacement = note
+      return gate.promise.then(() => send(device, note))
+    }
+    return send(device, note)
+  }
+  const received = new Set()
+  reader.link.on('box', box => {
+    if (box.from === hostId) received.add(unlock(reader.keyFor(reader.book.get(hostId)), box).at)
+  })
+  const task = initial.tasks[0]
+  const at = initial.at + 60_000
+  tasks.tasks[0].title = 'Updated on the host'
+  const malformed = [
+    { kind: 'task-changes', base: initial.at, at, changed: [{ ...task, pending: [{ id: 'request', kind: 'edit', files: 'file.txt' }] }] },
+    { kind: 'tasks', at: at + 1, canAct: false, tasks: [...initial.tasks, null] },
+    { kind: 'tasks', at: at + 2, tasks: [task, { ...task, title: 'Repeated task' }] },
+    { kind: 'task-changes', base: initial.at, at: at + 3, order: ['codex:missing-task'], changed: [] }
+  ]
+  for (const note of malformed) {
+    await send(readerId, note)
+    await until(() => received.has(note.at), 'the malformed update to arrive')
+    assert.deepEqual(report(), initial)
+  }
+  const full = await until(() => replacement, 'the host to send a replacement list')
+  assert.equal(reader.notificationTasks().find(peer => peer.device === hostId)?.online, false)
+  assert.ok(full.at < at, 'the replacement predates the invalid timestamps')
+  gate.resolve()
+  const repaired = await until(() => report()?.at === full.at && report(), 'the replacement task list to be accepted')
+  assert.deepEqual(repaired.tasks, full.tasks)
+  assert.equal(repaired.tasks.find(row => row.key === tasks.tasks[0].key)?.title, 'Updated on the host')
+  assert.equal(reader.notificationTasks().find(peer => peer.device === hostId)?.online, true)
+})
+
 test('a remote terminal is opt-in for each desktop, has one controller and rejects replayed keys after revocation', async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-terminal-')))
   t.after(() => rm(root, { recursive: true, force: true }))

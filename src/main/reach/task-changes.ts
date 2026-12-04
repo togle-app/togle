@@ -1,6 +1,5 @@
 import type { RemoteTask } from '@shared/reach'
-
-export const RECEIVED_TASK_LIMIT = 60
+import { isTaskList, RECEIVED_TASK_LIMIT, taskKey } from './task-summaries'
 
 export type TaskChanges = { changed: RemoteTask[]; order?: string[] }
 
@@ -14,18 +13,21 @@ export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[]): TaskCh
   return sameOrder ? { changed } : { changed, order }
 }
 
-export function applyTaskChanges(previous: RemoteTask[], changes: TaskChanges): RemoteTask[] | undefined {
-  if (previous.some(task => !task || typeof task.key !== 'string')) return
-  const { changed, order = previous.map(task => task.key) } = changes
-  if (!Array.isArray(changed) || changed.length > RECEIVED_TASK_LIMIT || !Array.isArray(order) || order.length > RECEIVED_TASK_LIMIT) return
+export function validTaskChanges({ changed, order }: TaskChanges): boolean {
+  if (!isTaskList(changed)) return false
+  if (order === undefined) return true
+  if (!Array.isArray(order) || order.length > RECEIVED_TASK_LIMIT || !order.every(taskKey)) return false
   const keys = new Set(order)
-  if (keys.size !== order.length || order.some(key => typeof key !== 'string' || !key)) return
+  return keys.size === order.length && changed.every(task => keys.has(task.key))
+}
+
+/** Apply validated changes to the exact list they were based on. */
+export function applyTaskChanges(previous: RemoteTask[], { changed, order = previous.map(task => task.key) }: TaskChanges): RemoteTask[] | undefined {
+  const keys = new Set(order)
   const tasks = new Map(previous.map(task => [task.key, task]))
-  const updated = new Set<string>()
   for (const task of changed) {
-    if (!task || !keys.has(task.key) || updated.has(task.key)) return
+    if (!keys.has(task.key)) return
     tasks.set(task.key, task)
-    updated.add(task.key)
   }
   const next: RemoteTask[] = []
   for (const key of order) {

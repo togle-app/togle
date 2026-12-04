@@ -38,7 +38,8 @@ import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, t
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
-import { applyTaskChanges, RECEIVED_TASK_LIMIT, taskChanges, type TaskChanges } from './task-changes'
+import { applyTaskChanges, taskChanges, validTaskChanges, type TaskChanges } from './task-changes'
+import { isTaskList, taskReportTime } from './task-summaries'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -2341,13 +2342,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       }
       case 'tasks': {
-        if (this.options.kind === 'server' || pass.role === 'phone' || !Array.isArray(note.tasks) || !Number.isFinite(note.at) || note.at < 0) return
+        if (this.options.kind === 'server' || pass.role === 'phone' || !taskReportTime(note.at)) return
         const previous = this.remote.get(pass.device)
         const minimum = Math.max(previous?.at ?? 0, this.taskPeers.get(pass.device)?.recovery?.at ?? 0)
         if (note.at < minimum) return
+        if (!isTaskList(note.tasks)) return this.recoverTaskReport(pass, previous?.at ?? 0)
         const groups = this.options.kind === 'computer' ? receivedGroups(note.groups) : undefined
         this.acceptTaskReport({
-          device: pass.device, name: pass.name, role: pass.role, online: true, tasks: note.tasks.slice(0, RECEIVED_TASK_LIMIT), at: note.at,
+          device: pass.device, name: pass.name, role: pass.role, online: true, tasks: note.tasks, at: note.at,
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
           ...(this.options.kind === 'computer' && note.desktopReports === true ? { desktopReports: true } : {}),
@@ -2360,13 +2362,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       }
       case 'task-changes': {
-        if (this.options.kind !== 'computer' || pass.role === 'phone' || !Number.isSafeInteger(note.at) ||
-          !Number.isSafeInteger(note.base) || note.base < 0 || note.at <= note.base) return
+        if (this.options.kind !== 'computer' || pass.role === 'phone' || !taskReportTime(note.at) ||
+          !taskReportTime(note.base) || note.at <= note.base) return
         const previous = this.remote.get(pass.device)
         if (previous && note.at <= previous.at) return
-        const tasks = previous?.at === note.base && this.receivedReports.has(pass.device) ? applyTaskChanges(previous.tasks, note) : undefined
-        if (previous && tasks) this.acceptTaskReport({ ...previous, tasks, at: note.at })
-        else this.recoverTaskReport(pass, note.at)
+        // A malformed report must not set the minimum version of its replacement.
+        if (!validTaskChanges(note)) return this.recoverTaskReport(pass, previous?.at ?? 0)
+        if (!previous || previous.at !== note.base) return this.recoverTaskReport(pass, note.at)
+        const tasks = applyTaskChanges(previous.tasks, note)
+        if (!tasks) return this.recoverTaskReport(pass, previous.at)
+        if (!this.receivedReports.has(pass.device)) return this.recoverTaskReport(pass, note.at)
+        this.acceptTaskReport({ ...previous, tasks, at: note.at })
         return
       }
       case 'want':
