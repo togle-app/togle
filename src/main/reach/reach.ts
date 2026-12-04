@@ -2833,7 +2833,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const request = task.pending.find((item) => item.id === act.request)
         if (!request || request.kind === 'question') return answer(false, 'That request was answered already.')
         tasks.answer(task.key, request.id, 'refuse')
-        what = `Refused ${request.command ?? 'a change'} in ${task.title}`
+        what = `Refused ${request.connector ?? request.command ?? 'a change'} in ${task.title}`
       } else if (act.what === 'stop') {
         if (task.turnOver && task.state === 'working') return answer(false, 'The agent’s turn has already ended.')
         await tasks.stop(task.key)

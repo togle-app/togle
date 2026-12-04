@@ -13,6 +13,8 @@ export const PLAN_REVISE = 'Keep planning'
 
 // What a tool is, for the person reading a request.
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
+const CONNECTOR_TOOL = /^mcp__[\w.-]+__[\w.-]+$/
 const summary = (tool: string, input: Record<string, unknown>): string => {
   if (typeof input.command === 'string') return input.command
   if (typeof input.url === 'string') return `${tool} ${input.url}`
@@ -49,7 +51,11 @@ function alwaysRule(tool: string, command: string, folder: string, event: Record
  * A permission request Claude Code posted, as the person is asked it, with the one rule "always" would keep when Claude
  * Code offered one. `fallbackFolder` is the task's folder, for a request that does not say where it is.
  */
-export function requestOf(id: string, event: Record<string, unknown>, fallbackFolder: string): { request: PendingRequest; rule?: Record<string, unknown> } {
+export function requestOf(id: string, event: Record<string, unknown>, fallbackFolder: string): {
+  request: PendingRequest
+  rule?: Record<string, unknown>
+  canReviewRemotely?: boolean
+} {
   const tool = text(event.tool_name)
   const input = rec(event.tool_input)
   const offersAlways = list(event.permission_suggestions).length > 0
@@ -71,11 +77,20 @@ export function requestOf(id: string, event: Record<string, unknown>, fallbackFo
   }
   if (EDITS.has(tool)) {
     const file = text(input.file_path) || text(input.notebook_path)
-    return { request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways } }
+    return { request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways }, canReviewRemotely: true }
   }
-  const command = summary(tool, input)
+  const connector = input === event.tool_input && CONNECTOR_TOOL.test(tool)
+  // Approval must cover the tool and every argument, even if one argument happens to be named "command".
+  const command = connector ? `${tool}\n${JSON.stringify(input)}` : summary(tool, input)
   const always = alwaysRule(tool, command, folder, event)
-  return { request: { id, kind: 'command', command, raw: command, folder, offersAlways, ...(always ? { always: always.words } : {}) }, ...(always ? { rule: always.rule } : {}) }
+  // A shell-backed Monitor can be reviewed like Bash. A WebSocket watch has no shell command.
+  const shell = SHELL_PERMISSION_TOOLS.has(tool) && typeof input.command === 'string' && !!input.command.trim()
+  return {
+    request: { id, kind: 'command', command, raw: command, folder, offersAlways,
+      ...(connector ? { connector: tool } : {}), ...(always ? { always: always.words } : {}) },
+    ...(always ? { rule: always.rule } : {}),
+    canReviewRemotely: shell || connector
+  }
 }
 
 /**

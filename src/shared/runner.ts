@@ -647,6 +647,8 @@ export interface PendingRequest {
   command?: string
   /** The command exactly as the agent sent it. */
   raw?: string
+  /** A connector tool's name for previews. Its full arguments belong in the approval card. */
+  connector?: string
   folder?: string
   reason?: string
   /** The files an edit changes, or the folder it asks to write in. */

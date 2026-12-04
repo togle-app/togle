@@ -91,7 +91,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
     pending: task.pending.map((request) => question && request.codexInputId === question.id ? question : ({
       id: request.id,
       kind: request.kind,
-      ...(request.command !== undefined ? { command: shownCommand(request.command) } : {}),
+      ...(request.command !== undefined ? { command: shownCommand(request.connector ?? request.command) } : {}),
       ...(request.files?.length ? { files: request.files.slice(0, 20).map((file) => hideSecrets(path.basename(file))) } : {}),
       ...(request.questions?.length && !request.questions.some(question => question.secret) ? { question: clip(hideSecrets(request.questions.map((question) => question.text).join('\n')), 1000) } : {}),
       ...(request.danger ? { danger: hideSecrets(request.danger) } : {}),

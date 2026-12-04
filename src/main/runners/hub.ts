@@ -127,7 +127,7 @@ const baseName = (folder: string): string => folder.replace(/[\\/]+$/, '').split
 function requestLine(request: ViewRequest): string {
   if (request.kind === 'question') return `Asks: ${short(request.questions?.[0]?.text ?? '')}`
   if (request.kind === 'edit') return `Wants to change ${short(request.files?.join(', ') ?? 'a file', 70)}`
-  return `Wants to run ${short(request.command ?? '', 70)}`
+  return `Wants to run ${short(request.connector ?? request.command ?? '', 70)}`
 }
 
 /** Waiting for the person first, then what is working, then the rest, newest first. */
@@ -1238,7 +1238,7 @@ export class RunnerHub {
         this.log(owned, 'files', `Changed ${event.paths.length} file${event.paths.length === 1 ? '' : 's'}: ${short(event.paths.join(', '), 160)}`, undefined, event.paths)
         break
       case 'request':
-        this.log(owned, 'asked', event.request.kind === 'question' ? (event.request.questions?.[0]?.text ?? 'A question') : event.request.command ?? `Change ${event.request.files?.join(', ') ?? 'a file'}`)
+        this.log(owned, 'asked', event.request.kind === 'question' ? (event.request.questions?.[0]?.text ?? 'A question') : event.request.connector ?? event.request.command ?? `Change ${event.request.files?.join(', ') ?? 'a file'}`)
         break
       case 'request-ended':
         this.log(owned, 'note', event.automatic ? 'YOLO mode allowed it.' : event.outcome === 'allowed' ? 'You allowed it.' : event.outcome === 'always' ? 'You allowed it, and the agent keeps that choice.' : event.outcome === 'refused' ? 'You refused it.' : event.outcome === 'answered' ? 'You answered.' : 'It was not needed any more.')

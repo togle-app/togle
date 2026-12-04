@@ -31,8 +31,6 @@ import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type Te
 import { TaskBase } from './task-base'
 import type { ScreenSide, TerminalSide } from './types'
 
-const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
-
 /** A session as `claude agents --json` lists it: one running in a terminal, or one in the background. */
 export interface AgentRow {
   /** What `attach`, `stop` and `logs` take: only a session in the background has one. */
@@ -455,13 +453,11 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     // one before it is over, answered on the screen, and not yet noticed.
     this.cancelRequests()
     const id = `claude-${++this.requests}`
-    const { request, rule } = requestOf(id, event, this.folder)
+    const { request, rule, canReviewRemotely } = requestOf(id, event, this.folder)
     gone.addEventListener('abort', () => this.dropRequest(id, 'cancelled'), { once: true })
     const tool = text(event.tool_name)
     const input = rec(event.tool_input)
-    // A shell-backed Monitor can be reviewed like Bash. A WebSocket watch has no shell command.
-    const shell = SHELL_PERMISSION_TOOLS.has(tool) && typeof input.command === 'string' && !!input.command.trim()
-    const asked = this.ask(request, request.kind === 'edit' || (request.kind === 'command' && shell))
+    const asked = this.ask(request, canReviewRemotely)
     this.lastActive = Date.now()
     // Its own wait for the program to say it waits, from the start: what was seen of the one before does not count.
     this.sawWaiting = false

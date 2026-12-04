@@ -16,6 +16,7 @@ const ASSIGNED_VALUE = String.raw`(?:${QUOTED_VALUE}|\\[^\r\n]|[^\s"',;\\\x60])+
 const ASSIGNMENT = new RegExp(String.raw`(\b(?:[a-z0-9_]+_)?(?:${CREDENTIAL_NAME}|pass)[ \t]*=[ \t]*)(${ASSIGNED_VALUE})`, 'gi')
 // Match "pass" in assignments, labels and flags. It is also an ordinary verb.
 const LABELLED_VALUE = new RegExp(String.raw`(\b(?:${CREDENTIAL_NAME}|pass(?=[ \t]*:))(?:[ \t]*:[ \t]*|[ \t]+)|--pass[ \t]+)(${QUOTED_VALUE}|[^\s"',;]{4,})`, 'gi')
+const JSON_CREDENTIAL = new RegExp(String.raw`("(?:[a-z0-9_-]+[_-])?(?:${CREDENTIAL_NAME}|(?:access|auth|refresh|id)[-_]?token|pass|authorization|cookie)"\s*:\s*)("(?:[^"\\]|\\.)*")`, 'gi')
 const URL_PASSWORD = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/g
 
 const hideValue = (match: string, label: string, value: string): string =>
@@ -24,6 +25,6 @@ const hideValue = (match: string, label: string, value: string): string =>
 /** Hide recognized credentials in text shared with other devices. */
 export function hideSecrets(text: string): string {
   for (const format of SECRET_FORMATS) text = text.replace(format, HIDDEN)
-  return text.replace(ASSIGNMENT, hideValue).replace(LABELLED_VALUE, hideValue)
+  return text.replace(ASSIGNMENT, hideValue).replace(LABELLED_VALUE, hideValue).replace(JSON_CREDENTIAL, hideValue)
     .replace(URL_PASSWORD, (_match, address: string) => address + HIDDEN + '@')
 }

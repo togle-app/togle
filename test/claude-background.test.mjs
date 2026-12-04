@@ -1456,16 +1456,38 @@ test('opening a known Claude job restores YOLO approval even when startup restor
     const monitor = { command, description: 'Watch the build' }
     const pending = approval('Monitor', monitor)
     await until(() => task.pending.length === 1, 'a pending Monitor approval')
-    const shared = T.shareTask({ key: `claude:${task.id}`, title: task.title, folder, agent: 'Claude Code', state: 'waiting',
+    const shareRequest = (approve = true) => T.shareTask({ key: `claude:${task.id}`, title: task.title, folder, agent: 'Claude Code', state: 'waiting',
       line: '', pending: [...task.pending], mine: true, screen: true }, false, false,
-    { device: 'controller', revision: 1, approve: true, yolo: true })
-    assert.equal(shared.pending[0].command, command, 'Chat can show the complete monitor command')
-    assert.match(shared.pending[0].approval, /^[\w-]{43}$/, 'Chat can approve the Monitor request')
+    { device: 'controller', revision: 1, approve, yolo: true }).pending[0]
+    const shared = shareRequest()
+    assert.equal(shared.command, command, 'Chat can show the complete monitor command')
+    assert.match(shared.approval, /^[\w-]{43}$/, 'Chat can approve the Monitor request')
     const decision = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
     task.answer(task.pending[0].id, 'allow-once')
     assert.deepEqual(await pending, decision)
-    const beforeYolo = approval('Monitor', monitor)
-    await until(() => task.pending.length === 1, 'a Monitor request to be waiting when YOLO is enabled')
+    const connector = 'mcp__example-search__listResources'
+    const argumentsToReview = { command: 'list', options: { filter: 'project  name', tags: ['recent'] } }
+    const connectorPending = approval(connector, argumentsToReview)
+    await until(() => task.pending.length === 1, 'a pending connector approval')
+    const connectorReview = shareRequest()
+    const connectorPreview = shareRequest(false)
+    task.answer(task.pending[0].id, 'allow-once')
+    assert.deepEqual(await connectorPending, decision)
+    assert.equal(connectorReview.command, `${connector}\n${JSON.stringify(argumentsToReview)}`, 'Chat can show the tool and every argument')
+    assert.match(connectorReview.approval, /^[\w-]{43}$/, 'Chat can approve the connector request with Terminal access')
+    assert.equal(connectorPreview.command, connector)
+    assert.equal(connectorPreview.approval, undefined)
+    for (const args of [{ options: { apiKey: 'example credential' } }, { filter: 'x'.repeat(8_000) }]) {
+      const privateRequest = approval(connector, args)
+      await until(() => task.pending.length === 1, 'a connector request that cannot be reviewed remotely')
+      const preview = shareRequest()
+      task.answer(task.pending[0].id, 'refuse')
+      assert.equal((await privateRequest).hookSpecificOutput.decision.behavior, 'deny')
+      assert.equal(preview.command, connector)
+      assert.equal(preview.approval, undefined)
+    }
+    const beforeYolo = approval(connector, {})
+    await until(() => task.pending.length === 1, 'a connector request to be waiting when YOLO is enabled')
     let allowed = true
     task.setYolo(() => allowed)
     assert.deepEqual(await beforeYolo, decision)
@@ -1474,7 +1496,8 @@ test('opening a known Claude job restores YOLO approval even when startup restor
     assert.deepEqual(await approval('Monitor', monitor), decision)
     assert.deepEqual(await approval('PowerShell', { command: 'Write-Output ready' }), decision)
     assert.deepEqual(await approval('Edit', { file_path: path.join(folder, 'fixture.txt') }), decision)
-    assert.ok(exposed.length >= 3 && exposed.every(requests => requests.length === 0), 'automatic approvals are logged without appearing as pending')
+    assert.deepEqual(await approval(connector, {}), decision)
+    assert.ok(exposed.length >= 4 && exposed.every(requests => requests.length === 0), 'automatic approvals are logged without appearing as pending')
     stopWatching()
     const watch = approval('Monitor', { url: 'wss://example.test/events', description: 'Watch the event stream' })
     await until(() => task.pending.length === 1, 'a Monitor without a shell command to wait for explicit approval')

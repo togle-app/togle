@@ -2202,7 +2202,7 @@ function YoloControl({ enabled, version, blocked, reason, onChange }: { enabled:
       onClick={() => enabled ? change(false) : setConfirming(version)}>{pending ? 'Updating YOLO…' : enabled ? 'YOLO on' : 'YOLO off'}</button>
     {version && confirming === version && !enabled && !blocked && <FormOver className="yolo-confirmation" label="Enable YOLO mode" onClose={() => setConfirming(undefined)} onSubmit={() => change(true)}>
       <h3>Enable YOLO for this session?</h3>
-      <p>Togle will approve eligible command and file requests in this session, including any already waiting.</p>
+      <p>Togle will approve eligible commands, file changes, and Claude Code connector calls in this session, including requests already waiting.</p>
       <p>You’ll still choose how to answer the agent’s questions.</p>
       <div className="row">
         <button type="button" className="small" onClick={() => setConfirming(undefined)}>Cancel</button>
