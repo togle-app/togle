@@ -31,9 +31,8 @@
   }
 
   # A fresh curl invocation resumes the bytes already written after a broken connection.
-  function Save-ReleaseAsset($Asset, [string]$Destination, [switch]$Resume) {
+  function Save-ReleaseAsset($Asset, [string]$Destination, [switch]$Resume, [long]$expected = $Asset.size) {
     $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
-    $expected = [long]$Asset.size
     for ($attempt = 1; $attempt -le 4; $attempt++) {
       try {
         if ([IO.File]::Exists($curl)) {
@@ -75,22 +74,45 @@
     }
   }
   if ($release.draft) { throw 'This release is a draft.' }
-  if ($Stable -and $release.prerelease) { throw $NoStable }
-  $installer = $release.assets | Where-Object { $_.name -match 'Setup.*\.exe$' } | Select-Object -First 1
-  if (-not $installer) { throw "Togle $($release.tag_name) has no Windows installer." }
-  $signature = $release.assets | Where-Object { $_.name -eq ($installer.name + '.sig') } | Select-Object -First 1
-  if (-not $signature) { throw "Togle $($release.tag_name) has no signature for its installer, so nothing was installed." }
+  $tag = [string]$release.tag_name
+  if ($Stable -and ($release.prerelease -or $tag -cmatch '-beta\.')) { throw $NoStable }
+  if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?$') { throw 'Could not read the Togle release version.' }
+  if (-not $Stable) {
+    $pinned = [Uri]::UnescapeDataString(($ChannelUrl -split '/')[-1])
+    if ($tag -cne $pinned) { throw "Expected Togle $pinned, but the release listing returned $tag." }
+  }
+  $version = $tag.Substring(1)
+  $names = @("Togle.Setup.$version.exe", "Togle Setup $version.exe")
+  $installer = $release.assets | Where-Object { $_.name -cin $names } | Select-Object -First 1
+  if (-not $installer) { throw "Togle $tag has no Windows installer." }
+  $manifest = $release.assets | Where-Object { $_.name -ceq 'togle-update.json' } | Select-Object -First 1
+  $signature = $release.assets | Where-Object { $_.name -ceq 'togle-update.json.sig' } | Select-Object -First 1
+  if (-not $manifest -or -not $signature) { throw "Togle $tag has no signed installer manifest." }
 
   $folder = Join-Path ([IO.Path]::GetTempPath()) ('togle-install-' + [Guid]::NewGuid())
   New-Item -ItemType Directory -Path $folder | Out-Null
   $file = Join-Path $folder 'TogleSetup.exe'
-  $signatureFile = $file + '.sig'
+  $manifestFile = Join-Path $folder 'togle-update.json'
+  $signatureFile = $manifestFile + '.sig'
   try {
-    Write-Host "Downloading $ProductName $($release.tag_name)..."
-    Save-ReleaseAsset $installer $file -Resume
+    Save-ReleaseAsset $manifest $manifestFile
     Save-ReleaseAsset $signature $signatureFile
-    if (-not (Test-Signature ([IO.File]::ReadAllBytes($file)) ([IO.File]::ReadAllBytes($signatureFile)))) {
+    $signed = [IO.File]::ReadAllBytes($manifestFile)
+    if (-not (Test-Signature $signed ([IO.File]::ReadAllBytes($signatureFile)))) {
       throw 'The download does not match Togle''s release key, so nothing was installed.'
+    }
+    $details = [Text.Encoding]::UTF8.GetString($signed) | ConvertFrom-Json
+    if ($details.tag -cne $tag) { throw 'The signed release version does not match the selected release.' }
+    $asset = if ($details.assets) { $details.assets.PSObject.Properties[$installer.name] }
+    $entry = $asset.Value
+    if ($details.schema -ne 1 -or $asset.Name -cne $installer.name -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        ($entry.size -isnot [int] -and $entry.size -isnot [long]) -or $entry.size -le 0) {
+      throw 'The signed release details do not describe this installer.'
+    }
+    Write-Host "Downloading $ProductName $tag..."
+    Save-ReleaseAsset $installer $file -Resume -expected $entry.size
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) {
+      throw 'The installer does not match the signed release.'
     }
     Write-Host 'Signature checked.'
     if ($env:TOGLE_INSTALL_DRY_RUN -eq '1') { Write-Host "Checked, not installed: $($installer.name)"; return }
@@ -98,7 +120,7 @@
     if ($process.ExitCode -ne 0) { throw "The installer stopped with code $($process.ExitCode)." }
     Write-Host "$ProductName is installed. Open it from the Start menu, then hold F9 and talk."
   } finally {
-    Remove-Item -LiteralPath $file, $signatureFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $file, $manifestFile, $signatureFile -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $folder -ErrorAction SilentlyContinue
   }
 }

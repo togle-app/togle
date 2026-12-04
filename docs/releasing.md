@@ -8,7 +8,7 @@ download.
 
 Togle checks GitHub's latest public release. Togle Beta checks published `vX.Y.Z-beta.N` prereleases and selects the newest signed build available for its platform. Settings → Updates shows download progress and offers **Check for updates** and **Restart to update**. Updates install **Manually** by default. **When I quit** installs a verified update during a normal quit. **Automatically** also restarts Togle to apply a verified update after a minute of inactivity, once active calls, dictation and agent tasks are finished. [GitHub release endpoints](https://docs.github.com/en/rest/releases/releases)
 
-An update needs a signed `togle-update.json` with the release tag and installer checksums. Existing Beta builds that look at `togle.app/beta/release.json` need that listing pointed at the first release with the new updater. Once upgraded, Beta uses the GitHub prerelease listing directly.
+In-app updates and command-line installs require `togle-update.json` and `togle-update.json.sig`. The signed manifest binds the release tag to each installer's filename, size and SHA-256 checksum. Existing Beta builds that look at `togle.app/beta/release.json` need that listing pointed at the first release with the new updater. Once upgraded, Beta uses the GitHub prerelease listing directly.
 
 ## Togle account sign-in and the Pro waitlist
 
@@ -37,14 +37,14 @@ holds a key, Togle doesn't look for updates.
 GitHub Releases can serve the entire Windows install, including before the Togle website goes live. Use the public `togle-app/togle` repository.
 
 1. Choose the beta version, commit the source and its public release key, and build the Windows installer from that commit. Tag that same commit. The example below uses `v0.1.0-beta.1`.
-2. Sign the final Windows installer on the computer that holds the offline key. The `sign` and `verify` commands below create and check its matching `.exe.sig`.
+2. Sign the final Windows installer and create the signed update manifest on the computer that holds the offline key. Use the exact release tag and the versioned installer filename when creating the manifest.
 3. Generate the install script using the public key and the exact release tag.
 
    ```sh
    node scripts/release-key.mjs installers togle-release.pub beta-install v0.1.0-beta.1
    ```
 
-4. Create a GitHub prerelease for that tag. Attach the Windows setup `.exe`, its matching `.exe.sig`, and the generated `beta-install/install.ps1` (uploaded as `install.ps1`). Publish it when ready for testers. An anonymous visitor can then install from a fresh Command Prompt with the line below. Substitute the published tag when it differs.
+4. Create a GitHub prerelease for that tag. Attach the Windows setup `.exe`, its `.exe.sig`, the two manifest files, and the generated `beta-install/install.ps1` (uploaded as `install.ps1`). Publish it when ready for testers. An anonymous visitor can then install from a fresh Command Prompt with the line below. Substitute the published tag when it differs.
 
    ```cmd
    powershell -NoProfile -Command "iex (irm https://github.com/togle-app/togle/releases/download/v0.1.0-beta.1/install.ps1 -ErrorAction Stop)"
@@ -84,8 +84,7 @@ used the regular install identity and keep that behavior when their install scri
    node scripts/release-key.mjs sign togle-release.key Togle.Setup.0.2.0.exe Togle-0.2.0-arm64-mac.zip Togle-0.2.0-mac.zip Togle-0.2.0.AppImage
    ```
 
-   Each file gets a `.sig` beside it. Upload both to the GitHub release. A build without its `.sig` is never installed:
-   not by the install commands, not by Togle's own updates.
+   Each file gets a `.sig` beside it. Upload both to the GitHub release for manual verification. The signing tool checks each installer's `.sig` before adding it to the signed manifest.
 3. On the signing computer, create the update manifest from those same signed installers. Pass the exact release tag and include each platform's installers together. Upload both `togle-update.json` and `togle-update.json.sig` to the release before publishing.
 
    ```sh

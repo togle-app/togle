@@ -27,6 +27,9 @@ export function generate() {
 export const sign = (key, data) => crypto.sign('sha256', data, key)
 export const verify = (pub, data, signature) => crypto.verify('sha256', data, pub, signature)
 
+// The command-line shell installer reads this layout with POSIX tools.
+export const encodeUpdateManifest = (tag, assets) => Buffer.from(JSON.stringify({ schema: 1, tag, assets }, null, 2) + '\n')
+
 export function writeUpdateManifest(key, tag, folder, files) {
   if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !files.length) throw new Error('Provide a release tag and its signed installers.')
   const version = tag.slice(1)
@@ -44,7 +47,7 @@ export function writeUpdateManifest(key, tag, folder, files) {
     if (!data.length || !verify(publicKey, data, fs.readFileSync(file + '.sig'))) throw new Error(`${name} is missing a valid release signature.`)
     assets[name] = { sha256: crypto.createHash('sha256').update(data).digest('hex'), size: data.length }
   }
-  const manifest = Buffer.from(JSON.stringify({ schema: 1, tag, assets }, null, 2) + '\n')
+  const manifest = encodeUpdateManifest(tag, assets)
   fs.mkdirSync(folder, { recursive: true })
   const output = path.join(folder, 'togle-update.json')
   fs.writeFileSync(output, manifest)

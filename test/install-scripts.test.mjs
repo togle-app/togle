@@ -1,14 +1,15 @@
 // Install by command: install.ps1 (Windows PowerShell) and install.sh (a POSIX shell with openssl) read the latest release,
-// download the build for the system and its signature, and install only what Togle's release key signed. Here they run
+// verify the signed manifest and download the listed build for the system. Here they run
 // against a stand-in release served on this computer. The cmd.exe test runs a signed fixture that only records its arguments.
 import assert from 'node:assert/strict'
 import { spawnSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { generate, sign, verify, installers, rsaParameters } from '../scripts/release-key.mjs'
+import { encodeUpdateManifest, generate, sign, verify, installers, rsaParameters } from '../scripts/release-key.mjs'
 
 const { key, pub } = generate()
 const other = generate()
@@ -18,9 +19,19 @@ const files = {
   'Togle-0.2.0-arm64-mac.zip': Buffer.from('a Mac zip, made up')
 }
 
-async function serve(signer = key, builds = files, tag, intercept) {
+async function serve(signer = key, builds = files, tag, intercept, options = {}) {
+  const releaseTag = tag ?? 'v0.2.0'
   const metadataPath = tag ? 'releases/tags/' + tag : 'release.json'
   const scriptPath = tag ? 'releases/download/' + tag + '/install.ps1' : 'install.ps1'
+  const downloads = { ...builds }
+  for (const [name, bytes] of Object.entries(builds)) downloads[name + '.sig'] = sign(signer, bytes)
+  if (options.includeManifest !== false) {
+    const assets = Object.fromEntries(Object.entries(options.signedBuilds ?? builds).map(([name, bytes]) =>
+      [name, { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }]))
+    const manifest = encodeUpdateManifest(options.signedTag ?? releaseTag, assets)
+    downloads['togle-update.json'] = manifest
+    downloads['togle-update.json.sig'] = sign(signer, manifest)
+  }
   const server = http.createServer((req, res) => {
     const name = decodeURIComponent(req.url.slice(1))
     const origin = `http://127.0.0.1:${server.address().port}`
@@ -31,15 +42,11 @@ async function serve(signer = key, builds = files, tag, intercept) {
       return
     }
     if (name === metadataPath) {
-      const assets = Object.entries(builds).flatMap(([file, bytes]) => [
-        { name: file, size: bytes.length, browser_download_url: origin + '/' + file },
-        { name: file + '.sig', size: sign(signer, bytes).length, browser_download_url: origin + '/' + file + '.sig' }
-      ])
-      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ tag_name: tag ?? 'v0.2.0', assets }, null, 2)); return
+      const assets = Object.entries(downloads).map(([file, bytes]) => ({ name: file, size: bytes.length, browser_download_url: origin + '/' + file }))
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ tag_name: releaseTag, assets }, null, 2)); return
     }
-    const base = name.replace(/\.sig$/, '')
-    if (!builds[base]) { res.writeHead(404); res.end(); return }
-    res.writeHead(200); res.end(name.endsWith('.sig') ? sign(signer, builds[base]) : builds[base])
+    if (!Object.hasOwn(downloads, name)) { res.writeHead(404); res.end(); return }
+    res.writeHead(200); res.end(downloads[name])
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${server.address().port}`
@@ -79,7 +86,7 @@ test('the release key signs and checks a file, and the scripts get the key writt
 
 const powershell = process.platform === 'win32' && spawnSync('powershell.exe', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.Major'], { windowsHide: true }).status === 0
 test('the Windows beta recovers from interrupted downloads and verifies the complete file', { skip: !powershell }, async t => {
-  const file = 'Togle.Setup.exe', bytes = Buffer.alloc(192 * 1024, 42), cut = 32768
+  const file = 'Togle.Setup.0.2.0-beta.1.exe', bytes = Buffer.alloc(192 * 1024, 42), cut = 32768
   const systemCurl = fs.existsSync(path.join(process.env.SystemRoot, 'System32', 'curl.exe'))
   for (const acceptsRange of [true, false]) {
     await t.test(acceptsRange ? 'resume' : 'restart when the server ignores Range', async t => {
@@ -130,7 +137,7 @@ test('the stable command explains an empty channel and never installs a prerelea
   }
 })
 
-async function windowsSetupFixture(t) {
+async function windowsSetupFixture(t, version = '0.2.0') {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle cmd test '))
   const setup = path.join(folder, 'fixture.exe')
   const marker = path.join(folder, 'arguments.txt')
@@ -142,7 +149,7 @@ async function windowsSetupFixture(t) {
   const fixture = 'public class Setup { public static void Main(string[] args) { System.IO.File.WriteAllLines(System.Environment.GetEnvironmentVariable("TOGLE_TEST_MARKER"), args); } }'
   const compile = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -TypeDefinition '${fixture}' -OutputAssembly $env:TOGLE_TEST_SETUP -OutputType ConsoleApplication -ErrorAction Stop`], env)
   assert.equal(compile.code, 0, compile.out)
-  return { env, marker, builds: { 'Togle.Setup.exe': fs.readFileSync(setup) } }
+  return { env, marker, builds: { [`Togle.Setup.${version}.exe`]: fs.readFileSync(setup) } }
 }
 
 test('the GitHub beta command installs its tag when no stable release or website exists', { skip: !powershell && 'needs Windows Command Prompt' }, async (t) => {
@@ -151,7 +158,7 @@ test('the GitHub beta command installs its tag when no stable release or website
   const guide = fs.readFileSync(new URL('../docs/releasing.md', import.meta.url), 'utf8')
   const command = guide.split(/\r?\n/).map(line => line.trim()).find(line => line.startsWith('powershell ') && line.includes(github + '/releases/download/' + tag))
   assert.ok(command, 'the Windows command testers get in the release notes')
-  const { env, marker, builds } = await windowsSetupFixture(t)
+  const { env, marker, builds } = await windowsSetupFixture(t, tag.slice(1))
   const beta = await serve(key, builds, tag)
   t.after(beta.close)
   const result = await run('cmd.exe', ['/d', '/s', '/c', command.replace(github, beta.origin)],
@@ -242,6 +249,37 @@ test('install.sh installs only what the release key signed', { skip: !shell && '
   assert.notEqual(connector.code, 0)
   assert.match(connector.out, /background host is available on the Togle Beta channel/)
 })
+
+for (const installer of [
+  { script: 'ps1', command: powershell && 'powershell.exe', args: file => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file] },
+  { script: 'sh', command: shell, args: file => [file] }
+]) {
+  test(`install.${installer.script} requires a signature for the selected version and installer`, { skip: !installer.command }, async t => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-manifest-install-'))
+    t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+    const script = path.join(folder, `install.${installer.script}`)
+    const changed = Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, Buffer.alloc(bytes.length, 123)]))
+    const cases = [
+      { options: { includeManifest: false }, error: /no signed installer manifest/, downloads: false },
+      { options: { signedTag: 'v0.1.9' }, error: /signed release version does not match/, downloads: false },
+      { options: { signedBuilds: changed }, error: /installer does not match the signed release/, downloads: true },
+      { pinned: 'v0.2.1', error: /Expected Togle v0\.2\.1/, downloads: false }
+    ]
+    for (const { options, pinned, error, downloads } of cases) {
+      fs.writeFileSync(script, installers(pub, pinned)[installer.script])
+      let requestedBuild = false
+      const release = await serve(key, files, undefined, name => { if (Object.hasOwn(files, name)) requestedBuild = true }, options)
+      try {
+        const result = await run(installer.command, installer.args(script), {
+          TOGLE_INSTALL_RELEASES: release.url, TOGLE_INSTALL_DRY_RUN: '1', TOGLE_INSTALL_PLATFORM: 'linux-x64'
+        })
+        assert.notEqual(result.code, 0, result.out)
+        assert.match(result.out, error)
+        assert.equal(requestedBuild, downloads)
+      } finally { release.close() }
+    }
+  })
+}
 
 test('the shell installer reports an empty stable channel', { skip: !shell }, async t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-install-'))

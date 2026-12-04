@@ -120,29 +120,32 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 status=$(fetch --write-out '%{http_code}' --output "$work/release.json" "$RELEASES") || die "Couldn't reach GitHub Releases. Try again in a moment."
+no_stable='No stable release of Togle Free is available yet. The beta command is at https://togle.app/beta/install.sh.'
 if [ "${RELEASE_SOURCE##*/}" = latest ]; then
   if [ "$status" = 404 ] || grep -Eq '"prerelease"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then
-    die 'No stable release of Togle Free is available yet. The beta command is at https://togle.app/beta/install.sh.'
+    die "$no_stable"
   fi
 fi
 if [ "$status" != 200 ]; then die "Couldn't find the Togle Free release on GitHub (HTTP $status)."; fi
+if grep -Eq '"draft"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then die 'This release is a draft.'; fi
 
-# Match the packaged filenames for this release and require an attached signature.
 tag=$(grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$work/release.json" | sed -E 's/^[^:]+:[[:space:]]*"([^"]+)"$/\1/' | head -n 1)
-version=${tag#v}
-case "$version" in
-  ''|*[!a-zA-Z0-9.+-]*) die "Couldn't read the Togle Free release version from GitHub." ;;
+printf '%s\n' "$tag" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.][0-9]+)?$' || die "Couldn't read the Togle Free release version from GitHub."
+case "${RELEASE_SOURCE##*/}" in
+  latest)
+    case "$tag" in *-beta.*) die "$no_stable" ;; esac ;;
+  "$tag") ;;
+  *) die "Expected Togle ${RELEASE_SOURCE##*/}, but the release listing returned $tag." ;;
 esac
+version=${tag#v}
 assets=$(grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"https?://[^"]+"' "$work/release.json" \
   | sed -E 's/^[^:]+:[[:space:]]*"([^"]+)"$/\1/')
+asset_url() { printf '%s\n' "$assets" | awk -F / -v name="$1" '$NF == name { print; exit }'; }
 url=''
 for suffix in $suffixes; do
   name="Togle-$version$suffix"
-  candidate=$(printf '%s\n' "$assets" | awk -F / -v name="$name" '$NF == name { print; exit }')
-  if [ -n "$candidate" ] && printf '%s\n' "$assets" | grep -Fqx -e "$candidate.sig"; then
-    url=$candidate
-    break
-  fi
+  url=$(asset_url "$name")
+  if [ -n "$url" ]; then break; fi
 done
 if [ -z "$url" ]; then
   if [ "$mode" = host ]; then die "Togle Beta $tag has no signed terminal build for $platform."; fi
@@ -150,13 +153,39 @@ if [ -z "$url" ]; then
 fi
 name=${url##*/}
 
-echo "Downloading $name..."
-download_build "$url" "$work/$name" || die "Couldn't download $name. Try again in a moment."
-fetch --fail --output "$work/$name.sig" "$url.sig" || die "Couldn't download the release signature. Try again in a moment."
+manifest=$(asset_url 'togle-update.json')
+signature=$(asset_url 'togle-update.json.sig')
+[ -n "$manifest" ] && [ -n "$signature" ] || die "Togle $tag has no signed installer manifest."
+fetch --fail --output "$work/togle-update.json" "$manifest" || die "Couldn't download the installer manifest. Try again in a moment."
+fetch --fail --output "$work/togle-update.json.sig" "$signature" || die "Couldn't download the release signature. Try again in a moment."
 printf '%s\n' "$PUBLIC_KEY" > "$work/release.pub"
 # RSA-3072, SHA-256, PKCS #1 v1.5: the signature release-key.mjs makes.
-if ! openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/$name.sig" "$work/$name" >/dev/null 2>&1; then
+if ! openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/togle-update.json.sig" "$work/togle-update.json" >/dev/null 2>&1; then
   die "The download does not match Togle's release key, so nothing was installed."
+fi
+# Read the signed fields from the JSON layout emitted by release-key.mjs.
+signed_tag=$(awk -F '"' '/^  "tag": / { print $4; exit }' "$work/togle-update.json")
+[ "$signed_tag" = "$tag" ] || die 'The signed release version does not match the selected release.'
+entry=$(awk -F '"' -v name="$name" '
+  $0 == "  \"schema\": 1," { schema = 1 }
+  $0 == "  \"assets\": {" { assets = 1; next }
+  $0 == "  }" { assets = 0; next }
+  assets && $0 == "    \"" name "\": {" { asset = 1; next }
+  asset && /^    \}/ { asset = 0; next }
+  asset && /^      "sha256": "[a-f0-9]+",$/ { hash = $4 }
+  asset && /^      "size": [1-9][0-9]*$/ { size = substr($3, 3) }
+  END {
+    if (!schema || length(hash) != 64 || size == "") exit 1
+    print hash, size
+  }
+' "$work/togle-update.json") || die 'The signed release details do not describe this installer.'
+
+echo "Downloading $name..."
+download_build "$url" "$work/$name" || die "Couldn't download $name. Try again in a moment."
+size=$(wc -c < "$work/$name" | tr -d '[:space:]')
+checksum=$(openssl dgst -sha256 -r "$work/$name") || die 'Could not read the installer checksum.'
+if [ "$size" != "${entry#* }" ] || [ "${checksum%% *}" != "${entry%% *}" ]; then
+  die 'The installer does not match the signed release.'
 fi
 echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
