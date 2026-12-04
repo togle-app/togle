@@ -2132,10 +2132,15 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   }
   try {
     const act = { what: 'stop', task }
+    const sender = controller.state().me.device
+    const queries = []
+    relay.beforeDirectory.set(hostId, frame => { queries.push(frame.device) })
     const first = controller.act(hostId, act)
     void first.catch(() => undefined)
     await writing.promise
     const available = await until(() => directory, 'the relay check to arrive while the receipt write is held', 2000)
+    assert.deepEqual(queries, [sender], 'the host asks the relay for this sender only')
+    assert.ok(available.devices.length > 1, 'an older relay can still return the complete directory')
     send(available)
     await until(() => !host.link.waiting.has(available.id), 'the host to receive the directory reply')
     assert.deepEqual(tasks.done, [], 'an online sender still needs a durable receipt')
@@ -2149,7 +2154,7 @@ test('a remote action checks the relay while saving its receipt and waits for bo
     const offline = await until(() => directory, 'the second directory check')
     await until(async () => (await store.read('reach-action-receipts'))?.length === 2, 'the second receipt to be saved')
     assert.deepEqual(tasks.done, [['stop', task]], 'a saved receipt still needs a directory reply')
-    send({ ...offline, devices: offline.devices.map(peer => peer.device === controller.state().me.device ? { ...peer, online: false } : peer) })
+    send({ ...offline, devices: offline.devices.map(peer => peer.device === sender ? { ...peer, online: false } : peer) })
     await denied
     assert.deepEqual(tasks.done, [['stop', task]])
   } finally {

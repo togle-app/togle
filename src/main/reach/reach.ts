@@ -1701,10 +1701,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       if (!await this.rememberAction(pass.device + ':terminal:' + id, at + TERMINAL_REQUEST_MS)) throw new Error('Open the terminal again.')
       if (!this.canHostTerminal(pass.device) || revision !== this.sharingRevision) throw new Error('Terminal access ended on the host.')
       const frame = await this.terminalHost.open(pass.device, async () => {
-        const listed = await this.link!.request({ t: 'devices' }).catch(() => undefined)
+        const online = await this.link!.confirmPeerOnline(pass.device, 'computer')
         if (!requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)) throw new Error(REQUEST_TIME_ERROR)
-        if (!listed?.devices?.some(item => item.device === pass.device && item.kind === 'computer' && item.online))
-          throw new Error('Could not verify this desktop’s connection.')
+        if (!online) throw new Error('Could not verify this desktop’s connection.')
         if ('review' in request) {
           const review = this.remoteStarts.get(`${pass.device}:${request.review}`)?.review
           const openReview = this.options.tasks?.reviewFolder
@@ -2666,12 +2665,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const previous = this.seen.get(key)
     if (previous !== undefined && previous >= this.now) return false
     const receipt = this.rememberAction(key, at + ACT_FRESH_MS)
-    const directory = link.request({ t: 'devices' }).catch(() => undefined)
-    const saved = await receipt
-    const listed = saved ? await directory : undefined
+    const online = link.confirmPeerOnline(pass.device, pass.role)
+    const confirmed = await receipt && await online
     if (!requestIsFresh(at, this.now, ACT_FRESH_MS)) throw new Error(REQUEST_TIME_ERROR)
-    return saved && this.link === link && !this.legacyBinding && !this.accountPaused() && this.canActFrom(pass.device) && this.connectedDevice(pass.device, pass.role)
-      && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
+    return confirmed && this.link === link && !this.legacyBinding && !this.accountPaused() && this.canActFrom(pass.device) && this.connectedDevice(pass.device, pass.role)
   }
 
   private recordActivity(pass: Pass, what: string): { record: ActedHere; saved: Promise<void> } {

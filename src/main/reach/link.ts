@@ -172,6 +172,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(frame))
   }
 
+  /** Check the sender's live relay membership. Older relays may answer with the whole directory. */
+  async confirmPeerOnline(device: string, kind: DeviceKind): Promise<boolean> {
+    const reply = await this.request({ t: 'devices', device }).catch(() => undefined)
+    return Array.isArray(reply?.devices) && reply.devices.some(peer => peer?.device === device && peer.kind === kind && peer.online === true)
+  }
+
   private connect(): void {
     clearTimeout(this.retry)
     if (!this.wanted || this.socket || this.pendingAdmission) return

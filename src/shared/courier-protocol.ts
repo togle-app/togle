@@ -42,7 +42,8 @@ export type Up =
   | { t: 'enroll'; id: string; device: string; sign: string; agree: string; kind: DeviceKind }
   /** A computer removes a device from the account. */
   | { t: 'forget'; id: string; device: string }
-  | { t: 'devices'; id: string }
+  /** Ask for the roster, or request one device by ID. Older relays can return the full list. */
+  | { t: 'devices'; id: string; device?: string }
   | { t: 'set-recovery'; id: string; recovery: string }
   | { t: 'invite-open'; id: string; session: string }
   | { t: 'invite-join'; id: string; room: string }
