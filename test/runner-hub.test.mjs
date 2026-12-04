@@ -2097,13 +2097,15 @@ test('overlapping history reads share the same session, revision and page', asyn
   try {
     const { key } = await hub.start({ runner: 'claude', folder: scratch(), prompt: 'Review the change' })
     const [task] = claude.started
-    const read = all => {
-      const pending = hub.history(key, all)
+    const read = (all, session) => {
+      const pending = hub.history(key, all, session)
       started.push(pending)
       return pending
     }
-    const desktop = read(false)
-    const phone = read(false)
+    const local = read(false)
+    const duplicate = read(false)
+    const remote = read(false, task.id)
+    void remote.catch(() => undefined)
     const older = read(true)
     await settle()
     assert.deepEqual(asked, [[task.id, false], [task.id, true]])
@@ -2120,7 +2122,9 @@ test('overlapping history reads share the same session, revision and page', asyn
     assert.equal((await changedSession).entries[0].text, 'Read 4 for updated-session')
 
     held.resolve(previous)
-    assert.deepEqual(await Promise.all([desktop, phone]), [previous, previous])
+    assert.deepEqual(await Promise.all([local, duplicate]), [previous, previous])
+    await assert.rejects(remote, T.ReportSessionChanged)
+    await assert.rejects(read(false, task.id), T.ReportSessionChanged)
     assert.equal((await read(false)).entries[0].text, 'Read 5 for updated-session')
   } finally {
     held.resolve(previous)

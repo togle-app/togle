@@ -2327,7 +2327,7 @@ if (process.argv.includes('--togle-hook')) {
         phoneQueue: (key, revision, action, index) => hubForReach.changePhoneQueue(key, revision, action, index),
         phone: {
           detail: (key) => hubForReach.detail(key),
-          history: (key, all = false) => hubForReach.history(key, all),
+          history: (key, all, sessionId) => hubForReach.history(key, all, sessionId),
           picture: (key, id) => hubForReach.picture(key, id),
           model: (key, sessionId) => hubForReach.model(key, sessionId),
           usage: (runner, sessionId, view) => hubForReach.usage(runner, sessionId, view),

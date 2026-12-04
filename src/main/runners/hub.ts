@@ -8,7 +8,7 @@ import type { AgentSetupIssue } from '@shared/runner'
 import { hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
-import { PhoneMessageNotDispatched, queueRevision } from '../reach/phone-report'
+import { PhoneMessageNotDispatched, queueRevision, ReportSessionChanged } from '../reach/phone-report'
 import type { HostedTerminal } from '../reach/terminal'
 import { phoneChoices } from '../reach/share'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
@@ -1015,18 +1015,27 @@ export class RunnerHub {
    * A task's conversation as its agent keeps it, for the Chat view; null when the agent keeps none Togle can read (the window then
    * shows what happened while Togle watched). A task Togle runs is read by the session it is in now: a cleared one is another.
    */
-  async history(key: string, all: boolean): Promise<TaskHistory | null> {
+  async history(key: string, all: boolean, sessionId?: string): Promise<TaskHistory | null> {
+    const owned = this.owned.get(key)
     const kept = await this.recordOf(key)
+    if (sessionId !== undefined && kept?.id !== sessionId) throw new ReportSessionChanged()
     if (!kept?.backend.history) return null
     const { backend, id, updatedAt } = kept
     const reads = this.historyReads.get(backend) ?? new Map<string, Promise<TaskHistory | null>>()
     const readKey = JSON.stringify([id, updatedAt, all])
-    const pending = reads.get(readKey)
-    if (pending) return pending
-    const reading = kept.backend.history(id, all).catch(() => null).finally(() => { reads.delete(readKey) })
-    reads.set(readKey, reading)
-    this.historyReads.set(backend, reads)
-    return reading
+    let reading = reads.get(readKey)
+    if (!reading) {
+      reading = kept.backend.history(id, all).catch(() => null).finally(() => { reads.delete(readKey) })
+      reads.set(readKey, reading)
+      this.historyReads.set(backend, reads)
+    }
+    if (sessionId === undefined) return reading
+    const history = await reading
+    // A cleared or released screen can leave this task pointing at another session while its history is read.
+    const handle = this.owned.get(key)?.handle
+    const current = handle ? (handle.screen?.session() || handle.id) : owned?.handle.id ?? id
+    if (current !== sessionId) throw new ReportSessionChanged()
+    return history
   }
 
   /**

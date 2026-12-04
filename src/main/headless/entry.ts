@@ -340,7 +340,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         },
         phone: {
           detail: key => hostHub.detail(key),
-          history: (key, all = false) => hostHub.history(key, all),
+          history: (key, all, sessionId) => hostHub.history(key, all, sessionId),
           picture: (key, id) => hostHub.picture(key, id),
           model: (key, sessionId) => hostHub.model(key, sessionId),
           usage: (runner, session, view) => hostHub.usage(runner, session, view),

@@ -13,7 +13,7 @@ import type { PictureSource } from './attachments'
 
 export interface PhoneReportSources {
   detail(key: string): Promise<TaskDetail>
-  history(key: string, all?: boolean): Promise<TaskHistory | null>
+  history(key: string, all: boolean, sessionId: string): Promise<TaskHistory | null>
   picture?(key: string, id: string): Promise<{ type: string; data: string } | null>
   model(key: string, sessionId: string): Promise<ModelInfo | null>
   usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage>
@@ -23,6 +23,10 @@ export interface PhoneReportSources {
 
 /** The host rejected the message before handing it to either the agent or its queue. */
 export class PhoneMessageNotDispatched extends Error {}
+
+export class ReportSessionChanged extends Error {
+  constructor() { super('The conversation changed while it was being read.') }
+}
 
 /** A queue action from the phone applies only to the list it actually saw. */
 export function queueRevision(messages: string[]): string {
@@ -190,7 +194,10 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   if (older && (!desktop || older.session !== session)) return
   const [history, measured, model] = await Promise.all([
     (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
-      ? source.history(task.key, !!older).catch(() => null) : null,
+      ? source.history(task.key, !!older, sessionId).catch(error => {
+        if (error instanceof ReportSessionChanged) throw error
+        return null
+      }) : null,
     older ? { readings: [], limits: [] } : usage(source, task.runner, accountUsage, sessionId, desktop),
     older ? null : source.model(task.key, sessionId).catch(() => null),
   ])

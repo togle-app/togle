@@ -10,7 +10,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, ReportSessionChanged, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -2213,7 +2213,7 @@ test('opening another remote Chat can finish while the previous conversation is 
       }
       reader.link.on('box', receive)
       t.after(() => reader.link.off('box', receive))
-      const ask = (n, task) => reader.send(hostId, { kind: 'phone-read', n, at: Date.now(), query: { kind: 'session', task, view: 'chat' } })
+      const ask = (n, task, options) => reader.send(hostId, { kind: 'phone-read', n, at: Date.now(), query: { kind: 'session', task, view: 'chat', ...options } })
 
       await ask('earlier', earlier.key)
       await until(() => details.length, 'the first conversation to start loading')
@@ -2226,6 +2226,31 @@ test('opening another remote Chat can finish while the previous conversation is 
       release.resolve()
       await until(() => replies.get('earlier-again'), 'the queued read for the earlier conversation')
       assert.deepEqual([...replies.keys()], ['opened', 'earlier', 'earlier-again'])
+
+      const history = tasks.phone.history
+      const releaseHistory = Promise.withResolvers()
+      const sessionsRead = []
+      const newSession = `${role}-after-clear`
+      tasks.phone.history = async (_key, _all, session) => {
+        sessionsRead.push(session)
+        if (sessionsRead.length === 1) await releaseHistory.promise
+        if (session !== earlier.sessionId) throw new ReportSessionChanged()
+        return { entries: [{ kind: 'agent', id: 1, at: Date.now(), text: 'From the new conversation' }] }
+      }
+      try {
+        await ask('after-clear', earlier.key, { since: null })
+        await until(() => sessionsRead.length, 'the saved conversation read to start')
+        earlier.sessionId = newSession
+        releaseHistory.resolve()
+        const afterClear = await until(() => replies.get('after-clear'), 'the report for the current session', 2000)
+        assert.deepEqual(sessionsRead, [earlier.id, newSession])
+        assert.equal(afterClear.history.session, createHash('sha256').update(newSession).digest('base64url'))
+        assert.equal(afterClear.activity[0].text, 'From the new conversation')
+      } finally {
+        releaseHistory.resolve()
+        tasks.phone.history = history
+        delete earlier.sessionId
+      }
     })
   }
 })

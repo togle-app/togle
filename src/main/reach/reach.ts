@@ -28,7 +28,7 @@ import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmiss
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { chatCursorToken } from '@shared/chat-cursor-token'
-import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
+import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
@@ -2809,7 +2809,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
   }
 
-  private async replyToReport({ pass, n, query, revision, expires }: QueuedReport): Promise<void> {
+  private async replyToReport(request: QueuedReport, retry = true): Promise<void> {
+    const { pass, n, query, revision, expires } = request
     const desktopUsage = this.desktopUsageFor(pass)
     const connected = () => !this.legacyBinding && !this.accountPaused() && this.connectedDevice(pass.device, pass.role)
     const allowed = () => connected() && revision === this.sharingRevision && this.canShareReports(pass.role) &&
@@ -2832,8 +2833,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const cacheKey = (task: string, token: string) => JSON.stringify([pass.device, task, revision, token])
     const read = query.kind === 'session' && typeof query.cursorToken === 'string'
       ? { ...query, since: this.chatCursors.get(cacheKey(query.task, query.cursorToken)) ?? null } : query
-    const result = await phoneReport(this.options.tasks!.phone!, tasks, read, includeQueue, accountUsage,
-      includeTerminalHistory, pass.role === 'computer', installed, picture).catch(() => undefined)
+    let result: Awaited<ReturnType<typeof phoneReport>>
+    try {
+      result = await phoneReport(this.options.tasks!.phone!, tasks, read, includeQueue, accountUsage,
+        includeTerminalHistory, pass.role === 'computer', installed, picture)
+    } catch (error) {
+      if (retry && error instanceof ReportSessionChanged && query.kind === 'session' && !query.older && allowed())
+        return this.replyToReport(request, false)
+      return answer()
+    }
     const report = result?.report
     if (query.kind === 'session' && result?.cursor && allowed()) {
       const key = cacheKey(query.task, result.cursor.token)
