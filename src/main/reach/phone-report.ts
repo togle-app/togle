@@ -2,6 +2,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
 import { chatCursorToken } from '@shared/chat-cursor-token'
+import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
 import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
@@ -210,17 +211,21 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const delta = updates.length < page.entries.length
   const replyCursor = delta && since?.compact && cursor && known ? cursor.map(entry => known.get(entry) ?? entry) : cursor
   const name = text(modelLine(model), 140)
-  const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
+  const pending = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
+  const queue = pending && {
+    revision: pending.revision,
+    canSend: pending.canSend,
+    messages: pending.messages.slice(0, 20).map(message => {
+      const words = hideSecrets(message.trim())
+      return words.length > 320 ? words.slice(0, 319) + '…' : words
+    }),
+    ...(pending.note ? { note: text(pending.note, 220) } : {})
+  }
   const report: PhoneReport = { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),
     ...(desktop || replyCursor ? { history: { session, recorded,
       ...(desktop && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
-    ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
-      messages: queue.messages.slice(0, 20).map(message => {
-        const words = hideSecrets(message.trim())
-        return words.length > 320 ? words.slice(0, 319) + '…' : words
-      }),
-      ...(queue.note ? { note: text(queue.note, 220) } : {}) } } : {}) }
+    ...(queue ? { queue: query.queueToken && phoneQueueToken(queue) === query.queueToken ? 'unchanged' : queue } : {}) }
   return { report, cursor: cached }
 }

@@ -3,6 +3,7 @@
 // the other computer and not the server, Refuse and Stop from another device are done and recorded, and a removed
 // device is let go. Also Togle's sign-in to Studio and its connection, against stand-ins.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -1956,6 +1957,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const messages = []
   const queued = []
   const revision = 'q'.repeat(43)
+  let queueCanSend = false
   tasks.phoneMessage = async (key, text, quote) => {
     messages.push([key, text, quote])
     queued.push(text)
@@ -1993,7 +1995,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
       return { kind: 'tokens', period: id ? 'session' : '7d', total: id ? 123 : 567 }
     },
     limits: () => [{ label: 'weekly', usedPercent: 32, resetsAt: Date.now() + 100_000 }],
-    queue: () => queued.length ? { revision, messages: [...queued], canSend: false } : undefined
+    queue: () => queued.length ? { revision, messages: [...queued], canSend: queueCanSend } : undefined
   }
   const store = memoryStore()
   const hostOptions = {
@@ -2111,6 +2113,33 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const withQueue = await read('queue', { ...recentQuery, cursorToken: recent.history.token })
   assert.deepEqual(withQueue.activity, [])
   assert.deepEqual(withQueue.queue, { revision, messages: ['Review the checks'], canSend: false })
+  const queueToken = createHash('sha256').update(JSON.stringify([revision, withQueue.queue.messages, false, null])).digest('base64url')
+  const refreshQueue = { ...recentQuery, cursorToken: recent.history.token, queueToken }
+  assert.equal((await read('queue-unchanged', refreshQueue)).queue, 'unchanged')
+  queueCanSend = true
+  assert.deepEqual((await read('queue-ready', refreshQueue)).queue, { ...withQueue.queue, canSend: true })
+  queueCanSend = false
+
+  const readingQueue = Promise.withResolvers(), releaseQueue = Promise.withResolvers()
+  const detail = tasks.phone.detail
+  const phoneId = phone.state().me.device
+  tasks.phone.detail = async key => {
+    readingQueue.resolve()
+    await releaseQueue.promise
+    return detail(key)
+  }
+  const queuedWhileAllowed = read('queue-revoked', refreshQueue)
+  try {
+    await readingQueue.promise
+    await host.setControlAccess(phoneId, false)
+  } finally {
+    tasks.phone.detail = detail
+    releaseQueue.resolve()
+  }
+  assert.equal((await queuedWhileAllowed).queue, undefined)
+  await until(() => phone.remoteTasks().some(peer => peer.device === hostId && peer.canAct === false), 'revoked phone control')
+  await host.setControlAccess(phoneId, true)
+  await until(() => phone.remoteTasks().some(peer => peer.device === hostId && peer.canAct), 'restored phone control')
   log.push({ id: 5, at, kind: 'you', text: 'In transit', delivery: 'sent' })
   const forwarding = await read('forwarding', { kind: 'session', task: task.key, view: 'chat' })
   assert.equal(forwarding.activity.at(-1).delivery, 'sent')

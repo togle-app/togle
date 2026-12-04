@@ -7,7 +7,7 @@ export type HistoryCursor = { session: string; recorded: boolean; before: string
 export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true; token?: string }
 /** A null `since` requests the recent page. `cursorToken` asks the host to remember the page (`true`) or reuse a previous cursor. */
 export type PhoneQuery =
-  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null; cursorToken?: string | true }
+  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null; cursorToken?: string | true; queueToken?: string }
   | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
@@ -55,7 +55,8 @@ export type PhoneUsageReport = {
   agents: { runner: string; name: string; usage: PhoneUsage }[]
 }
 
-export type PhoneReport = PhoneSessionReport<string | number> | PhoneUsageReport
+/** The wire reply can refer to the queue identified by the reader's `queueToken`. */
+export type PhoneReport = (Omit<PhoneSessionReport<string | number>, 'queue'> & { queue?: PhoneQueue | 'unchanged' }) | PhoneUsageReport
 
 export function isPhoneQuery(value: unknown): value is PhoneQuery {
   if (!value || typeof value !== 'object') return false
@@ -66,6 +67,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
     (query.since === undefined || (query.view === 'chat' && query.older === undefined && (query.since === null || isChatCursor(query.since)))) &&
     (query.cursorToken === undefined || (query.since !== undefined &&
       (query.cursorToken === true || (query.since === null && historyId(query.cursorToken))))) &&
+    (query.queueToken === undefined || (query.view === 'chat' && query.older === undefined && historyId(query.queueToken))) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 

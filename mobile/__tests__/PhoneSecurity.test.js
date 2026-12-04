@@ -542,6 +542,22 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     expect(refreshed.history.cursor).toEqual(nextCursor);
     expect(refreshed.queue).toEqual(queue);
 
+    const unchangedQueue = phone.readPhoneReport(host, query, refreshed);
+    void unchangedQueue.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    const queueToken = createHash('sha256').update(JSON.stringify([queue.revision, queue.messages, true, null])).digest('base64url');
+    expect(request.query.queueToken).toBe(queueToken);
+    await receive({ kind: 'phone-report', n: request.n, report: { ...full, activity: [], queue: 'unchanged',
+      history: { session, recorded: true, cursor: [0, 1], delta: true } } });
+    expect((await unchangedQueue).queue).toBe(refreshed.queue);
+
+    const uncachedQueue = phone.readPhoneReport(host, query);
+    void uncachedQueue.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    expect(request.query.queueToken).toBeUndefined();
+    await receive({ kind: 'phone-report', n: request.n, report: { ...full, queue: 'unchanged' } });
+    await expect(uncachedQueue).rejects.toThrow('That report is unavailable.');
+
     const queueRefresh = phone.readPhoneReport(host, query, refreshed);
     void queueRefresh.catch(() => undefined);
     request = phone.send.mock.lastCall[1];

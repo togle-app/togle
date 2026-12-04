@@ -15,7 +15,8 @@ import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachSta
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
-import { expandSessionCursor, fillRecentReport, isChatCursor, type ChatCursor, type PhoneQuery as WirePhoneQuery } from '../../src/shared/phone-report'
+import { phoneQueueToken } from '../../src/shared/phone-queue-token'
+import { expandSessionCursor, fillRecentReport, isChatCursor, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -74,6 +75,7 @@ type PhoneRead = {
   query: PhoneQuery
   since?: ChatCursor | null
   recent?: PhoneSessionReport
+  queue?: PhoneSessionReport['queue']
   resolve: (report: PhoneReport) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
@@ -89,7 +91,7 @@ type Note =
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
   | { kind: 'acted'; n: string; ok: boolean; message?: string; delivery?: PhoneDelivery; at: number }
   | { kind: 'phone-read'; n: string; at: number; query: WirePhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
+  | { kind: 'phone-report'; n: string; report?: WirePhoneReport; error?: 'request-time' }
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
@@ -692,20 +694,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   async readPhoneReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
-    const history = query.kind === 'session' && recent?.task === query.task ? recent.history : undefined
+    const previous = query.kind === 'session' && recent?.task === query.task ? recent : undefined
+    const history = previous?.history
     const cursor = history?.cursor && { session: history.session, recorded: history.recorded, entries: history.cursor,
       compact: true as const, token: history.token }
-    const base = isChatCursor(cursor) && cursor.entries.length === recent?.activity.length ? cursor : null
+    const base = isChatCursor(cursor) && cursor.entries.length === previous?.activity.length ? cursor : null
     const canRefresh = query.kind === 'session' && query.view === 'chat' && this.remote.get(device)?.phoneChatChanges
     const since = canRefresh ? base : undefined
     const token = since?.token && chatCursorToken(since) === since.token ? since.token : undefined
+    const queue = canRefresh && previous?.queue?.messages.length ? previous.queue : undefined
     const request: WirePhoneQuery = query.kind === 'session' && since !== undefined
-      ? { ...query, since: token ? null : since, cursorToken: token ?? true } : query
+      ? { ...query, since: token ? null : since, cursorToken: token ?? true, ...(queue ? { queueToken: phoneQueueToken(queue) } : {}) } : query
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishPhoneRead(n), 15_000)
       timer.unref?.()
-      this.phoneReads.set(n, { device, query, since, recent: since ? recent : undefined, resolve, reject, timer })
+      this.phoneReads.set(n, { device, query, since, recent: since ? previous : undefined, queue, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now, query: request }).catch(() => this.finishPhoneRead(n))
     })
   }
@@ -1218,7 +1222,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const read = this.phoneReads.get(note.n)
         if (!read || read.device !== pass.device) return
         const allowed = this.canReadPhoneReport(pass.device, read.query)
-        const report = read.query.kind === 'session' ? expandSessionCursor(note.report, read.since) : note.report
+        let report: unknown = note.report
+        if (read.query.kind === 'session') {
+          const session = expandSessionCursor(note.report, read.since)
+          report = session?.queue === 'unchanged' ? read.queue && { ...session, queue: read.queue } : session
+        }
         if (!allowed || !isPhoneReport(report, read.query, read.since))
           return this.finishPhoneRead(note.n, undefined, allowed && note.error === 'request-time')
         if (report.kind !== 'session') return this.finishPhoneRead(note.n, report)
