@@ -141,7 +141,7 @@ test('a phone opened offline reconnects as soon as a network returns before its 
   expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
-test('incomplete network details leave a live socket open and a real IP change replaces it', async () => {
+test('network details and an IP change preserve a responsive socket and its pending requests', async () => {
   const admission = jest.fn(async () => 'relay-admission');
   const { link, sockets, network } = fixture({ admission }, { type: 'wifi', isConnected: true, details: { ipAddress: null } });
   try {
@@ -156,20 +156,52 @@ test('incomplete network details leave a live socket open and a real IP change r
     await jest.advanceTimersByTimeAsync(0);
     expect(admission).toHaveBeenCalledTimes(1);
     expect(first.close).not.toHaveBeenCalled();
+    expect(first.sent).toEqual([]);
 
+    const request = link.request({ t: 'devices', device: 'a'.repeat(22) });
+    void request.catch(() => undefined);
+    const lookup = first.sent.at(-1);
     network('wifi', true, { ipAddress: null });
     network('wifi', true, { ipAddress: '192.0.2.11' });
-    await jest.advanceTimersByTimeAsync(0);
-    expect(admission).toHaveBeenCalledTimes(2);
-    expect(first.close).toHaveBeenCalledTimes(1);
-    expect(sockets).toHaveLength(2);
+    expect(first.close).not.toHaveBeenCalled();
+    const roster = first.sent.at(-1);
+    expect(roster.t).toBe('devices');
+    expect(roster.id).not.toBe(lookup.id);
+    await jest.advanceTimersByTimeAsync(1_999);
+    first.receive({ t: 'ok', id: roster.id, devices: [] });
+    first.receive({ t: 'ok', id: lookup.id, devices: [] });
+    await expect(request).resolves.toMatchObject({ id: lookup.id });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(first.close).not.toHaveBeenCalled();
+    expect(admission).toHaveBeenCalledTimes(1);
+    expect(link.state).toBe('member');
+  } finally {
+    link.stop();
+  }
+});
 
-    welcome(sockets[1]);
-    network('none', false);
-    network('wifi', true, { ipAddress: '192.0.2.11' });
+test('a network change gives a silent phone socket a short deadline without duplicating an active check', async () => {
+  jest.spyOn(Math, 'random').mockReturnValue(0.5);
+  const admission = jest.fn(async () => 'relay-admission');
+  const { link, sockets, foreground, network } = fixture({ admission });
+  try {
     await jest.advanceTimersByTimeAsync(0);
-    expect(admission).toHaveBeenCalledTimes(3);
-    expect(sockets).toHaveLength(3);
+    const [socket] = sockets;
+    welcome(socket);
+    foreground();
+    await jest.advanceTimersByTimeAsync(100);
+    network('cellular');
+    expect(socket.close).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1_000);
+    network('wifi');
+    expect(socket.sent.map(frame => frame.t)).toEqual(['devices']);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(socket.close).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(2);
+    expect(admission).toHaveBeenCalledTimes(2);
   } finally {
     link.stop();
   }
@@ -406,6 +438,7 @@ test('a quick reconnect reuses an accepted admission and requests a fresh one if
   try {
     await jest.advanceTimersByTimeAsync(0);
     welcome(sockets[0]);
+    sockets[0].emit('close');
     network('cellular');
     await jest.advanceTimersByTimeAsync(0);
     expect(admission).toHaveBeenCalledTimes(1);
@@ -458,6 +491,7 @@ test.each([
     await jest.advanceTimersByTimeAsync(0);
     if (accepted) welcome(sockets[0]);
     await jest.advanceTimersByTimeAsync(elapsed);
+    if (accepted) sockets[0].emit('close');
     network('cellular');
     await jest.advanceTimersByTimeAsync(0);
     expect(admission).toHaveBeenCalledTimes(2);

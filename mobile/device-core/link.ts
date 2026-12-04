@@ -62,6 +62,7 @@ export interface LinkOptions {
 const LIVENESS = { every: 30_000, timeout: 10_000 }
 const ADMISSION_TIMEOUT_MS = 15_000
 const KEEPALIVE_REPLY_MS = 5_000
+const NETWORK_CHECK_TIMEOUT_MS = 2_000
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
 
@@ -77,7 +78,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
   private livenessTimer?: ReturnType<typeof setTimeout>
-  private probing?: { resumed: boolean; activity: number }
+  private probing?: { wakeDeadline?: number; activity: number }
   private rosterDue = false
   private keepaliveUnavailable = false
   private presenceRevision = 0
@@ -339,12 +340,13 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private wake(reason: 'foreground' | 'network'): void {
     if (!this.wanted || (reason === 'foreground' && this.pendingAdmission)) return
     const socket = this.socket
-    if (!socket || reason === 'network') {
+    const connected = this.state === 'guest' || this.state === 'member'
+    if (!socket || (reason === 'network' && (!connected || socket.readyState !== WebSocket.OPEN))) {
       this.resetSocket(true)
       this.tries = 0
       this.connect()
-    } else if (this.state === 'guest' || this.state === 'member') {
-      void this.probe(socket, true)
+    } else if (connected) {
+      void this.probe(socket, reason === 'network' ? NETWORK_CHECK_TIMEOUT_MS : RESUME_TIMEOUT_MS)
     }
   }
 
@@ -355,16 +357,17 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.livenessTimer.unref?.()
   }
 
-  private async probe(socket: WebSocket, resumed = false): Promise<void> {
+  private async probe(socket: WebSocket, wakeTimeout?: number): Promise<void> {
     if (!this.wanted || socket !== this.socket) return
     const welcome = this.welcome
     const current = () => this.wanted && socket === this.socket && this.welcome === welcome
     let timeout = (this.options.liveness ?? LIVENESS).timeout
-    if (resumed) timeout = Math.min(timeout, RESUME_TIMEOUT_MS)
+    if (wakeTimeout !== undefined) timeout = Math.min(timeout, wakeTimeout)
+    const wakeDeadline = wakeTimeout === undefined ? undefined : Date.now() + timeout
     const pending = this.probing
     if (pending) {
-      if (resumed && !pending.resumed) {
-        pending.resumed = true
+      if (wakeDeadline !== undefined && (pending.wakeDeadline === undefined || wakeDeadline < pending.wakeDeadline)) {
+        pending.wakeDeadline = wakeDeadline
         pending.activity = this.activityRevision
         clearTimeout(this.livenessTimer)
         this.livenessTimer = setTimeout(() => {
@@ -377,19 +380,19 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       return
     }
     clearTimeout(this.livenessTimer)
-    const check = { resumed, activity: this.activityRevision }
+    const check = { wakeDeadline, activity: this.activityRevision }
     this.probing = check
     let revision = this.presenceRevision
     let devices: DeviceSeen[] | undefined
     try {
-      if (!check.resumed && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
+      if (check.wakeDeadline === undefined && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
         this.state === 'member' && welcome?.connection === 'on' && welcome.autoPong === true) {
         const pingTimeout = Math.min(KEEPALIVE_REPLY_MS, timeout / 2)
         try {
           await this.sendRequest(COURIER_KEEPALIVE, COURIER_KEEPALIVE.id, pingTimeout)
           if (!current()) return
           this.rosterDue = true
-          if (!check.resumed) return
+          if (check.wakeDeadline === undefined) return
         } catch {
           if (!current()) return
           // Use the remaining time to check the roster and ignore any late automatic reply.
