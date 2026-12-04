@@ -645,6 +645,7 @@ export class HermesBackend implements Backend {
   private readonly names = new Map<string, string>()
   /** The conversation of the sessions asked for lately, by the id Hermes gave, and when it was read. */
   private readonly conversations = new Map<string, { at: number; running?: Promise<LogEntry[] | null>; entries: LogEntry[] | null; details: Map<string, string> }>()
+  private readonly sessionExports = new Map<string, Promise<unknown | null>>()
   /** The model and the effort each session was last seen with (from its last export), and when: asked again only after a while. */
   private readonly modelSeen = new Map<string, { at: number; info: ModelInfo | null }>()
   private readonly planWindows = new Map<string, UsageWindow[]>()
@@ -689,7 +690,7 @@ export class HermesBackend implements Backend {
     const meters = await hermesUsageDb(hermesUsageFile(env, !!this.options.command), db => hermesMeters(db, real))
     if (meters) return meters
     if (real !== undefined) {
-      return hermesSessionUsage(await exported(await this.command(), env, real), real)
+      return hermesSessionUsage(await this.exportSession(real, await this.command()), real)
     }
     const [program, ...prefix] = await this.command()
     const days = String(Math.ceil(Date.now() / 86_400_000))
@@ -702,6 +703,14 @@ export class HermesBackend implements Backend {
     const found = await findHermes()
     if (!found) throw new Error('Hermes is not installed on this computer.')
     return [found]
+  }
+
+  private exportSession(id: string, command: string[]): Promise<unknown | null> {
+    const pending = this.sessionExports.get(id)
+    if (pending) return pending
+    const reading = exported(command, this.options.env ?? process.env, id).finally(() => { this.sessionExports.delete(id) })
+    this.sessionExports.set(id, reading)
+    return reading
   }
 
   private context(): Promise<TaskContext> {
@@ -808,7 +817,7 @@ export class HermesBackend implements Backend {
     // What is kept is the conversation as entries, never the export: an export holds every row of the session, 25 MB for the biggest here.
     // With the entries, what their steps hold to be opened (what a command printed, a thought's words): kept as long as they are.
     const details = new Map<string, string>()
-    const running = exported(command, this.options.env ?? process.env, real).then((session) => {
+    const running = this.exportSession(real, command).then((session) => {
       // The same export says which model and effort the session has: kept, so that the status line does not ask for it again.
       if (session) this.seen(real, hermesModel(session))
       return session ? hermesEntries(session, details) : null
@@ -847,7 +856,7 @@ export class HermesBackend implements Backend {
     if (!SESSION_WORD.test(real)) return null
     const seen = this.modelSeen.get(real)
     if (seen && Date.now() - seen.at < MODEL_KEPT_MS) return seen.info
-    const session = await exported(await this.command(), this.options.env ?? process.env, real)
+    const session = await this.exportSession(real, await this.command())
     const info = session ? hermesModel(session) : null
     this.seen(real, info)
     return info

@@ -152,9 +152,13 @@ test('a file Hermes changed opens to how it changed: the diff of a patch, a file
 const hermes = (rows, backend = {}) => {
   const home = mkdtempSync(path.join(os.tmpdir(), 'togle-hermes-history-'))
   made.push(home)
+  const exports = path.join(home, 'exports.txt')
+  const env = { ...process.env, HERMES_HOME: '', FAKE_HERMES_HOME: home, FAKE_HERMES_EXPORTS: exports }
   const write = (next) => writeFileSync(path.join(home, 'sessions.json'), JSON.stringify(next))
   write(rows)
-  return Object.assign(new T.HermesBackend({ command: [process.execPath, fake], env: { ...process.env, FAKE_HERMES_HOME: home }, told: () => undefined, cacheMs: 0, ...backend }), { write })
+  return Object.assign(new T.HermesBackend({ command: [process.execPath, fake], env, told: () => undefined, cacheMs: 0, ...backend }), {
+    write, exportCalls: () => readFileSync(exports, 'utf8').trim().split('\n')
+  })
 }
 const row = (id, messages) => ({ id, title: 'A task', workspace: 'site', updatedAt: Date.now(), source: 'local', messages })
 
@@ -187,6 +191,25 @@ test('a session is read from `sessions export`, and asked for again only after a
     // A new turn is written, and the next look is within the while: it is the same export.
     backend.write([row('local-abc', [message(1, 'user', { content: 'First question.' }), message(2, 'assistant', { content: 'First answer.' }), message(3, 'user', { content: 'Second question.' })])])
     assert.equal((await backend.history('local-abc', false)).entries.length, 2, 'not asked again so soon: a Python program starts each time')
+  } finally {
+    await backend.close()
+  }
+})
+
+test('Hermes shares one export when Chat reads history, model and usage together', async () => {
+  const backend = hermes([
+    { ...row('local-chat', [message(1, 'assistant', { content: 'Ready for review.' })]), model: 'test-model', input_tokens: 42 },
+    row('local-other', [message(2, 'assistant', { content: 'A different conversation.' })])
+  ])
+  try {
+    const [history, model, usage, other] = await Promise.all([
+      backend.history('local-chat', false), backend.modelOf('local-chat'), backend.usage('local-chat'), backend.history('local-other', false)
+    ])
+    assert.equal(history.entries[0].text, 'Ready for review.')
+    assert.deepEqual(model, { model: 'test-model' })
+    assert.deepEqual(usage, { kind: 'tokens', period: 'session', total: 42 })
+    assert.equal(other.entries[0].text, 'A different conversation.')
+    assert.deepEqual(backend.exportCalls().sort(), ['local-chat', 'local-other'])
   } finally {
     await backend.close()
   }

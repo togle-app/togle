@@ -72,12 +72,14 @@ function sessions() {
     // `export - --session-id <id>`: one line of JSON for the session, with the messages a test wrote on its row. An error is said on
     // stdout, as Hermes does, with exit 1.
     const id = valueOf('--session-id')
+    if (process.env.FAKE_HERMES_EXPORTS) appendFileSync(process.env.FAKE_HERMES_EXPORTS, `${id}\n`)
     const row = rows.find((candidate) => candidate.id === id)
     if (!row) {
       console.log(`Error: Session '${id}' not found.`)
       process.exit(1)
     }
-    console.log(JSON.stringify({ id: row.id, source: row.source ?? 'local', message_count: (row.messages ?? []).length, system_prompt: 'x'.repeat(2000), messages: row.messages ?? [] }))
+    console.log(JSON.stringify({ id: row.id, source: row.source ?? 'local', message_count: (row.messages ?? []).length,
+      model: row.model, input_tokens: row.input_tokens, system_prompt: 'x'.repeat(2000), messages: row.messages ?? [] }))
     return
   }
   if (argv[1] === 'rename') {
