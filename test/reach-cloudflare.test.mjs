@@ -656,7 +656,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   let acknowledgeChanges
   let heldConfirmation
   let waitingForFirstRetry = true
-  let droppedFirstList = false
+  let acknowledgeFirstList
   const held = []
   const frames = []
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
@@ -665,8 +665,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
       const note = unlock(key, box)
       if (box.from === manager.device && note.kind === 'want' && !note.greeting) waitingForFirstRetry = false
       if (box.from === device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
-        droppedFirstList = true
-        reply()
+        acknowledgeFirstList = reply
         return
       }
     }
@@ -702,17 +701,17 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   let resumeEnabled = false
   let resumeChangesEnabled = true
   const send = desktop.send.bind(desktop)
-  desktop.send = (device, note) => {
-    if (note.kind !== 'want') return send(device, note)
+  desktop.send = (device, note, timeout) => {
+    if (note.kind !== 'want') return send(device, note, timeout)
     if (!resumeEnabled) {
       const { taskResume: _capability, resume: _request, ...legacy } = note
-      return send(device, legacy)
+      return send(device, legacy, timeout)
     }
     if (note.resume && !resumeChangesEnabled) {
       const { changes: _unsupported, ...resume } = note.resume
-      return send(device, { ...note, resume })
+      return send(device, { ...note, resume }, timeout)
     }
-    return send(device, note)
+    return send(device, note, timeout)
   }
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
@@ -730,8 +729,9 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   await until(() => fast.members.has(device), 'the host to connect first')
   await desktop.start()
   const title = () => desktop.remoteTasks().find(row => row.device === device)?.tasks[0]?.title
-  await until(() => title() === task.title, 'a retry of the missing first task list')
-  assert.equal(droppedFirstList, true)
+  await until(() => title() === task.title, 'a replacement task list while the first acknowledgment is held')
+  assert.ok(acknowledgeFirstList)
+  acknowledgeFirstList()
 
   const notesFrom = sender => frames.filter(frame => frame.from === sender).map(frame => frame.note)
   const kinds = notes => notes.map(note => note.kind)

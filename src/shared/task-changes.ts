@@ -11,6 +11,7 @@ export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?
 export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume }
 export type TaskListDelta = { kind: 'task-changes'; base: number; at: number; resume?: TaskResume } & TaskChanges
 export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, taskResume: true } as const
+// Give the first list and its relay acknowledgments the same window before recovery.
 export const TASK_REPORT_WAIT_MS = 2_000
 
 export function isTaskResume(value: unknown): value is TaskResume {

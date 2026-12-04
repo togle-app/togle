@@ -2148,7 +2148,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(this.options.kind === 'computer' && member.role !== 'phone' ? TASK_SYNC_FEATURES : {}) }
   }
 
-  private async send(device: string, note: Note): Promise<void> {
+  private async send(device: string, note: Note, timeout?: number): Promise<void> {
     const pass = this.book?.trusted(device, this.now)
     if (!pass || !this.identity || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') {
       throw new Error('Remote access to this device is unavailable.')
@@ -2156,14 +2156,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const box = lockReachNote(this.keyFor(pass), this.identity.device, device, note)
     if (note.kind !== 'book' && this.cloudflare?.state === 'member' && this.cloudflareOnline.has(device) && this.canUseCloudflare(device)) {
       try {
-        await this.cloudflare.request({ t: 'send', box })
+        await this.cloudflare.request({ t: 'send', box }, timeout)
         return
       } catch (error) {
         // Only retry when the relay confirms that it could not deliver the message.
         if (!(error instanceof CourierError && error.fromRelay && error.code === 'later')) throw error
       }
     }
-    await this.link!.request({ t: 'send', box, keep: note.kind === 'book' })
+    await this.link!.request({ t: 'send', box, keep: note.kind === 'book' }, timeout)
   }
 
   /** A device came online (or this one did): it gets this device's book, its tasks when it may see them, and a wish for its own. */
@@ -2255,8 +2255,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       timer.unref?.()
       peer.awaitingReport = { resume, timer }
     }
-    return this.send(device, { kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
-      ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {}) })
+    return this.send(device, {
+      kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
+      ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {})
+    }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
   }
 
   private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, deltaFrom = updated ? true : undefined, resume }: {
@@ -2346,7 +2348,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot) ? delta : { kind: 'tasks', ...report, at }
     // A failed delivery leaves an uncertain base. The next publication starts with a full list.
     peer.sent = undefined
-    await this.send(pass.device, note)
+    await this.send(pass.device, note, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
     if (current()) {
       peer.sent = { at, revision, snapshot, metadata, tasks: published }
       this.retainedTaskReports.delete(pass.device)

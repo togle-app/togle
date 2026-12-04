@@ -916,13 +916,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return key
   }
 
-  private async send(device: string, note: Note): Promise<void> {
+  private async send(device: string, note: Note, timeout?: number): Promise<void> {
     const pass = this.book?.trusted(device, this.now)
     if (!pass || !this.identity || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') {
       throw new Error('Remote access to this device is unavailable.')
     }
     const box: Box = lock(this.keyFor(pass), this.identity.device, device, note)
-    await this.link!.request({ t: 'send', box, keep: note.kind === 'book' })
+    await this.link!.request({ t: 'send', box, keep: note.kind === 'book' }, timeout)
   }
 
   private bookNote(pass: Pass): Extract<Note, { kind: 'book' }> {
@@ -930,7 +930,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private wantTasks(device: string, request: Pick<TaskListRequest, 'greeting' | 'base' | 'resume'> = {}): Promise<void> {
-    return this.send(device, { kind: 'want', at: this.now, ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}), ...request })
+    return this.send(device, { kind: 'want', at: this.now, ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}), ...request },
+      this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
   }
 
   /** A device came online (or this one did): it gets this device's book, its tasks when it may see them, and a wish for its own. */
@@ -976,7 +977,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const report = { tasks, ...(phone ? {} : { canAct: this.actOnThis }) }
     const snapshot = JSON.stringify(report)
     if (updated && this.shared.get(pass.device) === snapshot) return
-    await this.send(pass.device, { kind: 'tasks', ...report, at: this.now })
+    await this.send(pass.device, { kind: 'tasks', ...report, at: this.now }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
     this.shared.set(pass.device, snapshot)
   }
 

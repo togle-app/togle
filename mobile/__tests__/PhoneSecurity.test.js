@@ -12,7 +12,8 @@ jest.mock('../device-core/reach', () => ({
 }));
 jest.mock('../device-core/link', () => ({ CourierLink: (...args) => mockLink(...args) }));
 jest.mock('../device-core/crypto', () => ({
-  makeIdentity: () => ({ device: 'new' }), pairKey: () => new Uint8Array(), unlock: (_key, box) => box.note,
+  makeIdentity: () => ({ device: 'new' }), pairKey: () => new Uint8Array(),
+  lock: (_key, from, to, note) => ({ from, to, note }), unlock: (_key, box) => box.note,
 }));
 jest.mock('../device-core/pairing', () => ({}));
 
@@ -313,12 +314,15 @@ test('overlapping phone summary checks share a request for the same host revisio
   }
 });
 
-test('a phone retries a missing first task list and accepts a delayed older host report', async () => {
+test('a phone retries a missing first task list while relay acknowledgments are held', async () => {
   jest.useFakeTimers();
-  const { phone, host, receive } = pairedPhone();
-  const wants = () => phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'want');
+  const { phone, host, receive, link } = pairedPhone();
+  delete phone.send;
+  link.request = jest.fn(({ box }, timeout = 15_000) => box.note.kind === 'want'
+    ? new Promise((_, reject) => setTimeout(() => reject(new Error('Relay acknowledgment timed out')), timeout)) : Promise.resolve({}));
+  const wants = () => link.request.mock.calls.map(([{ box }]) => box.note).filter(note => note.kind === 'want');
   try {
-    await phone.greet(host);
+    const greeting = phone.greet(host);
     expect(wants()).toHaveLength(1);
     expect(wants()[0].greeting).toBe(true);
     await jest.advanceTimersByTimeAsync(1_999);
@@ -328,11 +332,16 @@ test('a phone retries a missing first task list and accepts a delayed older host
     expect(wants()).toHaveLength(2);
     expect(wants()[1].greeting).toBeUndefined();
     expect(wants()[1].resume).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(6_999);
+    expect(wants()).toHaveLength(2);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(wants()).toHaveLength(3);
+    await greeting;
 
     await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true });
     expect(phone.remoteTasks()[0].tasks).toEqual([expect.objectContaining({ key: task.key })]);
     await jest.advanceTimersByTimeAsync(10_000);
-    expect(wants()).toHaveLength(2);
+    expect(wants()).toHaveLength(3);
   } finally {
     phone.stop();
     jest.useRealTimers();
