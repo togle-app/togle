@@ -15,7 +15,7 @@ export interface PhoneReportSources {
   detail(key: string): Promise<TaskDetail>
   history(key: string, all?: boolean): Promise<TaskHistory | null>
   picture?(key: string, id: string): Promise<{ type: string; data: string } | null>
-  model(key: string): Promise<ModelInfo | null>
+  model(key: string, sessionId: string): Promise<ModelInfo | null>
   usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage>
   limits(runner: string): UsageWindow[]
   queue?(key: string): PhoneQueue | undefined
@@ -184,14 +184,15 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const detail = await source.detail(task.key)
   if (detail.task.mine !== task.mine || detail.task.key !== task.key || path.resolve(detail.task.folder) !== path.resolve(task.folder)) return
   // The live log can start with the first message after a handoff. Chat reads the agent's conversation across that handoff.
-  const session = createHash('sha256').update(detail.task.sessionId ?? detail.task.id).digest('base64url')
+  const sessionId = detail.task.sessionId ?? detail.task.id
+  const session = createHash('sha256').update(sessionId).digest('base64url')
   const older = query.older
   if (older && (!desktop || older.session !== session)) return
   const [history, measured, model] = await Promise.all([
     (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
       ? source.history(task.key, !!older).catch(() => null) : null,
-    older ? { readings: [], limits: [] } : usage(source, task.runner, accountUsage, detail.task.sessionId ?? detail.task.id, desktop),
-    older ? null : source.model(task.key).catch(() => null),
+    older ? { readings: [], limits: [] } : usage(source, task.runner, accountUsage, sessionId, desktop),
+    older ? null : source.model(task.key, sessionId).catch(() => null),
   ])
   const recorded = !!history?.entries.length
   const log = recorded ? history!.entries : detail.log

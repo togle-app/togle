@@ -103,11 +103,12 @@ interface Owned {
   heldTimer?: ReturnType<typeof setTimeout>
 }
 
-type UsageReading = {
-  latest?: { at: number; value: RunnerUsage }
-  pending?: Promise<RunnerUsage>
-  chat?: Promise<RunnerUsage>
+type Reading<T> = {
+  latest?: { at: number; value: T }
+  pending?: Promise<T>
+  chat?: Promise<T>
 }
+type ModelReading = Reading<ModelInfo | null> & { session?: string }
 
 /** The most messages that wait for one task. */
 const HELD_MOST = 20
@@ -118,9 +119,17 @@ const STOP_WAIT_MS = 8_000
 /** How long a task's model and effort are taken as they were last read, in milliseconds. */
 const MODEL_KEPT_MS = 3_000
 const USAGE_FRESH_MS = 5_000
-const CHAT_USAGE_KEEP_MS = 120_000
-const CHAT_USAGE_WAIT_MS = 120
+const CHAT_DETAILS_KEEP_MS = 120_000
+const CHAT_DETAILS_WAIT_MS = 120
 const TEMPORARY_USAGE: RunnerUsage = { kind: 'unavailable', reason: 'temporary' }
+
+function waitForChatDetails<T>(reading: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<T>(resolve => {
+    timer = setTimeout(() => resolve(fallback), CHAT_DETAILS_WAIT_MS)
+  })
+  return Promise.race([reading, timeout]).finally(() => clearTimeout(timer))
+}
 
 const LOG_LIMIT = 400
 const keyOf = (runner: RunnerKind, id: string): string => `${runner}:${id}`
@@ -146,7 +155,7 @@ const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updat
 
 export class RunnerHub {
   private folderReview?: { task?: TaskHandle }
-  private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, UsageReading>>()
+  private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, Reading<RunnerUsage>>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
   private readonly checkingLimits = new WeakSet<Backend>()
   private readonly limitTimer?: NodeJS.Timeout
@@ -156,7 +165,7 @@ export class RunnerHub {
   private readonly terminalReaders = new WeakMap<TerminalSide, string>()
   private readonly historyReads = new WeakMap<Backend, Map<string, Promise<TaskHistory | null>>>()
   /** The model and effort each task was last read with, and when (see `model`). */
-  private readonly models = new Map<string, { at: number; info: ModelInfo | null; running?: Promise<ModelInfo | null> }>()
+  private readonly models = new Map<string, ModelReading>()
   private cache: { at: number; infos: TaskInfo[] } | null = null
   private found: { at: number; status: RunnerStatus[] } | null = null
   private timer: NodeJS.Timeout | null = null
@@ -232,8 +241,8 @@ export class RunnerHub {
     if (!readings) this.usageReadings.set(backend, readings = new Map())
     const now = Date.now()
     for (const [key, entry] of readings)
-      if (!entry.pending && entry.latest && now - entry.latest.at >= CHAT_USAGE_KEEP_MS) readings.delete(key)
-    const entry: UsageReading = readings.get(sessionId) ?? {}
+      if (!entry.pending && entry.latest && now - entry.latest.at >= CHAT_DETAILS_KEEP_MS) readings.delete(key)
+    const entry: Reading<RunnerUsage> = readings.get(sessionId) ?? {}
     const latest = entry.latest
     if (latest && now - latest.at < USAGE_FRESH_MS) return latest.value
     if (!entry.pending) {
@@ -247,15 +256,8 @@ export class RunnerHub {
     }
     if (view !== 'chat' || sessionId === undefined) return entry.pending
     // Share the reading with the usage panels and let Chat load while a slow measurement finishes.
-    if (latest && now - latest.at < CHAT_USAGE_KEEP_MS) return latest.value
-    if (!entry.chat) {
-      let timer: ReturnType<typeof setTimeout>
-      const timeout = new Promise<RunnerUsage>(resolve => {
-        timer = setTimeout(() => resolve(TEMPORARY_USAGE), CHAT_USAGE_WAIT_MS)
-      })
-      entry.chat = Promise.race([entry.pending, timeout]).finally(() => clearTimeout(timer))
-    }
-    return entry.chat
+    if (latest && now - latest.at < CHAT_DETAILS_KEEP_MS) return latest.value
+    return entry.chat ??= waitForChatDetails(entry.pending, TEMPORARY_USAGE)
   }
 
   limits(runner: string): UsageWindow[] {
@@ -1041,23 +1043,35 @@ export class RunnerHub {
    * record (`modelOf`). What it says can change as the task goes on (/model and /effort on the agent's screen), so it is read again after a
    * few seconds, and one read answers all who ask meanwhile. Null when the agent tells neither, or keeps no record Togle can read.
    */
-  async model(key: string): Promise<ModelInfo | null> {
-    const held = this.models.get(key)
-    if (held?.running) return held.running
-    if (held && Date.now() - held.at < MODEL_KEPT_MS) return held.info
-    const entry: { at: number; info: ModelInfo | null; running?: Promise<ModelInfo | null> } = { at: Date.now(), info: held?.info ?? null }
-    entry.running = (async (): Promise<ModelInfo | null> => {
-      const kept = await this.recordOf(key)
-      const found = kept ? await (kept.backend.modelOf?.(kept.id) ?? Promise.resolve(null)).catch(() => null) : null
-      entry.info = found
-      entry.at = Date.now()
-      entry.running = undefined
-      return found
-    })()
-    this.models.delete(key)
-    this.models.set(key, entry)
-    while (this.models.size > 60) this.models.delete(this.models.keys().next().value as string)
-    return entry.running
+  async model(key: string, chatSession?: string): Promise<ModelInfo | null> {
+    const handle = this.owned.get(key)?.handle
+    const liveSession = handle?.screen?.session() || handle?.id || undefined
+    if (chatSession !== undefined && liveSession !== undefined && chatSession !== liveSession) return null
+    const session = chatSession ?? liveSession
+    const cached = this.models.get(key)
+    const entry: ModelReading = cached && (session === undefined || cached.session === session) ? cached : { session }
+    const now = Date.now()
+    const latest = entry.latest
+    if (latest && now - latest.at < MODEL_KEPT_MS) return latest.value
+    if (!entry.pending) {
+      entry.pending = this.recordOf(key).then(record => {
+        if (!record || (session !== undefined && record.id !== session)) return null
+        entry.session = record.id
+        return record.backend.modelOf?.(record.id) ?? null
+      }).catch(() => null).then(value => {
+        entry.latest = { at: Date.now(), value }
+        entry.pending = undefined
+        entry.chat = undefined
+        return value
+      })
+      this.models.delete(key)
+      this.models.set(key, entry)
+      while (this.models.size > 60) this.models.delete(this.models.keys().next().value as string)
+    }
+    if (chatSession === undefined) return entry.pending
+    // A remote conversation can open while the model lookup finishes for this session.
+    if (latest?.value && now - latest.at < CHAT_DETAILS_KEEP_MS) return latest.value
+    return entry.chat ??= waitForChatDetails(entry.pending, null)
   }
 
   /** Whose record a task's conversation is in, and under which id: the session a task Togle runs is in now. */
@@ -1303,6 +1317,7 @@ export class RunnerHub {
         break
       case 'cleared':
         owned.handle.setYolo?.()
+        this.models.delete(owned.key)
         // The agent emptied the conversation, as its own terminal would empty the screen: the task goes on from nothing.
         owned.log.length = 0
         owned.running = 0

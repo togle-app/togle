@@ -464,6 +464,43 @@ test('a task’s model and effort are asked of its agent, shared by those who as
   }
 })
 
+test('remote Chat can read the current model while the previous session’s lookup is held', async () => {
+  const claude = new FakeBackend('claude', { screens: true })
+  const { hub } = hubOf([claude])
+  const held = Promise.withResolvers()
+  const reads = []
+  const previous = { model: 'previous-model' }
+  const current = { model: 'current-model' }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const pending = []
+  claude.modelOf = async id => {
+    reads.push(id)
+    return id === 'after-clear' ? current : held.promise
+  }
+  try {
+    const { key } = await hub.start({ runner: 'claude', folder: scratch(), prompt: 'Review it' })
+    const [task] = claude.started
+    const before = hub.model(key)
+    pending.push(before)
+    await settle()
+    task.sessionNow = 'after-clear'
+    const after = hub.model(key, 'after-clear')
+    pending.push(after)
+    await settle()
+    assert.deepEqual(reads, [task.id, 'after-clear'])
+    assert.deepEqual(await after, current)
+    held.resolve(previous)
+    assert.deepEqual(await before, previous)
+    assert.equal(await hub.model(key, task.id), null)
+    assert.deepEqual(await hub.model(key, 'after-clear'), current)
+    assert.deepEqual(reads, [task.id, 'after-clear'])
+  } finally {
+    held.resolve(previous)
+    await Promise.allSettled(pending)
+    await hub.dispose()
+  }
+})
+
 test('Take back is for an agent with a queue of its own: Codex has none, and says so', async () => {
   const codex = new FakeBackend('codex')
   const { hub } = hubOf([codex])
