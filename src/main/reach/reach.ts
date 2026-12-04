@@ -1845,17 +1845,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.emit('changed')
     })
     link.on('presence', devices => {
-      if (this.standing !== 'member' || this.accountPaused()) return
-      const seen = new Set(devices.filter(device => device?.online === true).map(device => device.device))
+      const book = this.book
+      if (!book || this.link !== link || this.standing !== 'member' || link.state !== 'member' ||
+        link.welcome?.connection !== 'on' || this.accountPaused()) return
+      const seen = new Set(devices.filter(device => device?.online === true && isDeviceId(device.device)).map(device => device.device))
       let changed = false
-      for (const peer of this.book?.list() ?? []) {
-        const device = peer.device
-        if (device === this.identity?.device || !this.book?.trusted(device, this.now)) continue
+      // Keep presence hints that arrive ahead of the signed book.
+      for (const device of new Set([...this.online, ...seen])) {
+        if (device === this.identity?.device) continue
         const online = seen.has(device)
         if (online === this.online.has(device)) continue
-        changed = true
-        if (online) { this.online.add(device); this.outbox.wake(device); void this.greet(device) }
-        else { this.online.delete(device); this.resetTaskPeer(device, true) }
+        const known = book.get(device)
+        if (online) {
+          this.online.add(device)
+          if (known) { this.outbox.wake(device); void this.greet(device) }
+        } else { this.online.delete(device); this.resetTaskPeer(device, true) }
+        if (known) changed = true
       }
       if (changed) {
         this.checkRemoteRequests()
@@ -2523,24 +2528,29 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private async received(box: Box, receivedAt?: number): Promise<void> {
     if (this.accountPaused() || this.legacyBinding) return
     if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
-    if (this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
-    const trusted = this.book?.trusted(box.from, this.now)
-    const pass = trusted ?? this.book?.ownerPass(box.from)
+    const link = this.link
+    const welcome = link?.welcome
+    const book = this.book
+    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
+    const trusted = book.trusted(box.from, this.now)
+    const pass = trusted ?? book.ownerPass(box.from)
     if (!pass) return
     let note: Note
     try { note = openReachNote(this.keyFor(pass), box) } catch { return }
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     switch (note.kind) {
       case 'book': {
-        const changed = this.book!.merge(note.book, this.now)
-        if (this.book!.wasRemoved(this.identity.device)) return this.letGo()
-        if (pass.role !== 'server' && this.options.tasks && this.book!.trusted(pass.device, this.now))
+        const newlyTrusted: string[] = []
+        const changed = book.merge(note.book, this.now, newlyTrusted)
+        if (book.wasRemoved(this.identity.device)) return this.letGo()
+        if (pass.role !== 'server' && this.options.tasks && book.trusted(pass.device, this.now))
           this.taskPeer(pass.device).changeOptions = taskChangeOptions(note)
-        const me = this.book!.trusted(this.identity.device, this.now)
+        const me = book.trusted(this.identity.device, this.now)
         const incoming = (this.options.cloudflareOnly || (this.options.cloudflareRelay && this.options.kind === 'server')) &&
-          me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+          me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
         const current = me && acceptRelayPass(this.relayPass, pass, me, this.now)
         if (!changed && (!incoming || incoming.pass === current?.pass)) return
+        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
         const previousRelayPass = this.relayPass
         if (incoming) this.relayPass = incoming
         this.checkRemoteRequests()
@@ -2554,6 +2564,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           throw error
         }
         this.connectCloudflare()
+        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome && !this.accountPaused()) {
+          for (const device of onlineAdditions) {
+            if (!this.online.has(device)) continue
+            this.outbox.wake(device)
+            void this.greet(device)
+          }
+        }
         this.emit('changed')
         return
       }

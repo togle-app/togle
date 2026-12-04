@@ -144,9 +144,9 @@ export class Book {
   /**
    * Takes in another device's book: removals signed by a computer of the group, then passes that hold and are newer than
    * what this book has. A device's keys never change, so a pass naming other keys for a known device is not taken.
-   * Returns whether anything changed.
+   * Returns whether anything changed and optionally collects devices that gained valid passes.
    */
-  merge(incoming: BookData, now = Date.now()): boolean {
+  merge(incoming: BookData, now = Date.now(), newlyTrusted?: string[]): boolean {
     if (!incoming || incoming.v !== 1 || (incoming.owner && incoming.owner !== this.owner)
       || !Array.isArray(incoming.members) || !Array.isArray(incoming.removed)) return false
     let changed = false
@@ -171,6 +171,7 @@ export class Book {
       const current = this.members.get(pass.device)
       if (current && (current.issuedAt >= pass.issuedAt || current.sign !== pass.sign || current.agree !== pass.agree)) continue
       if (!passHolds(pass, this.issuers(), now)) continue
+      if (newlyTrusted && !this.trusted(pass.device, now)) newlyTrusted.push(pass.device)
       if (removal) this.removed.delete(pass.device)
       this.members.set(pass.device, pass)
       changed = true

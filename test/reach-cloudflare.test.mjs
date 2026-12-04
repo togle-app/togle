@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
-import { Book, CourierLink, Reach, issuePass, issueRelayPass, makeIdentity, pairKey, unlock } from './.build/togle.mjs'
+import { Book, CourierLink, Reach, issuePass, issueRelayPass, lock, makeIdentity, pairKey, unlock } from './.build/togle.mjs'
 
 const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const access = 'fixture-account-token'
@@ -596,6 +596,50 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.equal(host.state().sharedFolder, os.tmpdir())
   assert.equal(host.state().shareSubfolders, true)
   assert.deepEqual(store.values.get('reach-book'), saved)
+})
+
+test('a Cloudflare desktop starts task sync when an online host becomes trusted', async t => {
+  const manager = makeIdentity()
+  const reader = makeIdentity()
+  const host = makeIdentity()
+  const departed = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const makePass = ({ device, sign, agree }, name, role) => issuePass(manager, { device, sign, agree, name, role })
+  const readerPass = makePass(reader, 'Reader', 'computer')
+  assert.ok(book.add(readerPass))
+  const desktop = new Reach({
+    courier: 'wss://relay.example.test/v1', cloudflareOnly: true, kind: 'computer', store: memoryStore(), hostedBeta: true,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop() {} })
+  desktop.identity = reader
+  desktop.book = new Book(reader.device, book.data())
+  desktop.boundAccount = account
+  desktop.standing = 'member'
+  desktop.link = link
+  const sent = []
+  desktop.send = async (device, note) => { sent.push([device, note.kind]) }
+  desktop.wire(link)
+  t.after(() => desktop.stop())
+
+  const update = (data) => desktop.received(lock(pairKey(manager, readerPass), manager.device, reader.device, { kind: 'book', book: data }))
+  const hostPass = makePass(host, 'New host', 'server')
+  assert.ok(book.add(hostPass))
+  assert.ok(book.add(makePass(departed, 'Offline host', 'server')))
+  link.emit('online', departed.device, true)
+  link.emit('presence', [{ device: host.device, online: true }])
+  const previous = desktop.book.data()
+  await update({ ...previous, members: [...previous.members, { ...hostPass, name: 'Unsigned name' }] })
+  assert.deepEqual(sent, [])
+
+  await update(book.data())
+  assert.deepEqual(sent, [[host.device, 'book'], [host.device, 'want']])
+  assert.equal(desktop.remoteTasks().find(tasks => tasks.device === departed.device)?.online, false)
+  const at = Date.now()
+  await desktop.received(lock(pairKey(host, readerPass), host.device, reader.device, { kind: 'tasks', at, tasks: [] }))
+  assert.equal(desktop.remoteTasks().find(tasks => tasks.device === host.device)?.at, at)
+  await update(book.data())
+  assert.equal(sent.length, 2)
 })
 
 test('Cloudflare confirms or updates cached tasks on reconnect and repairs missed reports', async t => {

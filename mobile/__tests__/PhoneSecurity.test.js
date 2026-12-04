@@ -206,6 +206,40 @@ test('a refreshed roster brings a paired host back and clears offline reports', 
   }
 });
 
+test('a Cloudflare phone starts task sync when an online host becomes trusted', async () => {
+  const { phone, host, receive, link } = pairedPhone();
+  const arrived = { device: 'a'.repeat(22), name: 'New host', role: 'server' };
+  const departed = { device: 'b'.repeat(22), name: 'Offline host', role: 'server' };
+  const members = phone.book.list();
+  Object.assign(phone.book, {
+    wasRemoved: () => false, manages: () => false, issuers: () => [],
+    merge: (incoming, _now, newlyTrusted) => {
+      const added = incoming.members.filter(member => !phone.book.get(member.device));
+      members.push(...added);
+      newlyTrusted?.push(...added.map(member => member.device));
+      return added.length > 0;
+    },
+  });
+  phone.saveBook = jest.fn(async () => {});
+  const update = { kind: 'book', book: { members: [arrived, departed] } };
+  try {
+    link.emit('online', departed.device, true);
+    link.emit('presence', [{ device: host, online: true }, { device: arrived.device, online: true }]);
+    expect(phone.send).not.toHaveBeenCalled();
+    await receive(update);
+    expect(phone.send.mock.calls.map(([device, note]) => [device, note.kind])).toEqual([
+      [arrived.device, 'book'], [arrived.device, 'want'],
+    ]);
+    expect(phone.state().devices.find(device => device.device === departed.device)?.online).toBe(false);
+    await phone.received({ from: arrived.device, to: phone.identity.device, note: { kind: 'tasks', at: 10, tasks: [task] } });
+    expect(phone.remoteTasks()).toEqual([expect.objectContaining({ device: arrived.device, tasks: [expect.objectContaining({ key: task.key })] })]);
+    await receive(update);
+    expect(phone.send).toHaveBeenCalledTimes(2);
+  } finally {
+    phone.stop();
+  }
+});
+
 test('the phone starts task sync before the greeting reply and repairs a missed task change', async () => {
   const { phone, host, receive } = pairedPhone();
   let releaseBook;

@@ -708,7 +708,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private setPeerOnline(device: string, online: boolean): void {
     if (online) {
       this.online.add(device)
-      void this.greet(device)
+      if (this.book?.get(device)) void this.greet(device)
     } else {
       this.online.delete(device)
       if (!this.options.cloudflareOnly || this.options.kind !== 'phone') this.remote.delete(device)
@@ -748,12 +748,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (!book || this.link !== link || this.standing !== 'member' || link.state !== 'member' || link.welcome?.connection !== 'on') return
       const connected = new Set(devices.filter(device => device.online).map(device => device.device))
       let changed = false
-      for (const { device } of book.list()) {
+      // Keep presence hints that arrive ahead of the signed book.
+      for (const device of new Set([...this.online, ...connected])) {
         if (device === this.identity?.device) continue
         const online = connected.has(device)
-        if (this.online.has(device) === online || (online && !book.trusted(device, this.now))) continue
+        if (this.online.has(device) === online) continue
         this.setPeerOnline(device, online)
-        changed = true
+        if (book.get(device)) changed = true
       }
       if (changed) {
         this.checkPhoneRequests()
@@ -1014,30 +1015,40 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   private async received(box: Box): Promise<void> {
     if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
-    if (this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
-    const trusted = this.book?.trusted(box.from, this.now)
-    const pass = trusted ?? this.book?.ownerPass(box.from)
+    const link = this.link
+    const welcome = link?.welcome
+    const book = this.book
+    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
+    const trusted = book.trusted(box.from, this.now)
+    const pass = trusted ?? book.ownerPass(box.from)
     if (!pass) return
     let note: Note
     try { note = unlock<Note>(this.keyFor(pass), box) } catch { return }
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     switch (note.kind) {
       case 'book': {
-        const changed = this.book!.merge(note.book, this.now)
-        if (this.book!.wasRemoved(this.identity.device)) return this.letGo()
+        const newlyTrusted: string[] = []
+        const changed = book.merge(note.book, this.now, newlyTrusted)
+        if (book.wasRemoved(this.identity.device)) return this.letGo()
         if (changed) for (const device of this.remote.keys()) {
-          if (!this.book!.wasRemoved(device)) continue
+          if (!book.wasRemoved(device)) continue
           this.remote.delete(device)
           this.receivedReports.delete(device)
           this.clearAwaitingTaskReport(device)
         }
-        const me = this.book!.trusted(this.identity.device, this.now)
-        const incoming = this.options.cloudflareOnly && me && this.book!.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+        const me = book.trusted(this.identity.device, this.now)
+        const incoming = this.options.cloudflareOnly && me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
         const credential = incoming?.account === this.options.account?.who()?.user ? incoming : undefined
         if (!changed && !credential) return
+        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
         this.checkPhoneRequests()
         await this.saveBook(undefined, credential ?? this.relayPass)
         if (credential) this.relayPass = credential
+        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome) {
+          for (const device of onlineAdditions) {
+            if (this.online.has(device) && !this.receivedReports.has(device)) void this.greet(device)
+          }
+        }
         this.emit('changed')
         return
       }

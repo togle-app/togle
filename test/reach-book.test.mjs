@@ -38,7 +38,9 @@ test('only the original computer can sign membership or renew a paired device', 
   assert.equal(old.trusted(pc.device, later), undefined)
   assert.equal(old.ownerPass(pc.device).device, pc.device)
   book.renew(pc, later)
-  assert.equal(old.merge(book.data(), later), true)
+  const newlyTrusted = []
+  assert.equal(old.merge(book.data(), later, newlyTrusted), true)
+  assert.deepEqual(newlyTrusted.sort(), [pc, laptop, phone, server].map(identity => identity.device).sort())
   assert.ok(old.trusted(laptop.device, later), 'the pinned computer can renew the group after a long absence')
 })
 
@@ -82,7 +84,9 @@ test('passes are renewed by a computer while a device stays on the list, and a r
   // Removal: signed by a computer of the group, it travels in the book, and the device is let go.
   book.remove(pc, phone.device, later + 1)
   assert.equal(book.trusted(phone.device, later + 2), undefined)
-  assert.equal(onLaptop.merge(book.data(), later + 2), true)
+  const newlyTrusted = []
+  assert.equal(onLaptop.merge(book.data(), later + 2, newlyTrusted), true)
+  assert.deepEqual(newlyTrusted, [], 'renewing valid passes does not make those devices newly trusted')
   assert.equal(onLaptop.get(phone.device), undefined, 'the other computer lets it go as soon as it hears')
   assert.equal(onLaptop.wasRemoved(phone.device), true)
   // The removed phone's old pass, sent again, is not taken back.
@@ -94,7 +98,8 @@ test('passes are renewed by a computer while a device stays on the list, and a r
   // Added again later, by a computer, it is back.
   const again = issuePass(pc, { ...publicKeys(phone), name: 'Phone', role: 'phone' }, later + 10)
   assert.equal(book.add(again, later + 10), true)
-  assert.equal(onLaptop.merge(book.data(), later + 11), true)
+  assert.equal(onLaptop.merge(book.data(), later + 11, newlyTrusted), true)
+  assert.deepEqual(newlyTrusted, [phone.device])
   assert.ok(onLaptop.trusted(phone.device, later + 11))
 })
 
