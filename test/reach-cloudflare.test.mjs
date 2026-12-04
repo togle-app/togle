@@ -712,7 +712,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   assert.ok(book.add(hostPass))
   const key = pairKey(manager, hostPass)
   let previousSocket
-  let observingRestart = false
+  let observingTraffic = false
   let skipReport = false
   let reportDropped = false
   let acknowledgeChanges
@@ -731,7 +731,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
         return
       }
     }
-    if (observingRestart || (previousSocket && socket && socket !== previousSocket)) {
+    if (observingTraffic || (previousSocket && socket && socket !== previousSocket)) {
       const note = unlock(key, box)
       frames.push({ from: box.from, note })
       if (note.kind === 'book') { forward(); held.push(reply); return }
@@ -844,7 +844,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   }
   const finish = () => {
     previousSocket = undefined
-    observingRestart = false
+    observingTraffic = false
     held.splice(0).forEach(reply => reply())
   }
   const cached = view()
@@ -931,7 +931,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     await until(() => !view().online, 'the host to disconnect')
     frames.length = 0
     heldConfirmation = undefined
-    observingRestart = true
+    observingTraffic = true
     host = new Reach(hostOptions)
     await host.start()
     await until(() => notesFrom(device).some(note => note.kind !== 'book'), 'the restarted host to report its tasks')
@@ -952,6 +952,39 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
     await until(() => view().online && view().canAct === false, 'the changed sharing settings to reach the reader')
   } finally { finish() }
+
+  await until(() => !host.sharing && !host.taskPeers.get(manager.device)?.sending, 'the restarted host to finish its first report')
+  const beforeWake = view()
+  const socket = fast.members.get(manager.device)
+  const sendFrame = socket.send
+  let releaseRoster
+  socket.send = (data, ...args) => {
+    const frame = JSON.parse(String(data))
+    if (frame.t === 'ok' && Array.isArray(frame.devices)) {
+      releaseRoster = () => sendFrame.call(socket, data, ...args)
+      return
+    }
+    return sendFrame.call(socket, data, ...args)
+  }
+  frames.length = 0
+  observingTraffic = true
+  reportDropped = false
+  try {
+    task.title = 'Updated while the reader slept'
+    task.updatedAt = Date.now()
+    desktop.resumeConnection()
+    desktop.resumeConnection()
+    await until(() => releaseRoster && title() === task.title, 'a session update while the wake roster reply is held')
+    assert.equal(fast.members.get(manager.device), socket)
+    assert.deepEqual(kinds(notesFrom(manager.device)), ['want'])
+    assert.equal(notesFrom(manager.device)[0].base, beforeWake.at)
+    assert.equal(notesFrom(manager.device)[0].greeting, undefined)
+    assert.deepEqual(kinds(notesFrom(device)), ['task-changes'])
+  } finally {
+    socket.send = sendFrame
+    releaseRoster?.()
+    finish()
+  }
   assert.deepEqual(fast.errors, [])
 })
 

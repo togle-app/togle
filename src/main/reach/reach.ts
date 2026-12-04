@@ -310,6 +310,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly taskPeers = new Map<string, TaskPeer>()
   private readonly retainedTaskReports = new Map<string, { at: number; digest: string; report?: TaskReportBase }>()
   private lastTaskReportAt = 0
+  private lastWakeTaskCheckAt?: number
   private readonly reporting = new Map<string, QueuedReport[]>()
   private readonly chatCursors = new Map<string, ChatCursor>()
   private readonly attachmentInbox = new AttachmentInbox()
@@ -456,6 +457,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   resumeConnection(): void {
     this.link?.resumeConnection()
     this.cloudflare?.resumeConnection()
+    if (!this.options.cloudflareOnly || this.options.kind !== 'computer' || this.accountPaused() ||
+        this.legacyBinding || this.receivedReports.size === 0) return
+    const now = this.now
+    const previous = this.lastWakeTaskCheckAt
+    if (previous !== undefined && now >= previous && now - previous < TASK_REPORT_WAIT_MS) return
+    this.lastWakeTaskCheckAt = now
+    // Request updates against cached versions while the relay checks presence.
+    for (const device of this.receivedReports) {
+      const report = this.remote.get(device)
+      if (report && report.role !== 'phone' && this.connectedDevice(device, report.role)) {
+        void this.wantTasks(device, { base: report.at }).catch(() => undefined)
+      }
+    }
   }
 
   stop(): void {
@@ -2183,7 +2197,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         await Promise.allSettled([
           book,
           pass.role !== 'server' && this.options.tasks ? this.greetTasks(pass, justConnected) : undefined,
-          this.options.kind !== 'server' && pass.role !== 'phone' ? this.wantTasks(device, true) : undefined
+          this.options.kind !== 'server' && pass.role !== 'phone' ? this.wantTasks(device, { greeting: true }) : undefined
         ])
         return
       }
@@ -2245,15 +2259,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     for (const device of this.taskPeers.keys()) this.resetTaskPeer(device, reconnecting)
     if (!reconnecting) this.retainedTaskReports.clear()
     this.receivedReports.clear()
+    this.lastWakeTaskCheckAt = undefined
   }
 
-  private wantTasks(device: string, greeting = false): Promise<void> {
+  private wantTasks(device: string, { greeting, base }: Pick<TaskListRequest, 'greeting' | 'base'> = {}): Promise<void> {
     const computer = this.options.kind === 'computer'
     const pass = this.book?.trusted(device, this.now)
     let resume: TaskResumeRequest | undefined
     const send = () => this.send(device, {
       kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
-      ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {})
+      ...(computer && greeting ? { greeting: true } : {}), ...(base === undefined ? {} : { base }), ...(resume ? { resume } : {})
     }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
     if (computer && greeting && this.options.cloudflareOnly && pass && pass.role !== 'phone' &&
         !this.receivedReports.has(device)) {
