@@ -600,6 +600,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
   }
 
+  private setPeerOnline(device: string, online: boolean): void {
+    if (online) {
+      this.online.add(device)
+      void this.greet(device)
+    } else {
+      this.online.delete(device)
+      this.remote.delete(device)
+    }
+  }
+
   private wire(link: CourierLink): void {
     link.on('state', () => {
       if (link.state !== 'member') {
@@ -619,14 +629,26 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.emit('changed')
     })
     link.on('online', (device, online) => {
-      if (online) this.online.add(device)
-      else {
-        this.online.delete(device)
-        this.remote.delete(device)
-        this.checkPhoneReads()
-      }
-      if (online && this.book?.trusted(device, this.now)) void this.greet(device)
+      this.setPeerOnline(device, online)
+      if (!online) this.checkPhoneReads()
       this.emit('changed')
+    })
+    link.on('presence', devices => {
+      const book = this.book
+      if (!book || this.link !== link || this.standing !== 'member' || link.state !== 'member' || link.welcome?.connection !== 'on') return
+      const connected = new Set(devices.filter(device => device.online).map(device => device.device))
+      let changed = false
+      for (const { device } of book.list()) {
+        if (device === this.identity?.device) continue
+        const online = connected.has(device)
+        if (this.online.has(device) === online || (online && !book.trusted(device, this.now))) continue
+        this.setPeerOnline(device, online)
+        changed = true
+      }
+      if (changed) {
+        this.checkPhoneReads()
+        this.emit('changed')
+      }
     })
     link.on('box', (box) => void this.received(box).catch(() => undefined))
     // Removed at a computer of the person's, or their devices started again from another computer.

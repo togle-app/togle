@@ -3,7 +3,7 @@
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
-import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -32,6 +32,7 @@ export interface LinkEvents {
   refused: [Refused]
   box: [Box, number]
   online: [string, boolean]
+  presence: [DeviceSeen[]]
   'room-peer': [string]
   'room-say': [string, string]
   'room-closed': [string, 'closed' | 'expired' | 'left']
@@ -71,6 +72,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private retry?: ReturnType<typeof setTimeout>
   private livenessTimer?: ReturnType<typeof setTimeout>
   private probing?: WebSocket
+  private presenceRevision = 0
   private unwatch?: () => void
   private signIn?: { account: string; restart?: boolean }
   private ids = 0
@@ -238,7 +240,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       }
       case 'box': this.emit('box', frame.box, frame.at); return
-      case 'online': this.emit('online', frame.device, frame.online); return
+      case 'online': this.presenceRevision++; this.emit('online', frame.device, frame.online); return
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
       case 'room-closed': this.emit('room-closed', frame.room, frame.reason); return
@@ -301,9 +303,13 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (!this.wanted || socket !== this.socket || this.probing === socket) return
     clearTimeout(this.livenessTimer)
     this.probing = socket
+    const welcome = this.welcome
+    const revision = this.presenceRevision
+    let devices: DeviceSeen[] | undefined
     try {
       // An existing request works with Beta relays. Any matching reply, including a refusal, proves the line is alive.
-      await this.request({ t: 'devices' }, (this.options.liveness ?? LIVENESS).timeout)
+      const reply = await this.request({ t: 'devices' }, (this.options.liveness ?? LIVENESS).timeout)
+      devices = reply.devices
     } catch (error) {
       if (error instanceof RequestTimeout || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN) {
         this.closed(socket, true)
@@ -312,6 +318,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       if (this.probing === socket) this.probing = undefined
       this.scheduleProbe(socket)
     }
+    if (this.wanted && socket === this.socket && this.welcome === welcome && this.state === 'member' &&
+      this.presenceRevision === revision && Array.isArray(devices) &&
+      devices.every(device => isDeviceId(device?.device) && typeof device.online === 'boolean')) this.emit('presence', devices)
   }
 
   private failWaiting(): void {

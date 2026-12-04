@@ -118,6 +118,38 @@ test('foreground checks immediately, and a usable network change bypasses backof
   expect(sockets).toHaveLength(3);
 });
 
+test('foreground refreshes the roster and keeps a live update newer than a delayed roster reply', async () => {
+  const { link, sockets, foreground } = fixture();
+  const [socket] = sockets;
+  const device = 'a'.repeat(22);
+  const roster = [{ device, online: true }];
+  const presence = jest.fn();
+  link.on('presence', presence);
+  welcome(socket);
+  try {
+    foreground();
+    const first = socket.sent.at(-1);
+    socket.receive({ t: 'online', device, online: true });
+    socket.receive({ t: 'ok', id: first.id, devices: [{ device, online: false }] });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence).not.toHaveBeenCalled();
+
+    foreground();
+    socket.receive({ t: 'ok', id: socket.sent.at(-1).id, devices: [null] });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence).not.toHaveBeenCalled();
+
+    foreground();
+    socket.receive({ t: 'ok', id: socket.sent.at(-1).id, devices: roster });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence).toHaveBeenCalledTimes(1);
+    expect(presence).toHaveBeenCalledWith(roster);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    link.stop();
+  }
+});
+
 test('continued failures retry within 15 seconds even at the top of the jitter range', async () => {
   jest.spyOn(Math, 'random').mockReturnValue(0.999);
   const { link, sockets } = fixture();

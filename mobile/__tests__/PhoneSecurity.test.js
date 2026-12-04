@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { createPhoneClient } from '../device-core/native-client.mjs';
 import { readTaskSummaries } from '../device-core/task-summaries';
 
@@ -143,6 +144,43 @@ test('device capabilities follow the current relay and signed host snapshot, inc
   link = 'refused';
   expect(snapshot().devices).toEqual([]);
   phone.close();
+});
+
+test('a refreshed roster brings a paired host back and clears offline reports', async () => {
+  const { Reach } = jest.requireActual('../device-core/reach');
+  const phone = new Reach({ kind: 'phone' });
+  const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop: jest.fn() });
+  const self = { device: 'phone', name: 'Phone', role: 'phone' };
+  const old = { device: 'old', name: 'Old host', role: 'computer' };
+  const returned = { device: 'returned', name: 'Returning host', role: 'server' };
+  const members = [self, old, returned];
+  const find = id => members.find(member => member.device === id);
+  phone.identity = self;
+  phone.book = { list: () => members, get: find, trusted: find };
+  phone.link = link;
+  phone.standing = 'member';
+  phone.online.add(old.device);
+  phone.remote.set(old.device, { ...old, tasks: [], phoneReports: true });
+  phone.greet = jest.fn(async () => {});
+  phone.send = jest.fn(async () => {});
+  const changed = jest.fn();
+  phone.on('changed', changed);
+  phone.wire(link);
+
+  const pending = phone.readPhoneReport(old.device, { kind: 'usage' }).catch(error => error);
+  try {
+    const roster = [{ device: old.device, online: false }, { device: returned.device, online: true }, { device: 'unknown', online: true }];
+    link.emit('presence', roster);
+    expect(phone.state().devices.find(device => device.device === old.device)?.online).toBe(false);
+    expect(phone.state().devices.find(device => device.device === returned.device)?.online).toBe(true);
+    expect(phone.remoteTasks()).toEqual([]);
+    await expect(pending).resolves.toMatchObject({ message: 'That report is unavailable.' });
+    link.emit('presence', roster);
+    expect(phone.greet.mock.calls).toEqual([[returned.device]]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally {
+    phone.stop();
+  }
 });
 
 test('paired Linux hosts expose only their explicitly enabled live chat controls', async () => {
