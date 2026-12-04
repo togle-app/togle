@@ -407,14 +407,6 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
   assert.equal(store.files.get('reach-settings').shareSubfolders, true)
   const firstReading = Promise.withResolvers(), finishFirst = Promise.withResolvers()
-  const desktopId = controller.state().me.device
-  let secondRequested = false
-  let secondRead = false
-  const observeRead = box => {
-    if (box.from !== desktopId) return
-    const note = unlock(host.keyFor(host.book.get(desktopId)), box)
-    if (note.kind === 'phone-read' && note.query.kind === 'session' && note.query.task === 'nested') secondRequested = true
-  }
   tasks.phone.detail = async key => {
     if (key === task.key) {
       firstReading.resolve()
@@ -422,25 +414,22 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
     }
     const result = await detail(key)
     if (key !== 'nested') return result
-    secondRead = true
     return { ...result, log: [{ id: 1, kind: 'agent', at: Date.now(), text: 'Subfolder conversation' }] }
   }
-  host.link.on('box', observeRead)
   try {
     const first = controller.readSession(hostId, task.key)
+    void first.catch(() => undefined)
     await firstReading.promise
-    const reads = Promise.allSettled([first, controller.readSession(hostId, 'nested')])
-    await until(() => secondRequested, 'the second conversation request to arrive while the first read is held')
-    assert.equal(secondRead, false, 'the second read waits for the first')
+    const subfolderReport = await controller.readSession(hostId, 'nested')
+    assert.equal(subfolderReport.task, 'nested')
+    assert.equal(subfolderReport.activity[0].text, 'Subfolder conversation')
     finishFirst.resolve()
-    const results = await reads
-    assert.deepEqual(results.map(result => result.status === 'fulfilled' ? [result.value.task, result.value.activity[0].text] : result.reason.message), [
-      [task.key, 'Linux check complete'], ['nested', 'Subfolder conversation']
-    ])
+    const initial = await first
+    assert.equal(initial.task, task.key)
+    assert.equal(initial.activity[0].text, 'Linux check complete')
   } finally {
     finishFirst.resolve()
     tasks.phone.detail = detail
-    host.link.off('box', observeRead)
   }
   assert.equal(await send(controller, 'd', 'nested'), 'queued')
   for (const key of ['outside', 'escaped', 'nested-terminal']) {
