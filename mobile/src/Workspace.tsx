@@ -175,14 +175,17 @@ export function Workspace({
   // the read its press started (see shareReads).
   const loadReport = useMemo<LoadReport>(
     () =>
-      shareReads(async (device, query) => {
-        const current = client.current;
-        if (!current) throw new Error('The device connection is closed.');
-        const recent = query.kind === 'session' && query.view === 'chat' ? kept.get(reportKey(device, query.task)) : undefined;
-        return recent?.kind === 'session' && recent.history?.cursor
-          ? current.readReport(device, query, recent)
-          : current.readReport(device, query);
-      }),
+      shareReads(
+        async (device, query) => {
+          const current = client.current;
+          if (!current) throw new Error('The device connection is closed.');
+          const recent = query.kind === 'session' && query.view === 'chat' ? kept.get(reportKey(device, query.task)) : undefined;
+          return recent?.kind === 'session' && recent.history?.cursor
+            ? current.readReport(device, query, recent)
+            : current.readReport(device, query);
+        },
+        device => client.current?.queuesReports?.(device) === true,
+      ),
     [kept],
   );
 

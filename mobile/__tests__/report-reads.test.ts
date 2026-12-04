@@ -100,6 +100,29 @@ test('another kind of question, or another computer, does not wait', async () =>
   ]);
 });
 
+test('hosts that queue reports get the next read immediately and receive each question once', async () => {
+  const { reads, read } = connection();
+  const load = shareReads(read, device => device === 'pc');
+  const first = load('pc', session('a'));
+  const failed = expect(load('pc', session('b'))).rejects.toThrow('unavailable');
+  const third = load('pc', session('c'));
+  expect(reads.map(one => one.query)).toEqual([session('a')]);
+
+  reads[0].answer(report('a'));
+  await first;
+  await settle();
+  expect(reads.map(one => one.query)).toEqual([session('a'), session('b')]);
+
+  reads[1].answer();
+  await settle();
+  expect(reads.map(one => one.query)).toEqual([session('a'), session('b'), session('c')]);
+  reads[2].answer(report('c'));
+  await failed;
+  await expect(third).resolves.toEqual(report('c'));
+  await jest.advanceTimersByTimeAsync(600);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 test('a read that failed does not hold up the next one', async () => {
   const { reads, read, load } = connection();
   const first = load('pc', session('a'));

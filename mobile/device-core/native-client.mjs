@@ -57,6 +57,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       if (generation === pairingGeneration) await phone.joinInvitation(invitation)
     },
     cancelPair() { pairingGeneration++; if (!closed) phone.cancelCode() },
+    queuesReports(device) { return !closed && phone.queuesPhoneReports(device) },
     async readReport(device, query, recent) {
       await ready
       if (closed) throw new Error('The device connection is closed.')

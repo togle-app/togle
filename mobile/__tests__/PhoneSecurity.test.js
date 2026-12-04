@@ -253,6 +253,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     history: { session, recorded: true, cursor, token } };
   try {
     await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
+    expect(phone.queuesPhoneReports(host)).toBe(true);
     const initial = phone.readPhoneReport(host, query);
     void initial.catch(() => undefined);
     let request = phone.send.mock.lastCall[1];
@@ -275,6 +276,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     expect(refreshed.queue).toEqual(queue);
 
     await receive({ kind: 'tasks', at: 11, tasks: [task], phoneReports: true });
+    expect(phone.queuesPhoneReports(host)).toBe(false);
     const legacy = phone.readPhoneReport(host, query, refreshed);
     void legacy.catch(() => undefined);
     request = phone.send.mock.lastCall[1];

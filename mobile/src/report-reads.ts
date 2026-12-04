@@ -2,11 +2,10 @@ import { requestTimeMessage } from '../../src/shared/reach-time';
 import type { PhoneQuery, PhoneReport } from './phone-report';
 import type { LoadReport } from './ReportUsage';
 
-/** How long the next question to a host waits after the one before it was answered: the host is still closing that one. */
+/** Give older hosts time to finish sending their previous answer. */
 const REST_MS = 250;
-/** A question that waited its turn and was answered with nothing this soon was turned away, not left unanswered. */
+/** An older host can turn away a read immediately while it is still sending an answer. */
 const TURNED_AWAY_MS = 4_000;
-/** It is asked once more after this long. */
 const AGAIN_MS = 600;
 
 const questionOf = (query: PhoneQuery) =>
@@ -18,15 +17,10 @@ const pause = (ms: number) =>
   new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
- * A host reads one report of a kind for a device at a time, and answers a second one asked meanwhile with nothing.
- * Over a real connection that second one was the page itself: a finger on a session asks for its conversation, the
- * page that opens asks again, and was told "unavailable" while the first answer was on its way.
- *
- * So the same question asked twice shares one read: the page joins the read its press started. Different questions of
- * a kind to one host go one after the other, with a moment between them, and one that is still turned away is asked
- * once more. Questions of another kind, or to another host, do not wait.
+ * A page can join the read its press started. Different reads of the same kind to one host run in order.
+ * Older hosts need a pause between reads and one retry if they turn a queued read away quickly.
  */
-export function shareReads(read: LoadReport): LoadReport {
+export function shareReads(read: LoadReport, queuesReports?: (device: string) => boolean): LoadReport {
   const asked = new Map<string, Promise<PhoneReport>>();
   const lines = new Map<string, Promise<void>>();
   return (device, query) => {
@@ -38,6 +32,7 @@ export function shareReads(read: LoadReport): LoadReport {
     const answer = (async () => {
       if (!before) return read(device, query);
       await before;
+      if (queuesReports?.(device)) return read(device, query);
       await pause(REST_MS);
       const started = Date.now();
       try {

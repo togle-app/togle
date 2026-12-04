@@ -574,6 +574,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }))
   }
 
+  queuesPhoneReports(device: string): boolean {
+    // Cursor support was introduced after desktop and server hosts gained a report queue.
+    return this.remote.get(device)?.phoneChatChanges === true
+  }
+
   async readPhoneReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
     const history = query.kind === 'session' && recent?.task === query.task ? recent.history : undefined
