@@ -103,6 +103,12 @@ interface Owned {
   heldTimer?: ReturnType<typeof setTimeout>
 }
 
+type UsageReading = {
+  latest?: { at: number; value: RunnerUsage }
+  pending?: Promise<RunnerUsage>
+  chat?: Promise<RunnerUsage>
+}
+
 /** The most messages that wait for one task. */
 const HELD_MOST = 20
 /** How long a task stays idle after its turn ends before what waits goes in (an agent can show idle for a moment between steps). */
@@ -111,6 +117,10 @@ const HELD_SETTLE_MS = 1_500
 const STOP_WAIT_MS = 8_000
 /** How long a task's model and effort are taken as they were last read, in milliseconds. */
 const MODEL_KEPT_MS = 3_000
+const USAGE_FRESH_MS = 5_000
+const CHAT_USAGE_KEEP_MS = 120_000
+const CHAT_USAGE_WAIT_MS = 120
+const TEMPORARY_USAGE: RunnerUsage = { kind: 'unavailable', reason: 'temporary' }
 
 const LOG_LIMIT = 400
 const keyOf = (runner: RunnerKind, id: string): string => `${runner}:${id}`
@@ -136,7 +146,7 @@ const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updat
 
 export class RunnerHub {
   private folderReview?: { task?: TaskHandle }
-  private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, { at: number; reading: Promise<RunnerUsage> }>>()
+  private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, UsageReading>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
   private readonly checkingLimits = new WeakSet<Backend>()
   private readonly limitTimer?: NodeJS.Timeout
@@ -214,19 +224,37 @@ export class RunnerHub {
     this.agentsGeneration++
   }
 
-  async usage(runner: string, sessionId?: string): Promise<RunnerUsage> {
+  async usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage> {
     const backend = this.options.backends.find(agent => agent.runner === runner)
     if (!backend?.usage) return { kind: 'unavailable', reason: 'unsupported' }
     let readings = this.usageReadings.get(backend)
     if (!readings) this.usageReadings.set(backend, readings = new Map())
     const now = Date.now()
-    // Coalesce the sidebar and Settings. A full minute tick always gets a fresh reading.
-    for (const [key, value] of readings) if (now - value.at >= 5_000) readings.delete(key)
-    const previous = readings.get(sessionId)
-    if (previous) return previous.reading
-    const reading = backend.usage(sessionId).catch((): RunnerUsage => ({ kind: 'unavailable', reason: 'temporary' }))
-    readings.set(sessionId, { at: now, reading })
-    return reading
+    for (const [key, entry] of readings)
+      if (!entry.pending && entry.latest && now - entry.latest.at >= CHAT_USAGE_KEEP_MS) readings.delete(key)
+    const entry: UsageReading = readings.get(sessionId) ?? {}
+    const latest = entry.latest
+    if (latest && now - latest.at < USAGE_FRESH_MS) return latest.value
+    if (!entry.pending) {
+      entry.pending = backend.usage(sessionId).catch(() => TEMPORARY_USAGE).then(value => {
+        entry.latest = { at: Date.now(), value }
+        entry.pending = undefined
+        entry.chat = undefined
+        return value
+      })
+      readings.set(sessionId, entry)
+    }
+    if (view !== 'chat' || sessionId === undefined) return entry.pending
+    // Share the reading with the usage panels and let Chat load while a slow measurement finishes.
+    if (latest && now - latest.at < CHAT_USAGE_KEEP_MS) return latest.value
+    if (!entry.chat) {
+      let timer: ReturnType<typeof setTimeout>
+      const timeout = new Promise<RunnerUsage>(resolve => {
+        timer = setTimeout(() => resolve(TEMPORARY_USAGE), CHAT_USAGE_WAIT_MS)
+      })
+      entry.chat = Promise.race([entry.pending, timeout]).finally(() => clearTimeout(timer))
+    }
+    return entry.chat
   }
 
   limits(runner: string): UsageWindow[] {

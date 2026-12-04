@@ -16,7 +16,7 @@ export interface PhoneReportSources {
   history(key: string, all?: boolean): Promise<TaskHistory | null>
   picture?(key: string, id: string): Promise<{ type: string; data: string } | null>
   model(key: string): Promise<ModelInfo | null>
-  usage(runner: string, sessionId?: string): Promise<RunnerUsage>
+  usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage>
   limits(runner: string): UsageWindow[]
   queue?(key: string): PhoneQueue | undefined
 }
@@ -61,7 +61,8 @@ function readings(value: RunnerUsage): string[] {
 }
 
 async function usage(source: PhoneReportSources, runner: string, accountUsage: boolean, sessionId?: string, desktop = false): Promise<PhoneUsage> {
-  const value = await source.usage(runner, sessionId).catch((): RunnerUsage => ({ kind: 'unavailable', reason: 'temporary' }))
+  const value = await source.usage(runner, sessionId, sessionId === undefined ? undefined : 'chat')
+    .catch((): RunnerUsage => ({ kind: 'unavailable', reason: 'temporary' }))
   const scoped = value.kind === 'cost' ? value.scope === 'session'
     : (value.kind === 'tokens' || value.kind === 'providers') && value.period === 'session'
   if (!accountUsage && (!sessionId || !scoped)) return { readings: [], limits: [] }

@@ -5,7 +5,52 @@ import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { hermesMeters } from './.build/togle.mjs'
 import path from 'node:path'
-import { claudePlan, codexPlan, codexThreadCost, codexThreadTokens, formatAgentMoney, HermesBackend, hermesPlan, hermesHistoryUsage, hermesSessionUsage, resetCountdown, RunnerHub, SessionCosts, TranscriptUsage } from './.build/togle.mjs'
+import { claudePlan, codexPlan, codexThreadCost, codexThreadTokens, formatAgentMoney, HermesBackend, hermesPlan, hermesHistoryUsage, hermesSessionUsage, phoneReport, resetCountdown, RunnerHub, SessionCosts, TranscriptUsage } from './.build/togle.mjs'
+
+test('remote Chat shows conversation rows while session usage is still loading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 })
+  const firstUsage = Promise.withResolvers()
+  const nextUsage = Promise.withResolvers()
+  let reads = 0
+  const backend = { runner: 'codex', usage: () => (++reads === 1 ? firstUsage : nextUsage).promise, close: async () => {} }
+  const hub = new RunnerHub({ backends: [backend], changed() {} })
+  const task = { key: 'codex:chat', id: 'chat', runner: 'codex', folder: path.resolve('project'), mine: true }
+  const source = {
+    detail: async () => ({ task, log: [{ id: 1, kind: 'agent', text: 'Ready to review', at: Date.now() }] }),
+    history: async () => null, model: async () => null, usage: hub.usage.bind(hub), limits: () => []
+  }
+  const read = desktop => phoneReport(source, [task], { kind: 'session', view: 'chat', task: task.key }, false, false, false, desktop)
+  const yieldToReads = () => new Promise(resolve => setImmediate(resolve))
+  const opened = []
+  const firstReports = [true, false].map(desktop => read(desktop).then(({ report }) => opened.push(report)))
+  const measured = { kind: 'tokens', period: 'session', total: 42 }
+  try {
+    await yieldToReads()
+    t.mock.timers.tick(300)
+    await yieldToReads()
+    assert.equal(opened.length, 2, 'both apps get the conversation before the agent replies with usage')
+    assert.ok(opened.every(report => report.activity[0].text === 'Ready to review' && report.usage.readings.length === 0))
+
+    t.mock.timers.tick(6_000)
+    const full = hub.usage('codex', task.id)
+    assert.equal(reads, 1, 'a full usage read joins a measurement still in progress')
+    firstUsage.resolve(measured)
+    assert.deepEqual(await full, measured)
+
+    t.mock.timers.tick(60_000)
+    const refreshed = []
+    const repeats = [true, false].map(desktop => read(desktop).then(({ report }) => refreshed.push(report.usage.readings)))
+    await yieldToReads()
+    assert.deepEqual(refreshed, [['42 tokens'], ['42 tokens']])
+    assert.equal(reads, 2, 'both refreshes share one new usage query')
+    await Promise.all(repeats)
+  } finally {
+    firstUsage.resolve(measured)
+    nextUsage.resolve(measured)
+    await Promise.allSettled(firstReports)
+    await hub.dispose()
+  }
+})
 
 test('Hermes reports its own API spend when the key also pays for other agents', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'togle-hermes-usage-'))

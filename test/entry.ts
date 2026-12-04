@@ -128,7 +128,7 @@ export { Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeId
 export { Book, RENEW_WITHIN_MS, REMOVAL_KEEP_MS, isPass } from '../src/main/reach/book'
 export { issueRelayPass } from '../src/shared/cloudflare-client'
 export { Adding, Joining, WRONG_CODE, codeFor, isCode, roomOf } from '../src/main/reach/pairing'
-export { PhoneMessageNotDispatched } from '../src/main/reach/phone-report'
+export { phoneReport, PhoneMessageNotDispatched } from '../src/main/reach/phone-report'
 export { decodeSessionReport } from '../src/shared/phone-report'
 export { CourierError, CourierLink } from '../src/main/reach/link'
 export { codeFromDeviceLink, deviceLinkStep } from '../src/main/reach/device-link'
