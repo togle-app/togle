@@ -1552,7 +1552,7 @@ async function checkReach(T, agent) {
   assert.ok(terminalCalls.some(([, req]) => req.input === 'next'), 'typing continued during an unacknowledged key batch')
   assert.deepEqual(await ui.calls('terminalWrite'), [], 'keys went to the remote host')
   await ui.click('.task-status .view-switch button', 'Chat')
-  await ui.wait("!document.querySelector('.terminal-view') && window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].op === 'close')")
+  await ui.wait("document.querySelector('.terminal-view')?.closest('.task-view').inert && window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].op === 'close')")
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft')
   await ui.task('Set the chart color')
   await ui.wait("document.querySelector('.task-request p')?.textContent === 'Which color should I use?'")
@@ -4556,6 +4556,56 @@ async function checkPushTerminal(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteViewSwitchKeepsTheScreen(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
+  const requests = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
+  const opens = `${requests}.filter(request => request.op === 'open')`
+  const watches = `${requests}.filter(request => request.op === 'watch')`
+  const closes = `${requests}.filter(request => request.op === 'close')`
+  const screen = "document.querySelector('.terminal-view .xterm')"
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachSession')")
+    await ui.click('.view-switch button', 'Terminal')
+    await ui.wait(`${screen}?.textContent.includes('Output sent by the VPS')`)
+    await ui.evaluate(`window.__heldRemoteScreen = ${screen}`)
+    await ui.click('.view-switch button', 'Chat')
+    await ui.wait(`${requests}.some(request => request.op === 'close')`)
+    assert.equal(await ui.evaluate(`${screen} === window.__heldRemoteScreen && ${screen}?.closest('.task-view').inert`), true)
+
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('open')")
+    await ui.click('.view-switch button', 'Terminal')
+    await ui.wait(`${opens}.length === 2`)
+    assert.equal(await ui.evaluate(`${screen} === window.__heldRemoteScreen && ${screen}?.textContent.includes('Output sent by the VPS')`), true)
+    const [, reopened] = await ui.evaluate(opens)
+    const [firstWatch] = await ui.evaluate(watches)
+    assert.ok(reopened.cursor?.from > firstWatch.from, 'resume after output already drawn')
+
+    const readCount = (await ui.calls('reachSession')).length
+    await ui.evaluate("window.togleUITest.setRemoteTask('hermes:report', { state: 'waiting', updatedAt: Date.now() + 1 })")
+    await ui.wait("document.querySelector('.task-status .state-chip')?.textContent.trim() === 'Waiting for you'")
+    await ui.paint()
+    assert.equal((await ui.calls('reachSession')).length, readCount, 'a hidden conversation does not refresh')
+    await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
+    await ui.wait(`${watches}.length === 2`)
+    await ui.click('.view-switch button', 'Chat')
+    await ui.wait(`window.togleUITest.calls().filter(call => call.name === 'reachSession').length > ${readCount}`)
+
+    await ui.wait(`${closes}.length === 2`)
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('open')")
+    await ui.click('.view-switch button', 'Terminal')
+    await ui.wait(`${opens}.length === 3`)
+    await ui.click('.view-switch button', 'Chat')
+    await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
+    await ui.wait(`${closes}.length === 3`)
+    assert.equal(await ui.evaluate(`${watches}.length`), 2, 'a late open releases the keyboard without starting a hidden stream')
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkTerminalRecoversFromDelayedReplies(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
   const requests = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
@@ -5272,6 +5322,7 @@ app.whenReady().then(async () => {
     await go(checkSessionArchive)
     await go(checkRemoteTerminalClipboardAndLinks)
     await go(checkPushTerminal)
+    await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
     await go(checkRemoteBackgroundWork)

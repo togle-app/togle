@@ -112,17 +112,6 @@ export function warmSharedConversation(device: DeviceTasks, task: RemoteTask): v
   void readConversation(device.device, task.key, task.updatedAt, 30_000).catch(() => undefined)
 }
 
-/** Keep a few recently viewed sessions warm when their device reports a new revision. */
-export function refreshCachedConversations(devices: DeviceTasks[]): void {
-  const candidates = devices.flatMap(device => device.tasks.flatMap(task => {
-    const reading = readings.get(readingKey(device.device, task.key))
-    return reading?.report && reading.revision !== task.updatedAt && Date.now() - (reading.readAt ?? 0) > 2_000
-      ? [{ device, task, readAt: reading.readAt ?? 0 }] : []
-  }))
-  candidates.sort((left, right) => right.readAt - left.readAt)
-  for (const { device, task } of candidates.slice(0, 2)) warmSharedConversation(device, task)
-}
-
 /** Render the last reading first. Refresh it while this session is open or its summary changes. */
 export function useSharedConversation(device: string, task: string, revision: number, shared: boolean, online: boolean, visible: boolean) {
   const key = readingKey(device, task)
@@ -134,7 +123,7 @@ export function useSharedConversation(device: string, task: string, revision: nu
   revisionNow.current = revision
   useEffect(() => {
     setUnavailable(false)
-    if (!shared || !online) return
+    if (!shared || !online || !visible) return
     let active = true
     let pending = false
     let refreshAgain = false
@@ -172,7 +161,7 @@ export function useSharedConversation(device: string, task: string, revision: nu
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', read)
     }
-  }, [device, task, key, shared, online])
+  }, [device, task, key, shared, online, visible])
   useEffect(() => {
     if (readings.get(key)?.revision !== revision && !readings.get(key)?.pending) request.current?.()
   }, [key, revision])

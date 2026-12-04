@@ -26,7 +26,7 @@ import { StateMark, type MarkKind } from './StateMark'
 import { currentPlan, lastTurnKey, PlanCard, promptsOf, Thread, useHistory, useModel, youWords, type Sending } from './TaskThread'
 import { modelLine, modelTitle } from '@shared/model-words'
 import { Ticks } from './Ticks'
-import { followSharedConversation, pruneSharedConversations, refreshCachedConversations, SharedConversation, sharedEntries, SharedUsage, sharesConversation, useSharedConversation, warmSharedConversation } from './SharedConversation'
+import { followSharedConversation, pruneSharedConversations, SharedConversation, sharedEntries, SharedUsage, sharesConversation, useSharedConversation, warmSharedConversation } from './SharedConversation'
 import { ThreadRail } from './ThreadRail'
 import { pruneRemoteScreens, TerminalView } from './TerminalView'
 
@@ -607,9 +607,6 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
     else await changeGroups({ kind: 'make', id, name }, true)
     toggleFold(device ? `device:${device}` : localFold, false)
   }
-  useEffect(() => {
-    if (remoteConnected && listedRemote) refreshCachedConversations(listedRemote)
-  }, [remoteConnected, listedRemote])
   const views = useTaskViews()
   const selectedNow = useRef(selected)
   selectedNow.current = selected
@@ -2429,6 +2426,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     : task.agent === 'Codex' || task.agent === 'Hermes' ? task.agent.toLowerCase() : undefined
   const [view, setView] = useKeptState<'chat' | 'terminal'>(`remote-view:${device.device}:${task.key}`, 'chat')
   const showTerminal = canUseTerminal && view === 'terminal'
+  const openedTerminal = useRef(false)
+  openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
   const handoff = device.role === 'server' && device.canAct === true && !task.mine
     ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
   const takeOverToken = handoff?.token
@@ -2603,9 +2602,9 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       </div>
 
       <div className="task-views">
-      {showTerminal && <div className="task-view">
+      {openedTerminal.current && <div className={`task-view${showTerminal ? '' : ' away'}`} inert={!showTerminal} aria-hidden={!showTerminal}>
         <TerminalView taskKey={task.key} remoteDevice={device.device} remoteOnline={reachable} canUpload={device.fileActions === true}
-          guard={terminalGuard} />
+          guard={terminalGuard} active={showTerminal} />
       </div>}
       <div className={`task-view${showTerminal ? ' away' : ''}`} inert={showTerminal} aria-hidden={showTerminal}>
       {task.setup ? <TaskSetupNotice key={task.setup} issue={task.setup} agent={task.agent} device={device.name}
