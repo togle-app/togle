@@ -6,6 +6,7 @@ import { Workspace } from '../src/Workspace';
 import { Session as SessionView } from '../src/Session';
 import { Agents as AgentsView } from '../src/Agents';
 import { createPhoneClient, type PhoneState } from '../src/device-client';
+import type { PhoneQuery, PhoneReport } from '../src/phone-report';
 
 jest.mock('../src/account', () => ({
   deviceStore: () => ({ read: async () => null, write: async () => {} }),
@@ -493,6 +494,50 @@ test.each([
   } finally {
     await Renderer.act(() => tree?.unmount());
     jest.useRealTimers();
+  }
+});
+
+test('a chat left while its read is queued frees the next slot for the open chat', async () => {
+  const original = state.devices[0];
+  const tasks = ['first', 'second', 'left', 'open'].map(key => ({ ...original.tasks[0], key, title: key }));
+  const host = { ...original, phoneReports: true, tasks };
+  const replies = new Map<string, () => void>();
+  const readReport = jest.fn((_device: string, query: PhoneQuery) => new Promise<PhoneReport>(resolve => {
+    if (query.kind === 'session') {
+      replies.set(query.task, () => resolve({ kind: 'session', task: query.task, activity: [], usage: { readings: [], limits: [] } }));
+    }
+  }));
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    onChange({ ...state, devices: [host] });
+    return {
+      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      close: jest.fn(), answer: jest.fn(), chat: jest.fn(), queuesReports: () => true, readReport,
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
+  });
+  try {
+    const open = (task: (typeof tasks)[number]) => Renderer.act(async () => tree.root.findByType(AgentsView).props.onOpen(host, task));
+    const back = () => Renderer.act(async () => tree.root.findByType(SessionView).props.onBack());
+    const requested = () => [...replies.keys()];
+    for (const task of tasks.slice(0, 3)) {
+      await open(task);
+      await back();
+    }
+    await open(tasks[3]);
+    expect(requested()).toEqual(['first', 'second']);
+
+    await Renderer.act(async () => replies.get('second')!());
+    expect(requested()).toEqual(['first', 'second', 'open']);
+
+    await back();
+    await open(tasks[2]);
+    await Renderer.act(async () => replies.get('open')!());
+    expect(requested()).toEqual(['first', 'second', 'open', 'left']);
+  } finally {
+    await Renderer.act(() => tree.unmount());
   }
 });
 

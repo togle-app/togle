@@ -6,10 +6,10 @@ import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
 import { refreshWhileVisible } from './refresh';
 import { useTheme } from './ui';
 
-export type LoadReport = (
-  device: string,
-  query: PhoneQuery,
-) => Promise<PhoneReport>;
+export type LoadReport = {
+  (device: string, query: PhoneQuery): Promise<PhoneReport>;
+  cancelWaiting?(device: string, query: PhoneQuery): void;
+};
 
 /**
  * Reports read before, kept while the app runs (never saved): a place opens with what was read last and is read again
@@ -149,6 +149,7 @@ export function usePhoneReportState(
       refreshRef.current = undefined;
       clearTimeout(trailing);
       stop();
+      load.cancelWaiting?.(device, query);
     };
   }, [active, device, load, session, share, kept, keptKey]);
   useEffect(() => {

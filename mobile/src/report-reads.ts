@@ -11,13 +11,17 @@ const MAX_ACTIVE_READS = 2;
 
 type ReadLine = {
   active: number;
-  waiting: ((queuesReports: boolean) => Promise<void>)[];
+  waiting: Map<string, {
+    send(queuesReports: boolean): Promise<void>;
+    cancel(): void;
+  }>;
 };
 
-const questionOf = (query: PhoneQuery) =>
+const lineOf = (device: string, query: PhoneQuery) => `${device}\n${query.kind}`;
+const questionOf = (device: string, query: PhoneQuery) =>
   query.kind === 'session'
-    ? `session\n${query.task}\n${query.view ?? ''}`
-    : 'usage';
+    ? `${device}\nsession\n${query.task}\n${query.view ?? ''}`
+    : `${device}\nusage`;
 
 const pause = (ms: number) =>
   new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -33,25 +37,26 @@ export function shareReads(read: LoadReport, queuesReports?: (device: string) =>
   function sendWaiting(device: string, key: string, line: ReadLine) {
     const canQueue = queuesReports?.(device) === true;
     const limit = canQueue ? MAX_ACTIVE_READS : 1;
-    while (line.waiting.length && line.active < limit) {
-      const start = line.waiting.shift()!;
+    while (line.waiting.size && line.active < limit) {
+      const [question, next] = line.waiting.entries().next().value!;
+      line.waiting.delete(question);
       line.active++;
-      void start(canQueue).then(() => {
+      void next.send(canQueue).then(() => {
         line.active--;
-        if (!line.active && !line.waiting.length) lines.delete(key);
+        if (!line.active && !line.waiting.size) lines.delete(key);
         else sendWaiting(device, key, line);
       });
     }
   }
 
-  return (device, query) => {
-    const question = device + '\n' + questionOf(query);
+  function load(device: string, query: PhoneQuery) {
+    const question = questionOf(device, query);
     const same = asked.get(question);
     if (same) return same;
-    const key = device + '\n' + query.kind;
-    const line = lines.get(key) ?? { active: 0, waiting: [] };
+    const key = lineOf(device, query);
+    const line: ReadLine = lines.get(key) ?? { active: 0, waiting: new Map() };
     lines.set(key, line);
-    const waited = line.active > 0 || line.waiting.length > 0;
+    const waited = line.active > 0 || line.waiting.size > 0;
     const send = async (canQueue: boolean) => {
       if (!waited || canQueue) return read(device, query);
       await pause(REST_MS);
@@ -66,12 +71,29 @@ export function shareReads(read: LoadReport, queuesReports?: (device: string) =>
       }
     };
     const answer = new Promise<PhoneReport>((resolve, reject) => {
-      line.waiting.push(canQueue => send(canQueue).then(resolve, reject));
+      line.waiting.set(question, {
+        send: canQueue => send(canQueue).then(resolve, reject),
+        cancel: () => reject(new Error('Report read canceled.')),
+      });
     });
     asked.set(question, answer);
-    const clear = () => { asked.delete(question); };
+    const clear = () => {
+      if (asked.get(question) === answer) asked.delete(question);
+    };
     void answer.then(clear, clear);
     sendWaiting(device, key, line);
     return answer;
-  };
+  }
+
+  function cancelWaiting(device: string, query: PhoneQuery) {
+    const line = lines.get(lineOf(device, query));
+    const question = questionOf(device, query);
+    const waiting = line?.waiting.get(question);
+    if (!line || !waiting) return;
+    line.waiting.delete(question);
+    asked.delete(question);
+    waiting.cancel();
+  }
+
+  return Object.assign(load, { cancelWaiting });
 }
