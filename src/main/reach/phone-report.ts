@@ -5,7 +5,7 @@ import { chatCursorToken } from '@shared/chat-cursor-token'
 import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
+import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
@@ -86,6 +86,14 @@ async function usage(source: PhoneReportSources, runner: string, accountUsage: b
     ...visible, sources: visible.sources.slice(0, 20).map(source => ({ ...source, provider: text(source.provider, 80) || 'Provider' }))
   } : visible
   return { readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop ? { measured } : {}) }
+}
+
+function compactChatUsage(usage: PhoneUsage, session: string, requested?: string | true): ChatUsage {
+  if (requested === undefined) return usage
+  const snapshot = JSON.stringify(usage)
+  if (snapshot.length < CHAT_USAGE_TOKEN_MIN_CHARS) return usage
+  const token = createHash('sha256').update(session).update(snapshot).digest('base64url')
+  return token === requested ? { readings: [], limits: [], token, unchanged: true } : { ...usage, token }
 }
 
 const historyBoundary = (entry: LogEntry): string => createHash('sha256').update(JSON.stringify([entry.id, entry.at, entry.kind])).digest('base64url')
@@ -230,7 +238,8 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
     }),
     ...(pending.note ? { note: text(pending.note, 220) } : {})
   }
-  const report: PhoneReport = { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
+  const report: PhoneReport = { kind: 'session', task: task.key, activity: updates,
+    usage: compactChatUsage(measured, session, query.usageToken), ...(name ? { model: name } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),
     ...(desktop || replyCursor ? { history: { session, recorded,
       ...(desktop && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),

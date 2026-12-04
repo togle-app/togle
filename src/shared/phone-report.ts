@@ -4,10 +4,11 @@ import { chatAttachments, type ChatAttachment } from './remote-attachments'
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
 /** A reader that accepts compact replies lets the host refer to these entries by index. */
-export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true; token?: string }
+export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true; token?: string; usageToken?: string | true }
 /** A null `since` requests the recent page. `cursorToken` asks the host to remember the page (`true`) or reuse a previous cursor. */
 export type PhoneQuery =
-  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null; cursorToken?: string | true; queueToken?: string }
+  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null;
+      cursorToken?: string | true; queueToken?: string; usageToken?: string | true }
   | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
@@ -29,6 +30,13 @@ export type PhoneUsage = {
   measured?: RunnerUsage
 }
 
+export type ChatUsage = PhoneUsage & { token?: string; unchanged?: true }
+export const CHAT_USAGE_TOKEN_MIN_CHARS = 256
+
+export function requestChatUsageToken(usage?: ChatUsage): string | true | undefined {
+  return usage?.token ?? (usage && JSON.stringify(usage).length >= CHAT_USAGE_TOKEN_MIN_CHARS ? true : undefined)
+}
+
 export type PhoneDelivery = 'sent' | 'queued'
 
 export type PhoneQueue = {
@@ -44,7 +52,7 @@ export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   runner?: string
   model?: string
   activity: PhoneActivity[]
-  usage: PhoneUsage
+  usage: ChatUsage
   queue?: PhoneQueue
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
   history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true; token?: string }
@@ -68,6 +76,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
     (query.cursorToken === undefined || (query.since !== undefined &&
       (query.cursorToken === true || (query.since === null && historyId(query.cursorToken))))) &&
     (query.queueToken === undefined || (query.view === 'chat' && query.older === undefined && historyId(query.queueToken))) &&
+    (query.usageToken === undefined || (query.since !== undefined && (query.usageToken === true || historyId(query.usageToken)))) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
@@ -85,7 +94,8 @@ const chatEntries = (value: unknown): value is string[] =>
 
 export function isChatCursor(value: unknown): value is ChatCursor {
   return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries) &&
-    (value.compact === undefined || value.compact === true) && (value.token === undefined || historyId(value.token))
+    (value.compact === undefined || value.compact === true) && (value.token === undefined || historyId(value.token)) &&
+    (value.usageToken === undefined || value.usageToken === true || historyId(value.usageToken))
 }
 
 const words = (value: unknown, max: number): value is string =>
@@ -130,6 +140,12 @@ export function isUsageReport(value: unknown): value is PhoneUsageReport {
     value.agents.every(agent => record(agent) && words(agent.runner, 80) && words(agent.name, 80) && isUsage(agent.usage))
 }
 
+export function validChatUsageToken(value: unknown, since?: ChatCursor | null): boolean {
+  if (!record(value) || (value.token !== undefined && !historyId(value.token))) return false
+  return value.unchanged === undefined || (value.unchanged === true && historyId(value.token) && value.token === since?.usageToken &&
+    Array.isArray(value.readings) && !value.readings.length && Array.isArray(value.limits) && !value.limits.length && value.measured === undefined)
+}
+
 export function isSessionHistory(value: unknown, count: number, since?: ChatCursor | null): boolean {
   if (!record(value) || !historyId(value.session) || typeof value.recorded !== 'boolean' ||
     (value.earlier !== undefined && !historyId(value.earlier)) || (value.before !== undefined && !historyId(value.before))) return false
@@ -144,6 +160,7 @@ export function isSessionHistory(value: unknown, count: number, since?: ChatCurs
 /** A reply can open only the conversation the controller asked for. */
 export function isSessionReport(value: unknown, task: string, since?: ChatCursor | null): value is PhoneSessionReport {
   if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage) ||
+    !validChatUsageToken(value.usage, since) ||
     !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
@@ -193,8 +210,13 @@ export function shouldKeepCachedChatRows(report: ChatPage, cached: ChatPage): bo
     report.history.session === cached.history?.session
 }
 
-/** Restore the unchanged rows of a validated recent page before showing it. */
-export function fillRecentReport<T extends ChatPage>(report: T, recent?: T): T {
+/** Restore unchanged content from the page the reader already has. */
+export function fillRecentReport<T extends ChatPage & { usage: ChatUsage }>(report: T, recent?: T): T {
+  if (report.usage.unchanged) {
+    if (!recent || recent.usage.unchanged || recent.usage.token !== report.usage.token || !report.usage.token ||
+      !report.history || report.history.session !== recent.history?.session) throw new Error('The conversation is unavailable.')
+    report = { ...report, usage: recent.usage }
+  }
   const history = report.history
   if (!history?.delta) return report
   const cursor = recent?.history?.cursor

@@ -16,7 +16,7 @@ import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
-import { expandSessionCursor, fillRecentReport, isChatCursor, shouldKeepCachedChatRows, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
+import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -697,14 +697,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const previous = query.kind === 'session' && recent?.task === query.task ? recent : undefined
     const history = previous?.history
     const cursor = history?.cursor && { session: history.session, recorded: history.recorded, entries: history.cursor,
-      compact: true as const, token: history.token }
+      compact: true as const, token: history.token, usageToken: requestChatUsageToken(previous?.usage) }
     const base = isChatCursor(cursor) && cursor.entries.length === previous?.activity.length ? cursor : null
     const canRefresh = query.kind === 'session' && query.view === 'chat' && this.remote.get(device)?.phoneChatChanges
     const since = canRefresh ? base : undefined
     const token = since?.token && chatCursorToken(since) === since.token ? since.token : undefined
     const queue = canRefresh && previous?.queue?.messages.length ? previous.queue : undefined
     const request: WirePhoneQuery = query.kind === 'session' && since !== undefined
-      ? { ...query, since: token ? null : since, cursorToken: token ?? true, ...(queue ? { queueToken: phoneQueueToken(queue) } : {}) } : query
+      ? { ...query, since: token ? null : since && { ...since, usageToken: undefined }, cursorToken: token ?? true,
+        ...(since?.usageToken ? { usageToken: since.usageToken } : {}), ...(queue ? { queueToken: phoneQueueToken(queue) } : {}) } : query
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishPhoneRead(n), 15_000)

@@ -1474,7 +1474,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.sessionReads.set(n, { device, task, older, since: cursor, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now,
         query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}),
-          ...(cursor !== undefined ? { since: token ? null : cursor, cursorToken: token ?? true } : {}) } })
+          ...(cursor !== undefined ? { since: token ? null : cursor && { ...cursor, usageToken: undefined }, cursorToken: token ?? true } : {}),
+          ...(cursor?.usageToken ? { usageToken: cursor.usageToken } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
   }

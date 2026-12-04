@@ -607,6 +607,41 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
   }
 });
 
+test('phone Chat reuses large usage reports only with the requested token and session', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const query = { kind: 'session', task: task.key, view: 'chat' };
+  const history = { session: 'h'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] };
+  const usage = { readings: ['Provider A · 1,000 tokens'], limits: Array.from({ length: 8 }, (_, index) => ({ label: `Quota ${index}`, usedPercent: 25 })) };
+  const cached = { ...query, activity: [{ kind: 'agent', text: 'Ready' }], usage, history };
+  const usageToken = 'u'.repeat(43);
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
+    const offer = phone.readPhoneReport(host, query, cached);
+    void offer.catch(() => undefined);
+    let request = phone.send.mock.lastCall[1];
+    expect(request.query.usageToken).toBe(true);
+    const full = { ...cached, usage: { ...usage, token: usageToken } };
+    await receive({ kind: 'phone-report', n: request.n, report: full });
+    const measured = await offer;
+
+    const refresh = phone.readPhoneReport(host, query, measured);
+    void refresh.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    expect(request.query.usageToken).toBe(usageToken);
+    const compact = { ...cached, usage: { readings: [], limits: [], token: usageToken, unchanged: true } };
+    await receive({ kind: 'phone-report', n: request.n, report: compact });
+    expect((await refresh).usage).toBe(measured.usage);
+
+    const replaced = phone.readPhoneReport(host, query, measured);
+    void replaced.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    await receive({ kind: 'phone-report', n: request.n, report: { ...compact, history: { ...history, session: 'z'.repeat(43) } } });
+    await expect(replaced).rejects.toThrow('That report is unavailable.');
+  } finally {
+    phone.stop();
+  }
+});
+
 test.each(['sent', 'queued'])('a host receipt marks a phone message %s while the relay reply is held', async delivery => {
   const { phone, host, receive } = pairedPhone();
   let rejectRelay;

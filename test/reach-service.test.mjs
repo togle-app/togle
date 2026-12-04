@@ -10,7 +10,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, ReportSessionChanged, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, fillRecentReport, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, ReportSessionChanged, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -2358,6 +2358,29 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.equal(decodeSessionReport(wrongIndex, task.key, base), undefined, 'references must point inside the requested page')
   assert.deepEqual(unchanged.usage, report.usage)
   assert.equal(unchanged.model, report.model)
+  const usage = tasks.phone.usage
+  try {
+    const sources = Array.from({ length: 8 }, (_, index) => ({ provider: `Provider ${index}`, tokens: 1000, billing: 'api' }))
+    tasks.phone.usage = async () => ({ kind: 'providers', period: 'session', sources })
+    const legacyUsage = await other.readSession(hostId, task.key)
+    assert.equal(legacyUsage.usage.token, undefined)
+    assert.deepEqual(legacyUsage.usage.measured.sources, sources)
+    const fullUsage = await other.readSession(hostId, task.key, undefined, undefined, { ...since, entries: [], usageToken: true })
+    assert.match(fullUsage.usage.token, /^[\w-]{43}$/)
+    const knownUsage = { ...since, entries: fullUsage.history.cursor, token: fullUsage.history.token, usageToken: fullUsage.usage.token }
+    const usageRefresh = await other.readSession(hostId, task.key, undefined, undefined, knownUsage)
+    assert.equal(queryOnWire.usageToken, knownUsage.usageToken)
+    assert.deepEqual(reportOnWire.usage, { readings: [], limits: [], token: knownUsage.usageToken, unchanged: true })
+    const repeatedBytes = Buffer.byteLength(JSON.stringify(reportOnWire.usage)) + Buffer.byteLength(JSON.stringify({ usageToken: queryOnWire.usageToken }))
+    assert.ok(repeatedBytes < Buffer.byteLength(JSON.stringify(legacyUsage.usage)) / 2)
+    assert.deepEqual(fillRecentReport(usageRefresh, fullUsage).usage, fullUsage.usage)
+    assert.equal(decodeSessionReport(reportOnWire, task.key, current), undefined, 'an unsolicited usage reference is invalid')
+
+    sources[0].tokens += 1
+    const updatedUsage = await other.readSession(hostId, task.key, undefined, undefined, knownUsage)
+    assert.equal(updatedUsage.usage.measured.sources[0].tokens, 1001)
+    assert.notEqual(updatedUsage.usage.token, knownUsage.usageToken)
+  } finally { tasks.phone.usage = usage }
   const retry = await other.readSession(hostId, task.key, undefined, undefined, { ...since, token })
   assert.deepEqual(retry.activity, changed.activity, 'an older acknowledged page can still refresh after a newer reply')
 
