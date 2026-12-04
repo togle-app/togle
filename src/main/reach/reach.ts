@@ -139,7 +139,7 @@ type TaskPeer = {
   sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
   sending?: Promise<void>
   updatePending?: boolean
-  requested?: Promise<void>
+  requests?: Set<string>
   recovery?: { at: number; timer?: ReturnType<typeof setTimeout> }
 }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
@@ -2515,22 +2515,23 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.acceptTaskReport({ ...previous, tasks, at: note.at })
         return
       }
-      case 'want':
-        if (pass.role !== 'server' && this.options.tasks) {
-          const peer = this.taskPeer(pass.device)
-          peer.changeOptions = taskChangeOptions(note)
-          const deltaFrom = peer.changeOptions && (peer.greeted && note.greeting === true ? true
-            : taskReportTime(note.base) ? note.base : undefined)
-          peer.greeted = undefined
-          if (!peer.requested) {
-            const sending = this.sendTasks(pass, { deltaFrom })
-            // Keep a full recovery request eligible while the greeting reply is being sent.
-            if (deltaFrom === undefined) peer.requested = sending
-            try { await sending } catch { /* The peer can request another full list. */ }
-            finally { if (peer.requested === sending) peer.requested = undefined }
-          }
-        }
+      case 'want': {
+        if (pass.role === 'server' || !this.options.tasks) return
+        const peer = this.taskPeer(pass.device)
+        peer.changeOptions = taskChangeOptions(note)
+        const deltaFrom = peer.changeOptions && (peer.greeted && note.greeting === true ? true
+          : taskReportTime(note.base) ? note.base : undefined)
+        peer.greeted = undefined
+        const requests = peer.requests ??= new Set()
+        const key = typeof deltaFrom === 'number' ? JSON.stringify([this.sharingRevision, deltaFrom, peer.changeOptions])
+          : deltaFrom === undefined ? 'full' : undefined
+        // Full recovery can be queued while a greeting or a reply for a known base is in flight.
+        if (requests.has('full') || (key && requests.has(key))) return
+        if (key) requests.add(key)
+        try { await this.sendTasks(pass, { deltaFrom }) } catch { /* The peer can request another full list. */ }
+        finally { if (key) requests.delete(key) }
         return
+      }
       case 'act':
         await this.actOn(pass, note)
         return

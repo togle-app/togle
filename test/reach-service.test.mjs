@@ -792,12 +792,43 @@ test('a phone receives task changes and can refresh against its current list', {
   const recovered = await until(() => reports.slice(2).find(note => note.kind === 'tasks'), 'a refresh against a stale list')
   assert.deepEqual(reports.slice(2), [recovered], 'only the stale refresh needs a reply')
 
-  first.title = 'Verify the release'
-  await ask(recovered.at)
-  const missed = await until(() => reports[3], 'a refresh to pick up the unsent change')
-  assert.equal(missed.kind, 'task-changes')
-  assert.equal(missed.base, recovered.at)
-  assert.deepEqual(missed.status, [{ key: first.key, title: first.title }])
+  const phoneId = phone.state().me.device
+  const requests = []
+  const observe = box => {
+    if (box.from !== phoneId) return
+    const note = unlock(host.keyFor(host.book.get(phoneId)), box)
+    if (note.kind === 'want') requests.push(note.base)
+  }
+  const reading = Promise.withResolvers(), release = Promise.withResolvers()
+  const replies = []
+  const send = host.send.bind(host)
+  host.link.on('box', observe)
+  host.send = async (device, note) => {
+    if (device === phoneId && (note.kind === 'tasks' || note.kind === 'task-changes')) {
+      replies.push(note.kind)
+      if (replies.length === 1) { reading.resolve(); await release.promise }
+    }
+    await send(device, note)
+  }
+  try {
+    first.title = 'Verify the release'
+    await ask(recovered.at)
+    await reading.promise
+    await ask(recovered.at)
+    await ask()
+    await until(() => requests.length === 3, 'the duplicate refresh and full recovery request to reach the host')
+
+    release.resolve()
+    const missed = await until(() => !host.taskPeers.get(phoneId)?.sending && reports[3], 'the host to finish replying')
+    assert.equal(missed.kind, 'task-changes')
+    assert.equal(missed.base, recovered.at)
+    assert.deepEqual(missed.status, [{ key: first.key, title: first.title }])
+    assert.deepEqual(replies, ['task-changes', 'tasks'], 'the duplicate needs no second list and the recovery gets a full list')
+  } finally {
+    release.resolve()
+    host.send = send
+    host.link.off('box', observe)
+  }
 })
 
 test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {
