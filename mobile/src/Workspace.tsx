@@ -144,6 +144,7 @@ export function Workspace({
   const accessBlocked = phone?.link === 'refused' || phone?.connection === 'needs-pro' || phone?.connection === 'off';
   const devices = permitted && !accessBlocked ? phone?.devices ?? EMPTY_DEVICES : EMPTY_DEVICES;
   const queuedReplies = permitted && !accessBlocked && !phone?.needsInvitation ? phone?.queuedReplies ?? EMPTY_QUEUED : EMPTY_QUEUED;
+  const replyConfirmations = permitted && !accessBlocked && !phone?.needsInvitation ? phone?.replyConfirmations : undefined;
   const waiting = useMemo(() => {
     const questions: WaitingQuestion[] = [];
     if (!connected) return questions;
@@ -763,6 +764,7 @@ export function Workspace({
               positions={positions}
               onChat={chat}
               queuedReplies={sessionQueue}
+              confirmation={replyConfirmations?.find(entry => entry.device === drawn.host && entry.task === drawn.task)}
               onQueueReply={canQueue ? queueReply : undefined}
               onCancelReply={cancelQueuedReply}
             />

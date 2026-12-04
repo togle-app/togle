@@ -356,7 +356,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
   }
 });
 
-test.each(['already offline', 'disconnects during Send'])('a session that %s shows one saved reply and can remove it', async phase => {
+test.each(['already offline', 'disconnects during Send'])('a session that %s keeps the saved reply visible until removal or confirmation', async phase => {
   const original = state.devices[0];
   const task = { ...original.tasks[0], canSend: true };
   const host = { ...original, phoneReports: true, tasks: [task] };
@@ -376,12 +376,14 @@ test.each(['already offline', 'disconnects during Send'])('a session that %s sho
     save(device, key, action);
     return 'waiting' as const;
   });
+  const readReport = jest.fn().mockResolvedValueOnce({ kind: 'session', task: task.key, activity: [], usage: { readings: [], limits: [] } })
+    .mockImplementation(() => new Promise(() => {}));
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
-      chat, answer: jest.fn(), close: jest.fn(), readReport: jest.fn(() => new Promise(() => {})),
+      chat, answer: jest.fn(), close: jest.fn(), readReport,
       canQueueReply: () => true, queueReply, cancelQueuedReply,
     };
   });
@@ -405,9 +407,18 @@ test.each(['already offline', 'disconnects during Send'])('a session that %s sho
     expect(tree.root.findAllByType(Text).filter(node => [node.props.children].flat().join('') === 'Check the stalled build')).toHaveLength(1);
     expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Delivery unconfirmed')).toBe(false);
 
-    const remove = tree.root.findAllByProps({ accessibilityLabel: 'Remove queued reply 1' })[0];
-    await Renderer.act(async () => remove.props.onPress());
-    expect(cancelQueuedReply).toHaveBeenCalledWith(host.device, savedId);
+    if (phase === 'already offline') {
+      const remove = tree.root.findAllByProps({ accessibilityLabel: 'Remove queued reply 1' })[0];
+      await Renderer.act(async () => remove.props.onPress());
+      expect(cancelQueuedReply).toHaveBeenCalledWith(host.device, savedId);
+    } else {
+      const reads = readReport.mock.calls.length;
+      await Renderer.act(async () => update({ ...state, devices: [host], replyConfirmations: [
+        { id: savedId, device: host.device, task: task.key, at: 1, delivery: 'sent' },
+      ] }));
+      expect(readReport.mock.calls.length).toBeGreaterThan(reads);
+      expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued reply sent to Work laptop.')).toBe(true);
+    }
     expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued on this phone')).toBe(false);
   } finally { await Renderer.act(() => tree.unmount()); }
 });

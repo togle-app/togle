@@ -688,7 +688,8 @@ test.each(['offline before sending', 'disconnected after sending', 'no receipt',
     phone.needsInvitation = () => false;
     phone.start = () => phone.outbox.load();
     mockReach = phone;
-    const client = createPhoneClient({ cloudflareOnly: true, userId: 'send-fixture', onChange: jest.fn() });
+    const onChange = jest.fn();
+    const client = createPhoneClient({ cloudflareOnly: true, userId: 'send-fixture', onChange });
     const message = { what: 'send-message', id: 'c'.repeat(24), createdAt: now, text: 'Continue the review' };
     const summary = at => ({ kind: 'tasks', at, canAct: true, phoneReports: true, tasks: [{ ...task, canSend: true }] });
     const sends = () => phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'act');
@@ -726,6 +727,7 @@ test.each(['offline before sending', 'disconnected after sending', 'no receipt',
       await receive({ kind: 'acted', n: sends().at(-1).n, ok: true, delivery: 'sent' });
       await jest.advanceTimersByTimeAsync(0);
       expect(phone.queuedReplies()).toEqual([]);
+      expect(onChange.mock.lastCall[0].replyConfirmations).toMatchObject([{ id: message.id, device: host, delivery: 'sent' }]);
     } finally {
       client.close();
       jest.useRealTimers();

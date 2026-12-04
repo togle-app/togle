@@ -99,7 +99,7 @@ export function warmSharedConversation(device: DeviceTasks, task: RemoteTask): v
 }
 
 /** Render the last reading first. Refresh it while this session is open or its summary changes. */
-export function useSharedConversation(device: string, task: RemoteTask, shared: boolean, online: boolean, visible: boolean) {
+export function useSharedConversation(device: string, task: RemoteTask, shared: boolean, online: boolean, visible: boolean, confirmedReply?: string) {
   const { key: taskKey, updatedAt: revision } = task
   const key = readingKey(device, taskKey)
   const priority = JSON.stringify([task.state, task.pending.map(item => item.id)])
@@ -107,10 +107,11 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
   const [, draw] = useState(0)
   const [failure, setFailure] = useState<'unavailable' | 'request-time'>()
   const request = useRef<((coalesce?: boolean) => void)>(undefined)
-  const previous = useRef({ key, revision, priority })
+  const summary = { key, revision, priority, confirmedReply }
+  const latest = useRef(summary)
+  latest.current = summary
+  const previous = useRef(summary)
   const openedAt = useRef(0)
-  const revisionNow = useRef(revision)
-  revisionNow.current = revision
   useEffect(() => {
     setFailure(undefined)
     if (!shared || !online || !visible) return
@@ -126,7 +127,7 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
       pending = true
       refreshAgain = undefined
       try {
-        const requestedRevision = revisionNow.current
+        const requestedRevision = latest.current.revision
         await readConversation(device, taskKey, requestedRevision, maxAge)
         if (active) {
           timer.reset()
@@ -146,7 +147,8 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
     const read = () => reads.request()
     request.current = reads.request
     const timer = startRefreshTimer(() => { void refresh(0, true) }, 60_000)
-    void refresh(1_000)
+    previous.current = latest.current
+    void refresh(latest.current.confirmedReply ? 0 : 1_000)
     document.addEventListener('visibilitychange', read)
     return () => {
       active = false
@@ -158,12 +160,13 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
   }, [device, taskKey, key, shared, online, visible])
   useEffect(() => {
     const before = previous.current
-    previous.current = { key, revision, priority }
+    previous.current = { key, revision, priority, confirmedReply }
     if (before.key !== key) return
     const urgent = before.priority !== priority
-    if (urgent || (before.revision !== revision && readings.get(key)?.revision !== revision))
-      request.current?.(!urgent && streaming)
-  }, [key, priority, revision, streaming])
+    const accepted = confirmedReply !== undefined && before.confirmedReply !== confirmedReply
+    if (urgent || accepted || (before.revision !== revision && readings.get(key)?.revision !== revision))
+      request.current?.(!urgent && (accepted || streaming))
+  }, [key, priority, revision, streaming, confirmedReply])
   const report = shared ? readings.get(key)?.report ?? (failure ? null : undefined) : undefined
   const clockProblem = shared && online && visible && failure === 'request-time' ? REQUEST_TIME_ERROR : undefined
   useLayoutEffect(() => { openedAt.current = reachTime() }, [key, visible])

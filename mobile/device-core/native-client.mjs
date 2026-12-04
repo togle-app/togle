@@ -25,11 +25,12 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     const state = phone.state()
     const reports = new Map(phone.remoteTasks().map(device => [device.device, device]))
     const blocked = state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off'
-    const queuedReplies = cloudflareOnly && !blocked && !state.needsInvitation ? phone.queuedReplies() : []
+    const outbox = cloudflareOnly && !blocked && !state.needsInvitation ? phone.replyOutbox() : undefined
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
       code: state.code, invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
-      ...(queuedReplies.length ? { queuedReplies } : {}),
+      ...(outbox?.queued.length ? { queuedReplies: outbox.queued } : {}),
+      ...(outbox?.confirmations.length ? { replyConfirmations: outbox.confirmations } : {}),
       devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
         const report = reports.get(device.device)
         const online = state.link === 'member' && device.online

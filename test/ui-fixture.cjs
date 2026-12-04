@@ -19,6 +19,7 @@ module.exports = function install(fixture) {
   let holdClear = false, releaseClear
   let finishSharedRecord = () => {}
   let setReachLink = () => {}
+  let confirmQueuedReply = () => {}
   let setRemoteTask = () => {}
   let releaseRemoteReply = () => {}
   let holdTerminalResponse = () => {}
@@ -529,6 +530,7 @@ module.exports = function install(fixture) {
     }
     setReachLink = link => { reach = { ...reach, link }; reachChanged() }
     const queuedReplies = []
+    const replyConfirmations = []
     const saveQueuedReply = (device, act) => {
       queuedReplies.push({ ...act, device, at: Date.now(), state: 'waiting' })
       reachChanged()
@@ -537,7 +539,12 @@ module.exports = function install(fixture) {
       record('queueReachReply', [device, act])
       saveQueuedReply(device, act)
     }
-    api.queuedReachReplies = async () => clone(queuedReplies)
+    api.queuedReachReplies = async () => clone({ queued: queuedReplies, confirmations: replyConfirmations })
+    confirmQueuedReply = delivery => {
+      const { id, device, task } = queuedReplies.shift()
+      replyConfirmations.push({ id, device, task, delivery, at: Date.now() })
+      reachChanged()
+    }
     api.cancelQueuedReachReply = async (device, id) => {
       record('cancelQueuedReachReply', [device, id])
       const index = queuedReplies.findIndex(reply => reply.device === device && reply.id === id)
@@ -1057,6 +1064,7 @@ module.exports = function install(fixture) {
   contextBridge.exposeInMainWorld('togleUITest', {
     finishSharedRecord: () => finishSharedRecord(),
     setReachLink: link => setReachLink(link),
+    confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     holdTerminalResponse: op => holdTerminalResponse(op),

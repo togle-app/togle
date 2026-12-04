@@ -1,5 +1,5 @@
 import { isDeviceId } from './courier-protocol'
-import type { QueuedRemoteReply, RemoteAct } from './reach'
+import type { QueuedRemoteReply, RemoteAct, RemoteReplyConfirmation } from './reach'
 import { attachmentId } from './remote-attachments'
 import type { PhoneDelivery } from './phone-report'
 
@@ -13,6 +13,7 @@ interface ReplyStore {
 export const OUTBOX_FILE = 'reach-reply-outbox'
 const LIMIT = 60
 const RECEIPT_WINDOW = 24 * 60 * 60_000
+const CONFIRMATION_MS = 30_000
 
 /** A host's negative reply is final. A transport failure can be retried with the original request ID. */
 export class RemoteReplyRefused extends Error {}
@@ -35,6 +36,7 @@ export class ReplyOutbox {
   private readonly pendingWake = new Set<string>()
   private readonly sending = new Set<string>()
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly recent = new Map<string, { confirmation: RemoteReplyConfirmation; timer: ReturnType<typeof setTimeout> }>()
   private stopped = false
   private readable = false
 
@@ -55,6 +57,11 @@ export class ReplyOutbox {
     return this.entries.filter(reply => (!device || reply.device === device) && (!task || reply.task === task)).map(({ began: _began, ...reply }) => ({
       ...reply, state: reply.error ? 'failed' : this.sending.has(reply.id) ? 'sending' : 'waiting'
     }))
+  }
+
+  confirmations(): RemoteReplyConfirmation[] {
+    const since = this.now() - CONFIRMATION_MS
+    return [...this.recent.values()].map(({ confirmation }) => confirmation).filter(confirmation => confirmation.at > since)
   }
 
   /** A reply already sent must keep the timestamp from its first attempt. */
@@ -83,7 +90,11 @@ export class ReplyOutbox {
   }
 
   async discard(device?: string): Promise<void> {
-    await this.update(entries => entries.filter(entry => device !== undefined && entry.device !== device))
+    await this.update(entries => entries.filter(entry => device !== undefined && entry.device !== device), () => {
+      for (const [key, { confirmation }] of this.recent) {
+        if (device === undefined || confirmation.device === device) this.clearConfirmation(key)
+      }
+    })
   }
 
   wake(device: string): void {
@@ -101,6 +112,7 @@ export class ReplyOutbox {
     this.stopped = true
     for (const timer of this.retries.values()) clearTimeout(timer)
     this.retries.clear()
+    for (const key of this.recent.keys()) this.clearConfirmation(key)
     return this.writing
   }
 
@@ -130,7 +142,7 @@ export class ReplyOutbox {
         if (this.stopped || this.readiness(device, task) !== 'ready') return
         const result = await this.send(device, { what: 'send-message', id, task, text, quote, createdAt })
         if (result !== 'sent' && result !== 'queued') throw new RemoteReplyRefused('Check the conversation before sending again.')
-        await this.update(entries => entries.filter(reply => reply.id !== id))
+        await this.complete(entry, result)
       } catch (error) {
         if (error instanceof RemoteReplyRefused) await this.fail(id, error.message)
         else {
@@ -146,17 +158,39 @@ export class ReplyOutbox {
     }
   }
 
+  private complete({ device, task, id }: StoredReply, delivery: PhoneDelivery): Promise<void> {
+    return this.update(entries => {
+      const remaining = entries.filter(reply => reply.id !== id)
+      return remaining.length === entries.length ? entries : remaining
+    }, () => {
+      if (this.stopped) return
+      const key = `${device}:${task}`
+      this.clearConfirmation(key)
+      const timer = setTimeout(() => { this.recent.delete(key); this.changed() }, CONFIRMATION_MS)
+      timer.unref?.()
+      this.recent.set(key, { confirmation: { id, device, task, delivery, at: this.now() }, timer })
+      if (this.recent.size > LIMIT) this.clearConfirmation(this.recent.keys().next().value!)
+    })
+  }
+
+  private clearConfirmation(key: string): void {
+    const entry = this.recent.get(key)
+    if (entry) clearTimeout(entry.timer)
+    this.recent.delete(key)
+  }
+
   private fail(id: string, error: string): Promise<void> {
     return this.update(entries => entries.map(entry => entry.id === id ? { ...entry, error: error.slice(0, 240) } : entry))
   }
 
-  private update(change: (entries: StoredReply[]) => StoredReply[]): Promise<void> {
+  private update(change: (entries: StoredReply[]) => StoredReply[], saved?: () => void): Promise<void> {
     const write = this.writing.then(async () => {
       if (!this.available) throw new Error('Queued replies are unavailable.')
       const next = change(this.entries)
       if (next === this.entries) return
       await this.store.write(OUTBOX_FILE, next)
       this.entries = next
+      saved?.()
       this.changed()
     })
     this.writing = write.catch(() => undefined)

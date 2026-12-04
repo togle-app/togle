@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
-import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, RemoteTask } from '@shared/reach'
+import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, RemoteTask, ReplyOutboxSnapshot } from '@shared/reach'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -619,8 +619,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   queuedReplies() {
-    if (!this.replyQueueAvailable()) return []
-    return this.outbox.list().filter(reply => this.book?.get(reply.device) && !this.book.wasRemoved(reply.device))
+    return this.replyOutbox().queued
+  }
+
+  replyOutbox(): ReplyOutboxSnapshot {
+    if (!this.replyQueueAvailable()) return { queued: [], confirmations: [] }
+    const known = ({ device }: { device: string }) => this.book?.get(device) && !this.book.wasRemoved(device)
+    return { queued: this.outbox.list().filter(known), confirmations: this.outbox.confirmations().filter(known) }
   }
 
   cancelQueuedReply(device: string, id: string): Promise<void> {
@@ -1130,7 +1135,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           this.receivedReports.delete(device)
           this.clearAwaitingTaskReport(device)
         }
-        if (changed) for (const device of new Set(this.outbox.list().map(reply => reply.device))) {
+        if (changed) for (const device of new Set([...this.outbox.list(), ...this.outbox.confirmations()].map(reply => reply.device))) {
           if (book.wasRemoved(device)) void this.outbox.discard(device).catch(() => undefined)
         }
         const me = book.trusted(this.identity.device, this.now)
@@ -1324,7 +1329,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.shared.clear()
     this.online.clear()
     this.keys.clear()
-    if (this.outbox.list().length) void this.outbox.discard().catch(() => undefined)
+    if (this.outbox.list().length || this.outbox.confirmations().length) void this.outbox.discard().catch(() => undefined)
     this.checkPhoneRequests()
     this.problem = undefined
     void this.saveBook().catch(() => undefined)

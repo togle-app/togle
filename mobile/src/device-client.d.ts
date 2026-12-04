@@ -1,7 +1,7 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
-import type { QueuedRemoteReply, RemoteReplyResult } from '../../src/shared/reach';
+import type { QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
 
-export type { QueuedRemoteReply } from '../../src/shared/reach';
+export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
 
 export type Request = {
   id: string;
@@ -48,6 +48,7 @@ export type PhoneState = {
   problem?: string;
   devices: Device[];
   queuedReplies?: QueuedRemoteReply[];
+  replyConfirmations?: RemoteReplyConfirmation[];
 };
 
 export type DeviceStore = {

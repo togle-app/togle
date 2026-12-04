@@ -22,7 +22,7 @@ import {
   type ChangeDraft,
 } from './ChatDock';
 import { activityKey, ChatThread, type Answer } from './ChatThread';
-import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, Request, Task } from './device-client';
+import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, RemoteReplyConfirmation, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Spin, useStill } from './motion';
 import type {
@@ -276,6 +276,7 @@ export function Session({
   positions,
   onChat,
   queuedReplies = EMPTY_QUEUED,
+  confirmation,
   onQueueReply,
   onCancelReply,
 }: {
@@ -302,6 +303,7 @@ export function Session({
   positions?: Map<string, number>;
   onChat?(action: PhoneChatAction): Promise<PhoneChatResult>;
   queuedReplies?: QueuedRemoteReply[];
+  confirmation?: RemoteReplyConfirmation;
   onQueueReply?(message: PhoneReply): Promise<void>;
   onCancelReply?(reply: QueuedRemoteReply): Promise<void>;
 }) {
@@ -400,7 +402,8 @@ export function Session({
     key,
     task?.updatedAt?.toString(),
     kept,
-    task && JSON.stringify([task.state, activityRevision, queuedReplies.length, task.pending.map(item => item.id)]),
+    task && JSON.stringify([task.state, activityRevision, task.pending.map(item => item.id)]),
+    confirmation?.id,
   );
   // What was read stays while the computer is offline. A session an online computer no longer lists is not shown.
   const details =
@@ -737,6 +740,11 @@ export function Session({
               {onCancelReply && queuedReplies.length ? (
                 <QueuedReplies replies={queuedReplies} deviceName={() => host.name} onRemove={onCancelReply} />
               ) : null}
+              {confirmation && (
+                <Text accessibilityLiveRegion="polite" style={s.secondary}>
+                  {confirmation.delivery === 'queued' ? `Reply queued on ${host.name}.` : `Queued reply sent to ${host.name}.`}
+                </Text>
+              )}
               {pending ? (
                 <Appear on={opened.current} testID="chat-question" style={card}>
                   <Text

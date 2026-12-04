@@ -250,3 +250,17 @@ export interface QueuedRemoteReply {
   state: 'waiting' | 'sending' | 'failed'
   error?: string
 }
+
+/** The host confirmed a reply that was saved locally. */
+export interface RemoteReplyConfirmation {
+  id: string
+  device: string
+  task: string
+  delivery: PhoneDelivery
+  at: number
+}
+
+export interface ReplyOutboxSnapshot {
+  queued: QueuedRemoteReply[]
+  confirmations: RemoteReplyConfirmation[]
+}

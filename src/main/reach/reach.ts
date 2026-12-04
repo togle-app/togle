@@ -16,7 +16,7 @@ import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
-import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
+import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
@@ -1231,8 +1231,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   queuedReplies(device?: string, task?: string) {
-    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.accountPaused() || this.legacyBinding) return []
-    return this.outbox.list(device, task).filter(reply => this.book?.get(reply.device) && !this.book.wasRemoved(reply.device))
+    return this.replyOutbox().queued.filter(reply => (!device || reply.device === device) && (!task || reply.task === task))
+  }
+
+  replyOutbox(): ReplyOutboxSnapshot {
+    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.accountPaused() || this.legacyBinding)
+      return { queued: [], confirmations: [] }
+    const known = ({ device }: { device: string }) => this.book?.get(device) && !this.book.wasRemoved(device)
+    return { queued: this.outbox.list().filter(known), confirmations: this.outbox.confirmations().filter(known) }
   }
 
   cancelQueuedReply(device: string, id: string): Promise<void> {

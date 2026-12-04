@@ -59,12 +59,16 @@ export function usePhoneReportState(
   revision?: string,
   kept?: KeptReports,
   immediateRevision?: string,
+  confirmedReply?: string,
 ) {
   const keptKey = reportKey(host.device, session);
   const [report, setReport] = useState(() => kept?.get(keptKey)?.report);
   const [failure, setFailure] = useState<'unavailable' | 'request-time'>();
   const refreshRef = useRef<((coalesce?: boolean) => void) | undefined>(undefined);
-  const previous = useRef({ revision, immediateRevision });
+  const summary = { revision, immediateRevision, confirmedReply };
+  const latest = useRef(summary);
+  latest.current = summary;
+  const previous = useRef(summary);
   const confirmed = host.online && !host.tasksPending;
   const revoked = confirmed && (host.phoneReports !== true ||
     (session !== undefined && !host.tasks.some(task =>
@@ -80,6 +84,7 @@ export function usePhoneReportState(
   useEffect(() => {
     if (!share || !active) return;
 
+    previous.current = latest.current;
     const query: PhoneQuery = session
       ? { kind: 'session', task: session, view: 'chat' }
       : { kind: 'usage' };
@@ -117,7 +122,7 @@ export function usePhoneReportState(
     const cached = kept?.get(keptKey);
     const readAhead = cached?.readAhead;
     const age = readAhead ? Date.now() - readAhead.at : Infinity;
-    const reuse = kept && cached && readAhead && readAhead.revision === previous.current.revision &&
+    const reuse = !previous.current.confirmedReply && kept && cached && readAhead && readAhead.revision === previous.current.revision &&
       age >= 0 && age < READ_AHEAD_FRESH_MS;
     if (reuse) {
       keepReport(kept, keptKey, cached.report);
@@ -139,10 +144,11 @@ export function usePhoneReportState(
   }, [active, device, load, session, share, kept, keptKey]);
   useEffect(() => {
     const before = previous.current;
-    if (before.revision === revision && before.immediateRevision === immediateRevision) return;
-    previous.current = { revision, immediateRevision };
+    previous.current = { revision, immediateRevision, confirmedReply };
+    const accepted = confirmedReply !== undefined && before.confirmedReply !== confirmedReply;
+    if (!accepted && before.revision === revision && before.immediateRevision === immediateRevision) return;
     refreshRef.current?.(before.immediateRevision === immediateRevision);
-  }, [revision, immediateRevision]);
+  }, [revision, immediateRevision, confirmedReply]);
   const shown = revoked ? undefined : report;
   const status: ReportStatus = shown
     ? 'ready'

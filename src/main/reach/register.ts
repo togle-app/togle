@@ -144,7 +144,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:terminal-files', (device, task, files) => reach.terminalFiles(text(device, 'The device', 22), text(task, 'The task'), files as FileInput[]))
   handle('reach:send-files', (device, act, files) => reach.sendFiles(text(device, 'The device', 22), remoteMessage(act, true), files as FileInput[]))
   handle('reach:queue-reply', (device, act) => reach.queueReply(text(device, 'The device', 22), remoteMessage(act)))
-  handle('reach:queued-replies', () => reach.queuedReplies())
+  handle('reach:queued-replies', () => reach.replyOutbox())
   handle('reach:cancel-queued-reply', (device, id) => reach.cancelQueuedReply(text(device, 'The device', 22), text(id, 'The reply', 24)))
   handle('reach:agent-usage', device => reach.readAgentUsage(text(device, 'The device', 22)))
   handle('reach:send-code', async (email) => {

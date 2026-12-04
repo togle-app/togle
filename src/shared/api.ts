@@ -330,7 +330,7 @@ export interface TogleApi {
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */
   reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./reach').RemoteReplyResult | undefined>
   queueReachReply(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>): Promise<void>
-  queuedReachReplies(): Promise<import('./reach').QueuedRemoteReply[]>
+  queuedReachReplies(): Promise<import('./reach').ReplyOutboxSnapshot>
   cancelQueuedReachReply(device: string, reply: string): Promise<void>
   reachSendFiles(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>, files: import('./remote-attachments').FileInput[]): Promise<import('./phone-report').PhoneDelivery | undefined>
   /** The small notice window is told what to show: a task that waits or finished, or null for nothing. */

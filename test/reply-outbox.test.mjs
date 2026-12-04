@@ -104,6 +104,31 @@ test('a previously attempted reply stays ahead of messages queued afterward', as
   assert.deepEqual(sent, [{ ...first, createdAt: 1000 }, { ...second, createdAt: 2000 }])
 })
 
+test('a host confirmation is visible as the saved reply leaves the queue', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const disk = store()
+  const snapshots = []
+  const host = Promise.withResolvers()
+  const queue = new ReplyOutbox(disk, Date.now, () => {
+    snapshots.push({ pending: queue.list(), confirmations: queue.confirmations() })
+  }, () => 'ready', () => host.promise)
+  t.after(() => queue.stop())
+  await queue.load()
+  await queue.add(device, first)
+  await setImmediate()
+  assert.deepEqual(queue.confirmations(), [])
+
+  host.resolve('queued')
+  await setImmediate()
+  const confirmation = { device, task, id: first.id, delivery: 'queued', at: 1000 }
+  assert.deepEqual(snapshots.find(snapshot => !snapshot.pending.length), { pending: [], confirmations: [confirmation] })
+  assert.deepEqual(await disk.read(OUTBOX_FILE), [])
+  t.mock.timers.tick(29_999)
+  assert.deepEqual(queue.confirmations(), [confirmation])
+  t.mock.timers.tick(1)
+  assert.deepEqual(snapshots.at(-1), { pending: [], confirmations: [] })
+})
+
 test('a host refusal and revoked access are shown without retrying and can be removed', async t => {
   let readiness = 'wait'
   const received = []

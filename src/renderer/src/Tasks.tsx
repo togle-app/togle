@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
+import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
@@ -593,7 +593,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const reach = useReach()
   const listedRemote = useRemoteTasks(reach ? reach.available && reach.standing === 'member' : undefined)
   const remote = listedRemote ?? []
-  const queued = useReplyOutbox(reach?.available === true && reach.standing === 'member')
+  const replyOutbox = useReplyOutbox(reach?.available === true && reach.standing === 'member')
+  const queued = replyOutbox?.queued ?? null
   const remoteConnected = reach?.link === 'member' && reach.connection === 'on'
   const localFold = 'device:this-computer'
   const localFolded = folded.has(localFold)
@@ -1052,6 +1053,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             now={now}
             sessionMenu={manage(remoteKey(remoteSelected.device.device, remoteSelected.task.key), remoteSelected.task.title)}
             queued={queued?.filter(reply => reply.device === remoteSelected.device.device && reply.task === remoteSelected.task.key) ?? null}
+            confirmation={replyOutbox?.confirmations.find(reply => reply.device === remoteSelected.device.device && reply.task === remoteSelected.task.key)}
             connected={remoteConnected}
             onBack={() => setSelected(undefined)}
             act={remoteAct => api.reachAct(remoteSelected.device.device, remoteAct)}
@@ -2361,23 +2363,24 @@ type RemoteSend = Extract<RemoteAct, { what: 'send-message' }>
 type RemoteControl = Exclude<RemoteAct, RemoteSend>
 type RemoteReply = SentMessage & { action: RemoteSend; receipt?: PhoneDelivery; files?: Attached[] }
 const NO_REMOTE_REPLIES: RemoteReply[] = []
+const EMPTY_REPLY_OUTBOX: ReplyOutboxSnapshot = { queued: [], confirmations: [] }
 const remoteSends = new Map<string, Promise<void>>()
 
-function useReplyOutbox(member: boolean): QueuedRemoteReply[] | null {
-  const [queued, setQueued] = useState<QueuedRemoteReply[] | null>(null)
+function useReplyOutbox(member: boolean): ReplyOutboxSnapshot | null {
+  const [outbox, setOutbox] = useState<ReplyOutboxSnapshot | null>(null)
   useEffect(() => {
-    if (!member) { setQueued(null); return }
+    if (!member) { setOutbox(null); return }
     let read = 0
     const refresh = async () => {
       const turn = ++read
-      const replies = await api.queuedReachReplies().catch(() => [])
-      if (turn === read) setQueued(replies)
+      const snapshot = await api.queuedReachReplies().catch(() => EMPTY_REPLY_OUTBOX)
+      if (turn === read) setOutbox(snapshot)
     }
     void refresh()
     const stop = api.onReachChanged(() => void refresh())
     return () => { read++; stop() }
   }, [member])
-  return member ? queued : null
+  return member ? outbox : null
 }
 
 function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[]; waiting: (reply: QueuedRemoteReply) => string; problem: (error: string) => void }) {
@@ -2392,7 +2395,7 @@ function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[
 }
 
 /** A shared task, its current request, and the actions the host offers. */
-function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
+function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, confirmation, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; confirmation?: RemoteReplyConfirmation; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
@@ -2433,7 +2436,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
   const takeOverToken = handoff?.token
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
-  const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task, shared, connected && device.online, !showTerminal)
+  const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task, shared, connected && device.online, !showTerminal, confirmation?.id)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))
@@ -2697,6 +2700,9 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         )
       })}
       {!!queued?.length && <ReplyQueue replies={queued} waiting={() => `Queued for ${device.name}`} problem={setError} />}
+      {shared && confirmation && <p className="hint remote-answer" role="status">
+        {confirmation.delivery === 'queued' ? `Reply queued on ${device.name}.` : `Queued reply sent to ${device.name}.`}
+      </p>}
       {canCompose && (
         <div className="task-reply-place">
           {visibleSent.some(message => message.receipt === 'queued') && <p className="hint remote-answer" role="status">Message queued on {device.name}.</p>}
