@@ -4683,6 +4683,7 @@ async function checkRemoteEarlierHistory(T, agent) {
   await ui.wait(`${thread}?.textContent.includes('Revised message 72') && ${thread}.textContent.includes('Saved message 73')`)
   const refresh = (await ui.calls('reachSession')).slice(reads).find(call => call.args[3])
   assert.equal(refresh?.args[3].entries.length, 24, 'the refresh references the recent page')
+  assert.match(refresh?.args[3].token, /^[\w-]{43}$/, 'Chat sends the token for its cached page')
   for (const message of ['Saved message 25', 'Saved message 49', 'Saved message 50'])
     assert.ok(await ui.evaluate(`${thread}.textContent.includes('${message}')`), 'the refresh retains loaded messages')
   assert.equal(await ui.evaluate(`${thread}.textContent.includes('Saved message 72')`), false)

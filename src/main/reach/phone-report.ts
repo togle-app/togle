@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
+import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
@@ -25,6 +25,10 @@ export class PhoneMessageNotDispatched extends Error {}
 /** A queue action from the phone applies only to the list it actually saw. */
 export function queueRevision(messages: string[]): string {
   return createHash('sha256').update(JSON.stringify(messages)).digest('base64url')
+}
+
+export function chatCursorToken({ session, recorded, entries }: ChatCursor): string {
+  return createHash('sha256').update(JSON.stringify([session, recorded, entries])).digest('base64url')
 }
 
 const tokens = new Intl.NumberFormat()
@@ -154,9 +158,11 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
   return { entries: shown.reverse(), ...(first && (more || index >= 0) ? { earlier: historyBoundary(first) } : {}) }
 }
 
-export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<PhoneReport | undefined> {
+type BuiltReport = { report: PhoneReport; cursor?: ChatCursor & { token: string } }
+
+export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
   if (query.kind === 'usage') {
-    if (!accountUsage) return { kind: 'usage', agents: [] }
+    if (!accountUsage) return { report: { kind: 'usage', agents: [] } }
     const active = new Map(tasks.map(task => [task.runner, task.agent || task.runner]))
     for (const agent of installed) active.set(agent.runner, agent.name)
     const agents = await Promise.all([...active.entries()].slice(0, 20).map(async ([runner, name]) => ({
@@ -172,7 +178,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
       if (bytes > 160 * 1024) break
       shown.push(agent)
     }
-    return { kind: 'usage', agents: shown }
+    return { report: { kind: 'usage', agents: shown } }
   }
   const task = tasks.find(item => item.key === query.task)
   if (!task || (!task.mine && !includeTerminalHistory)) return
@@ -203,16 +209,19 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const updates = cursor && known ? page.entries.filter((_entry, index) => !known.has(cursor[index])) : page.entries
   const delta = updates.length < page.entries.length
   const replyCursor = delta && since?.compact && cursor && known ? cursor.map(entry => known.get(entry) ?? entry) : cursor
+  const recent = cursor && query.cursorToken !== undefined ? { session, recorded, entries: cursor, compact: true as const } : undefined
+  const cached = recent && { ...recent, token: chatCursorToken(recent) }
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
-  return { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
+  const report: PhoneReport = { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
     ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded,
       ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
-      ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}) } } : {}),
+      ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
       messages: queue.messages.slice(0, 20).map(message => {
         const words = hideSecrets(message.trim())
         return words.length > 320 ? words.slice(0, 319) + '…' : words
       }),
       ...(queue.note ? { note: text(queue.note, 220) } : {}) } } : {}) }
+  return { report, cursor: cached }
 }

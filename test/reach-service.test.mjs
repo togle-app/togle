@@ -1927,10 +1927,12 @@ test('a paired desktop reads a shared conversation from its host with remote act
 
   const recent = await other.readSession(hostId, task.key, undefined, undefined, null)
   assert.deepEqual(recent.activity, report.activity)
-  const { session, recorded, cursor } = recent.history
+  const { session, recorded, cursor, token } = recent.history
   assert.equal(cursor?.length, 3, 'the first recent page provides its refresh cursor')
+  assert.match(token, /^[\w-]{43}$/, 'the host offers a token for the page it shared')
   const since = { session, recorded, entries: cursor }
   let reportOnWire
+  let queryOnWire
   const capture = box => {
     if (box.from !== hostId) return
     const note = unlock(other.keyFor(other.book.get(hostId)), box)
@@ -1938,15 +1940,25 @@ test('a paired desktop reads a shared conversation from its host with remote act
   }
   other.link.on('box', capture)
   t.after(() => other.link.off('box', capture))
+  const readerId = other.state().me.device
+  const captureQuery = box => {
+    if (box.from !== readerId) return
+    const note = unlock(host.keyFor(host.book.get(readerId)), box)
+    if (note.kind === 'phone-read' && note.query?.task === task.key) queryOnWire = note.query
+  }
+  host.link.on('box', captureQuery)
+  t.after(() => host.link.off('box', captureQuery))
   const original = log.slice()
   log.splice(1, 2, { ...log[2], text: 'Updated layout check' }, { id: 4, at, kind: 'agent', text: 'Ready for review' })
   const reading = Promise.withResolvers(), reply = Promise.withResolvers()
   const detail = tasks.phone.detail
   tasks.phone.detail = async key => { reading.resolve(); await reply.promise; return detail(key) }
   let receivedAt
-  const pending = other.readSession(hostId, task.key, undefined, at => { receivedAt = at }, since)
+  const pending = other.readSession(hostId, task.key, undefined, at => { receivedAt = at }, { ...since, token })
   await reading.promise
   assert.equal(receivedAt, undefined)
+  assert.equal(queryOnWire.cursorToken, token)
+  assert.equal(queryOnWire.since, null, 'the reader sends a token without the row identifiers')
   tasks.phone.detail = detail
   const releasedAt = performance.timeOrigin + performance.now()
   reply.resolve()
@@ -1958,7 +1970,8 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.equal(changed.history.cursor[0], cursor[0], 'unchanged rows can be reused')
   assert.ok(!changed.history.cursor.includes(cursor[1]), 'removed rows leave the recent page')
   assert.deepEqual(reportOnWire.history.cursor, [0, ...changed.history.cursor.slice(1)], 'the wire reply uses a position for the cached row')
-  const unchanged = await other.readSession(hostId, task.key, undefined, undefined, { ...since, entries: changed.history.cursor })
+  const current = { ...since, entries: changed.history.cursor, token: changed.history.token }
+  const unchanged = await other.readSession(hostId, task.key, undefined, undefined, current)
   assert.equal(unchanged.history.delta, true)
   assert.deepEqual(unchanged.activity, [])
   assert.deepEqual(reportOnWire.history.cursor, [0, 1, 2], 'an unchanged page sends positions for all cached rows')
@@ -1968,7 +1981,29 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.equal(decodeSessionReport(wrongIndex, task.key, base), undefined, 'references must point inside the requested page')
   assert.deepEqual(unchanged.usage, report.usage)
   assert.equal(unchanged.model, report.model)
-  const different = await other.readSession(hostId, task.key, undefined, undefined, { ...since, session: 'x'.repeat(43) })
+  const retry = await other.readSession(hostId, task.key, undefined, undefined, { ...since, token })
+  assert.deepEqual(retry.activity, changed.activity, 'an older acknowledged page can still refresh after a newer reply')
+
+  host.chatCursors.clear()
+  const recovered = await other.readSession(hostId, task.key, undefined, undefined, current)
+  assert.equal(recovered.history.delta, undefined)
+  assert.deepEqual(recovered.activity.map(entry => entry.id), [1, 3, 4], 'a cache miss returns the full page in the same reply')
+  assert.equal(recovered.history.token, current.token)
+
+  const replyToReport = host.replyToReport
+  host.replyToReport = read => {
+    const { cursorToken: _unsupported, ...query } = read.query
+    return replyToReport.call(host, { ...read, query })
+  }
+  try {
+    const legacyHost = await other.readSession(hostId, task.key, undefined, undefined, current)
+    assert.deepEqual(legacyHost.activity, recovered.activity, 'a host that ignores tokens still returns the recent page')
+    assert.equal(legacyHost.history.token, undefined)
+  } finally { host.replyToReport = replyToReport }
+
+  const different = await other.readSession(hostId, task.key, undefined, undefined, { ...since, token, session: 'x'.repeat(43) })
+  assert.equal(queryOnWire.cursorToken, true, 'the reader offers a full cursor when its token does not match')
+  assert.equal(queryOnWire.since.session, 'x'.repeat(43))
   assert.equal(different.history.delta, undefined)
   assert.deepEqual(different.activity.map(entry => entry.id), [1, 3, 4])
   log.splice(0, log.length, ...original)
@@ -2005,6 +2040,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
     const legacyDelta = await until(() => legacyReport, 'the reply to a desktop using string cursors')
     assert.equal(legacyDelta.history.delta, true)
     assert.ok(legacyDelta.history.cursor.every(entry => typeof entry === 'string'))
+    assert.equal(legacyDelta.history.token, undefined)
   } finally { other.link.off('box', oldReader) }
 
   const transcript = Array.from({ length: 75 }, (_, index) => ({

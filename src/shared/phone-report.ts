@@ -4,9 +4,11 @@ import { chatAttachments, type ChatAttachment } from './remote-attachments'
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
 /** A reader that accepts compact replies lets the host refer to these entries by index. */
-export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true }
-/** A null cursor requests the recent page with a cursor for later refreshes. */
-export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null } | { kind: 'usage' }
+export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true; token?: string }
+/** A null `since` requests the recent page. `cursorToken` asks the host to remember the page (`true`) or reuse a previous cursor. */
+export type PhoneQuery =
+  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null; cursorToken?: string | true }
+  | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
 export const CHAT_PAGE_ENTRIES = 24
@@ -45,7 +47,7 @@ export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   usage: PhoneUsage
   queue?: PhoneQueue
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
-  history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true }
+  history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true; token?: string }
 }
 
 export type PhoneUsageReport = {
@@ -62,6 +64,8 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
     query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
     (query.longReplies === undefined || (query.view === 'chat' && query.longReplies === true)) &&
     (query.since === undefined || (query.view === 'chat' && query.older === undefined && (query.since === null || isChatCursor(query.since)))) &&
+    (query.cursorToken === undefined || (query.since !== undefined &&
+      (query.cursorToken === true || (query.since === null && historyId(query.cursorToken))))) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
@@ -79,7 +83,7 @@ const chatEntries = (value: unknown): value is string[] =>
 
 export function isChatCursor(value: unknown): value is ChatCursor {
   return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries) &&
-    (value.compact === undefined || value.compact === true)
+    (value.compact === undefined || value.compact === true) && (value.token === undefined || historyId(value.token))
 }
 
 const words = (value: unknown, max: number): value is string =>
@@ -127,8 +131,8 @@ export function isUsageReport(value: unknown): value is PhoneUsageReport {
 function isSessionHistory(value: unknown, count: number, since?: ChatCursor | null): boolean {
   if (!record(value) || !historyId(value.session) || typeof value.recorded !== 'boolean' ||
     (value.earlier !== undefined && !historyId(value.earlier)) || (value.before !== undefined && !historyId(value.before))) return false
-  if (value.cursor === undefined) return value.delta === undefined
-  if (value.before !== undefined || !chatEntries(value.cursor)) return false
+  if (value.cursor === undefined) return value.delta === undefined && value.token === undefined
+  if (value.before !== undefined || !chatEntries(value.cursor) || (value.token !== undefined && !historyId(value.token))) return false
   if (value.delta === undefined) return count === value.cursor.length
   if (value.delta !== true || !since || value.session !== since.session || value.recorded !== since.recorded) return false
   const known = new Set(since.entries)

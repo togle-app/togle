@@ -27,7 +27,7 @@ import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
-import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
+import { chatCursorToken, PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks, type TaskReport } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareGroup, type RelayPass } from './cloudflare'
@@ -126,6 +126,7 @@ const TERMINAL_REQUEST_MS = 25_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
 const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
+const CHAT_CURSOR_LIMIT = 128
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
 type TaskSharing = { timer?: ReturnType<typeof setTimeout>; sending: boolean; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
@@ -245,6 +246,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly taskPeers = new Map<string, TaskPeer>()
   private lastTaskReportAt = 0
   private readonly reporting = new Map<string, QueuedReport[]>()
+  private readonly chatCursors = new Map<string, ChatCursor>()
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
   private readonly pictureBytes = new Map<string, Promise<PictureData | null>>()
@@ -393,6 +395,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
 
   stop(): void {
     this.outbox.stop()
+    this.chatCursors.clear()
     this.groupRequest?.abort()
     this.endCloudflareInvitation()
     clearInterval(this.renewing)
@@ -1360,13 +1363,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (since !== undefined && (older !== undefined || (since !== null && !isChatCursor(since))))
       throw new Error('The recent conversation request is invalid.')
     const cursor: ChatCursor | null | undefined = since ? { ...since, compact: true } : since
+    const token = cursor?.token && chatCursorToken(cursor) === cursor.token ? cursor.token : undefined
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
       this.sessionReads.set(n, { device, task, older, since: cursor, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now,
-        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}), ...(cursor !== undefined ? { since: cursor } : {}) } })
+        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}),
+          ...(cursor !== undefined ? { since: token ? null : cursor, cursorToken: token ?? true } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
   }
@@ -2507,8 +2512,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const accountUsage = desktopUsage || (pass.role === 'phone' && this.options.accountUsage === true)
     const picture = query.kind === 'session' && pass.role === 'computer' && this.options.attachmentFolder
       ? (source: PictureSource) => this.offerPicture(pass.device, query.task, revision, source) : undefined
-    const report = await phoneReport(this.options.tasks!.phone!, tasks, query, includeQueue, accountUsage,
+    const cacheKey = (task: string, token: string) => JSON.stringify([pass.device, task, revision, token])
+    const read = query.kind === 'session' && typeof query.cursorToken === 'string'
+      ? { ...query, since: this.chatCursors.get(cacheKey(query.task, query.cursorToken)) ?? null } : query
+    const result = await phoneReport(this.options.tasks!.phone!, tasks, read, includeQueue, accountUsage,
       includeTerminalHistory, pass.role === 'computer', installed, picture).catch(() => undefined)
+    const report = result?.report
+    if (query.kind === 'session' && result?.cursor && allowed()) {
+      const key = cacheKey(query.task, result.cursor.token)
+      this.chatCursors.delete(key)
+      this.chatCursors.set(key, result.cursor)
+      while (this.chatCursors.size > CHAT_CURSOR_LIMIT) this.chatCursors.delete(this.chatCursors.keys().next().value!)
+    }
     await answer(includeQueue && report?.kind === 'session' && !shareQueue() ? { ...report, queue: undefined } : report)
   }
 

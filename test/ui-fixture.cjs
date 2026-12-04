@@ -657,10 +657,12 @@ module.exports = function install(fixture) {
           kind: (first + index) % 2 ? 'you' : 'agent', text: revised && first + index === 72 ? task.line : `Saved message ${first + index}` }))
         const cursor = since !== undefined ? activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
         const updates = since ? activity.filter((_entry, index) => !since.entries.includes(cursor[index])) : activity
+        const session = 's'.repeat(43)
+        const token = cursor && createHash('sha256').update(JSON.stringify([session, true, cursor])).digest('base64url')
         return clone({ kind: 'session', task: key, activity: updates, usage: { readings: [], limits: [] },
-          history: { session: 's'.repeat(43), recorded: true, ...(older ? { before: older.before } : {}),
+          history: { session, recorded: true, ...(older ? { before: older.before } : {}),
             ...(first > 1 ? { earlier: (older ? 'b' : 'a').repeat(43) } : {}),
-            ...(cursor ? { cursor } : {}), ...(updates.length < activity.length ? { delta: true } : {}) } })
+            ...(cursor ? { cursor, token } : {}), ...(updates.length < activity.length ? { delta: true } : {}) } })
       }
       const activity = [
         { id: 1, at, kind: 'you', text: 'Use the chart colors from the design.', delivery: 'delivered' },
