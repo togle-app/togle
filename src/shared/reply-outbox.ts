@@ -2,6 +2,7 @@ import { isDeviceId } from './courier-protocol'
 import type { QueuedRemoteReply, RemoteAct, RemoteReplyConfirmation } from './reach'
 import { attachmentId } from './remote-attachments'
 import type { PhoneDelivery } from './phone-report'
+import { isReplyReceiptMatches, replyReceiptDigest, REPLY_RECEIPT_CHECK_LIMIT, type ReplyReceiptCheck, type ReplyReceiptMatch } from './reply-receipts'
 
 type Message = Extract<RemoteAct, { what: 'send-message' }>
 type StoredReply = Omit<QueuedRemoteReply, 'state'> & { began?: number }
@@ -33,7 +34,7 @@ export class ReplyOutbox {
   private entries: StoredReply[] = []
   private writing: Promise<void> = Promise.resolve()
   private readonly busy = new Set<string>()
-  private readonly pendingWake = new Set<string>()
+  private readonly pendingWake = new Map<string, ReplyReceiptMatch[] | undefined>()
   private readonly sending = new Set<string>()
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly recent = new Map<string, { confirmation: RemoteReplyConfirmation; timer: ReturnType<typeof setTimeout> }>()
@@ -62,6 +63,17 @@ export class ReplyOutbox {
   confirmations(): RemoteReplyConfirmation[] {
     const since = this.now() - CONFIRMATION_MS
     return [...this.recent.values()].map(({ confirmation }) => confirmation).filter(confirmation => confirmation.at > since)
+  }
+
+  receiptChecks(device: string): ReplyReceiptCheck[] {
+    const checks: ReplyReceiptCheck[] = []
+    const now = this.now()
+    for (const reply of this.entries) {
+      if (reply.device !== device || reply.error || reply.began === undefined || reply.began + RECEIPT_WINDOW <= now) continue
+      checks.push({ id: reply.id, digest: replyReceiptDigest({ ...reply, createdAt: reply.began }) })
+      if (checks.length === REPLY_RECEIPT_CHECK_LIMIT) break
+    }
+    return checks
   }
 
   /** A reply already sent must keep the timestamp from its first attempt. */
@@ -97,14 +109,23 @@ export class ReplyOutbox {
     })
   }
 
-  wake(device: string): void {
-    if (this.stopped || !this.readable || this.retries.has(device)) return
+  wake(device: string, receipts?: unknown): void {
+    const matches = isReplyReceiptMatches(receipts) ? receipts.map(({ id, digest, delivery }) => ({ id, digest, delivery })) : undefined
+    if (!this.available || (!matches && this.retries.has(device))) return
     if (!this.entries.some(reply => reply.device === device && !reply.error)) return
-    if (this.busy.has(device)) { this.pendingWake.add(device); return }
+    if (this.busy.has(device)) {
+      if (matches || !this.pendingWake.has(device)) this.pendingWake.set(device, matches)
+      return
+    }
     this.busy.add(device)
-    void this.flush(device).catch(() => this.retry(device)).finally(() => {
+    const flush = async () => {
+      if (matches) await this.applyReceipts(device, matches)
+      if (!this.retries.has(device)) await this.flush(device)
+    }
+    void flush().catch(() => this.retry(device)).finally(() => {
       this.busy.delete(device)
-      if (this.pendingWake.delete(device)) this.wake(device)
+      const pending = this.pendingWake.get(device)
+      if (this.pendingWake.delete(device)) this.wake(device, pending)
     })
   }
 
@@ -112,6 +133,7 @@ export class ReplyOutbox {
     this.stopped = true
     for (const timer of this.retries.values()) clearTimeout(timer)
     this.retries.clear()
+    this.pendingWake.clear()
     for (const key of this.recent.keys()) this.clearConfirmation(key)
     return this.writing
   }
@@ -158,19 +180,39 @@ export class ReplyOutbox {
     }
   }
 
-  private complete({ device, task, id }: StoredReply, delivery: PhoneDelivery): Promise<void> {
+  private applyReceipts(device: string, receipts: ReplyReceiptMatch[]): Promise<void> {
+    const confirmed: { reply: StoredReply; delivery: PhoneDelivery }[] = []
+    const matches = new Map(receipts.map(match => [match.id, match]))
     return this.update(entries => {
-      const remaining = entries.filter(reply => reply.id !== id)
-      return remaining.length === entries.length ? entries : remaining
+      const now = this.now()
+      const remaining = entries.filter(reply => {
+        const match = matches.get(reply.id)
+        if (!match || reply.device !== device || reply.error || reply.began === undefined || reply.began + RECEIPT_WINDOW <= now ||
+          match.digest !== replyReceiptDigest({ ...reply, createdAt: reply.began })) return true
+        confirmed.push({ reply, delivery: match.delivery })
+        return false
+      })
+      return confirmed.length ? remaining : entries
     }, () => {
-      if (this.stopped) return
-      const key = `${device}:${task}`
-      this.clearConfirmation(key)
-      const timer = setTimeout(() => { this.recent.delete(key); this.changed() }, CONFIRMATION_MS)
-      timer.unref?.()
-      this.recent.set(key, { confirmation: { id, device, task, delivery, at: this.now() }, timer })
-      if (this.recent.size > LIMIT) this.clearConfirmation(this.recent.keys().next().value!)
+      for (const { reply, delivery } of confirmed) this.confirm(reply, delivery)
     })
+  }
+
+  private complete(reply: StoredReply, delivery: PhoneDelivery): Promise<void> {
+    return this.update(entries => {
+      const remaining = entries.filter(item => item.id !== reply.id)
+      return remaining.length === entries.length ? entries : remaining
+    }, () => this.confirm(reply, delivery))
+  }
+
+  private confirm({ device, task, id }: StoredReply, delivery: PhoneDelivery): void {
+    if (this.stopped) return
+    const key = `${device}:${task}`
+    this.clearConfirmation(key)
+    const timer = setTimeout(() => { this.recent.delete(key); this.changed() }, CONFIRMATION_MS)
+    timer.unref?.()
+    this.recent.set(key, { confirmation: { id, device, task, delivery, at: this.now() }, timer })
+    if (this.recent.size > LIMIT) this.clearConfirmation(this.recent.keys().next().value!)
   }
 
   private clearConfirmation(key: string): void {

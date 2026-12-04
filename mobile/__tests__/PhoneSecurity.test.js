@@ -620,7 +620,12 @@ test('a dropped host settles a pending phone action as unconfirmed right away', 
   }
 });
 
-test.each([true, false])('a saved phone reply waits for a new host report after restart (Chat allowed %s)', async allowed => {
+test.each([
+  { allowed: true, receipt: 'missing' },
+  { allowed: true, receipt: 'matching' },
+  { allowed: true, receipt: 'different' },
+  { allowed: false, receipt: 'missing' },
+])('a saved phone reply waits for a new host report after restart (Chat allowed $allowed, receipt $receipt)', async ({ allowed, receipt }) => {
   jest.useFakeTimers();
   const values = new Map();
   const store = {
@@ -663,12 +668,19 @@ test.each([true, false])('a saved phone reply waits for a new host report after 
       await jest.advanceTimersByTimeAsync(0);
       restarted.link.emit('online', hostId, true);
       now = 3_000;
-      await restarted.receive(summary(3, true));
+      const greeting = restarted.phone.send.mock.calls.map(([, note]) => note).findLast(note => note.kind === 'want');
+      expect(greeting.replyChecks).toEqual([{ id: message.id, digest: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) }]);
+      const confirmation = { ...greeting.replyChecks[0], delivery: 'sent' };
+      if (receipt === 'different') confirmation.digest = 'z'.repeat(43);
+      await restarted.receive({ ...summary(3, true), ...(receipt === 'missing' ? {} : { replyReceipts: [confirmation] }) });
       await jest.advanceTimersByTimeAsync(0);
-      expect(attempts()).toHaveLength(2);
-      expect(attempts()[1].act).toEqual(attempts()[0].act);
-      await restarted.receive({ kind: 'acted', n: attempts()[1].n, ok: true, delivery: 'sent' });
-      await jest.advanceTimersByTimeAsync(0);
+      if (receipt === 'matching') expect(attempts()).toHaveLength(1);
+      else {
+        expect(attempts()).toHaveLength(2);
+        expect(attempts()[1].act).toEqual(attempts()[0].act);
+        await restarted.receive({ kind: 'acted', n: attempts()[1].n, ok: true, delivery: 'sent' });
+        await jest.advanceTimersByTimeAsync(0);
+      }
     }
     expect(restarted.phone.queuedReplies()).toEqual([]);
   } finally {

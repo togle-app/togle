@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
-import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, RemoteTask, ReplyOutboxSnapshot } from '@shared/reach'
+import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -24,11 +24,12 @@ import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
 import {
   applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
-  taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListCurrent, type TaskListDelta, type TaskListRequest,
+  taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListCurrent, type TaskListDelta, type TaskListReport, type TaskListRequest,
   type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
+import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
@@ -81,7 +82,7 @@ type PhoneRead = {
 /** What passes between two devices, inside a locked box. */
 type Note =
   | ({ kind: 'book'; book: BookData; relayPass?: unknown } & TaskSyncFeatures)
-  | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean; phoneChatChanges?: true }
+  | TaskListReport
   | TaskListDelta
   | TaskListCurrent
   | TaskListRequest
@@ -761,13 +762,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.awaitingTaskReports.delete(device)
   }
 
-  private acceptTaskReport(report: DeviceTasks): void {
+  private acceptTaskReport(report: DeviceTasks, replyReceipts?: ReplyReceiptMatch[]): void {
     const { device, at } = report
     this.clearTaskRecovery(device)
     this.clearAwaitingTaskReport(device)
     if (!this.receivedReports.has(device) || this.remote.get(device)?.at !== at) this.receivedReports.set(device, this.now)
     this.remote.set(device, report)
-    this.outbox.wake(device)
+    this.outbox.wake(device, replyReceipts)
     this.checkPhoneRequests()
     this.emit('changed')
   }
@@ -1024,7 +1025,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private wantTasks(device: string, request: Pick<TaskListRequest, 'greeting' | 'base' | 'resume'> = {}): Promise<void> {
-    return this.send(device, { kind: 'want', at: this.now, ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}), ...request },
+    const phone = this.options.kind === 'phone'
+    const checks = phone && this.options.cloudflareOnly && !this.receivedReports.has(device) ? this.outbox.receiptChecks(device) : []
+    return this.send(device, { kind: 'want', at: this.now, ...(phone ? TASK_SYNC_FEATURES : {}), ...request,
+      ...(checks.length ? { replyChecks: checks } : {}) },
       this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
   }
 
@@ -1168,7 +1172,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {})
-        })
+        }, note.replyReceipts)
         return
       }
       case 'task-changes': {
@@ -1185,7 +1189,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const merged = applyTaskChanges(previous.tasks, note)
         const snapshot = merged && readTaskSnapshot(merged)
         if (!snapshot?.deltaBase) return this.recoverTaskReport(pass.device, previous.at)
-        this.acceptTaskReport({ ...previous, ...snapshot, name: pass.name, role: pass.role, online: true, at: note.at })
+        this.acceptTaskReport({ ...previous, ...snapshot, name: pass.name, role: pass.role, online: true, at: note.at }, note.replyReceipts)
         return
       }
       case 'tasks-current': {
@@ -1194,7 +1198,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const pending = this.awaitingTaskReports.get(pass.device)?.resume
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
-          this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })
+          this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at }, note.replyReceipts)
         return
       }
       case 'want':

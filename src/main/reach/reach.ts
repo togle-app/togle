@@ -38,12 +38,13 @@ import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from '@shared/reply-outbox'
+import { isReplyReceiptChecks, replyReceiptDigest, type ReplyReceiptCheck, type ReplyReceiptMatch } from '@shared/reply-receipts'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
 import {
   applyTaskChanges, isTaskReportToken, isTaskResume, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS,
   TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, taskReportToken, taskResumeRequest, validTaskChanges,
-  waitForTaskReport, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListRequest, type TaskReport,
+  waitForTaskReport, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListReport, type TaskListRequest,
   type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
@@ -116,7 +117,7 @@ type AttachmentData = string | Buffer
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
 type Note =
   | ({ kind: 'book'; book: BookData; relayPass?: RelayPass } & TaskSyncFeatures)
-  | ({ kind: 'tasks'; at: number } & TaskReport)
+  | TaskListReport
   | TaskListDelta
   | TaskListCurrent
   | TaskListRequest
@@ -157,6 +158,9 @@ type TaskPeer = {
   recovery?: { at: number; timer?: ReturnType<typeof setTimeout> }
 }
 type PhoneReceipt = { request: string; until: number; delivery?: PhoneDelivery }
+function unavailablePhoneReceipt(): never {
+  throw new Error('This computer could not verify the message receipt. Check the conversation before sending again.')
+}
 type ActResult = {
   delivery?: PhoneDelivery
   startedTask?: string
@@ -2306,10 +2310,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const computer = this.options.kind === 'computer'
     const pass = this.book?.trusted(device, this.now)
     let resume: TaskResumeRequest | undefined
-    const send = () => this.send(device, {
-      kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
-      ...(computer && greeting ? { greeting: true } : {}), ...(base === undefined ? {} : { base }), ...(resume ? { resume } : {})
-    }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
+    const send = () => {
+      const checks = computer && this.options.cloudflareOnly && !this.receivedReports.has(device) ? this.outbox.receiptChecks(device) : []
+      return this.send(device, {
+        kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
+        ...(computer && greeting ? { greeting: true } : {}), ...(base === undefined ? {} : { base }), ...(resume ? { resume } : {}),
+        ...(checks.length ? { replyChecks: checks } : {})
+      }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
+    }
     if (computer && greeting && this.options.cloudflareOnly && pass && pass.role !== 'phone' &&
         !this.receivedReports.has(device)) {
       const peer = this.taskPeer(device)
@@ -2321,13 +2329,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return send()
   }
 
-  private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, deltaFrom = updated ? true : undefined, resume }: {
-    updated?: () => Promise<TaskView[]>; revision?: number; deltaFrom?: true | number; resume?: TaskResumeRequest
+  private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, deltaFrom = updated ? true : undefined, resume, replyChecks }: {
+    updated?: () => Promise<TaskView[]>; revision?: number; deltaFrom?: true | number; resume?: TaskResumeRequest; replyChecks?: ReplyReceiptCheck[]
   } = {}): Promise<void> {
     const peer = this.taskPeer(pass.device)
     // A publication queued behind a full reply reads the tasks after that reply.
     const read = peer.sending && updated ? () => this.localTasks() : updated
-    const publish = () => this.publishTasks(pass, peer, read, revision, deltaFrom, resume)
+    const publish = () => this.publishTasks(pass, peer, read, revision, deltaFrom, resume, replyChecks)
     const sending = peer.sending ? peer.sending.catch(() => undefined).then(publish) : publish()
     peer.sending = sending
     return sending.finally(() => {
@@ -2337,7 +2345,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     })
   }
 
-  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number, deltaFrom?: true | number, resume?: TaskResumeRequest): Promise<void> {
+  private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number,
+    deltaFrom?: true | number, resume?: TaskResumeRequest, replyChecks?: ReplyReceiptCheck[]): Promise<void> {
     const canAct = this.canActFrom(pass.device)
     const current = () => revision === this.sharingRevision && this.taskPeers.get(pass.device) === peer && canAct === this.canActFrom(pass.device)
     if (!current()) return
@@ -2346,6 +2355,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const reports = phone && this.canShareReports('phone')
     const desktopReports = pass.role === 'computer' && this.canShareReports('computer')
     const desktopChat = canAct && desktopReports && this.acceptsChat('computer', 'send-message') && this.phoneChatOn()
+    const receiptLookup = replyChecks ? this.matchReplyReceipts(pass, replyChecks).catch(() => []) : undefined
     const list = phone && !choices && !reports ? [] : await (updated ? updated() : this.localTasks())
     if (!current()) return
     const terminalAllowed = pass.role === 'computer' && this.canHostTerminal(pass.device)
@@ -2373,6 +2383,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       if (offer?.kind === 'terminal' && offer.token && !offer.interrupts) task.takeOverToken = offer.token
     }
     const start = terminalAllowed ? await this.startOffer(pass.device) : undefined
+    const receipts = receiptLookup && await receiptLookup
     if (!current() || chatAllowed !== this.deviceAllowed('chat', pass.device)) return
     const root = this.sharingFolder()
     const groups = root && pass.role === 'computer' && this.options.tasks?.groups
@@ -2394,11 +2405,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const previous = peer.sent?.revision === revision ? peer.sent : undefined
     const previousReply = previous?.resumeReply
     const timeout = this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined
+    const sendReport = (note: TaskListReport | TaskListCurrent | TaskListDelta) =>
+      this.send(pass.device, receipts?.length ? { ...note, replyReceipts: receipts } : note, timeout)
     // A retry of the same greeting keeps the report's version in case both replies arrive.
     if (resume && previousReply && previous?.snapshot === snapshot && matchesTaskResume(previousReply.resume, resume, resume.base) &&
-        (previousReply.kind === 'tasks-current' || resume.changes === true)) return this.send(pass.device, previousReply, timeout)
+        (previousReply.kind === 'tasks-current' || resume.changes === true)) return sendReport(previousReply)
     // A matching base confirms the peer already has this snapshot.
-    if (!resume && previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
+    if (!resume && !receipts?.length && previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
     const { tasks: published, ...publishedSettings } = report
     const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
@@ -2415,15 +2428,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const base = resumeBase ?? (allowChanges ? previous : undefined)
     const changes = !unchanged && peer.changeOptions && base?.metadata === metadata
       ? taskChanges(base.tasks, published, peer.changeOptions) : undefined
-    const delta: Note | undefined = changes && base ? { kind: 'task-changes', at, base: base.at, ...changes,
+    const delta: TaskListDelta | undefined = changes && base ? { kind: 'task-changes', at, base: base.at, ...changes,
       ...(resumeBase && confirmation ? { resume: confirmation } : {}) } : undefined
-    const note: Note = unchanged && confirmation ? { kind: 'tasks-current', at, resume: confirmation } :
+    const note: TaskListReport | TaskListCurrent | TaskListDelta = unchanged && confirmation ? { kind: 'tasks-current', at, resume: confirmation } :
       delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot) ? delta : { kind: 'tasks', ...report, at }
     const resumeReply = note.kind === 'tasks-current' || (note.kind === 'task-changes' && note.resume) ? note : undefined
     const publication = { at, revision, snapshot, metadata, tasks: published, resumeReply }
     peer.sent = undefined
     peer.unconfirmed = publication
-    await this.send(pass.device, note, timeout)
+    await sendReport(note)
     if (current()) {
       peer.sent = publication
       peer.unconfirmed = undefined
@@ -2538,7 +2551,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     for (const pass of ready) void this.sendTasks(pass, { updated: read, revision }).catch(() => undefined)
   }
 
-  private acceptTaskReport(report: DeviceTasks): void {
+  private acceptTaskReport(report: DeviceTasks, replyReceipts?: ReplyReceiptMatch[]): void {
     const { device } = report
     const peer = this.taskPeers.get(device)
     if (peer) {
@@ -2551,7 +2564,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     this.remote.set(device, report)
     this.receivedReports.add(device)
-    this.outbox.wake(device)
+    this.outbox.wake(device, replyReceipts)
     this.checkRemoteRequests()
     this.emit('changed')
   }
@@ -2672,7 +2685,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           ...(this.options.kind === 'computer' && note.agentUsage === true ? { agentUsage: true } : {}),
           ...(this.options.kind === 'computer' && startOfferValid(note.start) ? { start: note.start } : {}),
           ...(groups ? { groups } : {})
-        })
+        }, note.replyReceipts)
         return
       }
       case 'task-changes': {
@@ -2689,7 +2702,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const tasks = applyTaskChanges(previous.tasks, note)
         if (!tasks) return this.recoverTaskReport(pass, previous.at)
         if (!resumed && !this.receivedReports.has(pass.device)) return this.recoverTaskReport(pass, note.at)
-        this.acceptTaskReport({ ...previous, name: pass.name, role: pass.role, online: true, tasks, at: note.at })
+        this.acceptTaskReport({ ...previous, name: pass.name, role: pass.role, online: true, tasks, at: note.at }, note.replyReceipts)
         return
       }
       case 'tasks-current': {
@@ -2698,7 +2711,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const pending = this.taskPeers.get(pass.device)?.awaitingReport?.resume
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
-          this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at })
+          this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at }, note.replyReceipts)
         return
       }
       case 'want': {
@@ -2721,7 +2734,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         // Full recovery can be queued while a greeting or a reply for a known base is in flight.
         if (requests.has('full') || (key && requests.has(key))) return
         if (key) requests.add(key)
-        try { await this.sendTasks(pass, { deltaFrom, resume }) } catch { /* The peer can request another full list. */ }
+        const replyChecks = this.options.cloudflareOnly && isReplyReceiptChecks(note.replyChecks) ? note.replyChecks : undefined
+        try { await this.sendTasks(pass, { deltaFrom, resume, replyChecks }) } catch { /* The peer can request another full list. */ }
         finally { if (key) requests.delete(key) }
         return
       }
@@ -2888,7 +2902,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (!Number.isSafeInteger(created) || created + PHONE_RETRY_MS <= now)
       throw new Error('This message is too old to retry. Check the conversation on your computer.')
     if (created > now + ACT_FRESH_MS) throw new Error(REQUEST_TIME_ERROR)
-    const request = createHash('sha256').update(JSON.stringify([act.task, act.text, act.quote, act.createdAt, ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
+    const request = replyReceiptDigest(act)
     const previous = this.phoneSends.get(key)
     if (previous) {
       if (previous.request !== request) throw new Error('That message was already sent.')
@@ -2932,16 +2946,33 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
   }
 
+  private async matchReplyReceipts(pass: Pass, checks: ReplyReceiptCheck[]): Promise<ReplyReceiptMatch[]> {
+    const allowed = () => !this.accountPaused() && !this.legacyBinding && this.canActFrom(pass.device) &&
+      this.deviceAllowed('chat', pass.device) && this.phoneChatOn() && this.acceptsChat(pass.role, 'send-message') &&
+      this.connectedDevice(pass.device, pass.role)
+    if (!allowed()) return []
+    const saved = await this.readPhoneReceipts()
+    if (!allowed()) return []
+    return checks.flatMap(({ id, digest }) => {
+      const receipt = saved.get(`${pass.device}:${id}`)
+      return receipt?.delivery && receipt.request === digest ? [{ id, digest, delivery: receipt.delivery }] : []
+    })
+  }
+
+  private async readPhoneReceipts(): Promise<Map<string, PhoneReceipt>> {
+    const saved = await this.options.store.read<[string, PhoneReceipt][]>('reach-phone-receipts').catch(unavailablePhoneReceipt)
+    if (saved !== null && (!Array.isArray(saved) || !saved.every(row => Array.isArray(row) && row.length === 2 &&
+      typeof row[0] === 'string' && typeof row[1]?.request === 'string' && Number.isSafeInteger(row[1].until) &&
+      (row[1].delivery === undefined || row[1].delivery === 'sent' || row[1].delivery === 'queued')))) unavailablePhoneReceipt()
+    const now = this.now
+    return new Map((saved ?? []).filter(([, receipt]) => receipt.until > now))
+  }
+
   /** Reserve before dispatch and persist the acknowledgment after it. If the host stopped between them,
    * a retry reports uncertainty. Only request digests and delivery states go to the encrypted store. */
   private phoneReceipt(key: string, request: string, until: number, outcome?: PhoneDelivery | 'rejected'): Promise<PhoneDelivery | undefined> {
     const update = this.savingReceipts.then(async () => {
-      const unavailable = (): never => { throw new Error('This computer could not verify the message receipt. Check the conversation before sending again.') }
-      const saved = await this.options.store.read<[string, PhoneReceipt][]>('reach-phone-receipts').catch(unavailable)
-      if (saved !== null && (!Array.isArray(saved) || !saved.every(row => Array.isArray(row) && row.length === 2 &&
-        typeof row[0] === 'string' && typeof row[1]?.request === 'string' && Number.isSafeInteger(row[1].until) &&
-        (row[1].delivery === undefined || row[1].delivery === 'sent' || row[1].delivery === 'queued')))) unavailable()
-      const receipts = new Map((saved ?? []).filter(([, receipt]) => receipt.until > this.now))
+      const receipts = await this.readPhoneReceipts()
       const previous = receipts.get(key)
       if (previous) {
         if (previous.request !== request) throw new Error('That message was already sent.')
@@ -2952,7 +2983,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       }
       if (outcome === 'rejected') receipts.delete(key)
       else receipts.set(key, { request, until, delivery: outcome })
-      await this.options.store.write('reach-phone-receipts', [...receipts]).catch(unavailable)
+      await this.options.store.write('reach-phone-receipts', [...receipts]).catch(unavailablePhoneReceipt)
       return outcome === 'rejected' ? undefined : outcome
     })
     this.savingReceipts = update.then(() => undefined, () => undefined)

@@ -427,6 +427,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
 async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, desktopReconnect = false) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
+  const memberKinds = new Map()
   const credentials = new Map()
   const attempted = []
   const setups = []
@@ -501,10 +502,12 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
               send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()] })
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
               members.set(member.device, ws)
+              memberKinds.set(member.device, member.kind)
               return
             }
             if (frame.t === 'devices') {
-              send({ t: 'ok', id: frame.id, devices: [...members.keys()].map(device => ({ device, online: true })) })
+              send({ t: 'ok', id: frame.id, devices: [...members.keys()].filter(device => !frame.device || frame.device === device)
+                .map(device => ({ device, kind: memberKinds.get(device), online: true })) })
               return
             }
             assert.equal(frame.t, 'send')
@@ -519,6 +522,7 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
         ws.on('close', () => {
           if (members.get(member.device) !== ws) return
           members.delete(member.device)
+          memberKinds.delete(member.device)
           for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: false }))
         })
       })
@@ -1185,6 +1189,62 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     releaseRoster?.()
     finish()
   }
+  assert.deepEqual(fast.errors, [])
+})
+
+test('a Cloudflare task refresh confirms a delivered reply without sending its text again', async t => {
+  const manager = makeIdentity()
+  const server = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const { device, sign, agree } = server
+  const pass = issuePass(manager, { device, sign, agree, name: 'Linux host', role: 'server' })
+  assert.ok(book.add(pass))
+  const key = pairKey(manager, pass)
+  const attempts = []
+  let heldReceipt
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
+    const note = unlock(key, box)
+    if (box.from === manager.device && note.kind === 'act' && note.act.what === 'send-message') attempts.push(note.act)
+    if (box.from === device && note.kind === 'acted' && note.delivery === 'sent' && !heldReceipt) {
+      heldReceipt = note
+    } else forward()
+    reply()
+  })
+  const desktopStore = memoryStore()
+  desktopStore.values.set('reach-identity', manager)
+  desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const hostStore = memoryStore()
+  const sharingKey = 'fixture-sharing-key'
+  hostStore.values.set('reach-identity', server)
+  hostStore.values.set('reach-book', { standing: 'member', book: book.for(pass), relayPass: issueRelayPass(manager, account, pass), sharingKey })
+  hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+  const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Review', folder: os.tmpdir(),
+    state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
+  const delivered = []
+  const hostOptions = { courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
+    hostedBeta: true, desktopActivity: true, phoneActivity: true, phonePilot: true, phoneMessages: true,
+    tasks: { list: async () => [task], phone: {}, phoneMessage: async (_task, text) => { delivered.push(text); return 'sent' } } }
+  let host = new Reach(hostOptions)
+  t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
+  fast.allowServer()
+  await desktop.start()
+  await host.start()
+  const shared = () => desktop.remoteTasks().find(item => item.device === device)
+  await until(() => shared()?.online && shared().tasks.some(item => item.canSend), 'the live shared session')
+  const message = { what: 'send-message', task: task.key, id: 'a'.repeat(24), createdAt: Date.now(), text: 'Review both changes' }
+  const result = desktop.sendReply(device, message).then(value => ({ value }), error => ({ error }))
+  await until(() => heldReceipt, 'the relay to hold the host confirmation')
+  host.stop()
+  assert.deepEqual(await result, { value: 'waiting' })
+
+  host = new Reach(hostOptions)
+  await host.start()
+  await until(() => shared()?.online && !desktop.queuedReplies(device).length, 'the host to confirm the saved reply during reconnect')
+  assert.deepEqual(attempts, [message], 'the original message is the only one that carries the reply text')
+  assert.deepEqual(delivered, [message.text])
+  assert.equal(desktop.replyOutbox().confirmations[0]?.id, message.id)
   assert.deepEqual(fast.errors, [])
 })
 

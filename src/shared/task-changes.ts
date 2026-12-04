@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { canonical } from './canonical-json'
 import type { DeviceTasks, RemoteTask } from './reach'
+import type { ReplyReceiptCheck, ReplyReceiptMatch } from './reply-receipts'
 import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, taskReportTime, type TaskStatusChange } from './task-summaries'
 
 // A recent order sorts the existing tasks by their updated timestamps.
@@ -10,9 +11,11 @@ export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; t
 export type TaskResume = { base: number; nonce: string }
 export type TaskResumeRequest = TaskResume & { changes?: true; snapshotToken?: string }
 export type TaskReport = Omit<DeviceTasks, 'device' | 'name' | 'role' | 'online' | 'at'>
-export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number; resume?: TaskResumeRequest } & TaskSyncFeatures
-export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume }
-export type TaskListDelta = { kind: 'task-changes'; base: number; at: number; resume?: TaskResume } & TaskChanges
+type ReplyReceipts = { replyReceipts?: ReplyReceiptMatch[] }
+export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number; resume?: TaskResumeRequest; replyChecks?: ReplyReceiptCheck[] } & TaskSyncFeatures
+export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume } & ReplyReceipts
+export type TaskListDelta = { kind: 'task-changes'; base: number; at: number; resume?: TaskResume } & TaskChanges & ReplyReceipts
+export type TaskListReport = { kind: 'tasks'; at: number } & TaskReport & ReplyReceipts
 export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, taskResume: true } as const
 // Give the first list and its relay acknowledgments the same window before recovery.
 export const TASK_REPORT_WAIT_MS = 2_000
