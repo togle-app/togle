@@ -212,6 +212,37 @@ test('foreground checks immediately, and a usable network change bypasses backof
   expect(sockets).toHaveLength(3);
 });
 
+test.each([
+  { pending: undefined, label: 'a fresh roster request' },
+  { pending: 'devices', label: 'a pending roster request' },
+  { pending: 'ping', label: 'a pending keepalive' },
+])('resuming gives $label five seconds to prove the socket is alive', async ({ pending }) => {
+  const { link, sockets, foreground } = fixture({
+    admission: async () => 'relay-admission', delays: [10], liveness: { every: 200, timeout: 10_000 },
+  });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [socket] = sockets;
+    welcome(socket, { autoPong: pending === 'ping' });
+    if (pending) await jest.advanceTimersByTimeAsync(300);
+
+    foreground();
+    expect(socket.sent.map(frame => frame.t)).toEqual([pending ?? 'devices']);
+    await jest.advanceTimersByTimeAsync(2_000);
+    foreground();
+    await jest.advanceTimersByTimeAsync(2_999);
+    expect(socket.close).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(20);
+    expect(sockets).toHaveLength(2);
+    expect(link.state).toBe('connecting');
+  } finally {
+    link.stop();
+  }
+});
+
 test('foreground refreshes the roster and keeps a live update newer than a delayed roster reply', async () => {
   const { link, sockets, foreground } = fixture();
   const [socket] = sockets;

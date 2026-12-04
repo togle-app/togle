@@ -5,6 +5,7 @@ export const RENEW_WITHIN_MS = 5 * 86_400_000
 
 export const RELAY_RETRY_DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 export const CLOUDFLARE_RETRY_DELAYS = [250, ...RELAY_RETRY_DELAYS.slice(1)]
+export const RESUME_TIMEOUT_MS = 5_000
 
 export function requestIsFresh(at: number, now: number, windowMs: number): boolean {
   return Number.isFinite(at) && Math.abs(now - at) <= windowMs

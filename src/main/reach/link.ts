@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS } from '@shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 import { relayAgent } from './relay-http'
@@ -57,7 +57,6 @@ export interface LinkOptions {
 }
 
 const PRESENCE = { every: 20_000, timeout: 12_000 }
-const RESUME_TIMEOUT_MS = 5_000
 const PONG_TIMEOUT_MS = 5_000
 const PINGS_BETWEEN_ROSTER_CHECKS = 2
 /** Refusals that another try would only repeat. */

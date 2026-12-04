@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS } from '../../src/shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -72,7 +72,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
   private livenessTimer?: ReturnType<typeof setTimeout>
-  private probing?: { roster: boolean }
+  private probing?: { resumed: boolean }
   private rosterDue = false
   private keepaliveUnavailable = false
   private presenceRevision = 0
@@ -309,29 +309,38 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.livenessTimer.unref?.()
   }
 
-  private async probe(socket: WebSocket, roster = false): Promise<void> {
+  private async probe(socket: WebSocket, resumed = false): Promise<void> {
     if (!this.wanted || socket !== this.socket) return
-    if (this.probing) {
-      if (roster) this.probing.roster = true
-      return
-    }
-    clearTimeout(this.livenessTimer)
-    const check = { roster }
-    this.probing = check
     const welcome = this.welcome
     const current = () => this.wanted && socket === this.socket && this.welcome === welcome
     let timeout = (this.options.liveness ?? LIVENESS).timeout
+    if (resumed) timeout = Math.min(timeout, RESUME_TIMEOUT_MS)
+    const pending = this.probing
+    if (pending) {
+      if (resumed && !pending.resumed) {
+        pending.resumed = true
+        clearTimeout(this.livenessTimer)
+        this.livenessTimer = setTimeout(() => {
+          if (current() && this.probing === pending) this.closed(socket, true)
+        }, timeout)
+        this.livenessTimer.unref?.()
+      }
+      return
+    }
+    clearTimeout(this.livenessTimer)
+    const check = { resumed }
+    this.probing = check
     let revision = this.presenceRevision
     let devices: DeviceSeen[] | undefined
     try {
-      if (!check.roster && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
+      if (!check.resumed && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
         this.state === 'member' && welcome?.connection === 'on' && welcome.autoPong === true) {
         const pingTimeout = Math.min(KEEPALIVE_REPLY_MS, timeout / 2)
         try {
           await this.sendRequest(COURIER_KEEPALIVE, COURIER_KEEPALIVE.id, pingTimeout)
           if (!current()) return
           this.rosterDue = true
-          if (!check.roster) return
+          if (!check.resumed) return
         } catch {
           if (!current()) return
           // Use the remaining time to check the roster and ignore any late automatic reply.
