@@ -296,7 +296,7 @@ export function Workspace({
     if (!connected) return;
     const current = client.current;
     if (!current?.refreshSessions) return;
-    return refreshWhileVisible(() => current.refreshSessions?.(), 60_000, false);
+    return refreshWhileVisible(() => current.refreshSessions?.(), 60_000, false).stop;
   }, [connected, userId, retry]);
 
   useEffect(() => {

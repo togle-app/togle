@@ -461,6 +461,42 @@ describe('reading a conversation', () => {
     }
   });
 
+  test.each([false, true])('a scheduled chat check joins a pending refresh, failure %s', async fails => {
+    jest.useFakeTimers();
+    let finish!: () => void;
+    const pending = new Promise<PhoneSessionReport>((resolve, reject) => {
+      finish = () => {
+        if (fails) reject(new Error('That report is unavailable.'));
+        else resolve(report);
+      };
+    });
+    const load = jest.fn().mockResolvedValue(report)
+      .mockResolvedValueOnce(report).mockReturnValueOnce(pending);
+    let tree!: Renderer.ReactTestRenderer;
+    const at = Date.now();
+    const page = (updatedAt: number) => element(load, { task: { ...task, updatedAt } });
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(page(at)); });
+      await Renderer.act(async () => jest.advanceTimersByTime(59_500));
+      await Renderer.act(async () => tree.update(page(at + 1)));
+      expect(load).toHaveBeenCalledTimes(2);
+
+      await Renderer.act(async () => jest.advanceTimersByTime(1_000));
+      expect(load).toHaveBeenCalledTimes(2);
+      await Renderer.act(async () => finish());
+      const settledReads = fails ? 3 : 2;
+      expect(load).toHaveBeenCalledTimes(settledReads);
+
+      await Renderer.act(async () => jest.advanceTimersByTime(59_999));
+      expect(load).toHaveBeenCalledTimes(settledReads);
+      await Renderer.act(async () => jest.advanceTimersByTime(1));
+      expect(load).toHaveBeenCalledTimes(settledReads + 1);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      jest.useRealTimers();
+    }
+  });
+
   test('shows no sign for a short wait, a loading sign for a long one, and says nothing about an empty session before it knows', async () => {
     jest.useFakeTimers();
     let arrive!: (value: PhoneSessionReport) => void;

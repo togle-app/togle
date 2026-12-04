@@ -85,21 +85,23 @@ export function usePhoneReportState(
       : { kind: 'usage' };
     let viewing = true;
     let pending = false;
-    let reread = false;
+    let reread: 'requested' | 'after-failure' | undefined;
     let nextPushRead = 0;
     let trailing: ReturnType<typeof setTimeout> | undefined;
-    const refresh = () => {
+    const refresh = (scheduled = false) => {
       if (!viewing || !isAppVisible()) return;
       if (pending) {
-        reread = true;
+        reread = scheduled ? reread ?? 'after-failure' : 'requested';
         return;
       }
       pending = true;
-      reread = false;
+      reread = undefined;
       load(device, query)
         .then(value => {
           if (!viewing) return;
           if (kept) keepReport(kept, keptKey, value);
+          if (reread === 'after-failure') reread = undefined;
+          fallback.reset();
           setReport(value);
           setFailure(undefined);
         })
@@ -139,13 +141,13 @@ export function usePhoneReportState(
       setReport(cached.report);
       setFailure(undefined);
     }
-    // A conversation is read again each minute, account limits every three.
-    const stop = refreshWhileVisible(refresh, session ? 60_000 : 180_000, !reuse);
+    // Reconcile a quiet conversation after a minute, or account limits after three.
+    const fallback = refreshWhileVisible(refresh, session ? 60_000 : 180_000, !reuse);
     return () => {
       viewing = false;
       refreshRef.current = undefined;
       clearTimeout(trailing);
-      stop();
+      fallback.stop();
       load.cancelWaiting?.(device, query);
     };
   }, [active, device, load, session, share, kept, keptKey]);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { fillRecentReport, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
-import { REQUEST_TIME_ERROR, requestTimeMessage } from '@shared/reach-time'
+import { REQUEST_TIME_ERROR, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
 import type { LogEntry, TaskState } from '@shared/runner'
 import { SharedUsageValue, UsageLimits } from './AgentUsage'
@@ -112,22 +112,24 @@ export function useSharedConversation(device: string, task: string, revision: nu
     if (!shared || !online || !visible) return
     let active = true
     let pending = false
-    let refreshAgain = false
-    const refresh = async (maxAge = 0) => {
+    let refreshAgain: 'requested' | 'after-failure' | undefined
+    const refresh = async (maxAge = 0, scheduled = false) => {
       if (!active || document.hidden) return
       if (pending) {
-        refreshAgain = true
+        refreshAgain = scheduled ? refreshAgain ?? 'after-failure' : 'requested'
         return
       }
       pending = true
-      refreshAgain = false
+      refreshAgain = undefined
       try {
         const revision = revisionNow.current
         await readConversation(device, task, revision, maxAge)
         if (active) {
+          timer.reset()
           draw(value => value + 1)
           setFailure(undefined)
-          if (readings.get(key)?.revision !== revisionNow.current) refreshAgain = true
+          if (readings.get(key)?.revision !== revisionNow.current) refreshAgain = 'requested'
+          else if (refreshAgain === 'after-failure') refreshAgain = undefined
         }
       } catch (error) {
         if (active) setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable')
@@ -138,13 +140,13 @@ export function useSharedConversation(device: string, task: string, revision: nu
     }
     const read = () => { void refresh() }
     request.current = read
+    const timer = startRefreshTimer(() => { void refresh(0, true) }, 60_000)
     void refresh(1_000)
-    const timer = window.setInterval(read, 60_000)
     document.addEventListener('visibilitychange', read)
     return () => {
       active = false
       request.current = undefined
-      window.clearInterval(timer)
+      timer.stop()
       document.removeEventListener('visibilitychange', read)
     }
   }, [device, task, key, shared, online, visible])

@@ -1,4 +1,5 @@
 import { AppState } from 'react-native';
+import { startRefreshTimer } from '../../src/shared/reach-time';
 
 export function isAppVisible(): boolean {
   const state = AppState.currentState;
@@ -6,15 +7,15 @@ export function isAppVisible(): boolean {
 }
 
 /** Pause polling while the OS backgrounds the app, and reconcile immediately when it resumes. */
-export function refreshWhileVisible(refresh: () => void, interval: number, initial = true) {
-  let timer: ReturnType<typeof setInterval> | undefined;
+export function refreshWhileVisible(refresh: (scheduled?: true) => void, interval: number, initial = true) {
+  let timer: ReturnType<typeof startRefreshTimer> | undefined;
   function resume(readNow: boolean) {
-    if (timer !== undefined) return;
-    timer = setInterval(refresh, interval);
+    if (timer) return;
+    timer = startRefreshTimer(() => refresh(true), interval);
     if (readNow) refresh();
   }
   function pause() {
-    clearInterval(timer);
+    timer?.stop();
     timer = undefined;
   }
   if (isAppVisible()) resume(initial);
@@ -22,8 +23,11 @@ export function refreshWhileVisible(refresh: () => void, interval: number, initi
     if (state === 'active') resume(true);
     else pause();
   });
-  return () => {
-    pause();
-    listener?.remove();
+  return {
+    reset: () => timer?.reset(),
+    stop: () => {
+      pause();
+      listener?.remove();
+    },
   };
 }

@@ -8,6 +8,21 @@ export const CLOUDFLARE_RETRY_DELAYS = [250, ...RELAY_RETRY_DELAYS.slice(1)]
 export const RELAY_HANDSHAKE_TIMEOUT_MS = 15_000
 export const RESUME_TIMEOUT_MS = 5_000
 
+export function startRefreshTimer(refresh: () => void, interval: number) {
+  let timer: ReturnType<typeof setInterval> | undefined = setInterval(refresh, interval)
+  return {
+    reset() {
+      if (timer === undefined) return
+      clearInterval(timer)
+      timer = setInterval(refresh, interval)
+    },
+    stop() {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+}
+
 export function requestIsFresh(at: number, now: number, windowMs: number): boolean {
   return Number.isFinite(at) && Math.abs(now - at) <= windowMs
 }
