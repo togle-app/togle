@@ -70,10 +70,12 @@ test('a book sent from another device is checked pass by pass; keys never change
 
 test('passes are renewed by a computer while a device stays on the list, and a removed one runs out everywhere', () => {
   const { pc, laptop, phone, server, book } = group()
+  assert.equal(RENEW_WITHIN_MS, 5 * DAY)
+  assert.deepEqual(book.renew(pc, now + DAY), [], 'a day-old pass keeps its original expiry')
   const later = now + 7 * DAY - RENEW_WITHIN_MS + 1000
   const onLaptop = Book.joined(laptop.device, book.get(pc.device), book.data(), now)
   const renewed = book.renew(pc, later)
-  assert.equal(renewed.length, 4, 'every pass with less than three days left')
+  assert.equal(renewed.length, 4, 'every pass with less than five days left')
   assert.ok(book.trusted(phone.device, now + 8 * DAY), 'renewed, it lasts another week')
   assert.equal(new Book(server.device).renew(server, later).length, 0, 'a server renews nothing')
 

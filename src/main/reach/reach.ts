@@ -128,6 +128,8 @@ const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
 type TaskSharing = { timer?: ReturnType<typeof setTimeout>; sending: boolean; again: boolean }
+type BookRenewal = { book: Book; saving?: Promise<boolean> }
+type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskPeer = {
   acceptsChanges?: boolean
   sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
@@ -194,6 +196,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private readonly options: ReachOptions
   private identity?: Identity
   private book?: Book
+  private bookRenewal?: BookRenewal
+  private savingBook: Promise<void> = Promise.resolve()
   private link?: CourierLink
   private cloudflare?: CourierLink
   private readonly cloudflareOnline = new Set<string>()
@@ -376,7 +380,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       else if (this.boundAccount || this.legacyBinding || this.legacyOwner()) await this.connectAccount().catch(() => undefined)
       else this.link.start()
     }
-    this.renewing = setInterval(() => void this.renew(), RENEW_EVERY_MS)
+    this.renewing = setInterval(() => void this.renew().catch(() => undefined), RENEW_EVERY_MS)
     this.renewing.unref?.()
     void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
     this.emit('changed')
@@ -555,7 +559,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         await requestCloudflareGroup(this.options.courier, this.identity!, account, token, key, previous, request.signal)
         if (request.signal.aborted || this.options.account?.who()?.user !== account) throw new Error('Sign in with your Togle account first.')
         const book = Book.start(this.identity!, this.options.name().slice(0, 60) || 'Computer', undefined, this.now)
-        await this.options.store.write(FILES.book, { standing: 'member', account, book: book.data() })
+        await this.writeBook({ standing: 'member', account, book: book.data() })
         this.book = book
         this.standing = 'member'
         this.boundAccount = account
@@ -565,7 +569,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.groupRequest = undefined
       }
     }
-    await this.renew()
     this.verifyingAccount = account
     this.problem = undefined
     if (!this.accountPaused() && this.options.account?.who()?.user === account) this.link!.start()
@@ -831,7 +834,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     const sameGroup = prior?.device === welcome.adder.device
     const sharingKey = this.options.kind === 'server' ? (sameGroup ? this.sharingKey : randomBytes(16).toString('base64url')) : undefined
-    await this.options.store.write(FILES.book, { standing: 'member', account: account ?? null, book: book.data(),
+    await this.writeBook({ standing: 'member', account: account ?? null, book: book.data(),
       relayPass: credential, ...(sharingKey ? { sharingKey } : {}) })
     if (this.joiningInvite !== attempt) return
     if (this.options.kind === 'server' && !sameGroup) this.resetServerSharing()
@@ -1848,7 +1851,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.connectCloudflare()
     if (member && this.standing === 'member' && this.link?.welcome?.connection === 'on') {
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device)
-      await this.renew()
+      await this.renew().catch(() => undefined)
       this.tasksChanged()
     }
     this.emit('changed')
@@ -1974,6 +1977,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private async admitCloudflareMember(signal: AbortSignal): Promise<string> {
+    // A sleeping manager can return after its own pass has expired, before its renewal timer runs.
+    if (this.identity && this.book?.manages(this.identity.device)) await this.renewBook()
+    signal.throwIfAborted()
     const claim = this.cloudflareMember()
     if (!claim) throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
     const { kind, timing } = this.options
@@ -2310,12 +2316,25 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
 
   private async renew(): Promise<void> {
     void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
-    if (this.standing !== 'member' || !this.book || !this.identity || this.options.kind !== 'computer') return
-    const renewed = this.book.renew(this.identity, this.now)
-    if (!renewed.length) return
-    await this.saveBook()
+    if (!await this.renewBook()) return
     await this.sendBookToAll()
     this.emit('changed')
+  }
+
+  private async renewBook(): Promise<boolean> {
+    const { book, identity } = this
+    if (this.standing !== 'member' || this.options.kind !== 'computer' || !identity || !book?.manages(identity.device)) return false
+    const pending = this.bookRenewal?.book === book ? this.bookRenewal : undefined
+    if (pending?.saving) return pending.saving
+    if (!book.renew(identity, this.now).length && !pending) return false
+    // Keep the renewal pending if saving fails, even though the book already has the new passes in memory.
+    const renewal: BookRenewal = pending ?? { book }
+    this.bookRenewal = renewal
+    renewal.saving = this.saveBook().then(() => {
+      if (this.bookRenewal === renewal) this.bookRenewal = undefined
+      return this.book === book
+    }).finally(() => { renewal.saving = undefined })
+    return renewal.saving
   }
 
   private async received(box: Box, receivedAt?: number): Promise<void> {
@@ -2866,6 +2885,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.legacyBinding = false
     this.verifyingAccount = undefined
     this.book = undefined
+    this.bookRenewal = undefined
     if (this.options.kind === 'computer') void this.outbox.discard().catch(() => undefined)
     this.remote.clear()
     this.resetTaskPeers()
@@ -2878,14 +2898,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.emit('changed')
   }
 
-  private async saveBook(): Promise<void> {
-    await this.options.store.write(FILES.book, {
+  private saveBook(): Promise<void> {
+    return this.writeBook({
       standing: this.standing,
       account: this.boundAccount ?? null,
       ...(this.relayPass ? { relayPass: this.relayPass } : {}),
       ...(this.book ? { book: this.book.data() } : {}),
       ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
     })
+  }
+
+  private writeBook(snapshot: SavedBook): Promise<void> {
+    const saved = this.savingBook.then(() => this.options.store.write(FILES.book, snapshot))
+    this.savingBook = saved.catch(() => undefined)
+    return saved
   }
 
   private async until(check: () => boolean, ms: number): Promise<void> {

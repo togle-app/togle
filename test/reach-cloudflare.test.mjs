@@ -253,7 +253,7 @@ test('Cloudflare measures held connection stages and retries a dropped socket in
   assert.equal(admissions.length, 3, 'continued failures use the existing backoff')
 })
 
-async function fastCourier() {
+async function fastCourier(now = Date.now) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const credentials = new Map()
@@ -285,6 +285,7 @@ async function fastCourier() {
       assert.equal('name' in member, false)
       assert.equal('presence' in member, false)
       assert.ok(signed(owner.sign, 'togle-courier-roster-pass-v1\n' + payload, signature))
+      assert.ok(member.issuedAt <= now() && member.expiresAt > now(), 'the presented pass is current')
       attempted.push(member.kind)
       if (member.kind === 'server') {
         assert.equal(request.headers.authorization, undefined)
@@ -409,6 +410,51 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   assert.equal(admission.device, 'computer')
   assert.equal(admission.lookupMs, 21)
   assert.equal(timing.find(value => value.kind === 'connection').outcome, 'welcome')
+  assert.deepEqual(fast.errors, [])
+})
+
+test('a reconnecting manager saves renewed passes before requesting Cloudflare admission', async t => {
+  let offset = 0
+  const now = () => Date.now() + offset
+  const fast = await fastCourier(now)
+  const store = memoryStore()
+  const desktop = new Reach({
+    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    delays: [50, 100], now, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  })
+  const blocked = Promise.withResolvers()
+  t.after(async () => { blocked.resolve(); desktop.stop(); await fast.close() })
+  await desktop.start()
+  await desktop.connectAccount()
+  const device = desktop.state().me.device
+  const stored = () => store.values.get('reach-book').book.members.find(pass => pass.device === device)
+  const original = stored()
+  const socket = fast.members.get(device)
+  const attempts = fast.attempted.length
+  const write = store.write
+  let renewals = 0
+  store.write = async (name, snapshot) => {
+    if (name === 'reach-book' && snapshot.book.members.some(pass => pass.device === device && pass.issuedAt > original.issuedAt)) {
+      if (++renewals === 1) {
+        await blocked.promise
+        throw new Error('Fixture could not save the device book')
+      }
+    }
+    await write(name, snapshot)
+  }
+
+  offset = 8 * 86_400_000
+  socket.terminate()
+  await until(() => renewals === 1, 'the renewal to reach storage on reconnect')
+  assert.equal(fast.attempted.length, attempts, 'admission waits for the renewed pass to be saved')
+  assert.equal(stored().expiresAt, original.expiresAt)
+  blocked.resolve()
+  await until(() => fast.members.has(device) && fast.members.get(device) !== socket && desktop.state().link === 'member', 'the manager to rejoin after retrying the write')
+  assert.equal(renewals, 2)
+  assert.equal(stored().device, original.device)
+  assert.equal(stored().expiresAt - stored().issuedAt, 7 * 86_400_000)
+  assert.ok(stored().issuedAt > original.expiresAt)
+  assert.deepEqual(fast.setups, [device], 'renewal uses the saved device group')
   assert.deepEqual(fast.errors, [])
 })
 

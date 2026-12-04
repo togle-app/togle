@@ -1,12 +1,12 @@
 // The group: which devices are this person's, what each may do, and which were removed. Every device keeps its own copy
 // and verifies passes and removals against the original managing computer’s pinned key.
+import { RENEW_WITHIN_MS } from '../../src/shared/reach-time'
 import { deviceId, issuePass, passHolds, signWith, signedBy, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
 
 export interface Removal { device: string; by: string; at: number; signature: string }
 export interface BookData { v: 1; owner?: string; members: Pass[]; removed: Removal[] }
 
-/** A computer renews a pass once less than this is left of its week. */
-export const RENEW_WITHIN_MS = 3 * 86_400_000
+export { RENEW_WITHIN_MS }
 /** A removal is kept this long: longer than a pass lasts, so a removed device's last pass runs out first. */
 export const REMOVAL_KEEP_MS = 30 * 86_400_000
 
@@ -124,7 +124,7 @@ export class Book {
   }
 
   /**
-   * Renews the passes that have less than three days left, signed by this computer, and returns them. A computer renews
+   * Renews the passes within the renewal window, signed by this computer, and returns them. A computer renews
    * its own too: a group of one has nobody else to.
    */
   renew(identity: Identity, now = Date.now()): Pass[] {
