@@ -87,7 +87,7 @@ export class TerminalHost {
       const returning = from !== undefined || access.terminal.firstReader === false
       return {
         ...this.frame(lease, from, returning), read: true, pipelined: true,
-        ...(access.terminal.onOutput ? { streaming: true } : {}),
+        ...(access.terminal.onOutput ? { streaming: true, watchOnSync: true } : {}),
         ...(stream ? { stream } : {})
       }
     } catch (error) {
@@ -185,10 +185,10 @@ export class TerminalHost {
     output.off()
   }
 
-  async sync(device: string, request: Sync): Promise<RemoteTerminalFrame> {
+  async sync(device: string, request: Sync, send?: Output['send']): Promise<RemoteTerminalFrame> {
     const lease = this.leaseOf(device, request.lease)
     const ahead = request.sequence - lease.sequence
-    if (ahead < 1 || ahead > TERMINAL_INPUT_WINDOW || lease.pending.has(request.sequence))
+    if (ahead < 1 || ahead > TERMINAL_INPUT_WINDOW || lease.pending.has(request.sequence) || (request.watch && request.sequence !== 1))
       throw new Error('The terminal connection lost its place.')
     if (ahead > 1) return new Promise((resolve, reject) => {
       // The hosted relay can deliver concurrent messages out of order. Do not type later keys across a gap.
@@ -197,6 +197,10 @@ export class TerminalHost {
       lease.pending.set(request.sequence, { request, resolve, reject, timer })
     })
 
+    if (request.watch) {
+      if (!send) throw new Error('Live terminal output is unavailable.')
+      this.watch(device, lease.id, request.from, send)
+    }
     const frame = this.apply(lease, request)
     while (this.held === lease) {
       const next = lease.pending.get(lease.sequence + 1)

@@ -4553,15 +4553,20 @@ async function checkReplyHistory(T, agent) {
 }
 
 async function checkPushTerminal(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true })
   await ui.click('.workspace-nav button', 'Agents')
   await ui.task('Write the nightly report')
   await ui.click('.view-switch button', 'Terminal')
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('Output sent by the VPS')")
   await ui.evaluate("document.querySelector('.terminal-view .xterm-helper-textarea').dispatchEvent(new InputEvent('input', { data: 'push test', inputType: 'insertText', bubbles: true }))")
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('heard: push test')")
-  assert.equal((await ui.calls('reachTerminal')).filter(call => call.args[1].op === 'watch').length, 1)
-  assert.equal((await ui.calls('reachTerminal')).filter(call => call.args[1].op === 'read').length, 0)
+  const requests = (await ui.calls('reachTerminal')).map(call => call.args[1])
+  assert.equal(requests.filter(request => request.op === 'watch').length, 0)
+  assert.equal(requests.filter(request => request.op === 'read').length, 0)
+  const [firstSync] = requests.filter(request => request.op === 'sync')
+  assert.equal(firstSync.watch, true)
+  assert.ok(firstSync.size, 'the first window size travels with the subscription')
+  assert.equal(requests.filter(request => request.watch).length, 1)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 }

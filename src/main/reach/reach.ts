@@ -1731,15 +1731,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       }
       if (!this.deviceAllowed('control', pass.device)) throw new Error(VIEW_ONLY)
       if (!this.canHostTerminal(pass.device)) throw new Error('This host has not allowed terminal access for your desktop.')
+      const sendOutput = (frame: RemoteTerminalFrame) => this.send(pass.device, { kind: 'terminal-output', frame })
       if (request.op === 'watch' || request.op === 'keep') {
         const frame = request.op === 'watch'
-          ? this.terminalHost.watch(pass.device, request.lease, request.from, frame => this.send(pass.device, { kind: 'terminal-output', frame }))
+          ? this.terminalHost.watch(pass.device, request.lease, request.from, sendOutput)
           : this.terminalHost.keep(pass.device, request.lease, request.from)
         await respond({ frame })
         return
       }
       if (request.op === 'read' || request.op === 'sync') {
-        const frame = request.op === 'read' ? this.terminalHost.read(pass.device, request) : await this.terminalHost.sync(pass.device, request)
+        const frame = request.op === 'read' ? this.terminalHost.read(pass.device, request)
+          : await this.terminalHost.sync(pass.device, request, request.watch ? sendOutput : undefined)
         await respond({ frame })
         return
       }

@@ -939,6 +939,8 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   let output = '\x1b[2Jready> ' + 'x'.repeat(15_000)
   let end = output.length
   let start = 0
+  let live = false
+  let notifyOutput
   const writes = []
   const sizes = []
   tasks.terminal = async (key, folder) => {
@@ -949,6 +951,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
       stream: 's'.repeat(22),
       active: () => active,
       read: () => ({ text: output, start, end }),
+      ...(live ? { onOutput: listener => { notifyOutput = listener; return () => { notifyOutput = undefined } } } : {}),
       write: input => { writes.push(input); output += 'echo'; end += 4 },
       resize: (cols, rows) => sizes.push([cols, rows]),
       close: () => { active = false }
@@ -1061,9 +1064,40 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await waiting
   await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: recovered.lease, from: recovered.next }), /has not allowed/)
   assert.deepEqual(writes, ['hello\r', 'second', 'third'])
+  live = true
   const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key })
+  assert.equal(held.watchOnSync, true)
+  const viewer = courier.online.get(desktop.state().me.device)
+  const forward = viewer.send
+  let reply
+  viewer.send = frame => {
+    if (frame.t === 'box' && frame.box.from === id && unlock(desktop.keyFor(desktop.book.get(id)), frame.box).kind === 'terminal-response' && !reply) {
+      reply = frame
+      return
+    }
+    forward(frame)
+  }
+  const frames = []
+  const pushed = (device, frame) => { if (device === id) frames.push(frame) }
+  desktop.on('terminalOutput', pushed)
+  const subscribed = desktop.remoteTerminal(id, { op: 'sync', lease: held.lease, sequence: 1, from: held.next, size: { cols: 88, rows: 28 }, watch: true })
+  void subscribed.catch(() => undefined)
+  try {
+    await until(() => reply, 'the relay to hold the first sync reply')
+    assert.deepEqual(sizes.at(-1), [88, 28])
+    const printed = 'Live while the reply is held\r\n'
+    output += printed
+    end += printed.length
+    notifyOutput()
+    await until(() => frames.some(frame => frame.lease === held.lease && frame.data === printed), 'live output before the sync reply')
+  } finally {
+    viewer.send = forward
+    desktop.off('terminalOutput', pushed)
+    if (reply) forward(reply)
+  }
+  await subscribed
   await host.setActOnThis(false)
-  await assert.rejects(desktop.remoteTerminal(id, { op: 'sync', lease: held.lease, sequence: 1, from: held.next }), /has not allowed/)
+  await assert.rejects(desktop.remoteTerminal(id, { op: 'sync', lease: held.lease, sequence: 2, from: end }), /has not allowed/)
   const activity = host.state().acted
   assert.deepEqual(activity.map(({ name, what }) => [name, what]), [
     ['Second desktop', 'Opened remote Terminal'],

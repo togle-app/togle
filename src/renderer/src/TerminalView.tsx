@@ -192,6 +192,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     let inputWindow = 1
     let independentRead = false
     let streaming = false
+    let watchOnSync = false
     let watching = false
     let hostEnd = 0
     let lastInputAt = 0
@@ -325,6 +326,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           lease = frame.lease
           independentRead = frame.read === true
           streaming = frame.streaming === true
+          watchOnSync = streaming && frame.watchOnSync === true
           if (independentRead && frame.pipelined) inputWindow = TERMINAL_INPUT_WINDOW
           stream = frame.stream
         }
@@ -340,11 +342,11 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     }
     const scheduleRead = (): void => {
       const attempt = generation
-      if (!current(attempt) || failed || !lease || reading) return
+      if (!current(attempt) || failed || !lease || reading || watching) return
       clearTimeout(pollTimer)
       const delay = streaming ? 3_000 : end < hostEnd ? 0 : Date.now() - lastInputAt < 1_000 ? 80 : 350
       pollTimer = setTimeout(() => {
-        if (!lease || !current(attempt)) return
+        if (!lease || !current(attempt) || watching) return
         if (!independentRead) { flushKeys(true); return }
         reading = true
         const request: RemoteTerminalRequest = streaming ? { op: 'keep', lease, from: end } : { op: 'read', lease, from: end }
@@ -360,12 +362,16 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       if (!lease || watching || !current(attempt) || failed) return
       watching = true
       await exchange({ op: 'watch', lease, from: end }, attempt)
-      if (current(attempt)) watching = false
+      if (current(attempt)) {
+        watching = false
+        scheduleRead()
+      }
     }
     const flushKeys = (force = false): void => {
       const attempt = generation
+      const startWatch = watchOnSync && sequence === 0
       if (!lease || !current(attempt) || failed || sending >= inputWindow ||
-        (!keys && (sending > 0 || (!force && !dimensions)))) return
+        (!keys && (sending > 0 || (!force && !dimensions && !startWatch)))) return
       if (!independentRead) clearTimeout(pollTimer)
       const pending = keys
       let count = Math.min(pending.length, TERMINAL_INPUT)
@@ -375,9 +381,12 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       const size = dimensions
       keys = pending.slice(count)
       dimensions = undefined
+      if (startWatch) watching = true
       sending++
-      void exchange({ op: 'sync', lease, sequence: ++sequence, from: end, ...(input ? { input } : {}), ...(size ? { size } : {}) }, attempt).finally(() => {
+      void exchange({ op: 'sync', lease, sequence: ++sequence, from: end, ...(input ? { input } : {}), ...(size ? { size } : {}),
+        ...(startWatch ? { watch: true } : {}) }, attempt).finally(() => {
         if (!current(attempt)) return
+        if (startWatch) watching = false
         sending--
         flushKeys()
         scheduleRead()
@@ -399,6 +408,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       reading = false
       watching = false
       streaming = false
+      watchOnSync = false
       independentRead = false
       inputWindow = 1
       hostEnd = 0
@@ -423,7 +433,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           if (!failed || resume) openRemote()
           return
         }
-        if (streaming) await watchOutput()
+        if (streaming && !watchOnSync) await watchOutput()
         if (!current(attempt)) return
         flushKeys()
         scheduleRead()

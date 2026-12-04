@@ -5,7 +5,7 @@ export type RemoteTerminalRequest =
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
   | { op: 'keep'; lease: string; from: number }
-  | { op: 'sync'; lease: string; sequence: number; from: number; input?: string; size?: { cols: number; rows: number } }
+  | { op: 'sync'; lease: string; sequence: number; from: number; input?: string; size?: { cols: number; rows: number }; watch?: true }
   | { op: 'close'; lease: string }
 
 export interface RemoteTerminalFrame {
@@ -21,6 +21,8 @@ export interface RemoteTerminalFrame {
   pipelined?: true
   /** The host can push screen output while the lease is open. */
   streaming?: true
+  /** The first sync can start live output together with the initial resize. */
+  watchOnSync?: true
   stream?: string
 }
 
@@ -53,6 +55,7 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   if (given.op === 'close') return true
   if (given.op === 'read' || given.op === 'watch' || given.op === 'keep') return counter(given.from)
   if (given.op !== 'sync' || !counter(given.sequence) || !counter(given.from) ||
+    (given.watch !== undefined && given.watch !== true) ||
     (given.input !== undefined && (typeof given.input !== 'string' || given.input.length > TERMINAL_INPUT))) return false
   const size = given.size as { cols?: unknown; rows?: unknown } | undefined
   return size === undefined || (typeof size === 'object' && size !== null && dimension(size.cols) && dimension(size.rows))
@@ -65,5 +68,6 @@ export function terminalFrame(value: unknown): value is RemoteTerminalFrame {
     counter(frame.next) && counter(frame.end) && frame.end >= frame.next &&
     (frame.reset === undefined || frame.reset === true) && (frame.reply === undefined || frame.reply === true) &&
     (frame.read === undefined || frame.read === true) && (frame.pipelined === undefined || frame.pipelined === true) &&
-    (frame.streaming === undefined || frame.streaming === true) && (frame.stream === undefined || terminalId(frame.stream))
+    (frame.streaming === undefined || frame.streaming === true) && (frame.watchOnSync === undefined || frame.watchOnSync === true) &&
+    (frame.stream === undefined || terminalId(frame.stream))
 }
