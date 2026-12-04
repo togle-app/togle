@@ -1,7 +1,8 @@
 import { setTimeout as wait } from 'node:timers/promises'
 import {
   CLOUDFLARE_RELAY, RelayResponseError, postToRelay, publicDeviceKeys, relayHttp,
-  requestCloudflareAdmission as admit, signRelayText, type DeviceKeys, type RelayAdmissionTiming, type RelayPass, type RelayPost
+  requestCloudflareAdmissionDetails as admit, signRelayText,
+  type DeviceKeys, type RelayAdmission, type RelayAdmissionTiming, type RelayPass, type RelayPost
 } from '@shared/cloudflare-client'
 import type { Identity } from './crypto'
 import { recoveryPublicKey, signRecoveryText, type RecoveryKey } from './recovery'
@@ -25,10 +26,14 @@ export function cloudflareRelayUrl(value?: string): string | undefined {
 /** Released clients have one relay. Development builds can specify a separate endpoint. */
 export const hostedCloudflareRelay = CLOUDFLARE_RELAY
 
-export async function requestCloudflareAdmission(
+export async function requestCloudflareAdmission(...args: Parameters<typeof requestCloudflareAdmissionDetails>): Promise<string> {
+  return (await requestCloudflareAdmissionDetails(...args)).token
+}
+
+export async function requestCloudflareAdmissionDetails(
   relay: string, owner: DeviceKeys, credential: RelayPass, access: string | Identity, signal: AbortSignal,
   timing?: (value: RelayAdmissionTiming) => void, post: RelayPost = nodeRelayPost
-): Promise<string> {
+): Promise<RelayAdmission> {
   try {
     return await admit(relay, owner, credential, access, signal, timing, post)
   } catch (error) {

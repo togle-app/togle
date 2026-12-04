@@ -24,15 +24,15 @@ import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_
 import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
-import { CourierError, CourierLink, type ConnectionResumeReason, type LinkOptions } from './link'
+import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmission, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { chatCursorToken } from '@shared/chat-cursor-token'
 import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
-import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareGroup, type RelayPass } from './cloudflare'
-import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
+import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
+import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
@@ -2081,26 +2081,33 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       !this.book?.manages(this.identity.device) && (this.admissionDenied || this.link?.refusal?.code === 'account' || !this.cloudflareMember())
   }
 
-  private async admitCloudflareMember(signal: AbortSignal): Promise<string> {
+  private async admitCloudflareMember(signal: AbortSignal): Promise<LinkAdmission> {
+    const { identity } = this
+    const manages = !!identity && this.book?.manages(identity.device) === true
     // A sleeping manager can return after its own pass has expired, before its renewal timer runs.
-    if (this.identity && this.book?.manages(this.identity.device)) await this.renewBook()
+    if (manages) await this.renewBook()
     signal.throwIfAborted()
     const claim = this.cloudflareMember()
     if (!claim) throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
     const { kind, timing } = this.options
     const started = timing && kind !== 'server' ? performance.now() : undefined
-    const access = kind === 'server' ? this.identity : await this.options.account?.token()
-    if (!access || signal.aborted || (typeof access === 'string' && this.options.account?.who()?.user !== claim.credential.account)) {
+    const access = kind === 'server' ? identity : await this.options.account?.token()
+    if (!access || signal.aborted || this.identity !== identity ||
+        (typeof access === 'string' && this.options.account?.who()?.user !== claim.credential.account)) {
       throw new Error('Sign in with the Togle account used by the managing computer.')
     }
     const accountTokenMs = started === undefined ? undefined : Math.round(performance.now() - started)
     const report = timing && ((value: RelayAdmissionTiming) => timing({ kind: 'admission', device: kind, accountTokenMs, ...value }))
     const args = [this.options.courier, claim.owner, claim.credential, access, signal, report] as const
-    if (this.identity && this.book?.manages(this.identity.device)) return requestCloudflareAdmission(...args)
     try {
-      return await admitCloudflare(...args, nodeRelayPost)
+      const { token, reconnectUntil } = manages ? await requestCloudflareAdmissionDetails(...args) : await admitCloudflare(...args, nodeRelayPost)
+      if (kind !== 'computer' || reconnectUntil === undefined) return token
+      return { token, reconnectUntil, canReuse: () => this.identity === identity && this.standing === 'member' &&
+        !this.admissionDenied && !this.legacyBinding && !this.accountPaused() &&
+        this.options.account?.who()?.user === claim.credential.account &&
+        this.cloudflareMember()?.credential.pass === claim.credential.pass }
     } catch (error) {
-      if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
+      if (!manages && !signal.aborted && error instanceof RelayResponseError && error.status === 403) {
         this.admissionDenied = true
         this.problem = 'Ask the managing computer for a new invitation to reconnect.'
         this.link?.stop()

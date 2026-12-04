@@ -26,6 +26,8 @@ export class CourierError extends Error {
 type Welcome = Extract<Down, { t: 'welcome' }>
 type Refused = Extract<Down, { t: 'refused' }>
 type Ok = Extract<Down, { t: 'ok' }>
+type ReconnectAdmission = { token: string; reconnectUntil: number; canReuse(): boolean }
+export type LinkAdmission = string | ReconnectAdmission
 
 export interface LinkEvents {
   state: [LinkState]
@@ -47,7 +49,7 @@ export interface LinkOptions {
   kind: DeviceKind
   accountToken?: () => Promise<string | undefined>
   /** Fetches a Cloudflare WebSocket credential before opening an early-handshake connection. */
-  admission?: (signal: AbortSignal) => Promise<string>
+  admission?: (signal: AbortSignal) => Promise<LinkAdmission>
   /** Opens a socket (a test can hand its own). */
   open?: (url: string, headers?: Record<string, string>) => WebSocket
   /** How long to wait before each try after a drop. */
@@ -80,6 +82,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private readonly options: LinkOptions
   private socket?: WebSocket
   private pendingAdmission?: AbortController
+  private reconnectAdmission?: { grant: ReconnectAdmission; accepted: boolean; reused?: true }
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
@@ -124,6 +127,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
    */
   signInWith(account: string, purpose: { pairOnly?: boolean; recovery?: string; previous?: RecoveryKey } = {}): void {
     this.cancelAdmission()
+    this.reconnectAdmission = undefined
     this.signIn = { account, ...purpose }
     this.wanted = true
     this.refusal = undefined
@@ -139,6 +143,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   stop(): void {
     this.cancelAdmission()
+    this.reconnectAdmission = undefined
     this.signIn = undefined
     this.welcome = undefined
     this.wanted = false
@@ -194,16 +199,29 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (timing && this.retryStarted !== undefined) timing.retryWaitMs = Math.round(timing.started - this.retryStarted)
     this.retryStarted = undefined
     if (!admission) return this.openSocket(undefined, timing)
+    const saved = this.reconnectAdmission
+    this.reconnectAdmission = undefined
+    if (saved?.accepted && saved.grant.reconnectUntil > Date.now()) {
+      try {
+        if (saved.grant.canReuse()) {
+          this.reconnectAdmission = { grant: saved.grant, accepted: false, reused: true }
+          this.openSocket(saved.grant.token, timing)
+          return
+        }
+      } catch { this.reconnectAdmission = undefined }
+    }
     const attempt = new AbortController()
     this.pendingAdmission = attempt
-    void admission(attempt.signal).then(token => {
+    void admission(attempt.signal).then(grant => {
       if (this.pendingAdmission !== attempt) return
       if (timing) timing.admitted = performance.now()
-      this.openSocket(token, timing)
+      if (typeof grant !== 'string') this.reconnectAdmission = { grant, accepted: false }
+      this.openSocket(typeof grant === 'string' ? grant : grant.token, timing)
       this.pendingAdmission = undefined
     }).catch(() => {
       if (this.pendingAdmission !== attempt) return
       this.pendingAdmission = undefined
+      this.reconnectAdmission = undefined
       this.finishTiming(timing, timing?.admitted === undefined ? 'admission-failed' : 'socket-closed')
       this.retryLater()
     })
@@ -310,7 +328,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       }
       case 'welcome':
-        // Each reconnect fetches a current token for an account-bound desktop.
+        if (this.reconnectAdmission) this.reconnectAdmission.accepted = frame.member && frame.connection === 'on'
         this.signIn = undefined
         this.tries = 0
         this.lastNetworkRestartAt = undefined
@@ -325,6 +343,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.checkPresenceLater(socket)
         return
       case 'refused':
+        this.reconnectAdmission = undefined
         this.refusal = frame
         if (frame.code === 'account' || frame.code === 'recovery') this.signIn = undefined
         if (FINAL.includes(frame.code)) { this.wanted = false; this.set('refused') }
@@ -367,7 +386,10 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.socket = undefined
     this.clearPresenceCheck()
     this.failWaiting()
+    const cached = this.reconnectAdmission
+    if (!cached?.accepted) this.reconnectAdmission = undefined
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
+    if (cached?.reused && !cached.accepted) { this.connect(); return }
     this.retryLater(this.state === 'member' || this.state === 'guest')
   }
 

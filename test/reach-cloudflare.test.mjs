@@ -424,7 +424,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
   assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
 })
 
-async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }) {
+async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, desktopReconnect = false) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const credentials = new Map()
@@ -471,8 +471,10 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
       if (response.destroyed) return
       const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
       credentials.set(token, member)
+      const issuedAt = Date.now()
       response.writeHead(200, { 'Content-Type': 'application/json', 'Server-Timing': 'togle-lookup;dur=21' })
-        .end(JSON.stringify({ token, expiresAt: Date.now() + 60_000 }))
+        .end(JSON.stringify({ token, expiresAt: issuedAt + 60_000,
+          reconnectUntil: desktopReconnect && member.kind === 'computer' ? issuedAt + 30_000 : undefined }))
     } catch (error) {
       errors.push(error)
       response.writeHead(403).end()
@@ -612,8 +614,39 @@ test('desktop network return replaces a pending Cloudflare connection and ignore
   }
 })
 
+test('a desktop reuses an accepted grant and requests a fresh one if reconnect fails', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  let admissions = 0
+  const sockets = []
+  const link = new CourierLink({
+    url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'computer', delays: [250],
+    admission: async () => ++admissions === 1
+      ? { token: 'cached-grant', reconnectUntil: Date.now() + 30_000, canReuse: () => true }
+      : 'fresh-grant',
+    open: (_url, headers) => {
+      const socket = Object.assign(new EventEmitter(), { readyState: 1, headers, send() {}, close() {} })
+      sockets.push(socket)
+      return socket
+    }
+  })
+  t.after(() => link.stop())
+  link.start()
+  await Promise.resolve()
+  assert.equal(sockets[0].headers.Authorization, 'Bearer cached-grant')
+  sockets[0].emit('message', JSON.stringify({ t: 'welcome', member: true, connection: 'on', online: [] }), false)
+  sockets[0].emit('close')
+  link.resumeConnection()
+  assert.equal(admissions, 1)
+  assert.equal(sockets[1].headers.Authorization, 'Bearer cached-grant')
+
+  sockets[1].emit('close')
+  await Promise.resolve()
+  assert.equal(admissions, 2)
+  assert.equal(sockets[2].headers.Authorization, 'Bearer fresh-grant')
+})
+
 test('a Cloudflare-only desktop registers before opening its primary connection', async t => {
-  const fast = await fastCourier()
+  const fast = await fastCourier(Date.now, undefined, true)
   const store = memoryStore()
   const timing = []
   const desktop = new Reach({
@@ -634,13 +667,18 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   assert.equal(admission.device, 'computer')
   assert.equal(admission.lookupMs, 21)
   assert.equal(timing.find(value => value.kind === 'connection').outcome, 'welcome')
+  const device = desktop.state().me.device
+  const previous = fast.members.get(device)
+  previous.terminate()
+  await until(() => fast.members.has(device) && fast.members.get(device) !== previous && desktop.state().link === 'member', 'the desktop to reconnect')
+  assert.deepEqual(fast.attempted, ['computer'], 'reconnect skips the admission request')
   assert.deepEqual(fast.errors, [])
 })
 
 test('a reconnecting manager saves renewed passes before requesting Cloudflare admission', async t => {
   let offset = 0
   const now = () => Date.now() + offset
-  const fast = await fastCourier(now)
+  const fast = await fastCourier(now, undefined, true)
   const store = memoryStore()
   const desktop = new Reach({
     courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
