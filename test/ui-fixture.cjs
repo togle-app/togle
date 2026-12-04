@@ -529,10 +529,13 @@ module.exports = function install(fixture) {
     }
     setReachLink = link => { reach = { ...reach, link }; reachChanged() }
     const queuedReplies = []
+    const saveQueuedReply = (device, act) => {
+      queuedReplies.push({ ...act, device, at: Date.now(), state: 'waiting' })
+      reachChanged()
+    }
     api.queueReachReply = async (device, act) => {
       record('queueReachReply', [device, act])
-      queuedReplies.push({ ...act, device, state: 'waiting' })
-      reachChanged()
+      saveQueuedReply(device, act)
     }
     api.queuedReachReplies = async () => clone(queuedReplies)
     api.cancelQueuedReachReply = async (device, id) => {
@@ -697,9 +700,13 @@ module.exports = function install(fixture) {
       const task = remote.find(item => item.device === device)?.tasks.find(item => item.key === act.task)
       if (!task) throw new Error('That task is gone.')
       if (fixture.holdRemoteReplies && act.what === 'send-message') {
-        await new Promise((resolve, reject) => {
-          releaseRemoteReply = error => error ? reject(new Error(error)) : resolve()
+        const result = await new Promise((resolve, reject) => {
+          releaseRemoteReply = (error, delivery) => error ? reject(new Error(error)) : resolve(delivery)
         })
+        if (result === 'waiting') {
+          saveQueuedReply(device, act)
+          return result
+        }
       }
       if (act.what === 'refuse') task.pending = task.pending.filter(item => item.id !== act.request)
       if (act.what === 'set-yolo') {
@@ -1051,7 +1058,7 @@ module.exports = function install(fixture) {
     finishSharedRecord: () => finishSharedRecord(),
     setReachLink: link => setReachLink(link),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
-    releaseRemoteReply: error => releaseRemoteReply(error),
+    releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     holdTerminalResponse: op => holdTerminalResponse(op),
     releaseTerminalResponse: error => releaseTerminalResponse(error),
     finishFolderCreation: () => finishFolderCreation(),

@@ -5148,6 +5148,26 @@ async function checkOfflineReplyQueue(T, agent) {
   ui.window.destroy()
 }
 
+async function checkInterruptedReplyQueue(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, holdRemoteReplies: true })
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.task('Write the nightly report')
+  await ui.wait("document.querySelector('.task-log')?.textContent.includes('I reviewed the chart colors')")
+  await ui.fill('.task-reply textarea', 'Save this interrupted reply')
+  await ui.click('.task-reply button', 'Send')
+  await ui.wait("document.querySelector('.task-log .you-row[data-delivery=sending]')?.textContent.includes('Save this interrupted reply')")
+  await ui.evaluate("window.togleUITest.setReachLink('connecting'); window.togleUITest.releaseRemoteReply(undefined, 'waiting')")
+  await ui.wait("document.querySelector('.remote-outbox')?.textContent.includes('Save this interrupted reply')")
+  await ui.wait("!document.querySelector('.task-log')?.textContent.includes('Save this interrupted reply')")
+  assert.equal((await ui.calls('reachAct')).length, 1)
+  assert.deepEqual(await ui.calls('queueReachReply'), [])
+  assert.equal(await ui.evaluate("!!document.querySelector('.sent-failed')"), false)
+  await ui.click('.remote-outbox button', 'Remove')
+  await ui.wait("!document.querySelector('.remote-outbox')")
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
 async function checkSessionArchive(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true })
   const local = 'Add the status column'
@@ -5371,6 +5391,7 @@ app.whenReady().then(async () => {
     await go(checkYoloAndReconnect)
     await go(checkRemoteReplies)
     await go(checkOfflineReplyQueue)
+    await go(checkInterruptedReplyQueue)
     await go(checkSessionArchive)
     await go(checkRemoteTerminalClipboardAndLinks)
     await go(checkPushTerminal)

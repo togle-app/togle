@@ -16,7 +16,7 @@ import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
-import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
+import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
@@ -1189,6 +1189,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       host.tasks.some(item => item.key === task && item.mine && item.canSend === true)
   }
 
+  private canQueueReply(device: string, task: string): boolean {
+    return this.options.kind === 'computer' && this.standing === 'member' && !this.accountPaused() && !this.legacyBinding &&
+      !!this.book?.trusted(device, this.now) && this.sharedReplyTarget(device, task)
+  }
+
   private queuedReplyReadiness(device: string, task: string): 'ready' | 'wait' | 'denied' {
     if (this.book?.wasRemoved(device)) return 'denied'
     if (this.accountPaused() || this.legacyBinding) return 'wait'
@@ -1198,11 +1203,31 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   queueReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<void> {
-    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.accountPaused() || this.legacyBinding ||
-        !this.book?.trusted(device, this.now) || !this.sharedReplyTarget(device, message.task)) {
+    if (!this.canQueueReply(device, message.task)) {
       throw new Error('This device is not accepting replies for that session.')
     }
     return this.outbox.add(device, message)
+  }
+
+  async sendReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<RemoteReplyResult> {
+    const allowed = () => this.canQueueReply(device, message.task) &&
+      (this.link?.state === 'connecting' || (this.link?.state === 'member' && this.link.welcome?.connection === 'on'))
+    if (message.attachments !== undefined || !allowed()) throw new Error('This device is not accepting messages for that session.')
+
+    let began = message.createdAt
+    if (this.queuedReplyReadiness(device, message.task) === 'ready' && this.outbox.list(device, message.task).every(reply => reply.state === 'failed')) {
+      began ??= this.now
+      try {
+        const { delivery } = await this.requestAct(device, { ...message, createdAt: began })
+        if (delivery !== 'sent' && delivery !== 'queued') throw new RemoteReplyRefused('Check the conversation for your message.')
+        return delivery
+      } catch (error) {
+        const unconfirmed = error instanceof RemoteActionUnconfirmed || (error instanceof CourierError && error.code === 'later')
+        if (!unconfirmed || !allowed()) throw error
+      }
+    }
+    await this.outbox.add(device, message, began)
+    return 'waiting'
   }
 
   queuedReplies(device?: string, task?: string) {
@@ -1401,7 +1426,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const startToken = act.what === 'start-task' || act.what === 'check-start' ? act.token : undefined
     const answered = new Promise<ActResult>((resolve, reject) => {
       const timeout = act.what === 'start-task' ? 150_000 : act.what === 'take-over' ? 60_000 : 15_000
-      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new Error(`${pass.name} didn’t answer in time.`)), timeout)
+      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), timeout)
       timer.unref?.()
       this.asked.set(n, { pass, startToken, resolve, reject, timer })
     })

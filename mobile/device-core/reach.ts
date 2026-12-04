@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
-import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteTask } from '@shared/reach'
+import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, RemoteTask } from '@shared/reach'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -600,7 +600,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return this.outbox.add(device, message, message.createdAt)
   }
 
-  async sendReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<PhoneDelivery | 'waiting'> {
+  async sendReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<RemoteReplyResult> {
     if (this.outbox.list(device, message.task).some(reply => reply.state !== 'failed')) {
       await this.queueReply(device, message)
       return 'waiting'

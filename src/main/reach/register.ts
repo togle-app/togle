@@ -245,14 +245,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       if (result.response === 1) await reach.act(target, { what, task, token })
       return
     }
-    if (what === 'send-message') {
-      const message = remoteMessage(given)
-      const host = reach.remoteTasks().find(item => item.device === target)
-      if (!host || host.role === 'phone' || !host.online || host.canAct !== true || host.desktopReports !== true ||
-        !host.tasks.some(item => item.key === message.task && item.mine && item.canSend === true))
-        throw new Error('This device is not accepting messages for that session.')
-      return reach.act(target, message)
-    }
+    if (what === 'send-message') return reach.sendReply(target, remoteMessage(given))
     if (what === 'allow-once') {
       const task = text(given.task, 'The task')
       const request = text(given.request, 'The permission request')

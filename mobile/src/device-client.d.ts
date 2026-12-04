@@ -1,5 +1,5 @@
-import type { PhoneDelivery, PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
-import type { QueuedRemoteReply } from '../../src/shared/reach';
+import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
+import type { QueuedRemoteReply, RemoteReplyResult } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply } from '../../src/shared/reach';
 
@@ -66,8 +66,7 @@ export type PhoneChatAction =
   | { what: 'stop' };
 
 export type PhoneReply = Extract<PhoneChatAction, { what: 'send-message' }>;
-/** A waiting reply has been saved on this phone for delivery. */
-export type PhoneChatResult = PhoneDelivery | 'waiting' | undefined;
+export type PhoneChatResult = RemoteReplyResult | undefined;
 
 export type PhoneClient = {
   ready: Promise<void>;

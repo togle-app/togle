@@ -2502,7 +2502,7 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   }
 })
 
-test('a disconnect settles pending actions and queued chat retries with its saved receipt', { timeout: 15_000 }, async t => {
+test('a disconnect saves an unconfirmed desktop reply and its retry uses the host receipt', { timeout: 15_000 }, async t => {
   const relay = await fakeCourier({ tokens: new Map([['token-action-reconnect', 'action-reconnect']]) })
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-action-reconnect-')))
   const store = memoryStore()
@@ -2514,7 +2514,11 @@ test('a disconnect settles pending actions and queued chat retries with its save
     usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
   }
   const delivered = []
-  tasks.phoneMessage = async (_task, text) => { delivered.push(text); return 'sent' }
+  tasks.phoneMessage = async (_task, text) => {
+    if (text === 'Reject this reply') throw new PhoneMessageNotDispatched('The agent refused the reply.')
+    delivered.push(text)
+    return 'sent'
+  }
   const owner = await device('Action desktop', 'computer', {
     courier: relay.url, account: signedIn('token-action-reconnect'), hostedBeta: true
   })
@@ -2552,19 +2556,20 @@ test('a disconnect settles pending actions and queued chat retries with its save
   const stop = { what: 'stop', task: task.key }
   let outcome
   void owner.act(hostId, stop).then(() => { outcome = 'confirmed' }, error => { outcome = error.message })
-  const message = { what: 'send-message', id: 'c'.repeat(24), task: task.key, text: 'Report the checks' }
+  const message = { what: 'send-message', id: 'c'.repeat(24), task: task.key, text: 'Report the checks', quote: 'The local run is complete.', createdAt: Date.now() }
   try {
-    await owner.queueReply(hostId, message)
+    const reply = owner.sendReply(hostId, message).then(value => ({ value }), error => ({ error }))
     await until(() => held.length === 2 && owner.link.waiting.size === 0, 'both host receipts to be held after relay acceptance')
     assert.deepEqual(tasks.done, [['stop', task.key]])
     assert.deepEqual(delivered, [message.text])
     assert.equal(outcome, undefined)
-    assert.equal(owner.queuedReplies(hostId)[0].state, 'sending')
+    assert.deepEqual(owner.queuedReplies(hostId), [], 'a live send stays on the direct path')
     connection.send = deliver
     host.stop()
 
     const problem = await until(() => outcome, 'the disconnect to settle Stop before its timeout', 1500)
     assert.match(problem, /lost its connection to Action server before confirming the result/)
+    assert.deepEqual(await reply, { value: 'waiting' })
     await until(() => owner.queuedReplies(hostId)[0]?.state === 'waiting', 'the queued reply to wait for reconnect', 1500)
     assert.equal(owner.queuedReplies(hostId)[0].id, message.id)
     assert.equal(owner.asked.size, 0)
@@ -2574,9 +2579,12 @@ test('a disconnect settles pending actions and queued chat retries with its save
     assert.equal(restarted.state().me.device, hostId)
     await until(() => !owner.queuedReplies(hostId).length, 'the saved reply to drain after reconnect', 2000)
     assert.equal(attempts.length, 2)
-    assert.equal(attempts[0].id, message.id)
-    assert.deepEqual(attempts[1], attempts[0])
+    assert.deepEqual(attempts[0], message)
+    assert.deepEqual(attempts[1], message)
     assert.deepEqual(delivered, [message.text], 'the saved receipt prevents delivering the reply twice')
+
+    await assert.rejects(owner.sendReply(hostId, { ...message, id: 'd'.repeat(24), text: 'Reject this reply' }), /agent refused the reply/)
+    assert.deepEqual(owner.queuedReplies(hostId), [], 'a host refusal is shown immediately')
 
     holdRelayReply = true
     let confirmed = false

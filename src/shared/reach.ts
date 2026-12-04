@@ -1,6 +1,7 @@
 // Reach in Togle's window: this device among the person's devices, adding one by its code, and the tasks on the others.
 // Reach is part of Togle Studio and stays out of every release until an outside review has tried to break it.
 import type { Connection, DeviceKind } from './courier-protocol'
+import type { PhoneDelivery } from './phone-report'
 import type { AgentSetupIssue, BackgroundShell, TaskState } from './runner'
 import type { TodoRef } from './todo'
 import type { FileOffer } from './remote-attachments'
@@ -235,6 +236,9 @@ export interface ReachState {
   /** Something went wrong that the person can do something about, in words. */
   problem?: string
 }
+/** A waiting reply has been saved on the sending device. */
+export type RemoteReplyResult = PhoneDelivery | 'waiting'
+
 /** A reply kept on the sending device while its host is unavailable. */
 export interface QueuedRemoteReply {
   id: string

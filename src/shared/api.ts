@@ -328,7 +328,7 @@ export interface TogleApi {
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */
-  reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./phone-report').PhoneDelivery | undefined>
+  reachAct(device: string, act: import('./reach').RemoteAct): Promise<import('./reach').RemoteReplyResult | undefined>
   queueReachReply(device: string, act: Extract<import('./reach').RemoteAct, { what: 'send-message' }>): Promise<void>
   queuedReachReplies(): Promise<import('./reach').QueuedRemoteReply[]>
   cancelQueuedReachReply(device: string, reply: string): Promise<void>

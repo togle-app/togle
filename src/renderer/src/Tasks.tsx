@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
+import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
@@ -2392,7 +2392,7 @@ function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[
 }
 
 /** A shared task, its current request, and the actions the host offers. */
-function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; act: (remote: RemoteAct) => Promise<PhoneDelivery | undefined> }) {
+function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
@@ -2447,7 +2447,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       .flatMap(({ message, entry }) => entry ? [[message.id, entry.id] as const] : []))
   }, [shared, sent, entries])
   const sending = new Map<number, Sending>()
-  const visibleSent = shared ? sent.filter(message => !recorded.has(message.id)) : []
+  const queuedIds = queued?.length ? new Set(queued.map(reply => reply.id)) : undefined
+  const visibleSent = shared ? sent.filter(message => !recorded.has(message.id) && !queuedIds?.has(message.action.id)) : []
   const withSent = visibleSent.length ? [...entries, ...visibleSent.map((message): LogEntry => {
     sending.set(-message.id, { delivery: tailDelivery(message), error: message.error,
       retry: canSend && message.state === 'failed' ? () => sendReply(message) : undefined,
@@ -2509,7 +2510,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           ? await api.reachSendFiles(device.device, message.action, await readSelectedAttachments(message.files))
           : await act(message.action)
         if (!receipt) throw new Error('Check the conversation for your message.')
-        setSent(was => was.map(item => item.id === message.id ? { ...item, state: 'sent', receipt, files: undefined } : item))
+        if (receipt === 'waiting') setSent(was => was.filter(item => item.id !== message.id))
+        else setSent(was => was.map(item => item.id === message.id ? { ...item, state: 'sent', receipt, files: undefined } : item))
       } catch (failure) {
         setSent(was => was.map(item => item.id === message.id ? { ...item, state: 'failed', error: errorText(failure) } : item))
       }
