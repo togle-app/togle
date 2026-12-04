@@ -497,7 +497,7 @@ test.each([
   }
 });
 
-test('a chat left while its read is queued frees the next slot for the open chat', async () => {
+test('queued reads follow the open chat through navigation and backgrounding', async () => {
   const original = state.devices[0];
   const tasks = ['first', 'second', 'left', 'open'].map(key => ({ ...original.tasks[0], key, title: key }));
   const host = { ...original, phoneReports: true, tasks };
@@ -514,6 +514,7 @@ test('a chat left while its read is queued frees the next slot for the open chat
       close: jest.fn(), answer: jest.fn(), chat: jest.fn(), queuesReports: () => true, readReport,
     };
   });
+  const initialAppState = AppState.currentState;
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
     tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
@@ -534,10 +535,22 @@ test('a chat left while its read is queued frees the next slot for the open chat
 
     await back();
     await open(tasks[2]);
+    const [, appStateChanged] = jest.mocked(AppState.addEventListener).mock.calls.at(-1)!;
+    const changeAppState = (next: AppStateStatus) => Renderer.act(async () => {
+      AppState.currentState = next;
+      appStateChanged(next);
+    });
+    await changeAppState('background');
     await Renderer.act(async () => replies.get('open')!());
+    expect(requested()).toEqual(['first', 'second', 'open']);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Could not load the conversation.')).toBe(false);
+
+    await changeAppState('active');
     expect(requested()).toEqual(['first', 'second', 'open', 'left']);
+    expect(readReport).toHaveBeenCalledTimes(4);
   } finally {
     await Renderer.act(() => tree.unmount());
+    AppState.currentState = initialAppState;
   }
 });
 

@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, requestTimeMessage } from '../../src/shared/reach-time';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
-import { refreshWhileVisible } from './refresh';
+import { isAppVisible, refreshWhileVisible } from './refresh';
+import { ReportReadCanceled } from './report-reads';
 import { useTheme } from './ui';
 
 export type LoadReport = {
@@ -88,12 +89,7 @@ export function usePhoneReportState(
     let nextPushRead = 0;
     let trailing: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
-      if (
-        !viewing ||
-        AppState.currentState === 'background' ||
-        AppState.currentState === 'inactive'
-      )
-        return;
+      if (!viewing || !isAppVisible()) return;
       if (pending) {
         reread = true;
         return;
@@ -108,7 +104,8 @@ export function usePhoneReportState(
           setFailure(undefined);
         })
         .catch(error => {
-          if (viewing) setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable');
+          if (!viewing || error instanceof ReportReadCanceled) return;
+          setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable');
         })
         .finally(() => {
           pending = false;

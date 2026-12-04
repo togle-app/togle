@@ -1,5 +1,6 @@
 import { requestTimeMessage } from '../../src/shared/reach-time';
 import type { PhoneQuery, PhoneReport } from './phone-report';
+import { isAppVisible } from './refresh';
 import type { LoadReport } from './ReportUsage';
 
 /** Give older hosts time to finish sending their previous answer. */
@@ -8,6 +9,12 @@ const REST_MS = 250;
 const TURNED_AWAY_MS = 4_000;
 const AGAIN_MS = 600;
 const MAX_ACTIVE_READS = 2;
+
+export class ReportReadCanceled extends Error {
+  constructor() {
+    super('Report read canceled.');
+  }
+}
 
 type ReadLine = {
   active: number;
@@ -57,23 +64,27 @@ export function shareReads(read: LoadReport, queuesReports?: (device: string) =>
     const line: ReadLine = lines.get(key) ?? { active: 0, waiting: new Map() };
     lines.set(key, line);
     const waited = line.active > 0 || line.waiting.size > 0;
+    const attempt = () => {
+      if (!isAppVisible()) throw new ReportReadCanceled();
+      return read(device, query);
+    };
     const send = async (canQueue: boolean) => {
-      if (!waited || canQueue) return read(device, query);
+      if (!waited || canQueue) return attempt();
       await pause(REST_MS);
       const started = Date.now();
       try {
-        return await read(device, query);
+        return await attempt();
       } catch (failure) {
-        if (requestTimeMessage(failure) || Date.now() - started > TURNED_AWAY_MS)
+        if (failure instanceof ReportReadCanceled || requestTimeMessage(failure) || Date.now() - started > TURNED_AWAY_MS)
           throw failure;
         await pause(AGAIN_MS);
-        return read(device, query);
+        return attempt();
       }
     };
     const answer = new Promise<PhoneReport>((resolve, reject) => {
       line.waiting.set(question, {
         send: canQueue => send(canQueue).then(resolve, reject),
-        cancel: () => reject(new Error('Report read canceled.')),
+        cancel: () => reject(new ReportReadCanceled()),
       });
     });
     asked.set(question, answer);
