@@ -6,7 +6,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Cpace, actText, canonical, deviceId, issuePass, lock, makeIdentity, normalCode, pairKey, pairingCode, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
+  Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, openReachNote, pairKey, pairingCode, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
 } = await import('./.build/togle.mjs')
 
 test('each device makes its own keys, and its id follows from them', () => {
@@ -59,6 +59,17 @@ test('locked messages: only the pair opens them, unchanged, between those two', 
   const box = Buffer.from(sent.box, 'base64url'); box[3] ^= 1
   assert.throws(() => unlock(key, { ...sent, box: box.toString('base64url') }), 'changed by one bit, it no longer opens')
   assert.notEqual(lock(key, laptop.device, server.device, 'same').box, lock(key, laptop.device, server.device, 'same').box, 'never the same twice')
+})
+
+test('a binary attachment requires a chunk header and a bounded payload', () => {
+  const sender = makeIdentity(), host = makeIdentity()
+  const key = pairKey(sender, publicKeys(host))
+  const validHeader = Buffer.from('\0{"kind":"act","act":{"what":"attachment-chunk"}}\0')
+  for (const plain of [Buffer.from('\0{"kind":"book"}\0bytes'), validHeader,
+    Buffer.concat([validHeader, Buffer.alloc(96 * 1024 + 1)])]) {
+    const box = lockBytes(key, sender.device, host.device, plain)
+    assert.throws(() => openReachNote(key, box), /attachment chunk is invalid/)
+  }
 })
 
 test('passes: signed by a computer of the group, for a week, for the keys they name', () => {

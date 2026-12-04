@@ -139,20 +139,28 @@ export interface Locked { from: string; to: string; nonce: string; box: string }
 
 /** Locks a message from one device to another; only the pair's key opens it, and it says who sent it to whom. */
 export function lock(key: Uint8Array, from: string, to: string, message: unknown): Locked {
+  return lockBytes(key, from, to, utf8(JSON.stringify(message)))
+}
+
+export function lockBytes(key: Uint8Array, from: string, to: string, message: Uint8Array): Locked {
   const nonce = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', key, nonce)
   cipher.setAAD(utf8(`togle-reach-v1|${from}|${to}`))
-  const box = Buffer.concat([cipher.update(utf8(JSON.stringify(message))), cipher.final(), cipher.getAuthTag()])
+  const box = Buffer.concat([cipher.update(message), cipher.final(), cipher.getAuthTag()])
   return { from, to, nonce: b64(nonce), box: b64(box) }
 }
 
 export function unlock<T = unknown>(key: Uint8Array, locked: Locked): T {
+  return JSON.parse(unlockBytes(key, locked).toString('utf8')) as T
+}
+
+export function unlockBytes(key: Uint8Array, locked: Locked): Buffer {
   const box = unb64(locked.box)
   if (box.length < 16) throw new Error('A locked message too short to be one.')
   const decipher = createDecipheriv('aes-256-gcm', key, unb64(locked.nonce))
   decipher.setAAD(utf8(`togle-reach-v1|${locked.from}|${locked.to}`))
   decipher.setAuthTag(box.subarray(box.length - 16))
-  return JSON.parse(Buffer.concat([decipher.update(box.subarray(0, box.length - 16)), decipher.final()]).toString('utf8')) as T
+  return Buffer.concat([decipher.update(box.subarray(0, box.length - 16)), decipher.final()])
 }
 
 // ---- Passes --------------------------------------------------------------------------------------------------------------

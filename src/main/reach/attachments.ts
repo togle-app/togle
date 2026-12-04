@@ -79,6 +79,14 @@ async function writeFiles(root: string, files: UploadFile[]): Promise<boolean> {
   return wroteFile
 }
 
+/** Read a single chunk in either negotiated format. */
+export function attachmentChunkBytes(data: unknown): Buffer | undefined {
+  if (Buffer.isBuffer(data)) return data.length > 0 && data.length <= ATTACHMENT_CHUNK ? data : undefined
+  if (typeof data !== 'string' || data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(data)) return
+  const bytes = Buffer.from(data, 'base64url')
+  if (bytes.length) return bytes
+}
+
 /** Publish a verified batch together so the agent only sees complete uploads. */
 export class AttachmentInbox {
   private readonly uploads = new Map<string, Upload>()
@@ -96,16 +104,15 @@ export class AttachmentInbox {
     this.uploads.set(key, { task, revision, expires: now + TRANSFER_MS, transfer, files })
   }
 
-  chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string, now: number, transfer?: string): void {
+  chunk(device: string, id: string, task: string, revision: number, index: number, offset: number, data: string | Buffer, now: number, transfer?: string): void {
     const upload = this.find(device, id, task, revision, now)
     const file = upload.files[index]
     if (upload.transfer !== transfer || !file || offset < 0 || offset >= file.bytes.length ||
-        (file.received ? offset % ATTACHMENT_CHUNK !== 0 : offset !== file.written) || typeof data !== 'string' ||
-        !data.length || data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(data))
+        (file.received ? offset % ATTACHMENT_CHUNK !== 0 : offset !== file.written))
       throw new Error('The attachment transfer was interrupted. Try again.')
-    const bytes = Buffer.from(data, 'base64url')
+    const bytes = attachmentChunkBytes(data)
     const length = Math.min(ATTACHMENT_CHUNK, file.bytes.length - offset)
-    if (!bytes.length || (file.received ? bytes.length !== length : bytes.length > length))
+    if (!bytes || (file.received ? bytes.length !== length : bytes.length > length))
       throw new Error('The attachment transfer was interrupted. Try again.')
     const chunk = offset / ATTACHMENT_CHUNK
     if (!file.received?.[chunk]) {

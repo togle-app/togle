@@ -9,7 +9,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -1415,8 +1415,9 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   await mkdir(path.join(profile, 'pasted'))
   const previousPicture = path.join(profile, 'pasted', 'paste-legacy.png')
   const chunkSize = 96 * 1024
+  const binaryBoxLimit = Math.ceil((chunkSize + 512) * 4 / 3)
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(chunkSize - 8, 0x6c),
-    Buffer.alloc(chunkSize, 0x13), Buffer.alloc(33_400, 0x65)])
+    Buffer.alloc(chunkSize), Buffer.alloc(33_400, 0x65)])
   const preview = Buffer.concat([png, Buffer.alloc(chunkSize, 0x21), Buffer.alloc(chunkSize, 0x37), Buffer.alloc(chunkSize, 0x88)])
   await writeFile(previousPicture, preview)
   const task = { key: 'codex:files', id: 'files', runner: 'codex', agent: 'Codex', title: 'Read screenshots', folder, state: 'idle',
@@ -1452,6 +1453,9 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   const readChunk = host.pictureChunk.bind(host)
   const firstReply = Promise.withResolvers(), laterReplies = Promise.withResolvers()
   const offsets = []
+  let largestPreviewBox = 0
+  const inspectPreviewBox = box => { if (box.from === id) largestPreviewBox = Math.max(largestPreviewBox, box.box.length) }
+  owner.link.on('box', inspectPreviewBox)
   host.pictureChunk = async (pass, action) => {
     offsets.push(action.offset)
     const chunk = await readChunk(pass, action)
@@ -1469,10 +1473,13 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     await until(() => offsets.includes(5 * chunkSize), 'later chunks to make progress while the first is held', 1500)
     firstReply.resolve()
     assert.ok(await reading === 'data:image/png;base64,' + preview.toString('base64'), 'out-of-order replies form the original image')
+    assert.ok(largestPreviewBox >= chunkSize && largestPreviewBox <= binaryBoxLimit,
+      `a full preview chunk is encoded once (${largestPreviewBox} characters)`)
   } finally {
     firstReply.resolve()
     laterReplies.resolve()
     host.pictureChunk = readChunk
+    owner.link.off('box', inspectPreviewBox)
     await reading.catch(() => undefined)
   }
   assert.equal(await owner.readPicture(id, 'codex:someone-else', previous.picture), null)
@@ -1488,10 +1495,10 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   for (const parallel of [true, false]) {
     let held, later = 0
     if (!parallel) owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-begin'
-      ? { ...note, act: { ...note.act, transfer: undefined } } : note)
+      ? { ...note, act: { ...note.act, transfer: undefined, binary: undefined } } : note)
     connection.send = frame => {
       if (frame.t === 'box' && frame.box.from === ownerId) {
-        const note = unlock(host.keyFor(host.book.get(ownerId)), frame.box)
+        const note = openReachNote(host.keyFor(host.book.get(ownerId)), frame.box)
         if (note.kind === 'act' && note.act.what === 'attachment-chunk' && note.act.id === reply.id) {
           if (note.act.file === 0 && note.act.offset === 0) { held = frame; return }
           if (++later === 1 && parallel) sendToHost(frame)
@@ -1503,6 +1510,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     void uploading.catch(() => undefined)
     try {
       await until(() => held, 'the first upload chunk to be held')
+      assert.equal(held.box.box.length <= binaryBoxLimit, parallel, 'the upload uses raw bytes only after negotiation')
       if (parallel) await until(() => later === 4 && owner.asked.size === 1, 'all later chunks to be accepted before the first', 1500)
       else assert.equal(owner.asked.size, 1, 'the older host gets one chunk at a time')
       assert.equal(log.length, parallel ? 1 : 2, 'an incomplete upload is not handed to the agent')
@@ -1527,7 +1535,17 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   const sent = (await owner.readSession(id, task.key)).activity.at(-1)
   assert.equal(sent.text, '')
   assert.deepEqual(sent.attachments.map(file => file.name), ['screenshot.png', '.._ notes.txt', '_COM¹.txt'])
-  assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
+  largestPreviewBox = 0
+  owner.link.on('box', inspectPreviewBox)
+  owner.send = (device, note) => sendFromOwner(device, note.kind === 'act' && note.act.what === 'attachment-picture'
+    ? { ...note, act: { ...note.act, binary: undefined } } : note)
+  try {
+    assert.equal(await owner.readPicture(id, task.key, sent.attachments[0].picture), 'data:image/png;base64,' + png.toString('base64'))
+    assert.ok(largestPreviewBox > binaryBoxLimit, 'a viewer without binary capability receives the legacy encoding')
+  } finally {
+    owner.send = sendFromOwner
+    owner.link.off('box', inspectPreviewBox)
+  }
 
   let incomplete, staleChunk
   owner.send = (device, note) => {
