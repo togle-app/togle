@@ -376,6 +376,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     this.renewing = setInterval(() => void this.renew(), RENEW_EVERY_MS)
     this.renewing.unref?.()
+    void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
     this.emit('changed')
   }
 
@@ -2296,6 +2297,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private async renew(): Promise<void> {
+    void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
     if (this.standing !== 'member' || !this.book || !this.identity || this.options.kind !== 'computer') return
     const renewed = this.book.renew(this.identity, this.now)
     if (!renewed.length) return

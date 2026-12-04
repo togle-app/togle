@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -37,13 +37,55 @@ export async function readAttachmentPicture(file: string, profile: string, older
 type UploadFile = { offer: FileOffer; bytes: Buffer; written: number; received?: Uint8Array }
 type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; transfer?: string; saved?: boolean }
 const TRANSFER_MS = 10 * 60_000
+const STAGING_KEEP_MS = 24 * 3600_000
 
-/** Incomplete uploads stay in memory. Only complete verified files are written for the agent. */
+const receivedFolder = (profile: string): string => path.resolve(profile, 'received-attachments')
+const samePath = async (directory: string): Promise<boolean> => !path.relative(directory, await fs.realpath(directory))
+
+async function makeFolder(directory: string): Promise<void> {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  if (!await samePath(directory)) throw new Error('The attachment folder is unavailable.')
+}
+
+async function exists(file: string): Promise<boolean> {
+  try { await fs.lstat(file); return true }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function removeStaging(directory: string): Promise<void> {
+  if (await samePath(directory)) await fs.rm(directory, { recursive: true, force: true })
+}
+
+async function writeFiles(root: string, files: UploadFile[]): Promise<boolean> {
+  await makeFolder(root)
+  let wroteFile = false
+  for (const [index, { bytes, offer }] of files.entries()) {
+    const directory = path.join(root, String(index + 1))
+    await makeFolder(directory)
+    const file = path.join(directory, offer.name)
+    try {
+      await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
+      wroteFile = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const stat = await fs.lstat(file)
+      if (!stat.isFile() || stat.size !== bytes.length || fileDigest(await fs.readFile(file)) !== offer.digest)
+        throw new Error('This name is already taken on the receiving device.')
+    }
+  }
+  return wroteFile
+}
+
+/** Publish a verified batch together so the agent only sees complete uploads. */
 export class AttachmentInbox {
   private readonly uploads = new Map<string, Upload>()
+  private readonly staging = new Set<string>()
 
   begin(device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number, transfer?: string): void {
-    for (const [key, upload] of this.uploads) if (upload.expires <= now) this.uploads.delete(key)
+    this.expire(now)
     const key = `${device}:${id}`
     this.uploads.delete(key)
     const totals = [...this.uploads.values()].flatMap(upload => upload.files).reduce((sum, file) => sum + file.bytes.length, 0)
@@ -83,29 +125,62 @@ export class AttachmentInbox {
       return written !== bytes.length || offer.name !== expected.name || offer.size !== expected.size ||
         offer.digest !== expected.digest || fileDigest(bytes) !== expected.digest
     })) throw new Error('The files did not reach the device intact. Try again.')
-    const root = path.join(profile, 'received-attachments', device, id)
-    const paths: string[] = []
-    let wroteFile = false
-    for (const [index, { bytes, offer }] of upload.files.entries()) {
-      const directory = path.join(root, String(index + 1))
-      await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-      if (path.relative(directory, await fs.realpath(directory))) throw new Error('The attachment folder is unavailable.')
-      const file = path.join(directory, offer.name)
-      try {
-        await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
-        wroteFile = true
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        const stat = await fs.lstat(file)
-        if (!stat.isFile() || stat.size !== bytes.length || fileDigest(await fs.readFile(file)) !== offer.digest) throw new Error('This name is already taken on the receiving device.')
-      }
-      paths.push(file)
-    }
+    const received = receivedFolder(profile)
+    const root = path.join(received, device, id)
+    const wroteFile = await this.publish(received, root, upload.files)
+    const paths = upload.files.map(({ offer }, index) => path.join(root, String(index + 1), offer.name))
     // Retrying a request can reuse the same files on disk, even after a restart.
     const firstSave = wroteFile && !upload.saved
     if (firstSave) upload.saved = true
     if (this.uploads.get(`${device}:${id}`) === upload) this.uploads.delete(`${device}:${id}`)
     return { paths, firstSave }
+  }
+
+  async prune(profile: string | undefined, now: number): Promise<void> {
+    this.expire(now)
+    if (!profile) return
+    const incoming = path.join(receivedFolder(profile), '.incoming')
+    if (!await samePath(incoming).catch(() => false)) return
+    const entries = await fs.readdir(incoming, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^upload-[a-f0-9]{24}$/.test(entry.name)) continue
+      const directory = path.join(incoming, entry.name)
+      if (this.staging.has(directory)) continue
+      const stat = await fs.lstat(directory).catch(() => undefined)
+      if (stat?.isDirectory() && now - stat.mtimeMs >= STAGING_KEEP_MS)
+        await removeStaging(directory).catch(() => undefined)
+    }
+  }
+
+  private async publish(received: string, root: string, files: UploadFile[]): Promise<boolean> {
+    await makeFolder(received)
+    await makeFolder(path.dirname(root))
+    // A retry can reuse files from this version or an earlier one that wrote them directly.
+    if (await exists(root)) return writeFiles(root, files)
+    const incoming = path.join(received, '.incoming')
+    await makeFolder(incoming)
+    const temporary = path.join(incoming, `upload-${randomBytes(12).toString('hex')}`)
+    await fs.mkdir(temporary, { mode: 0o700 })
+    this.staging.add(temporary)
+    let published = false
+    try {
+      await writeFiles(temporary, files)
+      try {
+        await fs.rename(temporary, root)
+        published = true
+        return true
+      } catch (error) {
+        if (!await exists(root)) throw error
+        return await writeFiles(root, files)
+      }
+    } finally {
+      if (!published) await removeStaging(temporary).catch(() => undefined)
+      this.staging.delete(temporary)
+    }
+  }
+
+  private expire(now: number): void {
+    for (const [key, upload] of this.uploads) if (upload.expires <= now) this.uploads.delete(key)
   }
 
   private find(device: string, id: string, task: string, revision: number, now: number): Upload {
