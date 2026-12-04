@@ -8,6 +8,8 @@
 // letters and never the six that make the secret.
 
 export const COURIER_VERSION = 1
+/** The relay runtime can answer this exact request while the group is hibernating. */
+export const COURIER_KEEPALIVE = { t: 'ping', id: 'keepalive' } as const
 /** The most one frame may carry, in bytes. */
 export const MAX_FRAME_BYTES = 256 * 1024
 /** The most one message in a room may carry, in characters. */
@@ -62,7 +64,7 @@ export type Down =
    * and whether the connection is on. `first`: a computer signing in started the account's devices. `group`: a computer
    * signed in to an account that has devices already, so it is added from one of them.
    */
-  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; online: string[]; connection?: Connection }
+  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; online: string[]; connection?: Connection; autoPong?: true }
   | { t: 'refused'; code: RefusedCode; message: string }
   | { t: 'box'; box: Box; at: number }
   | { t: 'ok'; id: string; queued?: boolean; devices?: DeviceSeen[]; room?: string; session?: string; expiresAt?: number }

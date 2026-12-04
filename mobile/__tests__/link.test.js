@@ -42,7 +42,7 @@ function fixture(options = {}, initialNetwork = { type: 'wifi', isConnected: tru
   };
 }
 
-const welcome = socket => socket.receive({ t: 'welcome', member: true, connection: 'on', online: [] });
+const welcome = (socket, settings = {}) => socket.receive({ t: 'welcome', member: true, connection: 'on', online: [], ...settings });
 
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
@@ -108,15 +108,18 @@ test('a phone opened offline reconnects as soon as a network returns before its 
   expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
-test('a socket that looks open is replaced if the relay keeps a liveness reply waiting', async () => {
-  const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 } });
+test.each([false, true])('a silent socket is replaced by the liveness deadline (automatic keepalive %s)', async autoPong => {
+  const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 },
+    ...(autoPong ? { admission: async () => 'relay-admission' } : {}) });
+  await jest.advanceTimersByTimeAsync(0);
   const [first] = sockets;
-  welcome(first);
+  welcome(first, { autoPong });
   const action = link.request({ t: 'send' });
   const failed = expect(action).rejects.toThrow('connection closed');
   await jest.advanceTimersByTimeAsync(200);
-  expect(first.sent.at(-1).t).toBe('devices');
+  expect(first.sent.at(-1).t).toBe(autoPong ? 'ping' : 'devices');
   await jest.advanceTimersByTimeAsync(99);
+  expect(first.sent.at(-1).t).toBe('devices');
   expect(first.close).not.toHaveBeenCalled();
   await jest.advanceTimersByTimeAsync(20);
   await failed;
@@ -124,6 +127,62 @@ test('a socket that looks open is replaced if the relay keeps a liveness reply w
   expect(sockets).toHaveLength(2);
   expect(link.state).toBe('connecting');
   link.stop();
+});
+
+test('Cloudflare keepalives alternate with roster checks and a resume requests the full roster', async () => {
+  const { link, sockets, foreground } = fixture({ admission: async () => 'relay-admission', liveness: { every: 200, timeout: 100 } });
+  const presence = jest.fn();
+  link.on('presence', presence);
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [socket] = sockets;
+    welcome(socket, { autoPong: true });
+    await jest.advanceTimersByTimeAsync(200);
+    expect(socket.sent).toEqual([{ t: 'ping', id: 'keepalive' }]);
+    socket.receive({ t: 'ok', id: 'keepalive' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(200);
+    const roster = [{ device: 'a'.repeat(22), online: true }];
+    expect(socket.sent.at(-1).t).toBe('devices');
+    socket.receive({ t: 'ok', id: socket.sent.at(-1).id, devices: roster });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(presence).toHaveBeenCalledWith(roster);
+
+    await jest.advanceTimersByTimeAsync(200);
+    expect(socket.sent.at(-1).t).toBe('ping');
+    foreground();
+    socket.receive({ t: 'ok', id: 'keepalive' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(socket.sent.map(frame => frame.t)).toEqual(['ping', 'devices', 'ping', 'devices']);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    link.stop();
+  }
+});
+
+test('a missing Cloudflare keepalive falls back to a roster check within the same deadline', async () => {
+  const { link, sockets } = fixture({ admission: async () => 'relay-admission', liveness: { every: 200, timeout: 100 } });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [socket] = sockets;
+    welcome(socket, { autoPong: true });
+    await jest.advanceTimersByTimeAsync(200);
+    expect(socket.sent.at(-1).t).toBe('ping');
+    await jest.advanceTimersByTimeAsync(49);
+    expect(socket.sent).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    const fallback = socket.sent.at(-1);
+    expect(fallback.t).toBe('devices');
+    socket.receive({ t: 'ok', id: 'keepalive' });
+    socket.receive({ t: 'ok', id: fallback.id, devices: [] });
+    await jest.advanceTimersByTimeAsync(200);
+    expect(socket.sent.map(frame => frame.t)).toEqual(['ping', 'devices', 'devices']);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    link.stop();
+  }
 });
 
 test('foreground checks immediately, and a usable network change bypasses backoff', async () => {

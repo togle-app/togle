@@ -3,7 +3,7 @@
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
-import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS } from '../../src/shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
@@ -57,6 +57,7 @@ export interface LinkOptions {
 }
 
 const LIVENESS = { every: 30_000, timeout: 10_000 }
+const KEEPALIVE_REPLY_MS = 5_000
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
 
@@ -71,7 +72,9 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
   private livenessTimer?: ReturnType<typeof setTimeout>
-  private probing?: WebSocket
+  private probing?: { roster: boolean }
+  private rosterDue = false
+  private keepaliveUnavailable = false
   private presenceRevision = 0
   private unwatch?: () => void
   private signIn?: { account: string; restart?: boolean }
@@ -114,11 +117,14 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   /** Asks the courier something and waits for its answer. */
   request(frame: Record<string, unknown>, ms = 15_000, accept?: (reply: Ok) => void): Promise<Ok> {
+    return this.sendRequest(frame, `r${++this.ids}`, ms, accept)
+  }
+
+  private sendRequest(frame: Record<string, unknown>, id: string, ms: number, accept?: (reply: Ok) => void): Promise<Ok> {
     const socket = this.socket
     if (!socket || socket.readyState !== WebSocket.OPEN || (this.state !== 'member' && this.state !== 'guest')) {
       return Promise.reject(new CourierError('later', 'The device connection is unavailable right now.'))
     }
-    const id = `r${++this.ids}`
     return new Promise<Ok>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id)
@@ -208,6 +214,8 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.signIn = undefined
         this.tries = 0
         this.welcome = frame
+        this.rosterDue = false
+        this.keepaliveUnavailable = false
         this.refusal = undefined
         this.set(frame.member ? 'member' : 'guest')
         this.emit('welcome', frame)
@@ -290,7 +298,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       this.tries = 0
       this.connect()
     } else if (this.state === 'guest' || this.state === 'member') {
-      void this.probe(socket)
+      void this.probe(socket, true)
     }
   }
 
@@ -301,28 +309,53 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.livenessTimer.unref?.()
   }
 
-  private async probe(socket: WebSocket): Promise<void> {
-    if (!this.wanted || socket !== this.socket || this.probing === socket) return
+  private async probe(socket: WebSocket, roster = false): Promise<void> {
+    if (!this.wanted || socket !== this.socket) return
+    if (this.probing) {
+      if (roster) this.probing.roster = true
+      return
+    }
     clearTimeout(this.livenessTimer)
-    this.probing = socket
+    const check = { roster }
+    this.probing = check
     const welcome = this.welcome
-    const revision = this.presenceRevision
+    const current = () => this.wanted && socket === this.socket && this.welcome === welcome
+    let timeout = (this.options.liveness ?? LIVENESS).timeout
+    let revision = this.presenceRevision
     let devices: DeviceSeen[] | undefined
     try {
-      // An existing request works with Beta relays. Any matching reply, including a refusal, proves the line is alive.
-      const reply = await this.request({ t: 'devices' }, (this.options.liveness ?? LIVENESS).timeout)
+      if (!check.roster && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
+        this.state === 'member' && welcome?.connection === 'on' && welcome.autoPong === true) {
+        const pingTimeout = Math.min(KEEPALIVE_REPLY_MS, timeout / 2)
+        try {
+          await this.sendRequest(COURIER_KEEPALIVE, COURIER_KEEPALIVE.id, pingTimeout)
+          if (!current()) return
+          this.rosterDue = true
+          if (!check.roster) return
+        } catch {
+          if (!current()) return
+          // Use the remaining time to check the roster and ignore any late automatic reply.
+          this.keepaliveUnavailable = true
+          timeout -= pingTimeout
+        }
+      }
+      revision = this.presenceRevision
+      const reply = await this.request({ t: 'devices' }, timeout)
       devices = reply.devices
     } catch (error) {
-      if (error instanceof RequestTimeout || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN) {
+      if (current() && (error instanceof RequestTimeout || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN)) {
         this.closed(socket, true)
       }
     } finally {
-      if (this.probing === socket) this.probing = undefined
+      if (this.probing === check) this.probing = undefined
       this.scheduleProbe(socket)
     }
-    if (this.wanted && socket === this.socket && this.welcome === welcome && this.state === 'member' &&
+    if (current() && this.state === 'member' &&
       this.presenceRevision === revision && Array.isArray(devices) &&
-      devices.every(device => isDeviceId(device?.device) && typeof device.online === 'boolean')) this.emit('presence', devices)
+      devices.every(device => isDeviceId(device?.device) && typeof device.online === 'boolean')) {
+      this.rosterDue = false
+      this.emit('presence', devices)
+    }
   }
 
   private failWaiting(): void {
