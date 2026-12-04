@@ -84,6 +84,8 @@ interface Owned {
   running: number
   updatedAt: number
   off: () => void
+  /** Remote reads waiting for the current conversation's saved history. */
+  reportHistoryWaiters?: Set<() => void>
   /** The error the last turn ended with, until the person replies: the task stopped by itself. */
   problem?: string
   /** What the agent's program said of that error, apart from the agent's own words: what tells that it is signed out. */
@@ -1030,12 +1032,24 @@ export class RunnerHub {
       this.historyReads.set(backend, reads)
     }
     if (sessionId === undefined) return reading
-    const history = await reading
+    const currentOwner = this.owned.get(key)
+    const history = await (currentOwner ? this.readReportHistory(currentOwner, sessionId, reading) : reading)
     // A cleared or released screen can leave this task pointing at another session while its history is read.
     const handle = this.owned.get(key)?.handle
     const current = handle ? (handle.screen?.session() || handle.id) : owned?.handle.id ?? id
     if (current !== sessionId) throw new ReportSessionChanged()
     return history
+  }
+
+  private readReportHistory(owned: Owned, sessionId: string, reading: Promise<TaskHistory | null>): Promise<TaskHistory | null> {
+    if ((owned.handle.screen?.session() || owned.handle.id) !== sessionId) throw new ReportSessionChanged()
+    const waiters = owned.reportHistoryWaiters ??= new Set()
+    let discard: () => void
+    const changed = new Promise<never>((_resolve, reject) => {
+      discard = () => reject(new ReportSessionChanged())
+      waiters.add(discard)
+    })
+    return Promise.race([reading, changed]).finally(() => { waiters.delete(discard) })
   }
 
   /**
@@ -1327,6 +1341,8 @@ export class RunnerHub {
       case 'cleared':
         owned.handle.setYolo?.()
         this.models.delete(owned.key)
+        for (const discard of owned.reportHistoryWaiters ?? []) discard()
+        owned.reportHistoryWaiters?.clear()
         // The agent emptied the conversation, as its own terminal would empty the screen: the task goes on from nothing.
         owned.log.length = 0
         owned.running = 0

@@ -2105,7 +2105,8 @@ test('overlapping history reads share the same session, revision and page', asyn
     const local = read(false)
     const duplicate = read(false)
     const remote = read(false, task.id)
-    void remote.catch(() => undefined)
+    let discarded
+    void remote.catch(error => { discarded = error })
     const older = read(true)
     await settle()
     assert.deepEqual(asked, [[task.id, false], [task.id, true]])
@@ -2115,8 +2116,10 @@ test('overlapping history reads share the same session, revision and page', asyn
     task.say('The review is ready')
     const changed = read(false)
     task.sessionNow = 'updated-session'
-    const changedSession = read(false)
+    task.emit({ type: 'cleared' })
+    const changedSession = read(false, task.sessionNow)
     await settle()
+    assert.ok(discarded instanceof T.ReportSessionChanged, 'the remote read releases as soon as the session clears')
     assert.deepEqual(asked.slice(2), [[task.id, false], ['updated-session', false]])
     assert.equal((await changed).entries[0].text, `Read 3 for ${task.id}`)
     assert.equal((await changedSession).entries[0].text, 'Read 4 for updated-session')
