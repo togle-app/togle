@@ -1,5 +1,7 @@
 import { Reach } from './reach'
 
+const closingOutboxes = new Map()
+
 function mayAnswer(host) {
   if (!host?.online || (host.role !== 'computer' && host.role !== 'server')) return false
   if (host.canAct !== undefined) return host.canAct === true
@@ -23,9 +25,11 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     const state = phone.state()
     const reports = new Map(phone.remoteTasks().map(device => [device.device, device]))
     const blocked = state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off'
+    const queuedReplies = cloudflareOnly && !blocked && !state.needsInvitation ? phone.queuedReplies() : []
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
       code: state.code, invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
+      ...(queuedReplies.length ? { queuedReplies } : {}),
       devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
         const report = reports.get(device.device)
         const online = state.link === 'member' && device.online
@@ -38,7 +42,9 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     })
   }
   phone.on('changed', publish)
-  const ready = phone.start()
+  const queueAccount = cloudflareOnly ? userId : undefined
+  const closing = queueAccount && closingOutboxes.get(queueAccount)
+  const ready = closing ? closing.then(() => { if (!closed) return phone.start() }) : phone.start()
 
   return {
     ready,
@@ -62,6 +68,17 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       await ready
       if (closed) throw new Error('The device connection is closed.')
       return phone.readPhoneReport(device, query, recent)
+    },
+    canQueueReply(device, task) { return !closed && phone.canQueueReply(device, task) },
+    async queueReply(device, task, message) {
+      await ready
+      if (closed) throw new Error('The device connection is closed.')
+      await phone.queueReply(device, { ...message, task })
+    },
+    async cancelQueuedReply(device, id) {
+      await ready
+      if (closed) throw new Error('The device connection is closed.')
+      await phone.cancelQueuedReply(device, id)
     },
     async chat(device, key, action) {
       await ready
@@ -102,9 +119,18 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       } finally { active.delete(id) }
     },
     close() {
+      if (closed) return
       closed = true
       phone.removeAllListeners()
-      phone.stop()
+      const saved = phone.stop()
+      if (queueAccount) {
+        // A newer client must read the queue after this client's last write finishes.
+        const pending = Promise.all([closingOutboxes.get(queueAccount), saved])
+        closingOutboxes.set(queueAccount, pending)
+        pending.then(() => {
+          if (closingOutboxes.get(queueAccount) === pending) closingOutboxes.delete(queueAccount)
+        })
+      }
     }
   }
 }

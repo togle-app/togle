@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { DeliveryTicks, Icon } from './icons';
+import type { QueuedRemoteReply } from './device-client';
 import { Pop } from './motion';
 import type { PhoneQueue } from './phone-report';
 import { Button, ErrorMessage, useTheme } from './ui';
@@ -221,6 +222,44 @@ export function ChatQueue({
           disabled={!!busy}
         />
       )}
+    </View>
+  );
+}
+
+export function QueuedReplies({ replies, deviceName, onRemove }: {
+  replies: QueuedRemoteReply[];
+  deviceName(device: string): string | undefined;
+  onRemove(reply: QueuedRemoteReply): Promise<void>;
+}) {
+  const { s, colors } = useTheme();
+  const [problem, setProblem] = useState('');
+  if (!replies.length) return null;
+  return (
+    <View style={[styles.queue, { borderColor: colors.line }]}>
+      <Text accessibilityRole="header" style={[s.h2, styles.queueTitle]}>Queued on this phone</Text>
+      {replies.map((reply, index) => (
+        <View key={reply.id} style={[s.topRow, s.divider, styles.queueItem]}>
+          <View style={s.grow}>
+            <Text selectable style={s.message}>{reply.text}</Text>
+            <Text style={s.secondary}>
+              {reply.state === 'failed' ? reply.error || 'Delivery unconfirmed.'
+                : reply.state === 'sending' ? 'Sending…'
+                : `Waiting for ${deviceName(reply.device) ?? 'the device'}`}
+            </Text>
+          </View>
+          <Button
+            title="Remove"
+            accessibilityLabel={`Remove queued reply ${index + 1}`}
+            link
+            disabled={reply.state === 'sending'}
+            onPress={() => {
+              setProblem('');
+              onRemove(reply).catch(error => setProblem(error instanceof Error ? error.message : 'Could not remove the queued reply.'));
+            }}
+          />
+        </View>
+      ))}
+      <ErrorMessage message={problem} />
     </View>
   );
 }

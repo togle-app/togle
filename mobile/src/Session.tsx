@@ -16,12 +16,13 @@ import {
   ChatQueue,
   EMPTY_DRAFT,
   MESSAGE_LIMIT,
+  QueuedReplies,
   ReplyNotice,
   type ChatDraft,
   type ChangeDraft,
 } from './ChatDock';
 import { activityKey, ChatThread, type Answer } from './ChatThread';
-import type { Device, PhoneChatAction, Request, Task } from './device-client';
+import type { Device, PhoneChatAction, PhoneReply, QueuedRemoteReply, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Spin, useStill } from './motion';
 import type {
@@ -54,6 +55,7 @@ export type ChangeSent = (
 
 const wordsOf = (failure: unknown, otherwise: string) =>
   failure instanceof Error ? failure.message : otherwise;
+const EMPTY_QUEUED: QueuedRemoteReply[] = [];
 
 const statuses: Record<Task['state'], string> = {
   waiting: 'Waiting',
@@ -274,6 +276,9 @@ export function Session({
   kept,
   positions,
   onChat,
+  queuedReplies = EMPTY_QUEUED,
+  onQueueReply,
+  onCancelReply,
 }: {
   host: Device;
   task: Task | undefined;
@@ -297,6 +302,9 @@ export function Session({
   kept?: KeptReports;
   positions?: Map<string, number>;
   onChat?(action: PhoneChatAction): Promise<PhoneDelivery | undefined>;
+  queuedReplies?: QueuedRemoteReply[];
+  onQueueReply?(message: PhoneReply): Promise<void>;
+  onCancelReply?(reply: QueuedRemoteReply): Promise<void>;
 }) {
   const { s, colors } = useTheme();
   const keyboard = useKeyboardSpace();
@@ -371,6 +379,8 @@ export function Session({
   const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
+  const queueBeforeSend = !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
+  const canCompose = canSend || queueBeforeSend;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
   const pending =
     currentSnapshot &&
@@ -391,7 +401,7 @@ export function Session({
     key,
     task?.updatedAt?.toString(),
     kept,
-    task && JSON.stringify([task.state, activityRevision, task.pending.map(item => item.id)]),
+    task && JSON.stringify([task.state, activityRevision, queuedReplies.length, task.pending.map(item => item.id)]),
   );
   // What was read stays while the computer is offline. A session an online computer no longer lists is not shown.
   const details =
@@ -551,11 +561,23 @@ export function Session({
 
   function sendDraft() {
     const text = draft.text.trim();
-    if (!canSend || !changeDraft || !text || text.length > MESSAGE_LIMIT || lastSentDraft.current === draft)
+    if (!canCompose || !changeDraft || !text || text.length > MESSAGE_LIMIT || lastSentDraft.current === draft)
       return;
     lastSentDraft.current = draft;
+    const id = messageId();
+    setActionError('');
+    if (queueBeforeSend && onQueueReply) {
+      onQueueReply({ what: 'send-message', id, text }).then(() => {
+        changeDraft(current => current === draft ? EMPTY_DRAFT : current);
+        latest();
+      }, failure => {
+        if (lastSentDraft.current === draft) lastSentDraft.current = undefined;
+        setActionError(wordsOf(failure, 'Could not queue this reply.'));
+      });
+      return;
+    }
     const message: SentMessage = {
-      id: messageId(),
+      id,
       text,
       at: Date.now(),
       known: activity.filter(entry => entry.kind === 'you').map(activityKey),
@@ -565,7 +587,6 @@ export function Session({
     // In the conversation and out of the box at the press. The computer's answer turns its clock into a tick.
     changeSentHere(list => [...list, message]);
     changeDraft(() => EMPTY_DRAFT);
-    setActionError('');
     latest();
     deliver(message);
   }
@@ -710,6 +731,9 @@ export function Session({
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
+              {onCancelReply && queuedReplies.length ? (
+                <QueuedReplies replies={queuedReplies} deviceName={() => host.name} onRemove={onCancelReply} />
+              ) : null}
               {pending ? (
                 <Appear on={opened.current} testID="chat-question" style={card}>
                   <Text
@@ -899,18 +923,18 @@ export function Session({
             </Appear>
           )}
         </View>
-        {canSend ? (
+        {canCompose ? (
           <ChatDock
             agent={displayName}
             draft={draft}
-            waiting={task?.state === 'waiting'}
+            waiting={queueBeforeSend || task?.state === 'waiting'}
             stopping={stopping}
             status={stopping ? 'Stopping…' : ''}
             error={actionError}
             side={side}
             onSend={sendDraft}
             onChange={reviseDraft}
-            stop={task?.canStop && !stopInCard ? stopTask : undefined}
+            stop={canSend && task?.canStop && !stopInCard ? stopTask : undefined}
           />
         ) : !currentSnapshot ? (
           <ReplyNotice

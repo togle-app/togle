@@ -135,7 +135,7 @@ export { codeFromDeviceLink, deviceLinkStep } from '../src/main/reach/device-lin
 export { Reach, openReachNote } from '../src/main/reach/reach'
 export { AttachmentInbox, fileDigest } from '../src/main/reach/attachments'
 export { TerminalHost } from '../src/main/reach/terminal'
-export { OUTBOX_FILE, RemoteReplyRefused, ReplyOutbox } from '../src/main/reach/reply-outbox'
+export { OUTBOX_FILE, RemoteReplyRefused, ReplyOutbox } from '../src/shared/reply-outbox'
 export { accountConfig } from '../src/main/account-config'
 export { StudioAccount } from '../src/main/reach/studio-account'
 export { hideSecrets, sharePhoneTasks, shareTask, shareTasks } from '../src/main/reach/share'

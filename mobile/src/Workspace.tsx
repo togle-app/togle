@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { deviceStore, tokenFor, type Plan } from './account';
 import { Agents } from './Agents';
-import { EMPTY_DRAFT, type ChatDraft, type ChangeDraft } from './ChatDock';
+import { EMPTY_DRAFT, QueuedReplies, type ChatDraft, type ChangeDraft } from './ChatDock';
 import type { Answer } from './ChatThread';
 import { config } from './config.generated';
 import {
@@ -23,7 +23,9 @@ import {
   type Device,
   type PhoneChatAction,
   type PhoneClient,
+  type PhoneReply,
   type PhoneState,
+  type QueuedRemoteReply,
   type Task,
 } from './device-client';
 import { Icon } from './icons';
@@ -56,6 +58,7 @@ const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
 const EMPTY_ANSWERS: Answer[] = [];
 const EMPTY_SENT: SentMessage[] = [];
 const EMPTY_DEVICES: Device[] = [];
+const EMPTY_QUEUED: QueuedRemoteReply[] = [];
 const PRO_REQUIRED = 'Togle Pro is required to connect your devices.';
 const AgentsPage = memo(Agents);
 const TodoPage = memo(Todo);
@@ -140,6 +143,7 @@ export function Workspace({
     phone.connection === 'on';
   const accessBlocked = phone?.link === 'refused' || phone?.connection === 'needs-pro' || phone?.connection === 'off';
   const devices = permitted && !accessBlocked ? phone?.devices ?? EMPTY_DEVICES : EMPTY_DEVICES;
+  const queuedReplies = permitted && !accessBlocked && !phone?.needsInvitation ? phone?.queuedReplies ?? EMPTY_QUEUED : EMPTY_QUEUED;
   const waiting = useMemo(() => {
     const questions: WaitingQuestion[] = [];
     if (!connected) return questions;
@@ -515,6 +519,11 @@ export function Workspace({
   }, [peek]);
 
   const chatClient = client.current;
+  const canQueue = useMemo(() => phone?.standing === 'member' && !accessBlocked &&
+    !!selected && !!grant && !!chatClient?.queueReply && chatClient.canQueueReply?.(selected.host, selected.task) === true,
+  [phone, accessBlocked, selected, grant, chatClient]);
+  const sessionQueue = drawn && queuedReplies.length
+    ? queuedReplies.filter(entry => entry.device === drawn.host && entry.task === drawn.task) : EMPTY_QUEUED;
   async function chat(action: PhoneChatAction) {
     if (
       !chatClient || chatClient !== client.current || !selected ||
@@ -522,6 +531,17 @@ export function Workspace({
     )
       throw new Error('Continue this conversation on its computer.');
     return chatClient.chat(selected.host, selected.task, action);
+  }
+
+  async function queueReply(message: PhoneReply) {
+    if (!chatClient?.queueReply || chatClient !== client.current || !selected || !key || !grant || grants.get(key) !== grant)
+      throw new Error('This session is unavailable.');
+    await chatClient.queueReply(selected.host, selected.task, message);
+  }
+
+  async function cancelQueuedReply(entry: QueuedRemoteReply) {
+    if (!chatClient?.cancelQueuedReply || chatClient !== client.current) throw new Error('The device connection is closed.');
+    await chatClient.cancelQueuedReply(entry.device, entry.id);
   }
 
   const reconnect = () => {
@@ -698,7 +718,13 @@ export function Workspace({
             devices={devices}
             active={tab === 'Agents' && !activeSession}
             loadReport={loadReport}
-            notice={notice}
+            notice={queuedReplies.length && !activeSession ? (
+              <>
+                {notice}
+                <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
+                  deviceName={device => devices.find(item => item.device === device)?.name} />
+              </>
+            ) : notice}
             hint={permitted ? 'Your computers and servers' : undefined}
             kept={kept}
             onPeek={peek}
@@ -736,6 +762,9 @@ export function Workspace({
               kept={kept}
               positions={positions}
               onChat={chat}
+              queuedReplies={sessionQueue}
+              onQueueReply={canQueue ? queueReply : undefined}
+              onCancelReply={cancelQueuedReply}
             />
           </Pane>
         )}

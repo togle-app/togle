@@ -48,15 +48,15 @@ const task = {
   state: 'waiting', mine: true, pending: [{ id: 'q', kind: 'question', question: 'Which one?', choices: ['A', 'B'] }],
 };
 
-function pairedPhone() {
+function pairedPhone(options = {}, hostId = 'host') {
   const { Reach } = jest.requireActual('../device-core/reach');
-  const phone = new Reach({ kind: 'phone', cloudflareOnly: true });
-  const host = { device: 'host', name: 'Shared host', role: 'server' };
+  const phone = new Reach({ kind: 'phone', cloudflareOnly: true, ...options });
+  const host = { device: hostId, name: 'Shared host', role: 'server' };
   const self = { device: 'phone', name: 'Phone', role: 'phone' };
   const book = { v: 1, members: [host, self], removed: [] };
   const find = device => book.members.find(member => member.device === device);
   phone.identity = self;
-  phone.book = { trusted: find, get: find, list: () => book.members, for: () => book };
+  phone.book = { trusted: find, get: find, list: () => book.members, for: () => book, wasRemoved: () => false };
   const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop: jest.fn() });
   phone.link = link;
   phone.standing = 'member';
@@ -128,6 +128,30 @@ test('canceling while secure storage opens cannot start a delayed pairing attemp
   expect(mockReach.joinInvitation).not.toHaveBeenCalled();
   await phone.pair();
   expect(mockReach.showCode).toHaveBeenCalledTimes(1);
+});
+
+test('reopening the same phone account waits for the previous queue write to finish', async () => {
+  let release;
+  const saving = new Promise(resolve => { release = resolve; });
+  const clientOptions = { cloudflareOnly: true, userId: 'queue-fixture', onChange: jest.fn() };
+  mockReach = { start: async () => {}, stop: () => saving, on: jest.fn(), removeAllListeners: jest.fn() };
+  const previous = createPhoneClient(clientOptions);
+  await previous.ready;
+  previous.close();
+
+  const start = jest.fn(async () => {});
+  mockReach = { start, stop: jest.fn(), on: jest.fn(), removeAllListeners: jest.fn() };
+  const reopened = createPhoneClient(clientOptions);
+  try {
+    await Promise.resolve();
+    expect(start).not.toHaveBeenCalled();
+    release();
+    await reopened.ready;
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    reopened.close();
+  }
 });
 
 test('a phone keeps valid rows and exposes only bounded, unambiguous session and action fields', () => {
@@ -587,6 +611,64 @@ test('a dropped host settles a pending phone action as unconfirmed right away', 
     expect(phone.asked.size).toBe(0);
   } finally {
     phone.stop();
+    jest.useRealTimers();
+  }
+});
+
+test.each([true, false])('a saved phone reply waits for a new host report after restart (Chat allowed %s)', async allowed => {
+  jest.useFakeTimers();
+  const values = new Map();
+  const store = {
+    read: async key => values.get(key) ?? null,
+    write: async (key, value) => { values.set(key, value); },
+  };
+  let now = 1_000;
+  const hostId = 'h'.repeat(22);
+  const options = { store, now: () => now, account: { who: () => ({ user: 'account' }) } };
+  const first = pairedPhone(options, hostId);
+  const restarted = pairedPhone(options, hostId);
+  const message = { what: 'send-message', task: task.key, id: 'a'.repeat(24), text: 'Review the result' };
+  const summary = (at, canSend) => ({ kind: 'tasks', at, phoneReports: true, canAct: true, tasks: [{ ...task, canSend }] });
+  const attempts = () => restarted.phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'act');
+  try {
+    await first.phone.outbox.load();
+    await first.receive(summary(1, true));
+    first.link.emit('online', hostId, false);
+    await first.phone.queueReply(hostId, message);
+    expect(first.phone.queuedReplies()).toMatchObject([{ id: message.id, state: 'waiting' }]);
+    expect(first.phone.send).not.toHaveBeenCalled();
+    first.phone.stop();
+
+    await restarted.phone.outbox.load();
+    restarted.link.emit('online', hostId, true);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(restarted.phone.queuedReplies()).toMatchObject([{ id: message.id, state: 'waiting' }]);
+    expect(attempts()).toEqual([]);
+    now = 2_000;
+    await restarted.receive(summary(2, allowed));
+    await jest.advanceTimersByTimeAsync(0);
+    if (!allowed) {
+      expect(attempts()).toEqual([]);
+      expect(restarted.phone.queuedReplies()).toMatchObject([{ id: message.id, state: 'failed' }]);
+      await restarted.phone.cancelQueuedReply(hostId, message.id);
+    } else {
+      expect(attempts()).toHaveLength(1);
+      expect(attempts()[0].act).toMatchObject({ ...message, createdAt: now });
+      restarted.link.emit('online', hostId, false);
+      await jest.advanceTimersByTimeAsync(0);
+      restarted.link.emit('online', hostId, true);
+      now = 3_000;
+      await restarted.receive(summary(3, true));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(attempts()).toHaveLength(2);
+      expect(attempts()[1].act).toEqual(attempts()[0].act);
+      await restarted.receive({ kind: 'acted', n: attempts()[1].n, ok: true, delivery: 'sent' });
+      await jest.advanceTimersByTimeAsync(0);
+    }
+    expect(restarted.phone.queuedReplies()).toEqual([]);
+  } finally {
+    first.phone.stop();
+    restarted.phone.stop();
     jest.useRealTimers();
   }
 });

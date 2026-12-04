@@ -1,4 +1,7 @@
 import type { PhoneDelivery, PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
+import type { QueuedRemoteReply } from '../../src/shared/reach';
+
+export type { QueuedRemoteReply } from '../../src/shared/reach';
 
 export type Request = {
   id: string;
@@ -44,6 +47,7 @@ export type PhoneState = {
   needsInvitation?: boolean;
   problem?: string;
   devices: Device[];
+  queuedReplies?: QueuedRemoteReply[];
 };
 
 export type DeviceStore = {
@@ -61,6 +65,8 @@ export type PhoneChatAction =
     }
   | { what: 'stop' };
 
+export type PhoneReply = Extract<PhoneChatAction, { what: 'send-message' }>;
+
 export type PhoneClient = {
   ready: Promise<void>;
   pair(): Promise<void>;
@@ -69,6 +75,9 @@ export type PhoneClient = {
   refreshSessions?(scheduled?: boolean): void;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
+  canQueueReply?(device: string, task: string): boolean;
+  queueReply?(device: string, task: string, message: PhoneReply): Promise<void>;
+  cancelQueuedReply?(device: string, id: string): Promise<void>;
   chat(
     device: string,
     task: string,

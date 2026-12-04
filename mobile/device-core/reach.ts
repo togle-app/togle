@@ -28,6 +28,7 @@ import {
   type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
+import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
@@ -120,6 +121,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
   private readonly asked = new Map<string, { device: string; name: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly outbox: ReplyOutbox
   private readonly shared = new Map<string, string>()
   private bookVersion = 0
   private savingBook: Promise<void> = Promise.resolve()
@@ -140,6 +142,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   constructor(options: ReachOptions) {
     super()
     this.options = options
+    this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
+      (device, task) => this.queuedReplyReadiness(device, task), (device, message) => this.act(device, message))
   }
 
   private get now(): number { return (this.options.now ?? Date.now)() }
@@ -161,12 +165,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
     if (saved?.standing === 'removed') this.standing = 'removed'
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
+    const loadingQueue = this.options.kind === 'phone' && this.options.cloudflareOnly
+      ? this.outbox.load().catch(() => undefined) : undefined
     const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
     for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
     const settings = await this.options.store.read<{ actOnThis?: boolean }>(FILES.settings)
     this.actOnThis = settings?.actOnThis !== false
     this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
     if (this.stopped) return
+    if (loadingQueue) {
+      await loadingQueue
+      if (this.stopped) return
+      if (this.standing !== 'member' && this.outbox.list().length) await this.outbox.discard().catch(() => undefined)
+      if (this.stopped) return
+    }
     this.link = new CourierLink({
       url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       accountToken: !this.options.cloudflareOnly && this.options.kind === 'phone' ? this.options.account?.token : undefined,
@@ -179,8 +191,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     this.stopped = true
+    const savedReplies = this.outbox.stop()
     this.bookVersion++
     this.codeWanted = false
     this.code = undefined
@@ -192,6 +205,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.clearTaskSync()
     this.cancelPhoneReads()
     for (const n of this.asked.keys()) this.takeActionReply(n)?.reject(new Error('Togle is closing.'))
+    return savedReplies
   }
 
   // ---- What the window shows ------------------------------------------------------------------------------------------
@@ -554,6 +568,47 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.sharing.unref?.()
   }
 
+  private replyQueueAvailable(): boolean {
+    return this.options.kind === 'phone' && !!this.options.cloudflareOnly && this.standing === 'member' &&
+      !!this.options.account?.who()?.user && this.outbox.available
+  }
+
+  private sharedReplyTarget(device: string, task: string): boolean {
+    const report = this.remote.get(device)
+    return report?.phoneReports === true && report.canAct === true &&
+      report.tasks.some(item => item.key === task && item.mine && item.canSend === true)
+  }
+
+  private queuedReplyReadiness(device: string, task: string): 'ready' | 'wait' | 'denied' {
+    if (!this.replyQueueAvailable()) return 'wait'
+    if (!this.book?.get(device) || this.book.wasRemoved(device)) return 'denied'
+    const role = this.book.trusted(device, this.now)?.role
+    if ((role !== 'computer' && role !== 'server') || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on' ||
+        !this.online.has(device) || !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return 'wait'
+    return this.sharedReplyTarget(device, task) ? 'ready' : 'denied'
+  }
+
+  canQueueReply(device: string, task: string): boolean {
+    const role = this.book?.trusted(device, this.now)?.role
+    const connected = this.link?.state === 'member' && this.link.welcome?.connection === 'on'
+    return this.replyQueueAvailable() && !this.admissionDenied && (connected || this.link?.state === 'connecting') &&
+      (role === 'computer' || role === 'server') && this.sharedReplyTarget(device, task)
+  }
+
+  queueReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<void> {
+    if (!this.canQueueReply(device, message.task)) throw new Error('This device is not accepting replies for that session.')
+    return this.outbox.add(device, message)
+  }
+
+  queuedReplies() {
+    if (!this.replyQueueAvailable()) return []
+    return this.outbox.list().filter(reply => this.book?.get(reply.device) && !this.book.wasRemoved(reply.device))
+  }
+
+  cancelQueuedReply(device: string, id: string): Promise<void> {
+    return this.outbox.remove(device, id)
+  }
+
   /** Sends an action to the device that owns the task and waits for its receipt. */
   async act(device: string, act: RemoteAct): Promise<PhoneDelivery | undefined> {
     if (this.standing !== 'member') throw new Error('This device is not one of your devices.')
@@ -662,7 +717,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const connected = this.standing === 'member' && this.link?.state === 'member' && this.link.welcome?.connection === 'on'
     for (const [n, action] of this.asked) {
       if (connected && this.online.has(action.device) && this.book?.trusted(action.device, this.now)) continue
-      this.takeActionReply(n)?.reject(new Error(`Togle lost its connection to ${action.name} before confirming the result.`))
+      this.takeActionReply(n)?.reject(new RemoteActionUnconfirmed(action.name))
     }
   }
 
@@ -689,6 +744,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.clearAwaitingTaskReport(device)
     if (!this.receivedReports.has(device) || this.remote.get(device)?.at !== at) this.receivedReports.set(device, this.now)
     this.remote.set(device, report)
+    this.outbox.wake(device)
     this.checkPhoneRequests()
     this.emit('changed')
   }
@@ -1056,6 +1112,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           this.receivedReports.delete(device)
           this.clearAwaitingTaskReport(device)
         }
+        if (changed) for (const device of new Set(this.outbox.list().map(reply => reply.device))) {
+          if (book.wasRemoved(device)) void this.outbox.discard(device).catch(() => undefined)
+        }
         const me = book.trusted(this.identity.device, this.now)
         const incoming = this.options.cloudflareOnly && me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
         const credential = incoming?.account === this.options.account?.who()?.user ? incoming : undefined
@@ -1125,7 +1184,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.device !== pass.device) return
         this.takeActionReply(note.n)
-        if (note.ok) waiter.resolve(note.delivery); else waiter.reject(new Error(note.message ?? 'It wasn’t done.'))
+        if (note.ok) waiter.resolve(note.delivery); else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
       case 'phone-report': {
@@ -1247,6 +1306,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.shared.clear()
     this.online.clear()
     this.keys.clear()
+    if (this.outbox.list().length) void this.outbox.discard().catch(() => undefined)
     this.checkPhoneRequests()
     this.problem = undefined
     void this.saveBook().catch(() => undefined)

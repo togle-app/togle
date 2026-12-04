@@ -1,12 +1,15 @@
-import { isDeviceId } from '@shared/courier-protocol'
-import type { QueuedRemoteReply, RemoteAct } from '@shared/reach'
-import { attachmentId } from '@shared/remote-attachments'
-import type { PhoneDelivery } from '@shared/phone-report'
-import type { ReachStore } from './reach'
+import { isDeviceId } from './courier-protocol'
+import type { QueuedRemoteReply, RemoteAct } from './reach'
+import { attachmentId } from './remote-attachments'
+import type { PhoneDelivery } from './phone-report'
 
 type Message = Extract<RemoteAct, { what: 'send-message' }>
 type StoredReply = Omit<QueuedRemoteReply, 'state'> & { began?: number }
 type Readiness = 'ready' | 'wait' | 'denied'
+interface ReplyStore {
+  read<T>(name: string): Promise<T | null>
+  write(name: string, value: unknown): Promise<void>
+}
 export const OUTBOX_FILE = 'reach-reply-outbox'
 const LIMIT = 60
 const RECEIPT_WINDOW = 24 * 60 * 60_000
@@ -35,9 +38,11 @@ export class ReplyOutbox {
   private stopped = false
   private readable = false
 
-  constructor(private readonly store: ReachStore, private readonly now: () => number, private readonly changed: () => void,
+  constructor(private readonly store: ReplyStore, private readonly now: () => number, private readonly changed: () => void,
     private readonly readiness: (device: string, task: string) => Readiness,
     private readonly send: (device: string, message: Message) => Promise<PhoneDelivery | undefined>) {}
+
+  get available(): boolean { return this.readable && !this.stopped }
 
   async load(): Promise<void> {
     const saved = await this.store.read<StoredReply[]>(OUTBOX_FILE)
@@ -88,10 +93,11 @@ export class ReplyOutbox {
     })
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     this.stopped = true
     for (const timer of this.retries.values()) clearTimeout(timer)
     this.retries.clear()
+    return this.writing
   }
 
   private retry(device: string): void {
@@ -142,7 +148,7 @@ export class ReplyOutbox {
 
   private update(change: (entries: StoredReply[]) => StoredReply[]): Promise<void> {
     const write = this.writing.then(async () => {
-      if (!this.readable) throw new Error('Queued replies are unavailable.')
+      if (!this.available) throw new Error('Queued replies are unavailable.')
       const next = change(this.entries)
       if (next === this.entries) return
       await this.store.write(OUTBOX_FILE, next)

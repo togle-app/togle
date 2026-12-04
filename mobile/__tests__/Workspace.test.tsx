@@ -356,6 +356,51 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
   }
 });
 
+test('an offline session queues a reply on the phone and can remove it before delivery', async () => {
+  const original = state.devices[0];
+  const task = { ...original.tasks[0], canSend: true };
+  const host = { ...original, phoneReports: true, tasks: [task] };
+  const offline = { ...state, devices: [{ ...host, online: false, canAct: false, phoneReports: false, tasks: [] }] };
+  let update!: (next: PhoneState) => void;
+  const queueReply: jest.MockedFunction<NonNullable<ReturnType<typeof createPhoneClient>['queueReply']>> =
+    jest.fn(async (device, key, reply) => update({ ...offline, queuedReplies: [
+      { device, task: key, id: reply.id, text: reply.text, at: 1, state: 'waiting' },
+    ] }));
+  const cancelQueuedReply = jest.fn(async () => update(offline));
+  const chat = jest.fn();
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange({ ...state, devices: [host] });
+    return {
+      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      chat, answer: jest.fn(), close: jest.fn(), readReport: jest.fn(() => new Promise(() => {})),
+      canQueueReply: () => true, queueReply, cancelQueuedReply,
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
+  });
+  try {
+    await Renderer.act(async () => tree.root.findByType(AgentsView).props.onOpen(host, task));
+    await Renderer.act(async () => update(offline));
+    const draft = () => tree.root.findAllByType(TextInput).find(node => node.props.testID === 'chat-message');
+    expect(draft()).toBeDefined();
+    expect(tree.root.findAllByProps({ accessibilityLabel: 'Stop task' })).toHaveLength(0);
+    await Renderer.act(async () => draft()?.props.onChangeText('Check the stalled build'));
+    await Renderer.act(async () => tree.root.findAllByProps({ testID: 'chat-send' })[0].props.onPress());
+    expect(queueReply).toHaveBeenCalledWith(host.device, task.key, expect.objectContaining({ text: 'Check the stalled build' }));
+    expect(chat).not.toHaveBeenCalled();
+    expect(draft()?.props.value).toBe('');
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued on this phone')).toBe(true);
+
+    const remove = tree.root.findAllByProps({ accessibilityLabel: 'Remove queued reply 1' })[0];
+    await Renderer.act(async () => remove.props.onPress());
+    expect(cancelQueuedReply).toHaveBeenCalledWith(host.device, queueReply.mock.calls[0][2].id);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued on this phone')).toBe(false);
+  } finally { await Renderer.act(() => tree.unmount()); }
+});
+
 test('a To-do reply reads only its conversation and keeps it ready for the next visit', async () => {
   const original = state.devices[0];
   const other = { ...original.tasks[0], key: 'other', title: 'Review an earlier release' };

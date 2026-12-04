@@ -37,7 +37,7 @@ import { TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
-import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from './reply-outbox'
+import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from '@shared/reply-outbox'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
 import { nodeRelayPost } from './relay-http'
 import {

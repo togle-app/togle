@@ -14,7 +14,7 @@ import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
-import { OUTBOX_FILE } from './reply-outbox'
+import { OUTBOX_FILE } from '@shared/reply-outbox'
 import { START_RECEIPTS_FILE } from './start-receipts'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
