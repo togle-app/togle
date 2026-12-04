@@ -749,6 +749,51 @@ test('task lists send only changes to compatible desktops and recover from a mis
   assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), tiedKeys)
 })
 
+test('a phone receives task changes and can refresh against its current list', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-phone-sync', 'phone-sync']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-sync-')))
+  const owner = await device('Managing computer', 'computer', { courier: relay.url, account: signedIn('token-phone-sync'), hostedBeta: true })
+  const tasks = new Tasks()
+  const first = { ...tasks.tasks[0], folder, pending: [], state: 'idle' }
+  const second = { ...first, key: 'codex:second', updatedAt: first.updatedAt - 1 }
+  tasks.tasks = [first, second]
+  tasks.phone = { detail: async () => ({ task: first, log: [] }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => [] }
+  const host = await device('Shared host', 'server', { courier: relay.url, tasks, hostedBeta: true, phonePilot: true, phoneActivity: true })
+  const phone = await device('Phone', 'phone', { courier: relay.url })
+  t.after(async () => { owner.stop(); host.stop(); phone.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
+  await owner.connectAccount()
+  await add(owner, host)
+  await add(owner, phone)
+  await host.setSharedFolder(folder)
+  const hostId = host.state().me.device
+  const shown = () => phone.remoteTasks().find(row => row.device === hostId)
+  await until(() => shown()?.tasks.length === 2 && !host.sharing, 'the phone to see both shared tasks')
+  const reports = []
+  phone.link.on('box', box => {
+    if (box.from !== hostId) return
+    const note = unlock(phone.keyFor(phone.book.get(hostId)), box)
+    if (note.kind === 'tasks' || note.kind === 'task-changes') reports.push(note)
+  })
+  const ask = base => phone.send(hostId, { kind: 'want', at: Date.now(), taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, base })
+  await ask()
+  const initial = await until(() => reports[0], 'the phone to receive a full baseline')
+  assert.equal(initial.kind, 'tasks')
+  second.state = 'working'
+  second.updatedAt = first.updatedAt + 1
+  host.tasksChanged()
+  const change = await until(() => reports[1], 'the update to reach the phone')
+  assert.equal(change.kind, 'task-changes')
+  assert.deepEqual(change.status, [{ key: second.key, state: 'working', updatedAt: second.updatedAt }])
+  assert.equal(change.order, 'recent')
+  assert.deepEqual(shown().tasks.map(task => task.key), [second.key, first.key])
+  await ask(change.at)
+  const current = await until(() => reports[2], 'a refresh against the current list')
+  assert.deepEqual(current, { kind: 'task-changes', at: current.at, base: change.at, changed: [] })
+  await ask(initial.at)
+  assert.equal((await until(() => reports[3], 'a refresh against a stale list')).kind, 'tasks')
+})
+
 test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {
   const relay = await fakeCourier({ tokens: new Map([['token-large-task-list', 'large-task-list']]) })
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-large-task-list-')))
@@ -1889,6 +1934,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const hostId = host.state().me.device
   const report = await until(() => phone.remoteTasks().find(peer => peer.phoneReports && peer.device === hostId), 'the phone’s report capability')
   assert.equal(report.canAct, false)
+  assert.equal(report.phoneChatChanges, true)
   assert.deepEqual(report.tasks.map(item => [item.key, item.line, item.pending]), [[task.key, '', []], [hermes.key, '', []]])
   const changedAt = task.updatedAt + 1
   task.updatedAt = changedAt
@@ -1937,6 +1983,22 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.equal(chat.activity[0].delivery, 'delivered')
   assert.deepEqual(chat.activity.at(-1), { kind: 'agent', text: message, id: 4, at })
   assert.equal(chat.activity[1].text, '1 step: ran 1 command')
+  const recentQuery = { kind: 'session', task: task.key, view: 'chat', since: null }
+  const recent = await read('phone-recent', { ...recentQuery, cursorToken: true })
+  assert.deepEqual(recent.activity, chat.activity)
+  assert.match(recent.history.token, /^[\w-]{43}$/)
+  assert.equal(recent.history.earlier, undefined)
+  const extra = { id: 5, at, kind: 'agent', text: 'Ready for review' }
+  log.push(extra)
+  const updated = await read('phone-delta', { ...recentQuery, cursorToken: recent.history.token })
+  assert.equal(updated.history.delta, true)
+  assert.deepEqual(updated.activity, [extra])
+  assert.deepEqual(updated.history.cursor.slice(0, recent.activity.length), [0, 1, 2, 3])
+  host.chatCursors.clear()
+  const recovered = await read('phone-cursor-miss', { ...recentQuery, cursorToken: updated.history.token })
+  assert.deepEqual(recovered.activity, [...chat.activity, extra])
+  assert.equal(recovered.history.delta, undefined)
+  log.pop()
   const earlier = await read('older-phone', { kind: 'session', task: task.key })
   assert.equal(earlier.activity.at(-1).text.length, 800)
   assert.equal(earlier.activity.at(-1).id, undefined)

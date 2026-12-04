@@ -178,9 +178,12 @@ export function Workspace({
       shareReads(async (device, query) => {
         const current = client.current;
         if (!current) throw new Error('The device connection is closed.');
-        return current.readReport(device, query);
+        const recent = query.kind === 'session' && query.view === 'chat' ? kept.get(reportKey(device, query.task)) : undefined;
+        return recent?.kind === 'session' && recent.history?.cursor
+          ? current.readReport(device, query, recent)
+          : current.readReport(device, query);
       }),
-    [],
+    [kept],
   );
 
   useEffect(() => {

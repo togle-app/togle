@@ -1,4 +1,5 @@
 import type { Request, Task } from '../src/device-client'
+import { isTaskList } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
 
@@ -45,4 +46,12 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
     })
   }
   return [...result.values()].filter((item): item is Summary => !!item)
+}
+
+/** Keep the phone's bounded fields and check that it can reproduce the host's next timestamp sort. */
+export function readTaskSnapshot(values: unknown[]): { tasks: Summary[]; deltaBase?: true } {
+  const tasks = readTaskSummaries(values)
+  const exact = isTaskList(values) && values.length === tasks.length && values.every((task, index) =>
+    task.key === tasks[index].key && task.updatedAt === tasks[index].updatedAt)
+  return { tasks, ...(exact ? { deltaBase: true } : {}) }
 }

@@ -1,3 +1,5 @@
+import { isSessionHistory, type ChatCursor, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
+
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type PhoneQuery =
   | { kind: 'session'; task: string; view?: 'chat' }
@@ -34,6 +36,7 @@ export type PhoneSessionReport = {
   activity: PhoneActivity[];
   usage: PhoneUsage;
   queue?: PhoneQueue;
+  history?: SharedSessionReport['history'];
 };
 
 export type PhoneUsageReport = {
@@ -92,6 +95,7 @@ function queue(value: unknown): value is PhoneQueue {
 export function isPhoneReport(
   value: unknown,
   query: PhoneQuery,
+  since?: ChatCursor | null,
 ): value is PhoneReport {
   if (!record(value) || value.kind !== query.kind) return false;
   if (query.kind === 'usage') {
@@ -114,6 +118,8 @@ export function isPhoneReport(
     usage(value.usage) &&
     Array.isArray(value.activity) &&
     value.activity.length <= 24 &&
+    (value.history === undefined || (query.view === 'chat' &&
+      isSessionHistory(value.history, value.activity.length, since))) &&
     value.activity.every(
       entry =>
         record(entry) &&

@@ -1,4 +1,4 @@
-import type { PhoneDelivery, PhoneQuery, PhoneReport } from './phone-report';
+import type { PhoneDelivery, PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 
 export type Request = {
   id: string;
@@ -67,7 +67,7 @@ export type PhoneClient = {
   joinInvitation(invitation: string): Promise<void>;
   cancelPair(): void;
   refreshSessions?(): void;
-  readReport(device: string, query: PhoneQuery): Promise<PhoneReport>;
+  readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
   chat(
     device: string,
     task: string,

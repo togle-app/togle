@@ -1,9 +1,10 @@
-// Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on, tried again after it drops (a
-// second, then longer, up to 15 seconds). It says hello with this device's public keys and signs the courier's challenge
+// Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on and retried after it drops.
+// It says hello with this device's public keys and signs the courier's challenge
 // with its key. An account-bound connection also proves account sign-in.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS } from '../../src/shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -55,7 +56,6 @@ export interface LinkOptions {
   accountToken?: () => Promise<string | undefined>
 }
 
-const DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 const LIVENESS = { every: 30_000, timeout: 10_000 }
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
@@ -266,14 +266,15 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   private closed(socket: WebSocket, close = false): void {
     if (socket !== this.socket) return
+    const wasConnected = this.state === 'member' || this.state === 'guest'
     this.resetSocket(close)
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.set('connecting')
-    this.retryLater()
+    this.retryLater(wasConnected)
   }
 
-  private retryLater(): void {
-    const delays = this.options.delays ?? DELAYS
+  private retryLater(wasConnected = false): void {
+    const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
     const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
     this.tries++
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)

@@ -1,9 +1,17 @@
-import type { RemoteTask } from '@shared/reach'
+import type { RemoteTask } from './reach'
 import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, type TaskStatusChange } from './task-summaries'
 
 // A recent order sorts the existing tasks by their updated timestamps.
 export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] | 'recent' }
 export type TaskChangeOptions = { status?: boolean; recentOrder?: boolean }
+export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true }
+export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number } & TaskSyncFeatures
+export type TaskListDelta = { kind: 'task-changes'; base: number; at: number } & TaskChanges
+export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true } as const
+
+export function taskChangeOptions(note: TaskSyncFeatures): TaskChangeOptions | undefined {
+  if (note.taskChanges === true) return { status: note.taskStatusChanges === true, recentOrder: note.taskRecentOrder === true }
+}
 
 function statusChange(before: RemoteTask, task: RemoteTask, encoded: string): TaskStatusChange | undefined {
   const { key, title, state, line, commandsRunning, updatedAt } = task

@@ -153,6 +153,8 @@ export interface DeviceTasks {
   canAct?: boolean
   /** An opted-in host can send recent phone session activity and usage on request. */
   phoneReports?: boolean
+  /** The host can refresh the phone's recent Chat page by cursor. */
+  phoneChatChanges?: true
   /** An opted-in host shares recent conversations with paired computers. */
   desktopReports?: boolean
   attachments?: boolean

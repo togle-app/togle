@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { PhoneActivity, PhoneSessionReport, PhoneUsage } from '@shared/phone-report'
+import { fillRecentReport, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, requestTimeMessage } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -22,21 +22,6 @@ type Reading = {
 }
 const readings = new Map<string, Reading>()
 const readingKey = (device: string, task: string) => JSON.stringify([device, task])
-
-const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionReport['history']): boolean =>
-  !!a && !!b && a.session === b.session && a.recorded === b.recorded
-
-function fillRecentReport(report: PhoneSessionReport, recent?: PhoneSessionReport): PhoneSessionReport {
-  const history = report.history
-  if (!history?.delta) return report
-  const cursor = recent?.history?.cursor
-  if (!recent || !cursor || !history.cursor || !sameHistory(recent.history, history)) throw new Error('The conversation is unavailable.')
-  const cached = new Map(cursor.map((entry, index) => [entry, recent.activity[index]]))
-  let next = 0
-  const activity = history.cursor.map(entry => cached.get(entry) ?? report.activity[next++])
-  if (next !== report.activity.length || activity.some(entry => !entry)) throw new Error('The conversation is unavailable.')
-  return { ...report, activity, history: { ...history, delta: undefined } }
-}
 
 export const sharesConversation = (device: DeviceTasks, task: RemoteTask): boolean =>
   device.desktopReports === true && (task.mine || (device.role === 'server' && task.canRead === true))

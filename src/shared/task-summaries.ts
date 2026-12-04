@@ -1,4 +1,4 @@
-import type { RemoteRequest, RemoteTask } from '@shared/reach'
+import type { RemoteRequest, RemoteTask } from './reach'
 
 export const RECEIVED_TASK_LIMIT = 60
 
@@ -28,7 +28,7 @@ export function isTaskStatusChange(value: unknown): value is TaskStatusChange {
   if (!record(value) || !taskKey(value.key)) return false
   const fields = Object.entries(value).filter(([name]) => name !== 'key')
   return fields.length > 0 && fields.every(([name, field]) =>
-    Object.hasOwn(statusFields, name) && statusFields[name as keyof typeof statusFields](field))
+    Object.prototype.hasOwnProperty.call(statusFields, name) && statusFields[name as keyof typeof statusFields](field))
 }
 
 function request(value: unknown): value is RemoteRequest {

@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
+import { chatCursorToken } from '@shared/chat-cursor-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
 import { CHAT_PAGE_ENTRIES, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
@@ -25,10 +26,6 @@ export class PhoneMessageNotDispatched extends Error {}
 /** A queue action from the phone applies only to the list it actually saw. */
 export function queueRevision(messages: string[]): string {
   return createHash('sha256').update(JSON.stringify(messages)).digest('base64url')
-}
-
-export function chatCursorToken({ session, recorded, entries }: ChatCursor): string {
-  return createHash('sha256').update(JSON.stringify([session, recorded, entries])).digest('base64url')
 }
 
 const tokens = new Intl.NumberFormat()
@@ -201,7 +198,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
     desktop && query.longReplies === true, picture)
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
-  const cursor = desktop && !older && query.since !== undefined
+  const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
   const since = query.since
   const known = cursor && since?.session === session && since.recorded === recorded
@@ -214,8 +211,9 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
   const report: PhoneReport = { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
-    ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded,
-      ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
+    ...(desktop ? { runner: text(task.runner, 80) } : {}),
+    ...(desktop || replyCursor ? { history: { session, recorded,
+      ...(desktop && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
       messages: queue.messages.slice(0, 20).map(message => {

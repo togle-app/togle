@@ -128,7 +128,7 @@ export function isUsageReport(value: unknown): value is PhoneUsageReport {
     value.agents.every(agent => record(agent) && words(agent.runner, 80) && words(agent.name, 80) && isUsage(agent.usage))
 }
 
-function isSessionHistory(value: unknown, count: number, since?: ChatCursor | null): boolean {
+export function isSessionHistory(value: unknown, count: number, since?: ChatCursor | null): boolean {
   if (!record(value) || !historyId(value.session) || typeof value.recorded !== 'boolean' ||
     (value.earlier !== undefined && !historyId(value.earlier)) || (value.before !== undefined && !historyId(value.before))) return false
   if (value.cursor === undefined) return value.delta === undefined && value.token === undefined
@@ -155,8 +155,8 @@ export function isSessionReport(value: unknown, task: string, since?: ChatCursor
       (entry.delivery === undefined || (entry.kind === 'you' && (entry.delivery === 'sent' || entry.delivery === 'delivered'))))
 }
 
-/** Expand compact references against the cursor sent with this read before passing a report to Chat. */
-export function decodeSessionReport(value: unknown, task: string, since?: ChatCursor | null): PhoneSessionReport | undefined {
+/** Expand compact references against the cursor sent with this read. */
+export function expandSessionCursor(value: unknown, since?: ChatCursor | null): Record<string, unknown> | undefined {
   if (!record(value)) return
   let report = value
   const { history } = value
@@ -172,5 +172,27 @@ export function decodeSessionReport(value: unknown, task: string, since?: ChatCu
     }
     report = { ...value, history: { ...history, cursor } }
   }
+  return report
+}
+
+export function decodeSessionReport(value: unknown, task: string, since?: ChatCursor | null): PhoneSessionReport | undefined {
+  const report = expandSessionCursor(value, since)
   return isSessionReport(report, task, since) ? report : undefined
+}
+
+export const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionReport['history']): boolean =>
+  !!a && !!b && a.session === b.session && a.recorded === b.recorded
+
+/** Restore the unchanged rows of a validated recent page before showing it. */
+export function fillRecentReport<T extends Pick<PhoneSessionReport, 'activity' | 'history'>>(report: T, recent?: T): T {
+  const history = report.history
+  if (!history?.delta) return report
+  const cursor = recent?.history?.cursor
+  if (!recent || !cursor || cursor.length !== recent.activity.length || !history.cursor || !sameHistory(recent.history, history))
+    throw new Error('The conversation is unavailable.')
+  const cached = new Map(cursor.map((entry, index) => [entry, recent.activity[index]]))
+  let next = 0
+  const activity = history.cursor.map(entry => cached.get(entry) ?? report.activity[next++])
+  if (next !== report.activity.length || activity.some(entry => !entry)) throw new Error('The conversation is unavailable.')
+  return { ...report, activity, history: { ...history, delta: undefined } }
 }

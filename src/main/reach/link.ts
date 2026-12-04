@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS } from '@shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 import { relayAgent } from './relay-http'
@@ -55,8 +56,6 @@ export interface LinkOptions {
   timing?: (sample: ConnectionTiming) => void
 }
 
-const DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
-const CLOUDFLARE_DELAYS = [250, ...DELAYS.slice(1)]
 const PRESENCE = { every: 20_000, timeout: 12_000 }
 const RESUME_TIMEOUT_MS = 5_000
 const PONG_TIMEOUT_MS = 5_000
@@ -339,7 +338,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   private retryLater(wasConnected = false): void {
     this.set('connecting')
-    const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_DELAYS : DELAYS)
+    const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
     const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
     this.tries++
     if (this.options.timing) this.retryStarted = performance.now()

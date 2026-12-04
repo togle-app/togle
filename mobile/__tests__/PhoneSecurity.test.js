@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createPhoneClient } from '../device-core/native-client.mjs';
 import { readTaskSummaries } from '../device-core/task-summaries';
 
@@ -10,7 +11,9 @@ jest.mock('../device-core/reach', () => ({
   },
 }));
 jest.mock('../device-core/link', () => ({ CourierLink: (...args) => mockLink(...args) }));
-jest.mock('../device-core/crypto', () => ({ makeIdentity: () => ({ device: 'new' }) }));
+jest.mock('../device-core/crypto', () => ({
+  makeIdentity: () => ({ device: 'new' }), pairKey: () => new Uint8Array(), unlock: (_key, box) => box.note,
+}));
 jest.mock('../device-core/pairing', () => ({}));
 
 test.each(['reach-identity', 'reach-acted'])('closing during the %s read prevents late initialization', async key => {
@@ -42,6 +45,25 @@ const task = {
   key: 'task', title: 'Review', agent: 'Codex', folder: '', line: '',
   state: 'waiting', mine: true, pending: [{ id: 'q', kind: 'question', question: 'Which one?', choices: ['A', 'B'] }],
 };
+
+function pairedPhone() {
+  const { Reach } = jest.requireActual('../device-core/reach');
+  const phone = new Reach({ kind: 'phone', cloudflareOnly: true });
+  const host = { device: 'host', name: 'Shared host', role: 'server' };
+  const self = { device: 'phone', name: 'Phone', role: 'phone' };
+  const book = { v: 1, members: [host, self], removed: [] };
+  const find = device => book.members.find(member => member.device === device);
+  phone.identity = self;
+  phone.book = { trusted: find, get: find, list: () => book.members, for: () => book };
+  const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop: jest.fn() });
+  phone.link = link;
+  phone.standing = 'member';
+  phone.online.add(host.device);
+  phone.send = jest.fn(async () => {});
+  phone.wire(link);
+  const receive = note => phone.received({ from: host.device, to: self.device, note });
+  return { phone, host: host.device, receive, link };
+}
 
 test('canceling a signed-in phone stops its guest connection and promptly releases the pending code request', async () => {
   jest.useFakeTimers();
@@ -180,6 +202,104 @@ test('a refreshed roster brings a paired host back and clears offline reports', 
     expect(changed).toHaveBeenCalledTimes(1);
   } finally {
     phone.stop();
+  }
+});
+
+test('the phone starts task sync before the greeting reply and repairs a missed task change', async () => {
+  const { phone, host, receive } = pairedPhone();
+  let releaseBook;
+  phone.send.mockImplementation((_device, note) => note.kind === 'book'
+    ? new Promise(resolve => { releaseBook = resolve; }) : Promise.resolve());
+  try {
+    const greeting = phone.greet(host);
+    expect(phone.send.mock.calls.map(([, note]) => note.kind)).toEqual(['book', 'want']);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ greeting: true, taskChanges: true, taskStatusChanges: true, taskRecentOrder: true });
+    releaseBook();
+    await greeting;
+
+    const first = { ...task, pending: [], commandsRunning: false, updatedAt: 3 };
+    const second = { ...first, key: 'second', updatedAt: 2 };
+    await receive({ kind: 'tasks', at: 10, phoneReports: true, tasks: [first, second] });
+    await receive({ kind: 'task-changes', base: 10, at: 11, changed: [], order: 'recent',
+      status: [{ key: second.key, updatedAt: 4, line: 'New output' }] });
+    expect(phone.remoteTasks()[0].tasks.map(row => row.key)).toEqual([second.key, first.key]);
+    expect(phone.remoteTasks()[0].tasks[0].line).toBe('New output');
+    await phone.refreshSessionSummaries();
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want', base: 11 });
+
+    await receive({ kind: 'task-changes', base: 12, at: 13, changed: [] });
+    expect(phone.remoteTasks()).toEqual([]);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want' });
+    expect(phone.send.mock.lastCall[1].base).toBeUndefined();
+    expect(phone.send.mock.lastCall[1].greeting).toBeUndefined();
+    await receive({ kind: 'task-changes', base: 11, at: 12, changed: [] });
+    expect(phone.remoteTasks()).toEqual([]);
+    await receive({ kind: 'tasks', at: 14, phoneReports: true, tasks: [second, first] });
+    expect(phone.remoteTasks()[0]).toMatchObject({ at: 14, tasks: [second, first] });
+  } finally {
+    releaseBook?.();
+    phone.stop();
+  }
+});
+
+test('phone Chat refreshes with a short cursor and restores the unchanged rows', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const query = { kind: 'session', task: task.key, view: 'chat' };
+  const session = 's'.repeat(43);
+  const cursor = ['a'.repeat(43), 'b'.repeat(43)];
+  const token = createHash('sha256').update(JSON.stringify([session, true, cursor])).digest('base64url');
+  const messages = [{ kind: 'you', text: 'Start here' }, { kind: 'agent', text: 'I started' }];
+  const full = { kind: 'session', task: task.key, activity: messages, usage: { readings: [], limits: [] },
+    history: { session, recorded: true, cursor, token } };
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
+    const initial = phone.readPhoneReport(host, query);
+    void initial.catch(() => undefined);
+    let request = phone.send.mock.lastCall[1];
+    expect(request.query).toEqual({ ...query, since: null, cursorToken: true });
+    await receive({ kind: 'phone-report', n: request.n, report: full });
+    const cached = await initial;
+
+    const refresh = phone.readPhoneReport(host, query, cached);
+    void refresh.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    expect(request.query).toEqual({ ...query, since: null, cursorToken: token });
+    const update = { kind: 'agent', text: 'I finished' };
+    const nextCursor = [cursor[0], 'c'.repeat(43)];
+    const queue = { revision: 'q'.repeat(43), messages: ['Follow up'], canSend: true };
+    await receive({ kind: 'phone-report', n: request.n, report: { ...full, activity: [update], queue,
+      history: { session, recorded: true, cursor: [0, nextCursor[1]], delta: true } } });
+    const refreshed = await refresh;
+    expect(refreshed.activity).toEqual([messages[0], update]);
+    expect(refreshed.history.cursor).toEqual(nextCursor);
+    expect(refreshed.queue).toEqual(queue);
+
+    await receive({ kind: 'tasks', at: 11, tasks: [task], phoneReports: true });
+    const legacy = phone.readPhoneReport(host, query, refreshed);
+    void legacy.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    expect(request.query).toEqual(query);
+    const { history: _unused, ...legacyReport } = full;
+    await receive({ kind: 'phone-report', n: request.n, report: legacyReport });
+    await expect(legacy).resolves.toEqual(legacyReport);
+  } finally {
+    phone.stop();
+  }
+});
+
+test('a dropped host settles a pending phone action as unconfirmed right away', async () => {
+  const { phone, host, link } = pairedPhone();
+  const rejected = jest.fn();
+  jest.useFakeTimers();
+  try {
+    void phone.act(host, { what: 'stop', task: task.key }).catch(rejected);
+    link.emit('online', host, false);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('before confirming the result') }));
+    expect(phone.asked.size).toBe(0);
+  } finally {
+    phone.stop();
+    jest.useRealTimers();
   }
 });
 

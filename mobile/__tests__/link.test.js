@@ -161,6 +161,22 @@ test('continued failures retry within 15 seconds even at the top of the jitter r
   link.stop();
 });
 
+test('a dropped Cloudflare session starts reconnecting after a quarter second', async () => {
+  jest.spyOn(Math, 'random').mockReturnValue(0.5);
+  const { link, sockets } = fixture({ admission: async () => 'fixture-admission' });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    welcome(sockets[0]);
+    sockets[0].emit('close');
+    await jest.advanceTimersByTimeAsync(249);
+    expect(sockets).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+  } finally {
+    link.stop();
+  }
+});
+
 test('an open socket also has a deadline to receive its welcome', async () => {
   const { link, sockets, foreground, network } = fixture({ delays: [15_000], accountToken: async () => 'test-token' });
   const [first] = sockets;

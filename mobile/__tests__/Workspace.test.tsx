@@ -362,6 +362,7 @@ test('a session opened before opens filled the second time and is read again beh
     task: 'session',
     activity: [{ kind: 'agent', id: 1, text: 'Both releases build.' }],
     usage: { readings: [], limits: [] },
+    history: { session: 's'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] },
   };
   const readReport = jest.fn().mockResolvedValue(conversation);
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
@@ -426,6 +427,7 @@ test('a session opened before opens filled the second time and is read again beh
       ),
     ).toHaveLength(0);
     expect(readReport.mock.calls.length).toBe(reads + 1);
+    expect(readReport).toHaveBeenLastCalledWith('host', { kind: 'session', task: 'session', view: 'chat' }, conversation);
     await Renderer.act(async () =>
       arrive?.({
         ...conversation,
@@ -433,6 +435,7 @@ test('a session opened before opens filled the second time and is read again beh
           ...conversation.activity,
           { kind: 'agent', id: 2, text: 'The notes are written.' },
         ],
+        history: { ...conversation.history, cursor: [...conversation.history.cursor, 'b'.repeat(43)] },
       }),
     );
     expect(said('The notes are written.')).toBe(true);
