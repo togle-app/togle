@@ -251,6 +251,71 @@ test('Cloudflare measures held connection stages and retries a dropped socket in
   assert.equal(admissions.length, 2)
   t.mock.timers.tick(1)
   assert.equal(admissions.length, 3, 'continued failures use the existing backoff')
+  for (const delay of [5_000, 10_000, 12_500, 12_500]) {
+    const count = admissions.length
+    admissions.at(-1).reject(new Error('fixture-admission-error'))
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(delay - 1)
+    assert.equal(admissions.length, count)
+    t.mock.timers.tick(1)
+    assert.equal(admissions.length, count + 1, 'the retry delay stays bounded during a long outage')
+  }
+})
+
+test('a desktop wake checks the current relay right away and reconnects if its reply is lost', async t => {
+  const sockets = []
+  let admissions = 0
+  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'computer',
+    admission: async () => { admissions++; return 'fixture-admission' },
+    open: () => {
+      const sent = []
+      const socket = Object.assign(new EventEmitter(), { readyState: 1, sent, close() {},
+        send(data) { sent.push(JSON.parse(data)) },
+        terminate() { this.readyState = 3; this.emit('close') }
+      })
+      sockets.push(socket)
+      return socket
+    }
+  })
+  t.after(() => link.stop())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const receive = (socket, frame) => socket.emit('message', JSON.stringify(frame), false)
+  const welcome = { t: 'welcome', member: true, connection: 'on', online: [] }
+  link.start()
+  await Promise.resolve()
+  const socket = sockets[0]
+  receive(socket, welcome)
+
+  const presence = once(link, 'presence')
+  link.resumeConnection()
+  link.resumeConnection()
+  assert.equal(socket.sent.length, 1, 'overlapping wake and network events share a check')
+  assert.equal(socket.sent[0].t, 'devices')
+  t.mock.timers.tick(4_999)
+  assert.equal(link.state, 'member')
+  receive(socket, { t: 'ok', id: socket.sent[0].id, devices: [] })
+  assert.deepEqual(await presence, [[]])
+  assert.equal(admissions, 1, 'a responsive connection stays open')
+
+  link.resumeConnection()
+  receive(socket, { t: 'error', id: socket.sent[1].id, code: 'later', message: 'Try again later.' })
+  await Promise.resolve()
+  assert.equal(link.state, 'member', 'a relay error also proves the connection is alive')
+  link.resumeConnection()
+  assert.equal(socket.sent.length, 3)
+  t.mock.timers.tick(5_000)
+  await Promise.resolve()
+  assert.equal(link.state, 'connecting', 'an unanswered check discards the stale socket')
+  assert.equal(admissions, 1)
+  link.resumeConnection()
+  link.resumeConnection()
+  assert.equal(admissions, 2, 'the network event skips backoff without duplicating admission')
+  await Promise.resolve()
+  receive(sockets[1], welcome)
+  assert.equal(link.state, 'member')
+  link.stop()
+  link.resumeConnection()
+  assert.equal(admissions, 2, 'a stopped connection stays off')
 })
 
 async function fastCourier(now = Date.now) {

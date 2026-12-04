@@ -386,6 +386,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.emit('changed')
   }
 
+  resumeConnection(): void {
+    this.link?.resumeConnection()
+    this.cloudflare?.resumeConnection()
+  }
+
   stop(): void {
     this.outbox.stop()
     this.groupRequest?.abort()

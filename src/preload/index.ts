@@ -10,6 +10,9 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): Unsubscribe {
 // Whether the window is hidden or minimized, as main last said. Main says it first when the page has loaded, before the page
 // listens: a page that listens later is told at once.
 let away = false
+if (process.isMainFrame) window.addEventListener('online', event => {
+  if (event.isTrusted) ipcRenderer.send('reach:network-online')
+})
 // Native paste events also cover the Edit menu and context menus. No clipboard contents leave the field.
 window.addEventListener('paste', event => {
   if (!event.isTrusted || !(event.target instanceof HTMLElement)) return

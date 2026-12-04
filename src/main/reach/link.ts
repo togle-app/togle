@@ -54,9 +54,10 @@ export interface LinkOptions {
   timing?: (sample: ConnectionTiming) => void
 }
 
-const DELAYS = [1_000, 2_000, 5_000, 10_000, 30_000, 60_000]
+const DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 const CLOUDFLARE_DELAYS = [250, ...DELAYS.slice(1)]
 const PRESENCE = { every: 20_000, timeout: 12_000 }
+const RESUME_TIMEOUT_MS = 5_000
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version', 'account', 'recovery']
 
@@ -83,6 +84,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private retryStarted?: number
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
+  private probing?: WebSocket
   private signIn?: { account: string; pairOnly?: boolean; recovery?: string; previous?: RecoveryKey }
   private ids = 0
   private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; accept?: (frame: Ok) => void }>()
@@ -96,6 +98,13 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   start(): void {
     this.wanted = true
     if (!this.socket) this.connect()
+  }
+
+  /** Check an open socket after waking, or try now if a reconnect is waiting. */
+  resumeConnection(): void {
+    if (!this.wanted) return
+    if (!this.socket) this.connect()
+    else void this.checkPresence(this.socket, Math.min(RESUME_TIMEOUT_MS, (this.options.presence ?? PRESENCE).timeout))
   }
 
   /**
@@ -334,24 +343,30 @@ export class CourierLink extends EventEmitter<LinkEvents> {
 
   private checkPresenceLater(socket: WebSocket): void {
     clearTimeout(this.presenceTimer)
-    const welcome = this.welcome
-    if (this.state !== 'member' || welcome?.connection !== 'on') return
+    if (this.state !== 'member' || this.welcome?.connection !== 'on') return
     const { every, timeout } = this.options.presence ?? PRESENCE
-    const current = () => socket === this.socket && welcome === this.welcome && this.state === 'member'
-    this.presenceTimer = setTimeout(async () => {
-      if (!current()) return
-      const before = this.presenceRevision
-      try {
-        const reply = await this.request({ t: 'devices' }, timeout)
-        if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) this.emit('presence', reply.devices)
-      } catch (error) {
-        // A socket can look open long after the relay stopped answering it.
-        if (current() && error instanceof CourierError && error.code === 'later') socket.terminate()
-      } finally {
-        if (current()) this.checkPresenceLater(socket)
-      }
-    }, every)
+    this.presenceTimer = setTimeout(() => void this.checkPresence(socket, timeout), every)
     this.presenceTimer.unref?.()
+  }
+
+  private async checkPresence(socket: WebSocket, timeout: number): Promise<void> {
+    const welcome = this.welcome
+    const current = () => this.wanted && socket === this.socket && welcome === this.welcome &&
+      this.state === 'member' && welcome?.connection === 'on'
+    if (!current() || this.probing === socket) return
+    clearTimeout(this.presenceTimer)
+    this.probing = socket
+    const before = this.presenceRevision
+    try {
+      const reply = await this.request({ t: 'devices' }, timeout)
+      if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) this.emit('presence', reply.devices)
+    } catch (error) {
+      // Only a failed connection check warrants reconnecting. A matching relay error proves the socket works.
+      if (current() && error instanceof CourierError && error.code === 'later' && !error.fromRelay) socket.terminate()
+    } finally {
+      if (this.probing === socket) this.probing = undefined
+      if (current()) this.checkPresenceLater(socket)
+    }
   }
 
   private failWaiting(): void {

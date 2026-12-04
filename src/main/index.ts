@@ -1298,6 +1298,10 @@ async function setHotkey(id: HotkeyId, keys: string): Promise<HotkeyInfo[]> {
 }
 
 function registerIpc(): void {
+  ipcMain.on('reach:network-online', event => {
+    if (!quitting && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame)
+      reach?.resumeConnection()
+  })
   ipcMain.on('notices:ready', event => {
     if (event.sender !== win?.webContents) return
     noticeReceiverReady = true
@@ -2336,6 +2340,7 @@ if (process.argv.includes('--togle-hook')) {
         else if (Notification.isSupported()) new Notification({ title: `${by} acted on this computer`, body: what }).show()
       }
     }, togleAccount)
+    powerMonitor.on('resume', () => { if (!quitting) reach?.resumeConnection() })
     reach?.on('changed', useDeviceLink)
     reach?.on('changed', refreshNotices)
     useDeviceLink()
