@@ -1,13 +1,22 @@
 import type { RemoteTask } from './reach'
-import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, type TaskStatusChange } from './task-summaries'
+import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, taskReportTime, type TaskStatusChange } from './task-summaries'
 
 // A recent order sorts the existing tasks by their updated timestamps.
 export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] | 'recent' }
 export type TaskChangeOptions = { status?: boolean; recentOrder?: boolean }
-export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true }
-export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number } & TaskSyncFeatures
+export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true; taskResume?: true }
+export type TaskResume = { base: number; nonce: string }
+export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?: number; resume?: TaskResume } & TaskSyncFeatures
+export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume }
 export type TaskListDelta = { kind: 'task-changes'; base: number; at: number } & TaskChanges
-export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true } as const
+export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, taskResume: true } as const
+export const TASK_RESUME_WAIT_MS = 2_000
+
+export function isTaskResume(value: unknown): value is TaskResume {
+  if (!value || typeof value !== 'object') return false
+  const { base, nonce } = value as Partial<TaskResume>
+  return taskReportTime(base) && typeof nonce === 'string' && /^[A-Za-z0-9_-]{16}$/.test(nonce)
+}
 
 export function taskChangeOptions(note: TaskSyncFeatures): TaskChangeOptions | undefined {
   if (note.taskChanges === true) return { status: note.taskStatusChanges === true, recentOrder: note.taskRecentOrder === true }

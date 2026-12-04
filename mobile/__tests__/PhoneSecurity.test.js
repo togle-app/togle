@@ -182,7 +182,7 @@ test('a refreshed roster brings a paired host back and clears offline reports', 
   phone.link = link;
   phone.standing = 'member';
   phone.online.add(old.device);
-  phone.remote.set(old.device, { ...old, tasks: [], phoneReports: true });
+  phone.acceptTaskReport({ ...old, tasks: [], phoneReports: true });
   phone.greet = jest.fn(async () => {});
   phone.send = jest.fn(async () => {});
   const changed = jest.fn();
@@ -191,6 +191,7 @@ test('a refreshed roster brings a paired host back and clears offline reports', 
 
   const pending = phone.readPhoneReport(old.device, { kind: 'usage' }).catch(error => error);
   try {
+    expect(phone.send).toHaveBeenCalledWith(old.device, expect.objectContaining({ kind: 'phone-read' }));
     const roster = [{ device: old.device, online: false }, { device: returned.device, online: true }, { device: 'unknown', online: true }];
     link.emit('presence', roster);
     expect(phone.state().devices.find(device => device.device === old.device)?.online).toBe(false);
@@ -275,6 +276,47 @@ test('overlapping phone summary checks share a request for the same host revisio
     await later;
   } finally {
     phone.stop();
+  }
+});
+
+test('a phone waits for its current task confirmation and recovers when it is missed', async () => {
+  jest.useFakeTimers();
+  const { phone, host, receive, link } = pairedPhone();
+  const row = { ...task, pending: [], commandsRunning: false, updatedAt: 3, canSend: true };
+  const reconnect = () => {
+    link.state = 'connecting';
+    link.emit('state');
+    link.state = 'member';
+    link.emit('online', host, true);
+    return phone.send.mock.lastCall[1].resume;
+  };
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [row], phoneReports: true, canAct: true });
+    const cached = phone.remoteTasks()[0].tasks;
+    const resume = reconnect();
+    expect(resume).toMatchObject({ base: 10, nonce: expect.any(String) });
+    expect(phone.remoteTasks()).toEqual([]);
+    await expect(phone.readPhoneReport(host, { kind: 'usage' })).rejects.toThrow('That report is unavailable.');
+
+    const confirmation = { kind: 'tasks-current', at: 11, resume };
+    await receive(confirmation);
+    expect(phone.remoteTasks()[0]).toMatchObject({ at: 11, canAct: true });
+    expect(phone.remoteTasks()[0].tasks).toBe(cached);
+
+    const next = reconnect();
+    expect(next.base).toBe(11);
+    expect(next.nonce).not.toBe(resume.nonce);
+    await receive(confirmation);
+    expect(phone.remoteTasks()).toEqual([]);
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want' });
+    expect(phone.send.mock.lastCall[1].resume).toBeUndefined();
+
+    await receive({ kind: 'tasks', at: 12, tasks: [row], phoneReports: true, canAct: false });
+    expect(phone.remoteTasks()[0]).toMatchObject({ at: 12, canAct: false });
+  } finally {
+    phone.stop();
+    jest.useRealTimers();
   }
 });
 

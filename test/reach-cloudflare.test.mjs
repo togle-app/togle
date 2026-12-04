@@ -598,7 +598,7 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.deepEqual(store.values.get('reach-book'), saved)
 })
 
-test('Cloudflare reconnects with one full task list and repairs a missing list', async t => {
+test('Cloudflare confirms unchanged tasks on reconnect and repairs missed reports', async t => {
   const manager = makeIdentity()
   const hostIdentity = makeIdentity()
   const { device, sign, agree } = hostIdentity
@@ -610,6 +610,7 @@ test('Cloudflare reconnects with one full task list and repairs a missing list',
   let skipReport = false
   let reportDropped = false
   let acknowledgeChanges
+  let heldConfirmation
   const held = []
   const frames = []
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
@@ -618,6 +619,7 @@ test('Cloudflare reconnects with one full task list and repairs a missing list',
       const note = unlock(key, box)
       frames.push({ from: box.from, note })
       if (note.kind === 'book') { forward(); held.push(reply); return }
+      if (note.kind === 'tasks-current') { heldConfirmation = forward; reply(); return }
       if (skipReport && note.kind === 'tasks') { skipReport = false; reportDropped = true; reply(); return }
       if (reportDropped && note.kind === 'task-changes') { forward(); acknowledgeChanges = reply; return }
       if (note.kind === 'want' && !note.greeting && acknowledgeChanges) {
@@ -638,6 +640,13 @@ test('Cloudflare reconnects with one full task list and repairs a missing list',
     courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore, hostedBeta: true,
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
+  let resumeEnabled = false
+  const send = desktop.send.bind(desktop)
+  desktop.send = (device, note) => {
+    if (resumeEnabled || note.kind !== 'want') return send(device, note)
+    const { taskResume: _capability, resume: _request, ...legacy } = note
+    return send(device, legacy)
+  }
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
   const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder: os.tmpdir(), mine: true,
@@ -688,6 +697,54 @@ test('Cloudflare reconnects with one full task list and repairs a missing list',
   assert.deepEqual(kinds(repaired.requests), ['book', 'want', 'want'])
   assert.equal(repaired.requests[2].greeting, undefined, 'recovery requests a full list')
   assert.deepEqual(kinds(repaired.replies), ['book', 'tasks', 'task-changes', 'tasks'])
+
+  resumeEnabled = true
+  const view = () => desktop.remoteTasks().find(row => row.device === device)
+  await desktop.wantTasks(device)
+  await until(() => host.taskPeers.get(manager.device)?.canResume && host.taskPeers.get(manager.device)?.sent?.at === view()?.at,
+    'the negotiated task list to settle')
+
+  const disconnect = () => {
+    frames.length = 0
+    heldConfirmation = undefined
+    previousSocket = fast.members.get(manager.device)
+    previousSocket.terminate()
+  }
+  const finish = () => {
+    previousSocket = undefined
+    held.splice(0).forEach(reply => reply())
+  }
+  const cached = view()
+  disconnect()
+  try {
+    await until(() => heldConfirmation, 'the short confirmation on reconnect')
+    assert.equal(view().online, false, 'the cached list is awaiting current sharing permissions')
+    const want = notesFrom(manager.device).find(note => note.kind === 'want')
+    const confirmation = notesFrom(device).find(note => note.kind === 'tasks-current')
+    assert.equal(want.resume.base, cached.at)
+    assert.deepEqual(confirmation.resume, want.resume)
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks-current'])
+    heldConfirmation()
+    await until(() => view().online && view().at === confirmation.at, 'the confirmed list to become current')
+    assert.equal(view().tasks, cached.tasks)
+  } finally { finish() }
+
+  disconnect()
+  try {
+    await until(() => heldConfirmation, 'the next short confirmation to be sent')
+    await until(() => view().online && notesFrom(device).some(note => note.kind === 'tasks'), 'a full list after the confirmation was lost')
+    assert.deepEqual(kinds(notesFrom(manager.device)), ['book', 'want', 'want'])
+    assert.equal(notesFrom(manager.device).at(-1).resume, undefined)
+  } finally { finish() }
+
+  disconnect()
+  try {
+    await until(() => !host.online.has(manager.device), 'the reader to go offline')
+    await host.setActOnThis(false)
+    await until(() => view().online && view().canAct === false, 'the changed access to reach the reader')
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks'])
+  } finally { finish() }
+  assert.deepEqual(fast.errors, [])
 })
 
 test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {
