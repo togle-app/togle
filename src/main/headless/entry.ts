@@ -174,6 +174,16 @@ async function serve(shutdown: AbortController): Promise<void> {
           id: peer.device, name: peer.name, allowed: peer.chatReplies
         }])
       },
+      'host-control-access': async (body) => {
+        const { on, device } = request(body)
+        if (on !== undefined) {
+          if (typeof on !== 'boolean' || typeof device !== 'string') throw new Error('Choose a paired desktop or phone.')
+          await changeSetting(() => running().reach.setControlAccess(device, on))
+        }
+        return running().reach.state().devices.flatMap(peer => peer.remoteControl === undefined ? [] : [{
+          id: peer.device, name: peer.name, allowed: peer.remoteControl
+        }])
+      },
       'host-terminal-access': async (body) => {
         const { on, device } = request(body)
         if (on !== undefined) {

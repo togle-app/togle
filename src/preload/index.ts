@@ -209,6 +209,7 @@ const api: TogleApi = {
   reachShareFolder: choose => ipcRenderer.invoke('reach:share-folder', choose),
   reachTerminalAccess: (device, allow) => ipcRenderer.invoke('reach:terminal-access', device, allow),
   reachChatAccess: (device, allow) => ipcRenderer.invoke('reach:chat-access', device, allow),
+  reachControlAccess: (device, allow) => ipcRenderer.invoke('reach:control-access', device, allow),
   reachTerminal: (device, request) => ipcRenderer.invoke('reach:terminal', device, request),
   onReachTerminalOutput: cb => subscribe('reach:terminal-output', cb),
   reachAct: (device, act) => ipcRenderer.invoke('reach:act', device, act),

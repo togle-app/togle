@@ -186,6 +186,16 @@ function Member({ reach, busy, run }: PartProps) {
                 }} />
             </label>
           )}
+          {device.remoteControl !== undefined && (
+            <label className="reach-device-switch" title="Turn off to make this device view-only here.">
+              <span>Remote control</span>
+              <input type="checkbox" role="switch" className="switch" aria-label={`Remote control from ${device.name}`}
+                checked={device.remoteControl} disabled={!!busy} onChange={event => {
+                  const allow = event.target.checked
+                  void run(`control-${device.device}`, () => api.reachControlAccess(device.device, allow))
+                }} />
+            </label>
+          )}
           {device.chatReplies !== undefined && (
             <label className="reach-device-switch" title="Allow this device to send Chat replies when remote control is on.">
               <span>Chat replies</span>

@@ -461,9 +461,9 @@ module.exports = function install(fixture) {
       actOnThis: true,
       acted: [{ at: Date.UTC(2026, 10, 13, 9, 12), device: 'mac', name: 'MacBook', what: 'Stopped Write the release notes' }]
     }
-    if (fixture.chatAccess) {
+    if (fixture.deviceAccess) {
       for (const peer of reach.devices) {
-        if (!peer.me && peer.role === 'computer') peer.chatReplies = true
+        if (!peer.me && peer.role === 'computer') Object.assign(peer, { chatReplies: true, remoteControl: true })
       }
     }
     const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
@@ -754,6 +754,12 @@ module.exports = function install(fixture) {
     api.reachChatAccess = async (device, allow) => {
       record('reachChatAccess', [device, allow])
       reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, chatReplies: allow } : peer) }
+      reachChanged()
+      return clone(reach)
+    }
+    api.reachControlAccess = async (device, allow) => {
+      record('reachControlAccess', [device, allow])
+      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, remoteControl: allow } : peer) }
       reachChanged()
       return clone(reach)
     }

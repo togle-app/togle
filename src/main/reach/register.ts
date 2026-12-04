@@ -9,7 +9,7 @@ import { terminalRequest } from '@shared/remote-terminal'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing'
 import { readSecret, writeSecret } from '../storage'
-import { CHAT_ACCESS_FILE, Reach, type ReachStore, type ReachTasks } from './reach'
+import { DEVICE_ACCESS_FILES, Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
@@ -33,7 +33,8 @@ const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.
 
 const store: ReachStore = {
   read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`,
-    name === CHAT_ACCESS_FILE || name === 'reach-phone-receipts' || name === OUTBOX_FILE || name === START_RECEIPTS_FILE) : null),
+    name === DEVICE_ACCESS_FILES.chat || name === DEVICE_ACCESS_FILES.control || name === 'reach-phone-receipts' ||
+    name === OUTBOX_FILE || name === START_RECEIPTS_FILE) : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
     await writeSecret(`${name}.bin`, value)
@@ -172,6 +173,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:chat-access', async (device, allow) => {
     if (typeof allow !== 'boolean') throw new Error('Choose whether to allow Chat replies.')
     await reach.setChatAccess(text(device, 'The device', 40), allow)
+    return reach.state()
+  })
+  handle('reach:control-access', async (device, allow) => {
+    if (typeof allow !== 'boolean') throw new Error('Choose whether to allow remote control.')
+    await reach.setControlAccess(text(device, 'The device', 40), allow)
     return reach.state()
   })
   handle('reach:terminal-access', async (device, allow) => {

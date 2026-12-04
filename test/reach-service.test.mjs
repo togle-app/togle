@@ -144,7 +144,7 @@ test('hosted beta shares only the selected folder, with remote actions off until
   await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
 })
 
-test('a host can revoke Chat during a pending reply while keeping the terminal and other devices working', { timeout: 30_000 }, async t => {
+test('per-device permissions block pending replies and controls while other devices keep working', { timeout: 30_000 }, async t => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-chat-access-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const controller = await device('Chat controller', 'computer', { account: signedIn('token-chat-access'), hostedBeta: true })
@@ -162,8 +162,9 @@ test('a host can revoke Chat during a pending reply while keeping the terminal a
     model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
   }
   tasks.phoneMessage = async (_key, text) => { tasks.done.push(text); return 'sent' }
+  let closed = 0
   tasks.terminal = async () => ({
-    active: () => true, read: () => ({ text: 'prompt> ', end: 8 }), write() {}, resize() {}, close() {}
+    active: () => true, read: () => ({ text: 'prompt> ', end: 8 }), write() {}, resize() {}, close() { closed++ }
   })
   const store = memoryStore()
   const options = { store, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
@@ -210,6 +211,34 @@ test('a host can revoke Chat during a pending reply while keeping the terminal a
   await until(() => canSend(laptop), 'the granted laptop composer')
   assert.equal(await send(laptop, 'd', 'New grant'), 'sent')
 
+  const saving = Promise.withResolvers(), complete = Promise.withResolvers()
+  t.after(() => complete.resolve())
+  store.write = async (name, value) => {
+    if (name === 'reach-action-receipts') {
+      saving.resolve()
+      await complete.promise
+    }
+    return write(name, value)
+  }
+  const stopping = controller.act(hostId, { what: 'stop', task: task.key })
+  void stopping.catch(() => undefined)
+  await saving.promise
+  try { await host.setControlAccess(controllerId, false) }
+  finally { complete.resolve() }
+  await assert.rejects(stopping, /access to this task is unavailable/)
+  assert.equal(closed, 1, 'the host released only the revoked keyboard lease')
+  store.write = write
+  await until(() => controller.remoteTasks().find(item => item.device === hostId)?.canAct === false, 'the controller to switch to view-only')
+  await assert.rejects(controller.remoteTerminal(hostId, { op: 'read', lease, from }), /view-only access|not shared|disconnected/)
+  await assert.rejects(controller.act(hostId, { what: 'stop', task: task.key }), /view-only access/)
+  assert.equal((await controller.readSession(hostId, task.key)).activity[0].text, 'Ready to help')
+  assert.equal(await send(laptop, 'e', 'Other device still allowed'), 'sent')
+
+  const reader = await device('View-only laptop')
+  await add(controller, reader)
+  await until(() => reader.remoteTasks().find(item => item.device === hostId)?.canAct === false, 'the newly paired laptop to receive view-only access')
+  await assert.rejects(reader.act(hostId, { what: 'stop', task: task.key }), /view-only access/)
+
   host.stop()
   await until(() => !controller.state().devices.find(item => item.device === hostId)?.online, 'the host to stop')
   const restarted = await device('Chat host', 'server', options)
@@ -217,7 +246,9 @@ test('a host can revoke Chat during a pending reply while keeping the terminal a
   assert.equal(access[phoneId], true)
   assert.equal(access[controllerId], false)
   assert.equal(access[laptopId], true)
-  assert.deepEqual(tasks.done, ['Allowed reply', 'New grant'])
+  assert.equal(restarted.state().devices.find(peer => peer.device === controllerId)?.remoteControl, false)
+  assert.equal(restarted.state().devices.find(peer => peer.device === laptopId)?.remoteControl, true)
+  assert.deepEqual(tasks.done, ['Allowed reply', 'New grant', 'Other device still allowed'])
 })
 
 test('paired controllers read and steer only the opted-in Linux host sessions', async t => {

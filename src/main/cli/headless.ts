@@ -322,14 +322,14 @@ async function main([command, ...args]: string[]) {
   if (command === 'actions' && args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     const on = args[0] === 'on'
     await request('host-actions', { on })
-    say(on ? 'Remote control is on. Run togle-beta chat-access to see who can send Chat replies.' : 'Shared tasks are read-only from other devices.')
+    say(on ? 'Remote control is on. Run togle-beta control-access to see each device’s access.' : 'Shared tasks are read-only from other devices.')
     return
   }
-  if (command === 'chat-access' && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
-    const peers = await request<Array<{ id: string; name: string; allowed: boolean }>>('host-chat-access',
+  if ((command === 'chat-access' || command === 'control-access') && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
+    const peers = await request<Array<{ id: string; name: string; allowed: boolean }>>(`host-${command}`,
       args.length ? { on: args[0] === 'allow', device: args[1] } : {})
     for (const peer of peers) say(`${peer.allowed ? 'Allowed' : 'Off'} · ${desktopName(peer.name)} · ${peer.id}`)
-    if (!peers.length) say('Pair a desktop or phone to manage Chat replies.')
+    if (!peers.length) say('Pair a desktop or phone to manage its access.')
     return
   }
   if (command === 'terminal-access' && (args.length === 0 || (args.length <= 2 && ['allow', 'revoke'].includes(args[0])))) {
@@ -396,6 +396,9 @@ togle-beta share <folder|--off>   Set the folder available to paired devices
 togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
                                    Include terminal summaries or conversations and choose whether to include subfolders
 togle-beta actions on|off         Allow or pause remote actions
+togle-beta control-access         List which devices have remote control
+togle-beta control-access allow|revoke <device ID>
+                                   Set remote control or view-only access for a paired device
 togle-beta chat-access            List which devices can send Chat replies when remote control is on
 togle-beta chat-access allow|revoke <device ID>
                                    Change Chat replies for a paired desktop or phone
