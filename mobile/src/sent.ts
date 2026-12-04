@@ -25,6 +25,7 @@ export function activityKey(entry: PhoneActivity): string {
 
 // Reports redact credentials and may normalize whitespace before displaying the message.
 const wordsOf = (text: string) => text.trim().replace(/\s+/g, ' ');
+const reportedWords = (text: string) => wordsOf(hideSecrets(text));
 
 // Use the same projection the host puts on the wire for a queue row.
 const queueWords = (text: string) =>
@@ -32,7 +33,7 @@ const queueWords = (text: string) =>
 
 export function matchingQueueCount(text: string, queue?: PhoneQueue) {
   const words = queueWords(hideSecrets(text.trim()));
-  return queue?.messages.filter(shown => wordsOf(shown) === words).length ?? 0;
+  return queue?.messages.filter(shown => reportedWords(shown) === words).length ?? 0;
 }
 
 /** Remove each optimistic card only when a distinct new host line or queue slot accounts for it. */
@@ -42,25 +43,24 @@ export function unplaced(
   queue?: PhoneQueue,
 ): SentMessage[] {
   if (!sent.length) return sent;
-  const yours = activity.filter(entry => entry.kind === 'you');
+  const yours = activity.filter(entry => entry.kind === 'you')
+    .map(entry => ({ key: activityKey(entry), words: reportedWords(entry.text) }));
+  const queued = queue?.messages.map(reportedWords);
   const claimed = new Map<string, string>();
   const queueSlots = new Set<number>();
   const waiting = sent.filter(message => {
     const redacted = hideSecrets(message.text.trim());
     const words = wordsOf(redacted);
-    const echo = yours.find(entry => {
-      const key = activityKey(entry);
-      return !claimed.has(key) && !message.known.includes(key) && wordsOf(entry.text) === words;
-    });
+    const echo = yours.find(entry => !claimed.has(entry.key) && !message.known.includes(entry.key) && entry.words === words);
     if (echo) {
-      claimed.set(activityKey(echo), words);
+      claimed.set(echo.key, words);
       return false;
     }
-    if (message.phase !== 'queued' || !queue) return true;
+    if (message.phase !== 'queued' || !queued) return true;
     let matching = 0;
     const expected = queueWords(redacted);
-    const slot = queue.messages.findIndex((shown, index) => {
-      if (wordsOf(shown) !== expected) return false;
+    const slot = queued.findIndex((shown, index) => {
+      if (shown !== expected) return false;
       return ++matching > (message.knownQueued ?? 0) && !queueSlots.has(index);
     });
     if (slot === -1) return true;
@@ -79,8 +79,8 @@ export function unplaced(
     let matches = 0;
     let knownQueued = message.knownQueued ?? 0;
     const expected = queueWords(redacted);
-    queue?.messages.forEach((shown, index) => {
-      if (wordsOf(shown) !== expected) return;
+    queued?.forEach((shown, index) => {
+      if (shown !== expected) return;
       matches++;
       if (queueSlots.has(index)) knownQueued = Math.max(knownQueued, matches);
     });

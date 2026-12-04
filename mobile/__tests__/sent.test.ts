@@ -69,6 +69,15 @@ test('a confirmed message matches its redacted host echo, and unrelated desktop 
   expect(unplaced(taken, [you(8, 'typed on the desktop')])).toBe(taken);
 });
 
+test('a reply containing an environment credential matches the redacted host echo', () => {
+  const text = 'Use DB_PASSWORD="sample words" REGION=eu';
+  const sent = [message('a', text, 'sent')];
+  expect(ids(unplaced(sent, [you(8, 'Use DB_PASSWORD=•••• REGION=eu')]))).toEqual([]);
+  expect(ids(unplaced(sent, [you(8, text)]))).toEqual([]);
+  expect(ids(unplaced([message('a', text, 'queued')], [], queue(text)))).toEqual([]);
+  expect(ids(unplaced([message('b', 'The checks pass 1024 tests', 'sent')], [you(9, 'The checks pass 1024 tests')]))).toEqual([]);
+});
+
 test('a claimed echo or queue slot stays claimed when pending cards render again', () => {
   const pending = [message('a', 'again', 'queued'), message('b', 'again', 'queued')];
   const echo = [you(1, 'again')];

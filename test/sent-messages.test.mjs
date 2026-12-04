@@ -11,6 +11,18 @@ const sent = (id, text, extra = {}) => ({ id, text, at: now, known: [], state: '
 const you = (id, text, at = now + 1_000) => ({ id, at, kind: 'you', text })
 const places = (result) => result.map((one) => one.place)
 
+test('remote Chat matches its credential-redacted reply and can still use an older host report', () => {
+  const body = 'Use DB_PASSWORD="sample words" REGION=eu'
+  const masked = 'Use DB_PASSWORD=•••• REGION=eu'
+  const older = you(4, masked)
+  const known = T.knownWith([older], body, undefined, T.hideSecrets)
+  assert.deepEqual(known, [4])
+  for (const text of [masked, body]) {
+    const echo = you(12, text)
+    assert.equal(T.placeSent([sent(1, body, { known })], [older, echo], [], [], T.hideSecrets)[0].entry, echo)
+  }
+})
+
 test('a message nobody has recorded yet is at the end of the conversation, with how far it got', () => {
   const result = T.placeSent([sent(1, 'Fix the header', { state: 'sending' }), sent(2, 'And the footer', { state: 'sent' })], [you(5, 'Older words', now - 60_000)], [], [])
   assert.deepEqual(places(result), ['tail', 'tail'])

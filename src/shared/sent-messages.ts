@@ -76,14 +76,17 @@ export function messageKey(text: string): string {
   return letters.length >= KEY_LETTERS_MOST ? letters.slice(0, KEY_LETTERS_MOST) : `${letters}\n${said.files.join('\n')}`
 }
 
-/** The ids of what the person said in these entries with the words of a message about to be sent: what `SentMessage.known` holds. */
-function recordedKey(value: Pick<LogEntry, 'text' | 'attachments'>): string {
-  return messageKey(value.attachments?.length ? withFilePaths(value.text, value.attachments.map(file => `/${file.name}`)) : value.text)
+type NormalizeText = (text: string) => string
+
+function recordedKey(value: Pick<LogEntry, 'text' | 'attachments'>, normalizeText?: NormalizeText): string {
+  const text = normalizeText ? normalizeText(value.text) : value.text
+  return messageKey(value.attachments?.length ? withFilePaths(text, value.attachments.map(file => `/${file.name}`)) : text)
 }
 
-export function knownWith(entries: readonly LogEntry[], text: string, attachments?: ChatAttachment[]): number[] {
-  const key = recordedKey({ text, attachments })
-  return entries.filter((entry) => entry.kind === 'you' && recordedKey(entry) === key).map((entry) => entry.id)
+/** The ids of what the person said in these entries with the words of a message about to be sent: what `SentMessage.known` holds. */
+export function knownWith(entries: readonly LogEntry[], text: string, attachments?: ChatAttachment[], normalizeText?: NormalizeText): number[] {
+  const key = recordedKey({ text, attachments }, normalizeText)
+  return entries.filter((entry) => entry.kind === 'you' && recordedKey(entry, normalizeText) === key).map((entry) => entry.id)
 }
 
 /**
@@ -92,26 +95,35 @@ export function knownWith(entries: readonly LogEntry[], text: string, attachment
  * draws it at the end of the conversation, with the ticks of how far it got). An entry, a queued line or a held line is one message's
  * only: a second message with the same words finds the next one. A message that could not be sent stays at the end, failed.
  */
-export function placeSent(sent: readonly SentMessage[], entries: readonly LogEntry[], queued: readonly string[], held: readonly string[]): Placed[] {
+export function placeSent(sent: readonly SentMessage[], entries: readonly LogEntry[], queued: readonly string[], held: readonly string[], normalizeText?: NormalizeText): Placed[] {
   const said = entries.filter((entry) => entry.kind === 'you')
+  const keys = new Map<LogEntry, string>()
   const claimedEntries = new Set<LogEntry>()
   const claimedQueued = new Set<number>()
   const claimedHeld = new Set<number>()
   return sent.map((message): Placed => {
     if (message.state === 'failed') return { message, place: 'tail' }
-    const key = recordedKey(message)
+    const key = recordedKey(message, normalizeText)
     // New since it was sent: not one of the entries that already said these words then (the agent's ids are told apart, not ordered).
-    const entry = said.find((candidate) => !claimedEntries.has(candidate) && !message.known.includes(candidate.id) && recordedKey(candidate) === key)
+    const entry = said.find((candidate) => {
+      if (claimedEntries.has(candidate) || message.known.includes(candidate.id)) return false
+      let words = keys.get(candidate)
+      if (words === undefined) {
+        words = recordedKey(candidate, normalizeText)
+        keys.set(candidate, words)
+      }
+      return words === key
+    })
     if (entry) {
       claimedEntries.add(entry)
       return { message, place: 'thread', entry }
     }
-    const inQueue = queued.findIndex((words, at) => !claimedQueued.has(at) && messageKey(words) === key)
+    const inQueue = queued.findIndex((words, at) => !claimedQueued.has(at) && messageKey(normalizeText ? normalizeText(words) : words) === key)
     if (inQueue >= 0) {
       claimedQueued.add(inQueue)
       return { message, place: 'queued' }
     }
-    const inHeld = held.findIndex((words, at) => !claimedHeld.has(at) && messageKey(words) === key)
+    const inHeld = held.findIndex((words, at) => !claimedHeld.has(at) && messageKey(normalizeText ? normalizeText(words) : words) === key)
     if (inHeld >= 0) {
       claimedHeld.add(inHeld)
       return { message, place: 'held' }

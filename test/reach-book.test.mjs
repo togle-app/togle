@@ -201,3 +201,13 @@ test('what a computer shares about a task: the command whole, keys and passwords
   assert.equal(hideSecrets('The suites pass 1024 tests and pass through the same checks.'), 'The suites pass 1024 tests and pass through the same checks.')
   assert.equal(hideSecrets('pass: demo-1234, pass=1234, --pass demo-1234'), 'pass: ••••, pass=••••, --pass ••••')
 })
+
+test('shared text hides environment credential assignments and preserves nearby settings', () => {
+  assert.equal(hideSecrets('export DB_PASSWORD="sample words" REGION=eu'), 'export DB_PASSWORD=•••• REGION=eu')
+  assert.equal(hideSecrets("$env:db_password = 'sample words'; Write-Output ready"), '$env:db_password = ••••; Write-Output ready')
+  assert.equal(hideSecrets('DEPLOY_TOKEN=xy\nMAX_TOKENS=4000\nDB_PASSWORD=\nPORT=5432'), 'DEPLOY_TOKEN=••••\nMAX_TOKENS=4000\nDB_PASSWORD=\nPORT=5432')
+  assert.equal(hideSecrets('SERVICE_ROLE_KEY="example \\"quoted\\" words"; next'), 'SERVICE_ROLE_KEY=••••; next')
+  assert.equal(hideSecrets('PASSWORD_FILE=/demo/profile\nDB_PASSWORD=""'), 'PASSWORD_FILE=/demo/profile\nDB_PASSWORD=""')
+  assert.equal(hideSecrets('DB_PASSWORD="part of a clipped value'), 'DB_PASSWORD=••••')
+  assert.equal(hideSecrets('postgres://dev:example:words@db.example.test/app'), 'postgres://dev:••••@db.example.test/app')
+})

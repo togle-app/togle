@@ -18,6 +18,7 @@ import { cleanQuote, withQuote, splitQuote } from '@shared/quote'
 import { attachmentCount, splitPictures } from '@shared/pasted-pictures'
 import { attachmentName } from '@shared/remote-attachments'
 import { knownWith, placeSent, SENT_GIVE_UP_MS, tailDelivery, type SentMessage } from '@shared/sent-messages'
+import { hideSecrets } from '@shared/secret-redaction'
 import { messageOf, QuoteBar, QuoteBlock, QuoteFloat, selectionIn, useQuoteSpot, wordsOfMessage } from './Quote'
 import { RequestCard } from './RequestCard'
 import { CodexQuestions } from './CodexQuestions'
@@ -2442,7 +2443,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const recorded = useMemo(() => {
     if (!shared) return new Map<number, number>()
     const acknowledged = sent.filter(message => message.state === 'sent')
-    return new Map(placeSent(acknowledged, entries, NO_WORDS, NO_WORDS)
+    return new Map(placeSent(acknowledged, entries, NO_WORDS, NO_WORDS, hideSecrets)
       .flatMap(({ message, entry }) => entry ? [[message.id, entry.id] as const] : []))
   }, [shared, sent, entries])
   const sending = new Map<number, Sending>()
@@ -2463,7 +2464,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       if (pending.length === was.length) return was
       if (!pending.length) return NO_REMOTE_REPLIES
       return pending.map(message => {
-        const matched = knownWith(matchedEntries, message.text, message.attachments)
+        const matched = knownWith(matchedEntries, message.text, message.attachments, hideSecrets)
         return matched.length ? { ...message, known: [...new Set([...message.known, ...matched])] } : message
       })
     })
@@ -2546,7 +2547,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     if (files.length) attached.clear()
     replyText.current?.focus()
     followSharedConversation(device.device, task.key)
-    sendReply({ id: sentCounter++, text: body, at, action, attachments, files, known: knownWith(entries, body, attachments), state: 'sending' })
+    sendReply({ id: sentCounter++, text: body, at, action, attachments, files, known: knownWith(entries, body, attachments, hideSecrets), state: 'sending' })
   }
   return (
     <div className="task-panel" {...(!showTerminal && canAttach ? fileDrop(attachFiles) : {})}>

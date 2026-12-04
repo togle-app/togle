@@ -1510,7 +1510,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const log = [
     { id: 1, at, kind: 'you', text: 'Check the release' },
     { id: 2, at, kind: 'command', text: 'private command output' },
-    { id: 3, at, kind: 'agent', text: 'Check complete. password=demo-secret-123' },
+    { id: 3, at, kind: 'agent', text: 'Check complete. DB_PASSWORD="sample words" REGION=eu' },
   ]
   const hermesPrompt = { id: 1, at, kind: 'you', text: 'Check the Linux build' }
   const hermesReply = { id: 102, at, kind: 'agent', text: 'The Linux build passed.' }
@@ -1581,7 +1581,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.deepEqual(result.activity, [
     { kind: 'you', text: 'Check the release' },
     { kind: 'work', text: '1 step: ran 1 command' },
-    { kind: 'agent', text: 'Check complete. password=••••' },
+    { kind: 'agent', text: 'Check complete. DB_PASSWORD=•••• REGION=eu' },
   ])
   assert.deepEqual(result.usage.readings, ['123 tokens'])
   const measured = await read('usage', { kind: 'usage' })
