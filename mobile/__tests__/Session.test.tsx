@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import Renderer from 'react-test-renderer';
+import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
 import type { Device, Request, Task } from '../src/device-client';
 import type { PhoneSessionReport } from '../src/phone-report';
@@ -486,16 +487,19 @@ describe('reading a conversation', () => {
       jest.useRealTimers();
     }
   });
-  test('says when the conversation could not be loaded and reads it again on Try again', async () => {
+  test.each([
+    ['an unavailable report', 'That report is unavailable.', 'Could not load the conversation.'],
+    ['a clock difference', REQUEST_TIME_ERROR, REQUEST_TIME_ERROR],
+  ])('explains %s and reads the conversation again on Try again', async (_name, reason, shown) => {
     const load = jest
       .fn()
-      .mockRejectedValueOnce(new Error('That report is unavailable.'))
+      .mockRejectedValueOnce(new Error(reason))
       .mockResolvedValueOnce(report);
     let tree!: Renderer.ReactTestRenderer;
     await Renderer.act(async () => {
       tree = Renderer.create(element(load));
     });
-    expect(wordsOf(tree)).toContain('Could not load the conversation.');
+    expect(wordsOf(tree)).toContain(shown);
     expect(wordsOf(tree)).not.toContain(EMPTY);
     expect(labelled(tree, 'Loading the conversation')).toHaveLength(0);
     const again = tree.root
@@ -507,7 +511,7 @@ describe('reading a conversation', () => {
       );
     await Renderer.act(async () => again?.props.onPress());
     expect(load).toHaveBeenCalledTimes(2);
-    expect(wordsOf(tree)).not.toContain('Could not load the conversation.');
+    expect(wordsOf(tree)).not.toContain(shown);
     await Renderer.act(() => tree.unmount());
   });
 

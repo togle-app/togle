@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { RunnerStatus } from '@shared/runner'
 import type { PhoneUsage, PhoneUsageReport } from '@shared/phone-report'
+import { REQUEST_TIME_ERROR, requestTimeMessage } from '@shared/reach-time'
 import { formatAgentMoney, resetCountdown, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { AgentMark } from './AgentMark'
 import { Icon } from './Icon'
@@ -124,6 +125,7 @@ export function SharedUsageValue({ usage, runner }: { usage: PhoneUsage; runner:
 
 export function SharedAgentUsageList({ device, available, online, now }: { device: string; available: boolean; online: boolean; now: number }) {
   const [report, setReport] = useKeptState<PhoneUsageReport | undefined>('device.usage:' + device, undefined)
+  const [clockDevice, setClockDevice] = useState<string>()
   useEffect(() => {
     if (!available) { setReport(undefined); return }
     if (!online) return
@@ -134,22 +136,29 @@ export function SharedAgentUsageList({ device, available, online, now }: { devic
       pending = true
       try {
         const reading = await window.togle.reachAgentUsage(device)
-        if (live) setReport(previous => ({
-          ...reading, agents: reading.agents.map(agent => agent.usage.measured?.kind === 'unavailable' &&
-            agent.usage.measured.reason === 'temporary' ? previous?.agents.find(prior => prior.runner === agent.runner) ?? agent : agent)
-        }))
-      } catch { /* Keep the last measurement during a connection interruption. */ }
+        if (live) {
+          setClockDevice(undefined)
+          setReport(previous => ({
+            ...reading, agents: reading.agents.map(agent => agent.usage.measured?.kind === 'unavailable' &&
+              agent.usage.measured.reason === 'temporary' ? previous?.agents.find(prior => prior.runner === agent.runner) ?? agent : agent)
+          }))
+        }
+      } catch (error) {
+        if (live) setClockDevice(requestTimeMessage(error) ? device : undefined)
+      }
       finally { pending = false }
     })
     return () => { live = false; stop() }
   }, [available, online, device, setReport])
   if (!available) return null
+  const clockProblem = online && clockDevice === device
   return <KeptDetails name={'agents.usage:' + device} className="agent-usage-list" summary={<><Icon name="usage" size={16} /><span>Agent usage</span><Icon name="chevron" size={14} /></>}>
     <div className="agent-usage-rows">
+      {clockProblem && <p className="hint agent-usage-empty" role="status">{REQUEST_TIME_ERROR}</p>}
       {report?.agents.length ? report.agents.map(agent => <div className="agent-usage-row" key={agent.runner}>
         <AgentMark runner={agent.runner} name={agent.name} /><SharedUsageValue usage={agent.usage} runner={agent.runner} />
         <UsageLimits windows={agent.usage.limits} now={now} fold={`agents.limits:${device}:${agent.runner}`} />
-      </div>) : <p className="hint agent-usage-empty">{online ? 'Usage hasn’t been reported yet.' : 'Usage will appear when the device reconnects.'}</p>}
+      </div>) : !clockProblem && <p className="hint agent-usage-empty">{online ? 'Usage hasn’t been reported yet.' : 'Usage will appear when the device reconnects.'}</p>}
     </div>
   </KeptDetails>
 }

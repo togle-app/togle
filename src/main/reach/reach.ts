@@ -14,6 +14,7 @@ import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
+import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
@@ -114,13 +115,14 @@ type Note =
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: PhoneReport }
+  | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
   | { kind: 'terminal-request'; id: string; at: number; request: RemoteTerminalRequest }
   | { kind: 'terminal-response'; id: string; frame?: RemoteTerminalFrame; error?: string }
   | { kind: 'terminal-output'; frame: RemoteTerminalFrame }
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
+const TERMINAL_REQUEST_MS = 25_000
 const PHONE_RETRY_MS = 24 * 60 * 60_000
 const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
@@ -1385,13 +1387,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.connectedDevice(device, role) && this.remote.get(device)?.agentUsage === true
   }
 
-  private finishUsageRead(n: string, report?: unknown): void {
+  private finishUsageRead(n: string, report?: unknown, expired = false): void {
     const read = this.usageReads.get(n)
     if (!read) return
     this.usageReads.delete(n)
     clearTimeout(read.timer)
-    if (isUsageReport(report) && this.canReadAgentUsage(read.device)) read.resolve(report)
-    else read.reject(new Error('Agent usage is unavailable.'))
+    const allowed = this.canReadAgentUsage(read.device)
+    if (allowed && isUsageReport(report)) read.resolve(report)
+    else read.reject(new Error(allowed && expired ? REQUEST_TIME_ERROR : 'Agent usage is unavailable.'))
   }
 
   private connectedDevice(device: string, role: DeviceKind): boolean {
@@ -1399,18 +1402,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.online.has(device) && this.book?.trusted(device, this.now)?.role === role
   }
 
-  private finishSessionRead(n: string, report?: unknown, receivedAt?: number): void {
+  private finishSessionRead(n: string, report?: unknown, receivedAt?: number, expired = false): void {
     const read = this.sessionReads.get(n)
     if (!read) return
     this.sessionReads.delete(n)
     clearTimeout(read.timer)
-    if (isSessionReport(report, read.task, read.since) && this.canReadSession(read.device, read.task) &&
+    const allowed = this.canReadSession(read.device, read.task)
+    if (allowed && isSessionReport(report, read.task, read.since) &&
       (read.older ? report.history?.before === read.older.before && report.history.session === read.older.session &&
         report.history.recorded === read.older.recorded && report.history.earlier !== read.older.before : report.history?.before === undefined)) {
       if (receivedAt !== undefined) read.received?.(receivedAt)
       read.resolve(report)
     }
-    else read.reject(new Error('The conversation is unavailable.'))
+    else read.reject(new Error(allowed && expired ? REQUEST_TIME_ERROR : 'The conversation is unavailable.'))
   }
 
   private checkRemoteRequests(): void {
@@ -1658,12 +1662,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private async terminalFrom(pass: Pass, { id, at, request }: Extract<Note, { kind: 'terminal-request' }>): Promise<void> {
-    if (pass.role !== 'computer' || !terminalId(id) || !terminalRequest(request) ||
-      !Number.isFinite(at) || Math.abs(this.now - at) > 25_000) return
-    if (request.op === 'close') { this.terminalHost.release(pass.device, request.lease); return }
+    if (pass.role !== 'computer' || !terminalId(id) || !terminalRequest(request) || !Number.isFinite(at)) return
+    const fresh = requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)
+    if (request.op === 'close') {
+      if (fresh) this.terminalHost.release(pass.device, request.lease)
+      return
+    }
     const respond = (data: { frame?: RemoteTerminalFrame; error?: string }) =>
       this.send(pass.device, { kind: 'terminal-response', id, ...data }).catch(() => undefined)
     try {
+      if (!fresh) {
+        if (request.op === 'open' && this.seen.has(`${pass.device}:terminal:${id}`)) return
+        throw new Error(REQUEST_TIME_ERROR)
+      }
       if (!this.deviceAllowed('control', pass.device)) throw new Error(VIEW_ONLY)
       if (!this.canHostTerminal(pass.device)) throw new Error('This host has not allowed terminal access for your desktop.')
       if (request.op === 'watch' || request.op === 'keep') {
@@ -1679,10 +1690,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       }
       const revision = this.sharingRevision
-      if (!await this.rememberAction(pass.device + ':terminal:' + id, at + 25_000)) throw new Error('Open the terminal again.')
+      if (!await this.rememberAction(pass.device + ':terminal:' + id, at + TERMINAL_REQUEST_MS)) throw new Error('Open the terminal again.')
       if (!this.canHostTerminal(pass.device) || revision !== this.sharingRevision) throw new Error('Terminal access ended on the host.')
       const frame = await this.terminalHost.open(pass.device, async () => {
         const listed = await this.link!.request({ t: 'devices' }).catch(() => undefined)
+        if (!requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)) throw new Error(REQUEST_TIME_ERROR)
         if (!listed?.devices?.some(item => item.device === pass.device && item.kind === 'computer' && item.online))
           throw new Error('Could not verify this desktop’s connection.')
         if ('review' in request) {
@@ -2394,10 +2406,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       case 'phone-read':
         await this.reportTo(pass, note)
         return
-      case 'phone-report':
-        if (this.sessionReads.get(note.n)?.device === pass.device) this.finishSessionRead(note.n, note.report, receivedAt)
-        if (this.usageReads.get(note.n)?.device === pass.device) this.finishUsageRead(note.n, note.report)
+      case 'phone-report': {
+        const expired = note.error === 'request-time'
+        if (this.sessionReads.get(note.n)?.device === pass.device) this.finishSessionRead(note.n, note.report, receivedAt, expired)
+        if (this.usageReads.get(note.n)?.device === pass.device) this.finishUsageRead(note.n, note.report, expired)
         return
+      }
       case 'terminal-request':
         await this.terminalFrom(pass, note)
         return
@@ -2424,14 +2438,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private async reportTo(pass: Pass, { n, at, query }: Extract<Note, { kind: 'phone-read' }>): Promise<void> {
     const now = this.now
     if (!this.canShareReports(pass.role) || !this.connectedDevice(pass.device, pass.role) || !isPhoneQuery(query) ||
-      typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at) || Math.abs(now - at) > ACT_FRESH_MS) return
+      typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at)) return
     if (pass.role === 'computer' && (query.kind === 'usage' ? !this.desktopUsageFor(pass) : query.view !== 'chat')) return
     if (query.kind === 'session' && (query.older || query.since !== undefined) && pass.role !== 'computer') return
     const key = `${pass.device}:${query.kind}`
-    const read = { pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS }
     const waiting = this.reporting.get(key)
+    if (waiting?.some(read => read.n === n)) return
+    if (!requestIsFresh(at, now, ACT_FRESH_MS)) return this.send(pass.device, { kind: 'phone-report', n, error: 'request-time' })
+    const read = { pass, n, query, revision: this.sharingRevision, expires: now + ACT_FRESH_MS }
     if (waiting) {
-      if (waiting.some(read => read.n === n)) return
       if (waiting.length >= REPORT_QUEUE_LIMIT) await this.send(pass.device, { kind: 'phone-report', n })
       else waiting.push(read)
       return
@@ -2530,8 +2545,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       (act.quote !== undefined && (typeof act.quote !== 'string' || act.quote.length > 500))) throw new Error('Enter a message of up to 4,000 characters.')
     const key = `${pass.device}:${act.id}`
     const created = act.createdAt ?? this.now
-    if (!Number.isSafeInteger(created) || created > this.now + ACT_FRESH_MS || created + PHONE_RETRY_MS <= this.now)
+    const now = this.now
+    if (!Number.isSafeInteger(created) || created + PHONE_RETRY_MS <= now)
       throw new Error('This message is too old to retry. Check the conversation on your computer.')
+    if (created > now + ACT_FRESH_MS) throw new Error(REQUEST_TIME_ERROR)
     const request = createHash('sha256').update(JSON.stringify([act.task, act.text, act.quote, act.createdAt, ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
     const previous = this.phoneSends.get(key)
     if (previous) {
@@ -2626,10 +2643,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (previous !== undefined && previous >= this.now) return false
     const receipt = this.rememberAction(key, at + ACT_FRESH_MS)
     const directory = link.request({ t: 'devices' }).catch(() => undefined)
-    if (!await receipt) return false
-    const listed = await directory
-    return this.link === link && !this.legacyBinding && !this.accountPaused() && this.canActFrom(pass.device) && this.connectedDevice(pass.device, pass.role)
-      && Number.isFinite(at) && Math.abs(this.now - at) <= ACT_FRESH_MS
+    const saved = await receipt
+    const listed = saved ? await directory : undefined
+    if (!requestIsFresh(at, this.now, ACT_FRESH_MS)) throw new Error(REQUEST_TIME_ERROR)
+    return saved && this.link === link && !this.legacyBinding && !this.accountPaused() && this.canActFrom(pass.device) && this.connectedDevice(pass.device, pass.role)
       && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
   }
 
@@ -2645,8 +2662,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
     const answer = (ok: boolean, message?: string, result?: ActResult): Promise<void> =>
       this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), ...result, at: this.now }).catch(() => undefined)
-    if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at) || Math.abs(this.now - note.at) > ACT_FRESH_MS) return
+    if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return
     if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
+    if (!requestIsFresh(note.at, this.now, ACT_FRESH_MS)) {
+      if (this.seen.has(`${pass.device}:${note.n}`)) return
+      return answer(false, REQUEST_TIME_ERROR)
+    }
     const act = note.act
     if (act?.what === 'attachment-picture') {
       const picture = await this.pictureChunk(pass, act).catch(() => null)

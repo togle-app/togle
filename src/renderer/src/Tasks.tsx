@@ -2433,7 +2433,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
   const takeOverToken = handoff?.token
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
-  const { report, retry, loadEarlier } = useSharedConversation(device.device, task.key, task.updatedAt, shared, connected && device.online, !showTerminal)
+  const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task.key, task.updatedAt, shared, connected && device.online, !showTerminal)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))
@@ -2643,9 +2643,9 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} confirmedEntries={entries}
         state={task.turnOver ? 'idle' : task.state} active={reachable && !showTerminal} sending={sending} online={canRead}
         hasEarlier={!!report?.history?.earlier} onEarlier={loadEarlier}
-        status={canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
-          : report === null ? <p className="hint">Conversation unavailable. <button type="button" className="link" onClick={retry}>Try again</button></p>
-            : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
+        status={clockProblem || report === null ? <p className="hint" role="status">{clockProblem ?? 'Conversation unavailable.'} <button type="button" className="link" onClick={retry}>Try again</button></p>
+          : canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
+          : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
         onQuote={canCompose && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
         dock={answered || task.pending.length || canCompose || queued?.length ? <>
       {answered && <p className="hint remote-answer" role="status">{answered.approval ? 'Approval' : 'Answer'} sent to {device.name}.</p>}

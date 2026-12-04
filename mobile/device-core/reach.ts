@@ -21,6 +21,7 @@ import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome 
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSummaries } from './task-summaries'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -73,7 +74,7 @@ type Note =
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
   | { kind: 'acted'; n: string; ok: boolean; message?: string; delivery?: PhoneDelivery; at: number }
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: PhoneReport }
+  | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
@@ -580,13 +581,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       task.key === query.task && (task.mine || (role === 'server' && task.canRead === true))))
   }
 
-  private finishPhoneRead(n: string, report?: PhoneReport): void {
+  private finishPhoneRead(n: string, report?: PhoneReport, expired = false): void {
     const read = this.phoneReads.get(n)
     if (!read) return
     this.phoneReads.delete(n)
     clearTimeout(read.timer)
     if (report) read.resolve(report)
-    else read.reject(new Error('That report is unavailable.'))
+    else read.reject(new Error(expired ? REQUEST_TIME_ERROR : 'That report is unavailable.'))
   }
 
   private cancelPhoneReads(): void {
@@ -904,9 +905,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       case 'phone-report': {
         const read = this.phoneReads.get(note.n)
         if (!read || read.device !== pass.device) return
-        const report = this.canReadPhoneReport(pass.device, read.query) && isPhoneReport(note.report, read.query)
-          ? note.report : undefined
-        this.finishPhoneRead(note.n, report)
+        const allowed = this.canReadPhoneReport(pass.device, read.query)
+        const report = allowed && isPhoneReport(note.report, read.query) ? note.report : undefined
+        this.finishPhoneRead(note.n, report, allowed && note.error === 'request-time')
         return
       }
     }
@@ -932,16 +933,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.actOnThis || link?.state !== 'member') return false
     if (!await this.rememberAction(pass.device + ':' + note.n, at + ACT_FRESH_MS)) return false
     const listed = await link.request({ t: 'devices' }).catch(() => undefined)
+    if (!requestIsFresh(at, this.now, ACT_FRESH_MS)) throw new Error(REQUEST_TIME_ERROR)
     return this.actOnThis && this.standing === 'member' && link.state === 'member' && link.welcome?.connection === 'on'
       && this.online.has(pass.device) && this.book?.trusted(pass.device, this.now)?.role === pass.role
-      && Number.isFinite(at) && Math.abs(this.now - at) <= ACT_FRESH_MS
       && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
   }
 
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
     const answer = (ok: boolean, message?: string): Promise<void> => this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), at: this.now }).catch(() => undefined)
-    if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at) || Math.abs(this.now - note.at) > ACT_FRESH_MS) return
+    if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return
     if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
+    if (!requestIsFresh(note.at, this.now, ACT_FRESH_MS)) {
+      if (this.seen.has(`${pass.device}:${note.n}`)) return
+      return answer(false, REQUEST_TIME_ERROR)
+    }
     const act = note.act
     if (pass.role === 'phone' && act?.what !== 'reply-choice') return answer(false, 'A phone can only select an answer to a Codex question.')
     if (!this.actOnThis) return answer(false, `${this.book?.get(this.identity!.device)?.name ?? 'That computer'} doesn’t take answers from other devices right now.`)

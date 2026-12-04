@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
+import { REQUEST_TIME_ERROR, requestTimeMessage } from '../../src/shared/reach-time';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
 import { refreshWhileVisible } from './refresh';
@@ -52,7 +53,7 @@ export function usePhoneReportState(
 ) {
   const keptKey = reportKey(host.device, session);
   const [report, setReport] = useState(() => kept?.get(keptKey));
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<'unavailable' | 'request-time'>();
   const refreshRef = useRef<((coalesce?: boolean) => void) | undefined>(undefined);
   const previous = useRef({ revision, immediateRevision });
   const confirmed = host.online && !host.tasksPending;
@@ -65,7 +66,7 @@ export function usePhoneReportState(
     if (!revoked) return;
     kept?.delete(keptKey);
     setReport(undefined);
-    setFailed(false);
+    setFailure(undefined);
   }, [revoked, kept, keptKey]);
   useEffect(() => {
     if (!share || !active) return;
@@ -96,10 +97,10 @@ export function usePhoneReportState(
           if (!viewing) return;
           if (kept) keepReport(kept, keptKey, value);
           setReport(value);
-          setFailed(false);
+          setFailure(undefined);
         })
-        .catch(() => {
-          if (viewing) setFailed(true);
+        .catch(error => {
+          if (viewing) setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable');
         })
         .finally(() => {
           pending = false;
@@ -143,10 +144,15 @@ export function usePhoneReportState(
     ? 'ready'
     : !share
     ? 'off'
-    : failed
+    : failure
     ? 'failed'
     : 'loading';
-  return { report: shown, status, retry: () => refreshRef.current?.() };
+  return {
+    report: shown,
+    status,
+    clockProblem: share && failure === 'request-time' ? REQUEST_TIME_ERROR : undefined,
+    retry: () => refreshRef.current?.(),
+  };
 }
 
 function resetCountdown(at: number, now = Date.now()): string {

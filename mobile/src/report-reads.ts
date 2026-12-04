@@ -1,3 +1,4 @@
+import { requestTimeMessage } from '../../src/shared/reach-time';
 import type { PhoneQuery, PhoneReport } from './phone-report';
 import type { LoadReport } from './ReportUsage';
 
@@ -42,7 +43,8 @@ export function shareReads(read: LoadReport): LoadReport {
       try {
         return await read(device, query);
       } catch (failure) {
-        if (Date.now() - started > TURNED_AWAY_MS) throw failure;
+        if (requestTimeMessage(failure) || Date.now() - started > TURNED_AWAY_MS)
+          throw failure;
         await pause(AGAIN_MS);
         return read(device, query);
       }

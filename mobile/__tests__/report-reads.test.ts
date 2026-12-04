@@ -1,3 +1,4 @@
+import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { PhoneQuery, PhoneReport } from '../src/phone-report';
 import { shareReads } from '../src/report-reads';
 
@@ -130,6 +131,17 @@ test('a question that waited its turn and is turned away at once is asked once m
   ]);
   reads[2].answer(report('b'));
   await expect(second).resolves.toEqual(report('b'));
+});
+
+test('a clock difference is reported without repeating the queued read', async () => {
+  const read = jest.fn().mockResolvedValueOnce(report('a')).mockRejectedValue(new Error(REQUEST_TIME_ERROR));
+  const load = shareReads(read);
+  const first = load('pc', session('a'));
+  const second = expect(load('pc', session('b'))).rejects.toThrow(REQUEST_TIME_ERROR);
+  await first;
+  await jest.advanceTimersByTimeAsync(850);
+  await second;
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 test('a question that got no answer in time is not asked again, and neither is the first in line', async () => {

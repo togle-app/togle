@@ -384,7 +384,7 @@ export function Session({
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
-  const { report, status, retry } = usePhoneReportState(
+  const { report, status, clockProblem, retry } = usePhoneReportState(
     host,
     active && !!task,
     loadReport,
@@ -401,7 +401,7 @@ export function Session({
   const loading = !!task && status === 'loading';
   // A read that takes a moment shows no sign: the sign comes when it lasts.
   const late = useLate(loading);
-  const unread = !!task && status === 'failed';
+  const unread = !!task && (status === 'failed' || !!clockProblem);
   const activity = details?.activity ?? EMPTY_ACTIVITY;
   const queue = details?.queue;
   const queueRevision = queue?.revision;
@@ -797,8 +797,8 @@ export function Session({
                         { backgroundColor: colors.raised },
                       ]}
                     >
-                      <Text style={[s.secondary, s.grow]}>
-                        Could not load the conversation.
+                      <Text style={[s.secondary, s.grow]} accessibilityLiveRegion="polite">
+                        {clockProblem ?? 'Could not load the conversation.'}
                       </Text>
                       <Button title="Try again" link onPress={retry} />
                     </View>

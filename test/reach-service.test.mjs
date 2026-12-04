@@ -824,6 +824,69 @@ test('a desktop keeps its last valid task list while a malformed report is repla
   assert.equal(reader.notificationTasks().find(peer => peer.device === hostId)?.online, true)
 })
 
+test('a clock difference rejects remote controls and reads promptly and they work after the clocks agree', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-request-time', 'request-time']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-request-time-')))
+  let offset = 0, terminals = 0, reads = 0
+  const owner = await device('Controller with a clock', 'computer', { courier: relay.url,
+    account: signedIn('token-request-time'), hostedBeta: true, now: () => Date.now() + offset })
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, screen: true }
+  tasks.tasks = [task]
+  tasks.terminal = async () => {
+    terminals++
+    return { active: () => true, read: () => ({ text: 'ready', start: 0, end: 5 }), write: () => {}, resize: () => {}, close: () => {} }
+  }
+  tasks.phone = {
+    detail: async () => { reads++; return { task, log: [] } }, history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+  }
+  const host = await device('Host with a clock', 'server', { courier: relay.url, tasks, hostedBeta: true, desktopActivity: true })
+  t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
+  await owner.connectAccount()
+  await add(owner, host)
+  const ownerId = owner.state().me.device, hostId = host.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
+  await until(() => owner.remoteTasks().some(peer => peer.device === hostId && peer.desktopReports &&
+    peer.tasks.some(row => row.key === task.key && row.remoteTerminal)), 'Chat and Terminal access to be advertised')
+
+  const socket = relay.online.get(ownerId)
+  const send = socket.send
+  let held
+  socket.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId && unlock(owner.keyFor(owner.book.get(hostId)), frame.box).kind === 'acted') {
+      held = frame
+      return
+    }
+    send(frame)
+  }
+  offset = 3 * 60_000
+  const stop = { what: 'stop', task: task.key }
+  const action = owner.act(hostId, stop)
+  void action.catch(() => undefined)
+  const clockProblem = /time window.*date and time/i
+  try {
+    await until(() => held, 'the host to reply before the action timeout', 1500)
+    assert.deepEqual(tasks.done, [])
+  } finally { socket.send = send }
+  send(held)
+  await assert.rejects(action, clockProblem)
+  await Promise.all([
+    assert.rejects(owner.remoteTerminal(hostId, { op: 'open', task: task.key }), clockProblem),
+    assert.rejects(owner.readSession(hostId, task.key), clockProblem)
+  ])
+  assert.deepEqual([terminals, reads], [0, 0])
+  assert.deepEqual(host.state().acted, [])
+
+  offset = 0
+  await owner.act(hostId, stop)
+  const terminal = await owner.remoteTerminal(hostId, { op: 'open', task: task.key })
+  assert.equal(terminal.data, 'ready')
+  await owner.remoteTerminal(hostId, { op: 'close', lease: terminal.lease })
+  assert.equal((await owner.readSession(hostId, task.key)).task, task.key)
+  assert.deepEqual(tasks.done, [['stop', task.key]])
+})
+
 test('a remote terminal is opt-in for each desktop, has one controller and rejects replayed keys after revocation', async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-terminal-')))
   t.after(() => rm(root, { recursive: true, force: true }))

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PhoneActivity, PhoneSessionReport, PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
+import { REQUEST_TIME_ERROR, requestTimeMessage } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
 import type { LogEntry, TaskState } from '@shared/runner'
 import { SharedUsageValue, UsageLimits } from './AgentUsage'
@@ -116,13 +117,13 @@ export function warmSharedConversation(device: DeviceTasks, task: RemoteTask): v
 export function useSharedConversation(device: string, task: string, revision: number, shared: boolean, online: boolean, visible: boolean) {
   const key = readingKey(device, task)
   const [, draw] = useState(0)
-  const [unavailable, setUnavailable] = useState(false)
+  const [failure, setFailure] = useState<'unavailable' | 'request-time'>()
   const request = useRef<() => void>(undefined)
   const openedAt = useRef(0)
   const revisionNow = useRef(revision)
   revisionNow.current = revision
   useEffect(() => {
-    setUnavailable(false)
+    setFailure(undefined)
     if (!shared || !online || !visible) return
     let active = true
     let pending = false
@@ -140,11 +141,11 @@ export function useSharedConversation(device: string, task: string, revision: nu
         await readConversation(device, task, revision, maxAge)
         if (active) {
           draw(value => value + 1)
-          setUnavailable(false)
+          setFailure(undefined)
           if (readings.get(key)?.revision !== revisionNow.current) refreshAgain = true
         }
-      } catch {
-        if (active) setUnavailable(true)
+      } catch (error) {
+        if (active) setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable')
       } finally {
         pending = false
         if (refreshAgain) void refresh()
@@ -165,7 +166,8 @@ export function useSharedConversation(device: string, task: string, revision: nu
   useEffect(() => {
     if (readings.get(key)?.revision !== revision && !readings.get(key)?.pending) request.current?.()
   }, [key, revision])
-  const report = shared ? readings.get(key)?.report ?? (unavailable ? null : undefined) : undefined
+  const report = shared ? readings.get(key)?.report ?? (failure ? null : undefined) : undefined
+  const clockProblem = shared && online && visible && failure === 'request-time' ? REQUEST_TIME_ERROR : undefined
   useLayoutEffect(() => { openedAt.current = reachTime() }, [key, visible])
   useLayoutEffect(() => {
     const reading = readings.get(key)
@@ -190,7 +192,7 @@ export function useSharedConversation(device: string, task: string, revision: nu
       if (nextFrame !== undefined) cancelAnimationFrame(nextFrame)
     }
   }, [key, report, visible])
-  return { report, retry: () => request.current?.(), loadEarlier: online && report?.history?.earlier ? async () => {
+  return { report, clockProblem, retry: () => request.current?.(), loadEarlier: online && report?.history?.earlier ? async () => {
     await readEarlier(device, task)
     draw(value => value + 1)
   } : undefined }
@@ -251,7 +253,7 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
   const dockRef = useRef<HTMLDivElement>(null)
   const [dockHeight, setDockHeight] = useState(0)
   const [away, setAway] = useState(false)
-  const [earlierState, setEarlierState] = useState<'reading' | 'failed' | undefined>()
+  const [earlierState, setEarlierState] = useState<'reading' | 'failed' | 'request-time'>()
   const earlierInFlight = useRef(false)
   const priorPosition = useRef<{ top: number; height: number; entries: LogEntry[] } | undefined>(undefined)
   const prompts = useMemo(() => promptsOf(entries), [entries])
@@ -289,9 +291,9 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
       priorPosition.current = { top: box.scrollTop, height: box.scrollHeight, entries }
       await onEarlier()
       setEarlierState(undefined)
-    } catch {
+    } catch (error) {
       priorPosition.current = undefined
-      setEarlierState('failed')
+      setEarlierState(requestTimeMessage(error) ? 'request-time' : 'failed')
     } finally { earlierInFlight.current = false }
   }
   const rail = prompts.length >= 3
@@ -307,7 +309,9 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
         {status}
         {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={!onEarlier || earlierState === 'reading'}
           onClick={() => void showEarlier()}>{earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
-        {hasEarlier && earlierState === 'failed' && <p className="hint" role="status">Earlier messages are unavailable. Try again.</p>}
+        {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
+          {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
+        </p>}
         <Thread entries={entries} confirmedEntries={confirmedEntries} taskKey={taskKey} state={state} active={active} sending={sending} remote readPicture={readPicture} />
       </div>
       {spot && onQuote && <QuoteFloat spot={spot} onQuote={() => onQuote(spot.text)} />}

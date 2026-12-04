@@ -255,7 +255,7 @@ function DeviceUsage({
   toggle(key: string): void;
 }) {
   const { s, colors } = useTheme();
-  const { report, status, retry } = usePhoneReportState(
+  const { report, status, clockProblem, retry } = usePhoneReportState(
     device,
     active,
     loadReport,
@@ -269,16 +269,19 @@ function DeviceUsage({
       <Text style={[s.label, styles.usageHost, { color: colors.muted }]}>
         {device.name}
       </Text>
-      {status === 'failed' ? (
+      {status === 'failed' || clockProblem ? (
         <View style={styles.usageProblem}>
-          <Text style={s.meta}>Couldn’t read usage from this device.</Text>
+          <Text style={s.meta} accessibilityLiveRegion="polite">
+            {clockProblem ?? 'Couldn’t read usage from this device.'}
+          </Text>
           <Button
             title="Try again"
             accessibilityLabel={'Retry usage on ' + device.name}
             onPress={retry}
           />
         </View>
-      ) : status === 'off' || (report?.kind === 'usage' && !agents.length) ? (
+      ) : null}
+      {status === 'failed' ? null : status === 'off' || (report?.kind === 'usage' && !agents.length) ? (
         <Text style={[s.meta, styles.usageNote]}>
           {device.online
             ? 'This device isn’t sharing agent usage.'
