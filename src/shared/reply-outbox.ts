@@ -57,18 +57,22 @@ export class ReplyOutbox {
     }))
   }
 
-  async add(device: string, message: Message): Promise<void> {
+  /** A reply already sent must keep the timestamp from its first attempt. */
+  async add(device: string, message: Message, began?: number): Promise<void> {
     const { id, task, text, quote } = message
-    const reply = { device, task, id, text, quote, at: this.now() }
+    const reply = { device, task, id, text, quote, at: began ?? this.now(), began }
     if (!valid(reply)) throw new Error('This reply could not be queued.')
     await this.update(entries => {
       const existing = entries.find(item => item.id === id)
-      if (existing?.device === device && existing.task === task && existing.text === text && existing.quote === quote) return entries
+      if (existing?.device === device && existing.task === task && existing.text === text && existing.quote === quote &&
+        (began === undefined || existing.began === began)) return entries
       if (existing) throw new Error('Compose this reply again.')
       if (entries.length >= LIMIT) throw new Error('The reply queue is full. Remove a queued reply first.')
-      return [...entries, reply]
+      const later = began === undefined ? -1 : entries.findIndex(entry => entry.device === device && entry.began === undefined && entry.at > began)
+      return later < 0 ? [...entries, reply] : [...entries.slice(0, later), reply, ...entries.slice(later)]
     })
-    this.wake(device)
+    if (began !== undefined && this.readiness(device, task) === 'ready') this.retry(device)
+    else this.wake(device)
   }
 
   async remove(device: string, id: string): Promise<void> {

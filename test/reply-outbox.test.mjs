@@ -87,6 +87,23 @@ test('a transport failure keeps the original request for deduplication on restar
   assert.deepEqual(secondRun.list(device, task), [])
 })
 
+test('a previously attempted reply stays ahead of messages queued afterward', async t => {
+  let readiness = 'wait'
+  const sent = []
+  const queue = new ReplyOutbox(store(), () => 2000, () => {}, () => readiness, async (_to, message) => {
+    sent.push(message)
+    return 'sent'
+  })
+  t.after(() => queue.stop())
+  await queue.load()
+  await queue.add(device, second)
+  await queue.add(device, first, 1000)
+  readiness = 'ready'
+  queue.wake(device)
+  await setImmediate()
+  assert.deepEqual(sent, [{ ...first, createdAt: 1000 }, { ...second, createdAt: 2000 }])
+})
+
 test('a host refusal and revoked access are shown without retrying and can be removed', async t => {
   let readiness = 'wait'
   const received = []

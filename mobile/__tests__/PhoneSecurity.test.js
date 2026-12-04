@@ -11,7 +11,12 @@ jest.mock('../device-core/reach', () => ({
     constructor() { return mockReach; }
   },
 }));
-jest.mock('../device-core/link', () => ({ CourierLink: (...args) => mockLink(...args) }));
+jest.mock('../device-core/link', () => ({
+  CourierLink: (...args) => mockLink(...args),
+  CourierError: class extends Error {
+    constructor(code, message) { super(message); this.code = code; }
+  },
+}));
 jest.mock('../device-core/crypto', () => ({
   makeIdentity: () => ({ device: 'new' }), pairKey: () => new Uint8Array(),
   lock: (_key, from, to, note) => ({ from, to, note }), unlock: (_key, box) => box.note,
@@ -672,6 +677,61 @@ test.each([true, false])('a saved phone reply waits for a new host report after 
     jest.useRealTimers();
   }
 });
+
+test.each(['offline before sending', 'disconnected after sending', 'no receipt', 'host refusal'])(
+  'an Android Send handles %s without losing or duplicating the reply', async problem => {
+    jest.useFakeTimers();
+    const values = new Map();
+    const store = { read: async name => values.get(name) ?? null, write: async (name, value) => { values.set(name, value); } };
+    let now = 1_000;
+    const { phone, host, receive, link } = pairedPhone({ store, now: () => now, account: { who: () => ({ user: 'account' }) } }, 'h'.repeat(22));
+    phone.needsInvitation = () => false;
+    phone.start = () => phone.outbox.load();
+    mockReach = phone;
+    const client = createPhoneClient({ cloudflareOnly: true, userId: 'send-fixture', onChange: jest.fn() });
+    const message = { what: 'send-message', id: 'c'.repeat(24), createdAt: now, text: 'Continue the review' };
+    const summary = at => ({ kind: 'tasks', at, canAct: true, phoneReports: true, tasks: [{ ...task, canSend: true }] });
+    const sends = () => phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'act');
+    try {
+      await client.ready;
+      await receive(summary(1));
+      if (problem === 'offline before sending') link.emit('online', host, false);
+      const result = client.chat(host, task.key, message).then(value => ({ value }), error => ({ error }));
+      await jest.advanceTimersByTimeAsync(0);
+      if (problem !== 'offline before sending') expect(sends()).toHaveLength(1);
+
+      now = 20_000;
+      if (problem === 'host refusal') {
+        await receive({ kind: 'acted', n: sends()[0].n, ok: false, message: 'The agent rejected the reply.' });
+        expect((await result).error?.message).toBe('The agent rejected the reply.');
+        expect(phone.queuedReplies()).toEqual([]);
+        return;
+      }
+      if (problem === 'disconnected after sending') link.emit('online', host, false);
+      if (problem === 'no receipt') await jest.advanceTimersByTimeAsync(15_000);
+      expect(await result).toEqual({ value: 'waiting' });
+      expect(phone.queuedReplies()).toMatchObject([{ id: message.id, state: 'waiting' }]);
+
+      const previousSends = sends().length;
+      if (problem === 'no receipt') await jest.advanceTimersByTimeAsync(5_000);
+      else {
+        link.emit('online', host, true);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(sends()).toHaveLength(previousSends);
+        await receive(summary(2));
+      }
+      await jest.advanceTimersByTimeAsync(0);
+      expect(sends()).toHaveLength(previousSends + 1);
+      expect(sends().at(-1).act).toMatchObject({ ...message, task: task.key });
+      await receive({ kind: 'acted', n: sends().at(-1).n, ok: true, delivery: 'sent' });
+      await jest.advanceTimersByTimeAsync(0);
+      expect(phone.queuedReplies()).toEqual([]);
+    } finally {
+      client.close();
+      jest.useRealTimers();
+    }
+  },
+);
 
 test('paired Linux hosts expose only their explicitly enabled live chat controls', async () => {
   const host = {

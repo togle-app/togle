@@ -5,7 +5,7 @@ import { DataScanner } from 'react-native-data-scanner';
 import { Workspace } from '../src/Workspace';
 import { Session as SessionView } from '../src/Session';
 import { Agents as AgentsView } from '../src/Agents';
-import { createPhoneClient, type PhoneState } from '../src/device-client';
+import { createPhoneClient, type PhoneChatAction, type PhoneReply, type PhoneState } from '../src/device-client';
 import type { PhoneQuery, PhoneReport } from '../src/phone-report';
 
 jest.mock('../src/account', () => ({
@@ -356,18 +356,26 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
   }
 });
 
-test('an offline session queues a reply on the phone and can remove it before delivery', async () => {
+test.each(['already offline', 'disconnects during Send'])('a session that %s shows one saved reply and can remove it', async phase => {
   const original = state.devices[0];
   const task = { ...original.tasks[0], canSend: true };
   const host = { ...original, phoneReports: true, tasks: [task] };
   const offline = { ...state, devices: [{ ...host, online: false, canAct: false, phoneReports: false, tasks: [] }] };
   let update!: (next: PhoneState) => void;
-  const queueReply: jest.MockedFunction<NonNullable<ReturnType<typeof createPhoneClient>['queueReply']>> =
-    jest.fn(async (device, key, reply) => update({ ...offline, queuedReplies: [
+  let savedId!: string;
+  const save = (device: string, key: string, reply: PhoneReply) => {
+    savedId = reply.id;
+    update({ ...offline, queuedReplies: [
       { device, task: key, id: reply.id, text: reply.text, at: 1, state: 'waiting' },
-    ] }));
+    ] });
+  };
+  const queueReply = jest.fn(async (device: string, key: string, reply: PhoneReply) => save(device, key, reply));
   const cancelQueuedReply = jest.fn(async () => update(offline));
-  const chat = jest.fn();
+  const chat = jest.fn(async (device: string, key: string, action: PhoneChatAction) => {
+    if (action.what !== 'send-message') throw new Error('Expected a message');
+    save(device, key, action);
+    return 'waiting' as const;
+  });
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
     onChange({ ...state, devices: [host] });
@@ -383,20 +391,23 @@ test('an offline session queues a reply on the phone and can remove it before de
   });
   try {
     await Renderer.act(async () => tree.root.findByType(AgentsView).props.onOpen(host, task));
-    await Renderer.act(async () => update(offline));
+    if (phase === 'already offline') await Renderer.act(async () => update(offline));
     const draft = () => tree.root.findAllByType(TextInput).find(node => node.props.testID === 'chat-message');
     expect(draft()).toBeDefined();
     expect(tree.root.findAllByProps({ accessibilityLabel: 'Stop task' })).toHaveLength(0);
     await Renderer.act(async () => draft()?.props.onChangeText('Check the stalled build'));
     await Renderer.act(async () => tree.root.findAllByProps({ testID: 'chat-send' })[0].props.onPress());
-    expect(queueReply).toHaveBeenCalledWith(host.device, task.key, expect.objectContaining({ text: 'Check the stalled build' }));
-    expect(chat).not.toHaveBeenCalled();
+    const send = phase === 'already offline' ? queueReply : chat;
+    expect(send).toHaveBeenCalledWith(host.device, task.key, expect.objectContaining({ text: 'Check the stalled build' }));
+    expect(phase === 'already offline' ? chat : queueReply).not.toHaveBeenCalled();
     expect(draft()?.props.value).toBe('');
     expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued on this phone')).toBe(true);
+    expect(tree.root.findAllByType(Text).filter(node => [node.props.children].flat().join('') === 'Check the stalled build')).toHaveLength(1);
+    expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Delivery unconfirmed')).toBe(false);
 
     const remove = tree.root.findAllByProps({ accessibilityLabel: 'Remove queued reply 1' })[0];
     await Renderer.act(async () => remove.props.onPress());
-    expect(cancelQueuedReply).toHaveBeenCalledWith(host.device, queueReply.mock.calls[0][2].id);
+    expect(cancelQueuedReply).toHaveBeenCalledWith(host.device, savedId);
     expect(tree.root.findAllByType(Text).some(node => node.props.children === 'Queued on this phone')).toBe(false);
   } finally { await Renderer.act(() => tree.unmount()); }
 });

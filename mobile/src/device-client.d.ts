@@ -66,6 +66,8 @@ export type PhoneChatAction =
   | { what: 'stop' };
 
 export type PhoneReply = Extract<PhoneChatAction, { what: 'send-message' }>;
+/** A waiting reply has been saved on this phone for delivery. */
+export type PhoneChatResult = PhoneDelivery | 'waiting' | undefined;
 
 export type PhoneClient = {
   ready: Promise<void>;
@@ -82,7 +84,7 @@ export type PhoneClient = {
     device: string,
     task: string,
     action: PhoneChatAction,
-  ): Promise<PhoneDelivery | undefined>;
+  ): Promise<PhoneChatResult>;
   answer(
     device: string,
     task: string,

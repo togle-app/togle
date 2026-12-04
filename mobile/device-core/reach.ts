@@ -597,7 +597,25 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   queueReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<void> {
     if (!this.canQueueReply(device, message.task)) throw new Error('This device is not accepting replies for that session.')
-    return this.outbox.add(device, message)
+    return this.outbox.add(device, message, message.createdAt)
+  }
+
+  async sendReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<PhoneDelivery | 'waiting'> {
+    if (this.outbox.list(device, message.task).some(reply => reply.state !== 'failed')) {
+      await this.queueReply(device, message)
+      return 'waiting'
+    }
+    const action = { ...message, createdAt: message.createdAt ?? this.now }
+    try {
+      const delivery = await this.act(device, action)
+      if (delivery !== 'sent' && delivery !== 'queued') throw new RemoteReplyRefused('Check the conversation for your message.')
+      return delivery
+    } catch (error) {
+      const unconfirmed = error instanceof RemoteActionUnconfirmed || (error instanceof CourierError && error.code === 'later')
+      if (!unconfirmed || !this.canQueueReply(device, action.task)) throw error
+      await this.queueReply(device, action)
+      return 'waiting'
+    }
   }
 
   queuedReplies() {
@@ -617,7 +635,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.online.has(device)) throw new Error(`${pass.name} is offline. It can be answered once it is back.`)
     const n = randomBytes(12).toString('base64url')
     const answered = new Promise<PhoneDelivery | undefined>((resolve, reject) => {
-      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new Error(`${pass.name} didn’t answer in time.`)), 15_000)
+      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), 15_000)
       timer.unref?.()
       this.asked.set(n, { device, name: pass.name, resolve, reject, timer })
     })

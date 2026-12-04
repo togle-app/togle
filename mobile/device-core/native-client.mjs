@@ -87,12 +87,17 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       const task = host?.tasks.find(item => item.key === key && item.mine)
       if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' ||
           host?.canAct !== true || task?.canSend !== true || (action.what === 'stop' && task.canStop !== true)) {
+        if (!closed && cloudflareOnly && action.what === 'send-message' && phone.canQueueReply(device, key)) {
+          await phone.queueReply(device, { ...action, task: key })
+          return 'waiting'
+        }
         throw new Error('Continue this conversation on its computer.')
       }
       const pending = JSON.stringify([device, key])
       if (chatPending.has(pending)) throw new Error('A chat action is already being sent.')
       chatPending.add(pending)
       try {
+        if (cloudflareOnly && action.what === 'send-message') return await phone.sendReply(device, { ...action, task: key })
         const delivery = await phone.act(device, { ...action, task: key })
         if (action.what === 'send-message' && delivery !== 'sent' && delivery !== 'queued') throw new Error('Check the conversation for your message.')
         return delivery

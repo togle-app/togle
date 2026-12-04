@@ -22,12 +22,11 @@ import {
   type ChangeDraft,
 } from './ChatDock';
 import { activityKey, ChatThread, type Answer } from './ChatThread';
-import type { Device, PhoneChatAction, PhoneReply, QueuedRemoteReply, Request, Task } from './device-client';
+import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Spin, useStill } from './motion';
 import type {
   PhoneActivity,
-  PhoneDelivery,
   PhoneSessionReport,
 } from './phone-report';
 import {
@@ -301,7 +300,7 @@ export function Session({
   /** Conversations read before: this one opens with what was read last and is read again behind it. */
   kept?: KeptReports;
   positions?: Map<string, number>;
-  onChat?(action: PhoneChatAction): Promise<PhoneDelivery | undefined>;
+  onChat?(action: PhoneChatAction): Promise<PhoneChatResult>;
   queuedReplies?: QueuedRemoteReply[];
   onQueueReply?(message: PhoneReply): Promise<void>;
   onCancelReply?(reply: QueuedRemoteReply): Promise<void>;
@@ -422,6 +421,8 @@ export function Session({
     () => unplaced(sentHere, activity, queue),
     [sentHere, activity, queue],
   );
+  const queuedIds = queuedReplies.length ? new Set(queuedReplies.map(reply => reply.id)) : undefined;
+  const visibleSent = queuedIds ? waitingSent.filter(message => !queuedIds.has(message.id)) : waitingSent;
   // A message the record shows now has no card of its own any more, for good.
   useEffect(() => {
     if (waitingSent !== sentHere)
@@ -546,11 +547,13 @@ export function Session({
         ),
       );
     act({ what: 'send-message', id: message.id, createdAt: message.at, text: message.text }).then(
-      delivery =>
+      delivery => {
+        if (delivery === 'waiting') return forget(message);
         settle({
           phase: delivery === 'queued' ? 'queued' : 'sent',
           error: undefined,
-        }),
+        });
+      },
       failure =>
         settle({
           phase: 'failed',
@@ -727,7 +730,7 @@ export function Session({
                 activity={activity}
                 answers={answers}
                 agent={displayName}
-                sent={waitingSent}
+                sent={visibleSent}
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
