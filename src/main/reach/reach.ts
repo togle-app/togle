@@ -15,7 +15,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
-import { isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
+import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
@@ -1359,13 +1359,14 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     if (older !== undefined && !isHistoryCursor(older)) throw new Error('The earlier history request is invalid.')
     if (since !== undefined && (older !== undefined || (since !== null && !isChatCursor(since))))
       throw new Error('The recent conversation request is invalid.')
+    const cursor: ChatCursor | null | undefined = since ? { ...since, compact: true } : since
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
-      this.sessionReads.set(n, { device, task, older, since, received, resolve, reject, timer })
+      this.sessionReads.set(n, { device, task, older, since: cursor, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now,
-        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}), ...(since !== undefined ? { since } : {}) } })
+        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}), ...(cursor !== undefined ? { since: cursor } : {}) } })
         .catch(() => this.finishSessionRead(n))
     })
   }
@@ -1416,11 +1417,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     this.sessionReads.delete(n)
     clearTimeout(read.timer)
     const allowed = this.canReadSession(read.device, read.task)
-    if (allowed && isSessionReport(report, read.task, read.since) &&
-      (read.older ? report.history?.before === read.older.before && report.history.session === read.older.session &&
-        report.history.recorded === read.older.recorded && report.history.earlier !== read.older.before : report.history?.before === undefined)) {
+    const decoded = allowed ? decodeSessionReport(report, read.task, read.since) : undefined
+    if (decoded && (read.older ? decoded.history?.before === read.older.before && decoded.history.session === read.older.session &&
+      decoded.history.recorded === read.older.recorded && decoded.history.earlier !== read.older.before : decoded.history?.before === undefined)) {
       if (receivedAt !== undefined) read.received?.(receivedAt)
-      read.resolve(report)
+      read.resolve(decoded)
     }
     else read.reject(new Error(allowed && expired ? REQUEST_TIME_ERROR : 'The conversation is unavailable.'))
   }

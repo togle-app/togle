@@ -3,7 +3,8 @@ import { chatAttachments, type ChatAttachment } from './remote-attachments'
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
-export type ChatCursor = { session: string; recorded: boolean; entries: string[] }
+/** A reader that accepts compact replies lets the host refer to these entries by index. */
+export type ChatCursor = { session: string; recorded: boolean; entries: string[]; compact?: true }
 /** A null cursor requests the recent page with a cursor for later refreshes. */
 export type PhoneQuery = { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null } | { kind: 'usage' }
 
@@ -35,7 +36,7 @@ export type PhoneQueue = {
   note?: string
 }
 
-export type PhoneSessionReport = {
+export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   kind: 'session'
   task: string
   runner?: string
@@ -44,7 +45,7 @@ export type PhoneSessionReport = {
   usage: PhoneUsage
   queue?: PhoneQueue
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
-  history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: string[]; delta?: true }
+  history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true }
 }
 
 export type PhoneUsageReport = {
@@ -52,7 +53,7 @@ export type PhoneUsageReport = {
   agents: { runner: string; name: string; usage: PhoneUsage }[]
 }
 
-export type PhoneReport = PhoneSessionReport | PhoneUsageReport
+export type PhoneReport = PhoneSessionReport<string | number> | PhoneUsageReport
 
 export function isPhoneQuery(value: unknown): value is PhoneQuery {
   if (!value || typeof value !== 'object') return false
@@ -77,7 +78,8 @@ const chatEntries = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= CHAT_PAGE_ENTRIES && value.every(historyId)
 
 export function isChatCursor(value: unknown): value is ChatCursor {
-  return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries)
+  return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries) &&
+    (value.compact === undefined || value.compact === true)
 }
 
 const words = (value: unknown, max: number): value is string =>
@@ -147,4 +149,24 @@ export function isSessionReport(value: unknown, task: string, since?: ChatCursor
       (entry.at === undefined || timestamp(entry.at)) &&
       (entry.replyTo === undefined || (entry.kind === 'you' && words(entry.replyTo, 200))) &&
       (entry.delivery === undefined || (entry.kind === 'you' && (entry.delivery === 'sent' || entry.delivery === 'delivered'))))
+}
+
+/** Expand compact references against the cursor sent with this read before passing a report to Chat. */
+export function decodeSessionReport(value: unknown, task: string, since?: ChatCursor | null): PhoneSessionReport | undefined {
+  if (!record(value)) return
+  let report = value
+  const { history } = value
+  if (record(history) && Array.isArray(history.cursor) && history.cursor.length <= CHAT_PAGE_ENTRIES &&
+    history.cursor.some(entry => typeof entry === 'number')) {
+    if (since?.compact !== true || history.delta !== true) return
+    const cursor: string[] = []
+    for (const entry of history.cursor) {
+      if (historyId(entry)) cursor.push(entry)
+      else if (typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry < since.entries.length)
+        cursor.push(since.entries[entry])
+      else return
+    }
+    report = { ...value, history: { ...history, cursor } }
+  }
+  return isSessionReport(report, task, since) ? report : undefined
 }

@@ -198,15 +198,17 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const cursor = desktop && !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
   const since = query.since
-  const known = cursor && since?.session === session && since.recorded === recorded ? new Set(since.entries) : undefined
+  const known = cursor && since?.session === session && since.recorded === recorded
+    ? new Map(since.entries.map((entry, index) => [entry, index])) : undefined
   const updates = cursor && known ? page.entries.filter((_entry, index) => !known.has(cursor[index])) : page.entries
   const delta = updates.length < page.entries.length
+  const replyCursor = delta && since?.compact && cursor && known ? cursor.map(entry => known.get(entry) ?? entry) : cursor
   const name = text(modelLine(model), 140)
   const queue = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
   return { kind: 'session', task: task.key, activity: updates, usage: measured, ...(name ? { model: name } : {}),
     ...(desktop ? { runner: text(task.runner, 80), history: { session, recorded,
       ...(page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
-      ...(cursor ? { cursor } : {}), ...(delta ? { delta: true } : {}) } } : {}),
+      ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}) } } : {}),
     ...(queue ? { queue: { revision: queue.revision, canSend: queue.canSend,
       messages: queue.messages.slice(0, 20).map(message => {
         const words = hideSecrets(message.trim())

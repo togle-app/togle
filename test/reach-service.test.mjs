@@ -9,7 +9,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -1878,7 +1878,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.equal(messages.length, 3)
 })
 
-test('a paired desktop reads a shared conversation from its host with remote actions off', async () => {
+test('a paired desktop reads a shared conversation from its host with remote actions off', async t => {
   const tasks = new Tasks()
   const task = tasks.tasks[0]
   task.folder = path.resolve(task.folder)
@@ -1930,6 +1930,14 @@ test('a paired desktop reads a shared conversation from its host with remote act
   const { session, recorded, cursor } = recent.history
   assert.equal(cursor?.length, 3, 'the first recent page provides its refresh cursor')
   const since = { session, recorded, entries: cursor }
+  let reportOnWire
+  const capture = box => {
+    if (box.from !== hostId) return
+    const note = unlock(other.keyFor(other.book.get(hostId)), box)
+    if (note.kind === 'phone-report' && note.report?.task === task.key) reportOnWire = note.report
+  }
+  other.link.on('box', capture)
+  t.after(() => other.link.off('box', capture))
   const original = log.slice()
   log.splice(1, 2, { ...log[2], text: 'Updated layout check' }, { id: 4, at, kind: 'agent', text: 'Ready for review' })
   const reading = Promise.withResolvers(), reply = Promise.withResolvers()
@@ -1949,9 +1957,15 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.equal(changed.history.cursor.length, 3)
   assert.equal(changed.history.cursor[0], cursor[0], 'unchanged rows can be reused')
   assert.ok(!changed.history.cursor.includes(cursor[1]), 'removed rows leave the recent page')
+  assert.deepEqual(reportOnWire.history.cursor, [0, ...changed.history.cursor.slice(1)], 'the wire reply uses a position for the cached row')
   const unchanged = await other.readSession(hostId, task.key, undefined, undefined, { ...since, entries: changed.history.cursor })
   assert.equal(unchanged.history.delta, true)
   assert.deepEqual(unchanged.activity, [])
+  assert.deepEqual(reportOnWire.history.cursor, [0, 1, 2], 'an unchanged page sends positions for all cached rows')
+  assert.deepEqual(unchanged.history.cursor, changed.history.cursor, 'the reader expands the positions before rendering')
+  const wrongIndex = { ...reportOnWire, history: { ...reportOnWire.history, cursor: [0, 1, 3] } }
+  const base = { ...since, compact: true, entries: changed.history.cursor }
+  assert.equal(decodeSessionReport(wrongIndex, task.key, base), undefined, 'references must point inside the requested page')
   assert.deepEqual(unchanged.usage, report.usage)
   assert.equal(unchanged.model, report.model)
   const different = await other.readSession(hostId, task.key, undefined, undefined, { ...since, session: 'x'.repeat(43) })
@@ -1970,7 +1984,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.ok(clipped.length <= 18_000 && clipped.startsWith('Long draft') && clipped.endsWith(nextStep))
   assert.ok(clipped.includes('\n\n…\n\n') && !clipped.includes('demo-private-value'))
 
-  const nonce = 'legacy-desktop-chat'
+  let nonce = 'legacy-desktop-chat'
   let legacyReport
   const oldReader = box => {
     if (box.from !== hostId) return
@@ -1985,6 +1999,12 @@ test('a paired desktop reads a shared conversation from its host with remote act
     assert.equal(legacy.history.cursor, undefined)
     assert.ok(legacy.activity.every(entry => entry.text.length <= 6_000))
     assert.ok(legacy.activity.at(-1).text.endsWith(nextStep), 'an older desktop still gets the next step')
+    nonce = 'legacy-desktop-cursor'
+    legacyReport = undefined
+    await other.send(hostId, { kind: 'phone-read', n: nonce, at: Date.now(), query: { kind: 'session', task: task.key, view: 'chat', since } })
+    const legacyDelta = await until(() => legacyReport, 'the reply to a desktop using string cursors')
+    assert.equal(legacyDelta.history.delta, true)
+    assert.ok(legacyDelta.history.cursor.every(entry => typeof entry === 'string'))
   } finally { other.link.off('box', oldReader) }
 
   const transcript = Array.from({ length: 75 }, (_, index) => ({
