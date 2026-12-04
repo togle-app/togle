@@ -1,4 +1,4 @@
-import { isSessionHistory, validChatUsageToken, type ChatCursor, type ChatUsage, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
+import { isSessionHistory, validChatUsageToken, validLivePreview, type ChatCursor, type ChatUsage, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type PhoneQuery =
@@ -36,6 +36,7 @@ export type PhoneSessionReport = {
   activity: PhoneActivity[];
   usage: ChatUsage;
   queue?: PhoneQueue;
+  livePreview?: true;
   history?: SharedSessionReport['history'];
 };
 
@@ -117,6 +118,7 @@ export function isPhoneReport(
     (value.queue === undefined || queue(value.queue)) &&
     usage(value.usage) &&
     validChatUsageToken(value.usage, since) &&
+    validLivePreview(value, since) &&
     Array.isArray(value.activity) &&
     value.activity.length <= 24 &&
     (value.history === undefined || (query.view === 'chat' &&

@@ -7,6 +7,46 @@ import { hermesMeters } from './.build/togle.mjs'
 import path from 'node:path'
 import { claudePlan, codexPlan, codexThreadCost, codexThreadTokens, formatAgentMoney, HermesBackend, hermesPlan, hermesHistoryUsage, hermesSessionUsage, phoneReport, resetCountdown, RunnerHub, SessionCosts, TranscriptUsage } from './.build/togle.mjs'
 
+test('a first Chat read can show live rows while saved history is held', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 })
+  const saved = Promise.withResolvers()
+  const task = { key: 'hermes:chat', id: 'chat', runner: 'hermes', folder: path.resolve('project'), mine: true }
+  const row = text => ({ id: 1, kind: 'agent', text, at: Date.now() })
+  const source = {
+    detail: async () => ({ task, log: [row('Live update available')] }),
+    history: () => saved.promise, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => []
+  }
+  const query = { kind: 'session', view: 'chat', task: task.key, since: null, cursorToken: true }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const read = (desktop, preview) => phoneReport(source, [task], { ...query, ...(preview ? { livePreview: true } : {}) }, false, false, false, desktop)
+  const previews = []
+  const desktop = read(true, true).then(({ report }) => previews.push(report))
+  const phone = read(false, true).then(({ report }) => previews.push(report))
+  let finished
+  const fullRead = read(true, false).then(({ report }) => { finished = report })
+  try {
+    await settle()
+    t.mock.timers.tick(300)
+    await settle()
+    assert.equal(previews.length, 2)
+    for (const report of previews) {
+      assert.equal(report.livePreview, true)
+      assert.equal(report.activity[0].text, 'Live update available')
+      assert.equal(report.history.recorded, false)
+      assert.equal(report.history.cursor.length, 1)
+    }
+    assert.equal(finished, undefined)
+    saved.resolve({ entries: [row('Saved conversation is ready')], more: false })
+    await fullRead
+    assert.equal(finished.activity[0].text, 'Saved conversation is ready')
+    assert.equal(finished.history.recorded, true)
+  } finally {
+    saved.resolve(null)
+    await Promise.allSettled([desktop, phone, fullRead])
+  }
+})
+
 test('remote Chat shows conversation rows while model and session usage are still loading', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 })
   const firstUsage = Promise.withResolvers()

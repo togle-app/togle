@@ -705,6 +705,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const queue = canRefresh && previous?.queue?.messages.length ? previous.queue : undefined
     const request: WirePhoneQuery = query.kind === 'session' && since !== undefined
       ? { ...query, since: token ? null : since && { ...since, usageToken: undefined }, cursorToken: token ?? true,
+        ...(since === null ? { livePreview: true } : {}),
         ...(since?.usageToken ? { usageToken: since.usageToken } : {}), ...(queue ? { queueToken: phoneQueueToken(queue) } : {}) } : query
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {

@@ -670,13 +670,20 @@ module.exports = function install(fixture) {
           usage: { readings: [], limits: [] }, history: { session, recorded: false, cursor, token } })
       }
       if (fixture.remoteHistory && key === 'hermes:report') {
+        const session = 's'.repeat(43)
+        if (fixture.liveChatPreview && since === null && !older) {
+          const entry = { id: 1, at, kind: 'agent', text: 'Live nightly update' }
+          const cursor = [createHash('sha256').update(JSON.stringify(entry)).digest('base64url')]
+          const token = createHash('sha256').update(JSON.stringify([session, false, cursor])).digest('base64url')
+          return clone({ kind: 'session', task: key, activity: [entry], usage: { readings: [], limits: [] }, livePreview: true,
+            history: { session, recorded: false, cursor, token } })
+        }
         const revised = !older && task.line === 'Revised message 72'
         const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : revised ? 50 : 49
         const activity = Array.from({ length: 24 }, (_, index) => ({ id: first + index, at: 1_790_000_000_000 + first + index,
           kind: (first + index) % 2 ? 'you' : 'agent', text: revised && first + index === 72 ? task.line : `Saved message ${first + index}` }))
         const cursor = since !== undefined ? activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
         const updates = since ? activity.filter((_entry, index) => !since.entries.includes(cursor[index])) : activity
-        const session = 's'.repeat(43)
         const token = cursor && createHash('sha256').update(JSON.stringify([session, true, cursor])).digest('base64url')
         return clone({ kind: 'session', task: key, activity: updates, usage: { readings: [], limits: [] },
           history: { session, recorded: true, ...(older ? { before: older.before } : {}),

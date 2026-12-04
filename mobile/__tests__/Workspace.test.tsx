@@ -536,10 +536,11 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
 });
 
 test.each([
-  { age: 100, updatedAt: 100, reads: 1 },
-  { age: 1_000, updatedAt: 100, reads: 2 },
-  { age: 100, updatedAt: 101, reads: 2 },
-])('opening task revision $updatedAt with a $age ms old preview makes $reads requests', async ({ age, updatedAt, reads }) => {
+  { age: 100, updatedAt: 100, reads: 1, kind: 'saved' },
+  { age: 1_000, updatedAt: 100, reads: 2, kind: 'saved' },
+  { age: 100, updatedAt: 101, reads: 2, kind: 'saved' },
+  { age: 100, updatedAt: 100, reads: 2, kind: 'live' },
+])('opening task revision $updatedAt with a $age ms old $kind preview makes $reads requests', async ({ age, updatedAt, reads, kind }) => {
   const original = state.devices[0];
   const task = { ...original.tasks[0], updatedAt: 100 };
   const host = { ...original, phoneReports: true, tasks: [task] };
@@ -548,6 +549,7 @@ test.each([
     task: task.key,
     activity: [{ kind: 'agent' as const, id: 1, text: 'The release is ready.' }],
     usage: { readings: [], limits: [] },
+    ...(kind === 'live' ? { livePreview: true as const, history: { session: 's'.repeat(43), recorded: false, cursor: ['a'.repeat(43)] } } : {}),
   };
   let arrive!: (value: typeof conversation) => void;
   const readReport = jest.fn(() => new Promise<typeof conversation>(() => {}))

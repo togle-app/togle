@@ -515,7 +515,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     const initial = phone.readPhoneReport(host, query);
     void initial.catch(() => undefined);
     let request = phone.send.mock.lastCall[1];
-    expect(request.query).toEqual({ ...query, since: null, cursorToken: true });
+    expect(request.query).toEqual({ ...query, since: null, cursorToken: true, livePreview: true });
     await receive({ kind: 'phone-report', n: request.n, report: full });
     const cached = await initial;
 

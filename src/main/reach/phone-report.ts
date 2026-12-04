@@ -35,6 +35,16 @@ export function queueRevision(messages: string[]): string {
 
 const tokens = new Intl.NumberFormat()
 const text = (value: string, max: number) => hideSecrets(value.trim()).slice(0, max)
+const CHAT_HISTORY_PREVIEW_MS = 180
+const HISTORY_PENDING = Symbol()
+
+function historyOrPreview(reading: Promise<TaskHistory | null>) {
+  let timer: ReturnType<typeof setTimeout>
+  const wait = new Promise<typeof HISTORY_PENDING>(resolve => {
+    timer = setTimeout(() => resolve(HISTORY_PENDING), CHAT_HISTORY_PREVIEW_MS)
+  })
+  return Promise.race([reading, wait]).finally(() => clearTimeout(timer))
+}
 
 function cost(reading: CostReading) {
   if (!reading.amounts.length) return ''
@@ -200,15 +210,19 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const session = createHash('sha256').update(sessionId).digest('base64url')
   const older = query.older
   if (older && (!desktop || older.session !== session)) return
-  const [history, measured, model] = await Promise.all([
-    (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
-      ? source.history(task.key, !!older, sessionId).catch(error => {
-        if (error instanceof ReportSessionChanged) throw error
-        return null
-      }) : null,
+  const saved = (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
+    ? source.history(task.key, !!older, sessionId).catch(error => {
+      if (error instanceof ReportSessionChanged) throw error
+      return null
+    }) : null
+  const [record, measured, model] = await Promise.all([
+    saved && query.livePreview && detail.log.some(entry => (entry.kind === 'you' || entry.kind === 'agent') && entry.text.trim())
+      ? historyOrPreview(saved) : saved,
     older ? { readings: [], limits: [] } : usage(source, task.runner, accountUsage, sessionId, desktop),
     older ? null : source.model(task.key, sessionId).catch(() => null),
   ])
+  const livePreview = record === HISTORY_PENDING
+  const history = livePreview ? null : record
   const recorded = !!history?.entries.length
   const log = recorded ? history!.entries : detail.log
   const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
@@ -240,9 +254,10 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   }
   const report: PhoneReport = { kind: 'session', task: task.key, activity: updates,
     usage: compactChatUsage(measured, session, query.usageToken), ...(name ? { model: name } : {}),
+    ...(livePreview ? { livePreview: true } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),
     ...(desktop || replyCursor ? { history: { session, recorded,
-      ...(desktop && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
+      ...(desktop && !livePreview && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: query.queueToken && phoneQueueToken(queue) === query.queueToken ? 'unchanged' : queue } : {}) }
   return { report, cursor: cached }

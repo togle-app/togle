@@ -403,6 +403,26 @@ describe('reading a conversation', () => {
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
 
+  test('shows a live preview and reads the saved conversation while Chat is open', async () => {
+    const history = { session: 's'.repeat(43), recorded: false, cursor: ['a'.repeat(43)] };
+    const preview = { ...report, livePreview: true as const, history };
+    let finish!: (value: PhoneSessionReport) => void;
+    const saved = new Promise<PhoneSessionReport>(resolve => { finish = resolve; });
+    const load = jest.fn().mockResolvedValueOnce(preview).mockReturnValueOnce(saved);
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(element(load)); });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(tree.root.findAllByType(Text).some(node => [node.props.children].flat().join('') === 'The build finished.')).toBe(true);
+      await Renderer.act(async () => finish({ ...report, history: { ...history, recorded: true },
+        activity: [{ kind: 'agent', id: 2, text: 'Saved release notes.' }] }));
+      expect(tree.root.findAllByType(Text).some(node => [node.props.children].flat().join('') === 'Saved release notes.')).toBe(true);
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+    }
+  });
+
   test('typing in the composer leaves existing transcript rows alone', async () => {
     const body = jest.fn(() => '**Build** finished.');
     const activity = [{ kind: 'agent', id: 1, get text() { return body(); } }];

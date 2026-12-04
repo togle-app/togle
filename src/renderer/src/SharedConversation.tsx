@@ -57,7 +57,7 @@ function readConversation(device: string, task: string, revision: number, maxAge
       ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
     const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
     const keepRows = previous && (keepRecorded || shouldKeepCachedChatRows(report, previous))
-    if (!keepRows) reading.recent = report.history?.cursor ? report : undefined
+    if (!keepRows || report.livePreview) reading.recent = report.history?.cursor ? report : undefined
     reading.report = keepRows
       ? { ...report, usage, history: previous.history, activity: previous.activity }
       : { ...report, usage }
@@ -130,12 +130,12 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
       refreshAgain = undefined
       try {
         const requestedRevision = latest.current.revision
-        await readConversation(device, taskKey, requestedRevision, maxAge)
+        const current = await readConversation(device, taskKey, requestedRevision, maxAge)
         if (active) {
           timer.reset()
           draw(value => value + 1)
           setFailure(undefined)
-          if (readings.get(key)?.revision !== requestedRevision) refreshAgain = 'requested'
+          if (current.livePreview || readings.get(key)?.revision !== requestedRevision) refreshAgain = 'requested'
           else if (refreshAgain === 'after-failure') refreshAgain = undefined
         }
       } catch (error) {

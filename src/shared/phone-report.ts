@@ -8,7 +8,7 @@ export type ChatCursor = { session: string; recorded: boolean; entries: string[]
 /** A null `since` requests the recent page. `cursorToken` asks the host to remember the page (`true`) or reuse a previous cursor. */
 export type PhoneQuery =
   | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null;
-      cursorToken?: string | true; queueToken?: string; usageToken?: string | true }
+      cursorToken?: string | true; queueToken?: string; usageToken?: string | true; livePreview?: true }
   | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
@@ -54,6 +54,8 @@ export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   activity: PhoneActivity[]
   usage: ChatUsage
   queue?: PhoneQueue
+  /** Live rows displayed while the reader requests the saved conversation. */
+  livePreview?: true
   /** Identifies the agent's conversation when a desktop switches between its record and the live log. */
   history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true; token?: string }
 }
@@ -77,6 +79,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
       (query.cursorToken === true || (query.since === null && historyId(query.cursorToken))))) &&
     (query.queueToken === undefined || (query.view === 'chat' && query.older === undefined && historyId(query.queueToken))) &&
     (query.usageToken === undefined || (query.since !== undefined && (query.usageToken === true || historyId(query.usageToken)))) &&
+    (query.livePreview === undefined || (query.livePreview === true && query.since === null && query.cursorToken === true)) &&
     (query.older === undefined || (query.view === 'chat' && isHistoryCursor(query.older))))
 }
 
@@ -157,10 +160,16 @@ export function isSessionHistory(value: unknown, count: number, since?: ChatCurs
   return count === value.cursor.filter(entry => !known.has(entry)).length
 }
 
+export function validLivePreview(report: Record<string, unknown>, since?: ChatCursor | null): boolean {
+  const { history, livePreview } = report
+  return livePreview === undefined || (livePreview === true && since === null && record(history) &&
+    history.recorded === false && history.earlier === undefined && Array.isArray(history.cursor) && history.cursor.length > 0)
+}
+
 /** A reply can open only the conversation the controller asked for. */
 export function isSessionReport(value: unknown, task: string, since?: ChatCursor | null): value is PhoneSessionReport {
   if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage) ||
-    !validChatUsageToken(value.usage, since) ||
+    !validChatUsageToken(value.usage, since) || !validLivePreview(value, since) ||
     !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>

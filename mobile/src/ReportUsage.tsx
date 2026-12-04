@@ -105,7 +105,8 @@ export function usePhoneReportState(
         .then(value => {
           if (!viewing) return;
           if (kept) keepReport(kept, keptKey, value, requestedRevision);
-          if (reread === 'after-failure') reread = undefined;
+          if (value.kind === 'session' && value.livePreview) reread = 'requested';
+          else if (reread === 'after-failure') reread = undefined;
           fallback.reset();
           setReport(value);
           setFailure(undefined);
@@ -135,7 +136,7 @@ export function usePhoneReportState(
     const fallback = refreshWhileVisible(scheduled => {
       if (scheduled) refresh(true);
       else reads.request();
-    }, session ? 60_000 : 180_000, !reuse);
+    }, session ? 60_000 : 180_000, !reuse || (cached.report.kind === 'session' && cached.report.livePreview === true));
     return () => {
       viewing = false;
       refreshRef.current = undefined;

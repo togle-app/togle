@@ -4665,12 +4665,15 @@ async function checkTerminalRecoversFromDelayedReplies(T, agent) {
 }
 
 async function checkRemoteEarlierHistory(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, reachTiming: true, liveChatPreview: true })
   const earlier = '.task-earlier-turns'
   const thread = 'document.querySelector(".task-log")'
   await ui.click('.workspace-nav button', 'Agents')
   await ui.task('Write the nightly report')
   await ui.wait(`${thread}?.textContent.includes('Saved message 49') && !!document.querySelector('${earlier}')`)
+  const initialReads = (await ui.calls('reachSession')).filter(call => call.args[1] === 'hermes:report')
+  assert.equal(initialReads.length, 2, 'the saved conversation follows the live preview')
+  assert.equal(initialReads[1].args[3]?.recorded, false)
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachConversationTiming')")
   const [timing] = (await ui.calls('reachConversationTiming'))[0].args
   assert.ok(timing.receivedToRendererMs >= 10)
