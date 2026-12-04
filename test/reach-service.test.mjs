@@ -9,7 +9,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
 
-const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, deviceLinkStep, CourierLink, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
+const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, deviceLinkStep, CourierLink, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, unlock } = await import('./.build/togle.mjs')
 
 test('VPS setup links carry only a pairing code and require the signed-in managing PC', () => {
   const uri = 'togle://connect?code=7F3K-92QD'
@@ -708,6 +708,66 @@ test('task lists send only changes to compatible desktops and recover from a mis
     'a fresh task report after reconnect')
   assert.equal(desktopNotes[notesBeforeReconnect].kind, 'tasks')
   assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), keys)
+})
+
+test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {
+  const relay = await fakeCourier({ tokens: new Map([['token-large-task-list', 'large-task-list']]) })
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-large-task-list-')))
+  const tasks = new Tasks()
+  const sample = tasks.tasks[0]
+  const commands = ['echo ready', 'echo ' + 'x'.repeat(250_000), ...Array(38).fill('echo ' + '界'.repeat(7_500))]
+  tasks.tasks = commands.map((command, index) => ({
+    ...sample, key: `codex:task-${index}`, title: `Task ${index}`, folder, screen: true,
+    updatedAt: sample.updatedAt - index, pending: [{ id: 'review', kind: 'command', folder,
+      command, raw: command, remoteApprovalId: `review-${index}`, offersAlways: false }]
+  }))
+  tasks.terminal = async () => { throw new Error('This test only reads the task list') }
+  tasks.approve = () => {}
+  const owner = await device('Task list desktop', 'computer', { courier: relay.url, account: signedIn('token-large-task-list'), hostedBeta: true })
+  const host = await device('Busy task host', 'server', { courier: relay.url, tasks, hostedBeta: true })
+  t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
+  await owner.connectAccount()
+  await add(owner, host)
+  const ownerId = owner.state().me.device, hostId = host.state().me.device
+  const report = () => owner.remoteTasks().find(peer => peer.device === hostId)
+  const socket = relay.online.get(ownerId)
+  const send = socket.send
+  const reports = []
+  let holding = true
+  socket.send = frame => {
+    if (frame.t === 'box' && frame.box.from === hostId) {
+      const note = unlock(owner.keyFor(owner.book.get(hostId)), frame.box)
+      if ((note.kind === 'tasks' && note.tasks.length) || note.kind === 'task-changes') {
+        reports.push({ frame, note, bytes: Buffer.byteLength(JSON.stringify(frame)) })
+        if (holding) return
+      }
+    }
+    send(frame)
+  }
+  await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
+  const first = await until(() => reports[0], 'the relay to hold the full task list')
+  assert.ok(first.bytes <= MAX_FRAME_BYTES, `Encrypted task list was ${first.bytes} bytes`)
+  assert.equal(report().tasks.length, 0)
+  holding = false
+  send(first.frame)
+  const shared = await until(() => report()?.tasks.length === commands.length && report(), 'all the tasks to arrive')
+  assert.ok(shared.tasks.every(task => task.remoteTerminal && task.state === 'waiting'))
+  assert.equal(shared.tasks[0].pending[0].command, commands[0])
+  assert.match(shared.tasks[0].pending[0].approval, /^[\w-]{43}$/)
+  assert.equal(shared.tasks[1].pending[0].command, 'Review this command on its computer')
+  assert.equal(shared.tasks[1].pending[0].approval, undefined)
+  const compact = shared.tasks.find(task => task.key !== shared.tasks[1].key && !task.pending[0].approval)
+  assert.ok(compact, 'the list can keep a task without its large review details')
+  const changed = tasks.tasks.find(task => task.key === compact.key)
+  changed.pending[0].command = changed.pending[0].raw = 'echo updated'
+  host.tasksChanged()
+  const updated = await until(() => report()?.tasks.find(task => task.key === compact.key && task.pending[0].command === 'echo updated'),
+    'the task to gain a complete, smaller approval')
+  assert.match(updated.pending[0].approval, /^[\w-]{43}$/)
+  assert.deepEqual(report().tasks.map(task => task.key), shared.tasks.map(task => task.key))
+  assert.equal(reports.at(-1).note.kind, 'task-changes')
+  assert.ok(reports.every(({ bytes }) => bytes <= MAX_FRAME_BYTES))
+  assert.equal(relay.online.get(ownerId), socket)
 })
 
 test('a desktop keeps its last valid task list while a malformed report is replaced', { timeout: 15_000 }, async t => {

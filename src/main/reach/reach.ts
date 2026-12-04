@@ -15,7 +15,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
-import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type RemoteTaskGroup, type SessionHandoff } from '@shared/reach'
+import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteStart, type RemoteStartOffer, type RemoteTask, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
@@ -27,7 +27,7 @@ import { CourierError, CourierLink, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { PhoneMessageNotDispatched, phoneReport, type PhoneReportSources } from './phone-report'
-import { canMessageFromPhone, hideSecrets, pilotQuestion, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
+import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks, type TaskReport } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
@@ -108,7 +108,7 @@ type CheckStart = { what: 'check-start'; id: string; token: string }
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction
 type Note =
   | { kind: 'book'; book: BookData; relayPass?: RelayPass; taskChanges?: true }
-  | { kind: 'tasks'; tasks: RemoteTask[]; at: number; canAct?: boolean; phoneReports?: boolean; desktopReports?: boolean; attachments?: boolean; fileActions?: boolean; agentUsage?: boolean; start?: RemoteStartOffer; groups?: RemoteTaskGroup[] }
+  | ({ kind: 'tasks'; at: number } & TaskReport)
   | ({ kind: 'task-changes'; base: number; at: number } & TaskChanges)
   | { kind: 'want'; at: number; taskChanges?: true }
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
@@ -2158,20 +2158,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(desktopReports && this.options.attachmentFolder ? { attachments: true } : {}),
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
-    const report = { tasks, ...settings }
-    const snapshot = JSON.stringify(report)
+    const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
     const previous = peer.sent?.revision === revision ? peer.sent : undefined
     if (updated && previous?.snapshot === snapshot) return
-    const metadata = JSON.stringify(settings)
+    const { tasks: published, ...publishedSettings } = report
+    const metadata = JSON.stringify(publishedSettings)
     const at = this.lastTaskReportAt = Math.max(this.now, this.lastTaskReportAt + 1)
-    const changes = updated && peer.acceptsChanges && previous?.metadata === metadata ? taskChanges(previous.tasks, tasks) : undefined
+    const changes = updated && peer.acceptsChanges && previous?.metadata === metadata ? taskChanges(previous.tasks, published) : undefined
     const delta: Note | undefined = changes && previous ? { kind: 'task-changes', at, base: previous.at, ...changes } : undefined
     const note: Note = delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot)
       ? delta : { kind: 'tasks', ...report, at }
     // A failed delivery leaves an uncertain base. The next publication starts with a full list.
     peer.sent = undefined
     await this.send(pass.device, note)
-    if (current()) peer.sent = { at, revision, snapshot, metadata, tasks }
+    if (current()) peer.sent = { at, revision, snapshot, metadata, tasks: published }
   }
 
   private pilotChoicesOn(): boolean {

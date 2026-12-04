@@ -137,4 +137,4 @@ export { OUTBOX_FILE, RemoteReplyRefused, ReplyOutbox } from '../src/main/reach/
 export { accountConfig } from '../src/main/account-config'
 export { StudioAccount } from '../src/main/reach/studio-account'
 export { hideSecrets, sharePhoneTasks, shareTask, shareTasks } from '../src/main/reach/share'
-export { HELLO_PURPOSE, helloText } from '../src/shared/courier-protocol'
+export { HELLO_PURPOSE, MAX_FRAME_BYTES, helloText } from '../src/shared/courier-protocol'

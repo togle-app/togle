@@ -4,13 +4,16 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRequest, type SessionYolo, type TaskView } from '@shared/runner'
-import type { RemoteTask } from '@shared/reach'
+import type { DeviceTasks, RemoteTask, RemoteTaskGroup } from '@shared/reach'
 import { hideSecrets } from '@shared/secret-redaction'
 
 export { hideSecrets }
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 const shareBackground = (items: BackgroundShell[]) => items.map(({ label }) => ({ label: clip(hideSecrets(label), 160) }))
+const REVIEW_COMMAND = 'Review this command on its computer'
+const COMMAND_CHARS = 8_000
+const shownCommand = (command: string): string => command.length <= COMMAND_CHARS && hideSecrets(command) === command ? command : REVIEW_COMMAND
 
 type TerminalScope = { device: string; revision: number }
 type TerminalControls = TerminalScope & { approve: boolean; yolo: boolean }
@@ -21,7 +24,7 @@ const reviewable = (value: string | undefined, limit: number): value is string =
 export function remoteApproval(request: PendingRequest, task: string, { device, revision }: TerminalScope) {
   const { remoteApprovalId, folder, raw, files } = request
   if (!remoteApprovalId || !reviewable(folder, 1_000)) return
-  const details = request.kind === 'command' && reviewable(raw, 8_000) ? { command: raw }
+  const details = request.kind === 'command' && reviewable(raw, COMMAND_CHARS) ? { command: raw }
     : request.kind === 'edit' && files?.length && files.length <= 20 && files.every(file => reviewable(file, 400)) ? { files }
       : undefined
   if (!details) return
@@ -88,7 +91,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
     pending: task.pending.map((request) => question && request.codexInputId === question.id ? question : ({
       id: request.id,
       kind: request.kind,
-      ...(request.command !== undefined ? { command: hideSecrets(request.command) === request.command ? request.command : 'Review this command on its computer' } : {}),
+      ...(request.command !== undefined ? { command: shownCommand(request.command) } : {}),
       ...(request.files?.length ? { files: request.files.slice(0, 20).map((file) => hideSecrets(path.basename(file))) } : {}),
       ...(request.questions?.length && !request.questions.some(question => question.secret) ? { question: clip(hideSecrets(request.questions.map((question) => question.text).join('\n')), 1000) } : {}),
       ...(request.danger ? { danger: hideSecrets(request.danger) } : {}),
@@ -126,11 +129,9 @@ export function canMessageFromPhone(task: TaskView): boolean {
 }
 
 export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = false): RemoteTask[] {
-  const shown: RemoteTask[] = []
-  let bytes = 0
-  for (const task of tasks) {
+  return tasks.map(task => {
     const question = choices ? pilotQuestion(task) : undefined
-    const summary: RemoteTask = {
+    return {
       key: task.key,
       title: clip(hideSecrets(task.title || 'A task'), 160),
       agent: clip(hideSecrets(task.agent || task.runner), 80),
@@ -147,10 +148,57 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       commandsRunning: false,
       updatedAt: task.updatedAt
     }
-    bytes += Buffer.byteLength(JSON.stringify(summary)) + 1
-    // Leave room for the encrypted envelope and Base64 encoding in a 256 KiB relay frame.
-    if (bytes > 160 * 1024) break
-    shown.push(summary)
+  })
+}
+
+export type TaskReport = Omit<DeviceTasks, 'device' | 'name' | 'role' | 'online' | 'at'>
+
+// The relay limit is 256 KiB, including the JSON envelope, encryption tag and Base64 encoding.
+const TASK_REPORT_BYTES = 160 * 1024
+const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value))
+
+function compactTask(task: RemoteTask): RemoteTask {
+  const { monitors: _monitors, shells: _shells, ...summary } = task
+  const request = task.pending[0]
+  return {
+    ...summary,
+    agent: clip(summary.agent, 200),
+    folder: clip(summary.folder, 255),
+    pending: request && request.id.length <= 200 ? [{ id: request.id, kind: request.kind,
+      ...(request.kind === 'command' ? { command: REVIEW_COMMAND } : {}) }] : []
   }
-  return shown
+}
+
+export function prepareTaskReport(report: TaskReport): { report: TaskReport; snapshot: string } {
+  const snapshot = JSON.stringify(report)
+  if (Buffer.byteLength(snapshot) <= TASK_REPORT_BYTES) return { report, snapshot }
+
+  const { tasks, groups, ...settings } = report
+  const visibleGroups: RemoteTaskGroup[] = []
+  const fitted: TaskReport = { ...settings, tasks: [], ...(groups ? { groups: visibleGroups } : {}) }
+  let remaining = TASK_REPORT_BYTES - jsonBytes(fitted)
+  const included: { task: RemoteTask; compactBytes: number }[] = []
+  // Reserve space for every task summary before spending it on groups or review details.
+  for (const task of tasks) {
+    const compact = compactTask(task)
+    const compactBytes = jsonBytes(compact) + 1
+    if (compactBytes > remaining) continue
+    remaining -= compactBytes
+    fitted.tasks.push(compact)
+    included.push({ task, compactBytes })
+  }
+  for (const group of groups ?? []) {
+    const size = jsonBytes(group) + 1
+    if (size > remaining) continue
+    remaining -= size
+    visibleGroups.push(group)
+  }
+  for (const [index, { task, compactBytes }] of included.entries()) {
+    // The command, files, and approval token travel together when the full review fits.
+    const extra = jsonBytes(task) + 1 - compactBytes
+    if (extra > remaining) continue
+    remaining -= extra
+    fitted.tasks[index] = task
+  }
+  return { report: fitted, snapshot: JSON.stringify(fitted) }
 }
