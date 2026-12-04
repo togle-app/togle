@@ -179,7 +179,8 @@ export function Workspace({
         async (device, query) => {
           const current = client.current;
           if (!current) throw new Error('The device connection is closed.');
-          const recent = query.kind === 'session' && query.view === 'chat' ? kept.get(reportKey(device, query.task)) : undefined;
+          const recent = query.kind === 'session' && query.view === 'chat'
+            ? kept.get(reportKey(device, query.task))?.report : undefined;
           return recent?.kind === 'session' && recent.history?.cursor
             ? current.readReport(device, query, recent)
             : current.readReport(device, query);
@@ -483,6 +484,7 @@ export function Workspace({
       const place = reportKey(device.device, next.key);
       if (kept.has(place) || prefetches.has(place)) return;
       const pendingRead = Symbol();
+      const revision = next.updatedAt ? next.updatedAt.toString() : undefined;
       prefetches.set(place, pendingRead);
       loadReport(device.device, {
         kind: 'session',
@@ -490,7 +492,7 @@ export function Workspace({
         view: 'chat',
       }).then(
         report => {
-          if (prefetches.get(place) === pendingRead) keepReport(kept, place, report);
+          if (prefetches.get(place) === pendingRead) keepReport(kept, place, report, revision);
         },
         () => {},
       ).finally(() => {

@@ -15,8 +15,12 @@ export type LoadReport = (
  * Reports read before, kept while the app runs (never saved): a place opens with what was read last and is read again
  * behind it. Whoever holds the map takes out what a computer no longer shares.
  */
-export type KeptReports = Map<string, PhoneReport>;
+export type KeptReports = Map<string, {
+  report: PhoneReport;
+  readAhead?: { revision: string; at: number };
+}>;
 const KEPT_MOST = 12;
+const READ_AHEAD_FRESH_MS = 1_000;
 
 export const reportKey = (device: string, session?: string) =>
   JSON.stringify([device, session ?? '']);
@@ -25,9 +29,13 @@ export function keepReport(
   kept: KeptReports,
   key: string,
   report: PhoneReport,
+  readAheadRevision?: string,
 ) {
   kept.delete(key);
-  kept.set(key, report);
+  kept.set(key, {
+    report,
+    readAhead: readAheadRevision === undefined ? undefined : { revision: readAheadRevision, at: Date.now() },
+  });
   for (const oldest of kept.keys()) {
     if (kept.size <= KEPT_MOST) break;
     kept.delete(oldest);
@@ -52,7 +60,7 @@ export function usePhoneReportState(
   immediateRevision?: string,
 ) {
   const keptKey = reportKey(host.device, session);
-  const [report, setReport] = useState(() => kept?.get(keptKey));
+  const [report, setReport] = useState(() => kept?.get(keptKey)?.report);
   const [failure, setFailure] = useState<'unavailable' | 'request-time'>();
   const refreshRef = useRef<((coalesce?: boolean) => void) | undefined>(undefined);
   const previous = useRef({ revision, immediateRevision });
@@ -124,8 +132,18 @@ export function usePhoneReportState(
       refresh();
     };
     refreshRef.current = request;
+    const cached = kept?.get(keptKey);
+    const readAhead = cached?.readAhead;
+    const age = readAhead ? Date.now() - readAhead.at : Infinity;
+    const reuse = kept && cached && readAhead && readAhead.revision === previous.current.revision &&
+      age >= 0 && age < READ_AHEAD_FRESH_MS;
+    if (reuse) {
+      keepReport(kept, keptKey, cached.report);
+      setReport(cached.report);
+      setFailure(undefined);
+    }
     // A conversation is read again each minute, account limits every three.
-    const stop = refreshWhileVisible(refresh, session ? 60_000 : 180_000);
+    const stop = refreshWhileVisible(refresh, session ? 60_000 : 180_000, !reuse);
     return () => {
       viewing = false;
       refreshRef.current = undefined;

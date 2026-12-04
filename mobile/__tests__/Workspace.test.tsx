@@ -198,7 +198,7 @@ test('refreshes an open usage group every three minutes and hides it when report
           node.props.accessibilityLabel === label &&
           typeof node.props.onPress === 'function',
       )[0];
-    // The waiting question's conversation is asked for ahead of time; usage is read only once its list is open.
+    // Usage is read when its list is open.
     const usageReads = () =>
       readReport.mock.calls.filter(([, query]) => query.kind === 'usage')
         .length;
@@ -445,6 +445,54 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
     expect(said('The notes are written.')).toBe(true);
   } finally {
     await Renderer.act(() => tree.unmount());
+  }
+});
+
+test.each([
+  { age: 100, updatedAt: 100, reads: 1 },
+  { age: 1_000, updatedAt: 100, reads: 2 },
+  { age: 100, updatedAt: 101, reads: 2 },
+])('opening task revision $updatedAt with a $age ms old preview makes $reads requests', async ({ age, updatedAt, reads }) => {
+  const original = state.devices[0];
+  const task = { ...original.tasks[0], updatedAt: 100 };
+  const host = { ...original, phoneReports: true, tasks: [task] };
+  const conversation = {
+    kind: 'session' as const,
+    task: task.key,
+    activity: [{ kind: 'agent' as const, id: 1, text: 'The release is ready.' }],
+    usage: { readings: [], limits: [] },
+  };
+  let arrive!: (value: typeof conversation) => void;
+  const readReport = jest.fn(() => new Promise<typeof conversation>(() => {}))
+    .mockImplementationOnce(() => new Promise(resolve => { arrive = resolve; }));
+  let update!: (value: PhoneState) => void;
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange({ ...state, devices: [host] });
+    return {
+      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      close: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport,
+    };
+  });
+  jest.useFakeTimers();
+  let tree: Renderer.ReactTestRenderer | undefined;
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
+    });
+    const agents = () => tree!.root.findByType(AgentsView).props;
+    await Renderer.act(async () => agents().onPeek(host, task));
+    await Renderer.act(async () => arrive(conversation));
+    await Renderer.act(async () => jest.advanceTimersByTime(age));
+    const nextTask = { ...task, updatedAt };
+    const nextHost = { ...host, tasks: [nextTask] };
+    await Renderer.act(async () => update({ ...state, devices: [nextHost] }));
+    await Renderer.act(async () => agents().onOpen(nextHost, nextTask));
+    expect(readReport).toHaveBeenCalledTimes(reads);
+    expect(tree!.root.findAllByType(Text).some(node => [node.props.children].flat().join('') === 'The release is ready.')).toBe(true);
+  } finally {
+    await Renderer.act(() => tree?.unmount());
+    jest.useRealTimers();
   }
 });
 
