@@ -128,7 +128,7 @@ function YouCard({
   );
 }
 
-function Message({ entry, agent }: { entry: PhoneActivity; agent?: string }) {
+const Message = memo(function HostMessage({ entry, agent }: { entry: PhoneActivity; agent?: string }) {
   const { s } = useTheme();
   if (entry.kind === 'you') {
     const quoted = splitQuote(entry.text);
@@ -172,7 +172,7 @@ function Message({ entry, agent }: { entry: PhoneActivity; agent?: string }) {
       <ChatText text={entry.text} />
     </View>
   );
-}
+});
 
 type HistoryProps = {
   activity: PhoneActivity[];

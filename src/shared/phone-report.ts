@@ -190,6 +190,8 @@ export function fillRecentReport<T extends Pick<PhoneSessionReport, 'activity' |
   const cursor = recent?.history?.cursor
   if (!recent || !cursor || cursor.length !== recent.activity.length || !history.cursor || !sameHistory(recent.history, history))
     throw new Error('The conversation is unavailable.')
+  if (!report.activity.length && history.cursor.length === cursor.length && history.cursor.every((entry, index) => entry === cursor[index]))
+    return { ...report, activity: recent.activity, history: { ...history, delta: undefined } }
   const cached = new Map(cursor.map((entry, index) => [entry, recent.activity[index]]))
   let next = 0
   const activity = history.cursor.map(entry => cached.get(entry) ?? report.activity[next++])

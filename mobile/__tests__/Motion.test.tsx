@@ -499,14 +499,24 @@ const settling = (tree: Renderer.ReactTestRenderer) =>
   tree.root.findAllByType(Appear).map(node => node.props.rise);
 
 test('what a conversation shows at first is simply there, and what comes after settles in', async () => {
-  const first = [line('you', 1, 'Start'), line('agent', 2, 'On it')];
+  const readReplyTime = jest.fn(() => 1_700_000_000_000);
+  const reply = {
+    ...line('agent', 2, 'On it'),
+    get at() {
+      return readReplyTime();
+    },
+  };
+  const first = [line('you', 1, 'Start'), reply];
   const tree = await draw(thread(first));
   expect(settling(tree)).toEqual([]);
+  expect(readReplyTime).toHaveBeenCalled();
+  readReplyTime.mockClear();
 
   // A reply comes in.
   const later = [...first, line('agent', 3, 'Done')];
   await redraw(tree, thread(later));
   expect(settling(tree)).toEqual([6]);
+  expect(readReplyTime).not.toHaveBeenCalled();
   // Read again with nothing new: the lines that were there do not start to move.
   await redraw(tree, thread(later.map(entry => ({ ...entry }))));
   expect(settling(tree)).toEqual([6]);

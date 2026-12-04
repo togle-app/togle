@@ -284,6 +284,15 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     expect(refreshed.history.cursor).toEqual(nextCursor);
     expect(refreshed.queue).toEqual(queue);
 
+    const queueRefresh = phone.readPhoneReport(host, query, refreshed);
+    void queueRefresh.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    await receive({ kind: 'phone-report', n: request.n, report: { ...full, activity: [], queue: emptyQueue,
+      history: { session, recorded: true, cursor: [0, 1], delta: true } } });
+    const updatedQueue = await queueRefresh;
+    expect(updatedQueue.activity).toBe(refreshed.activity);
+    expect(updatedQueue.queue).toEqual(emptyQueue);
+
     const followingLive = phone.readPhoneReport(host, query, refreshed);
     void followingLive.catch(() => undefined);
     request = phone.send.mock.lastCall[1];
