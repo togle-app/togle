@@ -286,8 +286,14 @@ export class RunnerHub {
     }))
   }
 
-  async list(): Promise<TaskView[]> {
-    return this.viewsOf(await this.infos())
+  async list(view?: 'managed'): Promise<TaskView[]> {
+    if (view === 'managed') {
+      const managed = [...this.owned.values()]
+      // The host already knows where these sessions run. Only a missing folder needs the agent's saved listing.
+      if (managed.every(task => task.handle.folder)) return managed.map(task => this.viewOfOwned(task, undefined)).sort(order)
+    }
+    const tasks = this.viewsOf(await this.infos())
+    return view === 'managed' ? tasks.filter(task => task.mine) : tasks
   }
 
   /** The tasks as the window shows them: what the agents list, with the tasks Togle runs over them. */
@@ -389,7 +395,9 @@ export class RunnerHub {
    * picked, so the list read last serves here however old it is: the agents are not asked again (which can take seconds) for
    * a log Togle has.
    */
-  async detail(key: string): Promise<TaskDetail> {
+  async detail(key: string, view?: 'report'): Promise<TaskDetail> {
+    const owned = this.owned.get(key)
+    if (view === 'report' && owned?.handle.folder) return { task: this.viewOfOwned(owned, undefined), log: [...owned.log] }
     const task = this.viewsOf(this.cache?.infos ?? (await this.infos())).find((view) => view.key === key)
     if (!task) throw new Error('That task is gone.')
     return { task, log: [...(this.owned.get(key)?.log ?? [])] }

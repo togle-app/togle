@@ -57,7 +57,7 @@ export interface ReachStore {
 
 /** What Reach needs of the agents on this computer. */
 export interface ReachTasks {
-  list(): Promise<TaskView[]>
+  list(view?: 'managed'): Promise<TaskView[]>
   status?(): Promise<RunnerStatus[]>
   start?(request: StartRequest, checkAccess: () => void): Promise<TaskView>
   reviewFolder?(folder: string, checkAccess: () => void): Promise<HostedTerminal>
@@ -2501,11 +2501,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return this.options.hostedBeta ? this.sharedFolder : this.options.pilotFolder
   }
 
-  private async localTasks(): Promise<TaskView[]> {
+  private async localTasks(view?: 'managed'): Promise<TaskView[]> {
     const folder = this.sharingFolder()
     const server = this.options.kind === 'server'
     if ((this.options.hostedBeta || server) && !folder) return []
-    const tasks = await this.options.tasks!.list()
+    const tasks = await this.options.tasks!.list(view)
     if ((!server && !this.options.phonePilot && !this.options.desktopActivity) || folder === undefined) return tasks
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
@@ -2822,7 +2822,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
     if (!allowed() || (pass.role === 'computer' && query.kind === 'usage' && !desktopUsage)) return answer()
     const includeTerminalHistory = this.shareTerminalHistory && query.kind === 'session'
-    const local = await this.localTasks().catch((): TaskView[] => [])
+    const local = await this.localTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
     if (!allowed()) return answer()
     const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
     const shareQueue = () => pass.role === 'phone' && this.options.phoneMessages === true &&

@@ -1034,6 +1034,40 @@ test('the tasks are listed once at a time, a listing begun before a change is no
   }
 })
 
+test('managed Chat can read the live task while another agent is still listing sessions', async () => {
+  const codex = new FakeBackend('codex')
+  const claude = new FakeBackend('claude')
+  const startedListing = Promise.withResolvers()
+  const finishListing = Promise.withResolvers()
+  claude.list = async () => {
+    startedListing.resolve()
+    return finishListing.promise
+  }
+  const { hub } = hubOf([codex, claude])
+  const folder = scratch()
+  try {
+    const { key } = await hub.start({ runner: 'codex', folder, prompt: 'Review the change' })
+    codex.started[0].say('The checks passed.')
+    const listing = hub.list()
+    await startedListing.promise
+    const reads = Promise.all([hub.list('managed'), hub.detail(key, 'report')])
+    try {
+      const available = await Promise.race([reads, new Promise(resolve => setImmediate(resolve))])
+      assert.ok(available, 'the managed session can be read before the inventory returns')
+      const [tasks, detail] = available
+      assert.deepEqual(tasks.map(task => task.key), [key])
+      assert.equal(detail.task.folder, folder)
+      assert.equal(detail.log.at(-1).text, 'The checks passed.')
+    } finally {
+      finishListing.resolve([info('claude', 'saved', 'Saved terminal session', 'idle', 300)])
+      await Promise.all([listing, reads])
+    }
+    assert.ok((await listing).some(task => task.key === 'claude:saved'))
+  } finally {
+    await hub.dispose()
+  }
+})
+
 test('a task is named by the first line of the words it was given, never by an agent\'s stand-in or a saved call\'s note', async () => {
   // An agent that names a new task by itself the way Codex does, until it is given a name.
   class StandIn extends FakeBackend {

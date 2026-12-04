@@ -321,9 +321,9 @@ async function serve(shutdown: AbortController): Promise<void> {
         status: () => hostHub.status(),
         start: (request, checkAccess) => hostHub.start(request, checkAccess),
         reviewFolder: (folder, checkAccess) => hostHub.reviewRemoteClaudeFolder(folder, checkAccess),
-        list: async () => {
+        list: async view => {
           const folder = host.state().sharedFolder
-          return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list() : []
+          return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list(view) : []
         },
         answer: (key, id, decision) => hostHub.answer(key, id, decision),
         approve: (key, id, matches) => hostHub.approveFromDevice(key, id, matches),
@@ -339,7 +339,7 @@ async function serve(shutdown: AbortController): Promise<void> {
           takeOver: (task, token, allowed) => hostHub.takeOverFromDevice(task, token, allowed)
         },
         phone: {
-          detail: key => hostHub.detail(key),
+          detail: key => hostHub.detail(key, 'report'),
           history: (key, all, sessionId) => hostHub.history(key, all, sessionId),
           picture: (key, id) => hostHub.picture(key, id),
           model: (key, sessionId) => hostHub.model(key, sessionId),

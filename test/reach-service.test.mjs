@@ -336,32 +336,49 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   await until(() => phoneSnapshot()?.phoneReports && desktopSnapshot()?.desktopReports, 'scoped host reports')
   assert.deepEqual(desktopSnapshot().tasks.map(item => item.key), [task.key])
   assert.deepEqual(phoneSnapshot().tasks.map(item => item.key), [task.key])
-  const reading = Promise.withResolvers(), reply = Promise.withResolvers()
+  const inventory = Promise.withResolvers(), reply = Promise.withResolvers()
+  const list = tasks.list.bind(tasks)
+  tasks.list = async view => {
+    if (view !== 'managed') await inventory.promise
+    return list()
+  }
   const detail = tasks.phone.detail
-  tasks.phone.detail = async key => { reading.resolve(); await reply.promise; return detail(key) }
+  let reading = false
+  tasks.phone.detail = async key => { reading = true; await reply.promise; return detail(key) }
   let receivedAt
   const pending = controller.readSession(hostId, task.key, undefined, at => { receivedAt = at })
-  await reading.promise
-  assert.equal(receivedAt, undefined)
-  const releasedAt = performance.timeOrigin + performance.now()
-  reply.resolve()
-  assert.equal((await pending).activity[0].text, 'Linux check complete')
-  assert.ok(receivedAt >= releasedAt && receivedAt <= performance.timeOrigin + performance.now())
-  tasks.phone.detail = detail
+  void pending.catch(() => undefined)
+  try {
+    await until(() => reading, 'the desktop conversation while the full session list is held', 2000)
+    assert.equal(receivedAt, undefined)
+    const releasedAt = performance.timeOrigin + performance.now()
+    reply.resolve()
+    assert.equal((await pending).activity[0].text, 'Linux check complete')
+    assert.ok(receivedAt >= releasedAt && receivedAt <= performance.timeOrigin + performance.now())
+
+    let report
+    const receive = box => {
+      if (box.from !== hostId) return
+      const note = unlock(phone.keyFor(phone.book.get(hostId)), box)
+      if (note.kind === 'phone-report' && note.n === 'server-report') report = note.report
+    }
+    phone.link.on('box', receive)
+    try {
+      await phone.send(hostId, {
+        kind: 'phone-read', n: 'server-report', at: Date.now(),
+        query: { kind: 'session', task: task.key, view: 'chat' }
+      })
+      assert.equal((await until(() => report, 'the phone conversation while the full session list is held', 2000)).activity[0].text, 'Linux check complete')
+    } finally { phone.link.off('box', receive) }
+  } finally {
+    reply.resolve()
+    inventory.resolve()
+    tasks.phone.detail = detail
+    tasks.list = list
+    await pending.catch(() => undefined)
+  }
   await assert.rejects(controller.readSession(hostId, 'outside'), /not sharing/)
   await assert.rejects(send(phone, 'a'), /doesn’t take answers/)
-
-  let report
-  phone.link.on('box', box => {
-    if (box.from !== hostId) return
-    const note = unlock(phone.keyFor(phone.book.get(hostId)), box)
-    if (note.kind === 'phone-report' && note.n === 'server-report') report = note.report
-  })
-  await phone.send(hostId, {
-    kind: 'phone-read', n: 'server-report', at: Date.now(),
-    query: { kind: 'session', task: task.key, view: 'chat' }
-  })
-  assert.equal((await until(() => report, 'the phone conversation')).activity[0].text, 'Linux check complete')
 
   await Promise.all([host.setActOnThis(true), host.setSharedFolder(task.folder)])
   const { sharingKey, ...settings } = store.files.get('reach-settings')

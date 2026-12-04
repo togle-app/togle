@@ -2312,7 +2312,7 @@ if (process.argv.includes('--togle-hook')) {
             return result
           }
         },
-        list: () => hubForReach.list(),
+        list: view => hubForReach.list(view),
         status: () => hubForReach.status(),
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
         reviewFolder: (folder, checkAccess) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess),
@@ -2326,7 +2326,7 @@ if (process.argv.includes('--togle-hook')) {
         phoneMessage: (key, text, quote) => hubForReach.sendFromPhone(key, text, quote),
         phoneQueue: (key, revision, action, index) => hubForReach.changePhoneQueue(key, revision, action, index),
         phone: {
-          detail: (key) => hubForReach.detail(key),
+          detail: key => hubForReach.detail(key, 'report'),
           history: (key, all, sessionId) => hubForReach.history(key, all, sessionId),
           picture: (key, id) => hubForReach.picture(key, id),
           model: (key, sessionId) => hubForReach.model(key, sessionId),
