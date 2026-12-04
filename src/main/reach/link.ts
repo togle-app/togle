@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
 import { relayAgent } from './relay-http'
@@ -215,10 +215,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       url = early.href
     }
     const socket = this.options.open?.(url, headers) ?? new WebSocket(url, {
-      ...(headers ? { headers, agent: relayAgent(url) } : {}), maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000
+      ...(headers ? { headers, agent: relayAgent(url) } : {}), maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false,
+      handshakeTimeout: RELAY_HANDSHAKE_TIMEOUT_MS
     })
     this.socket = socket
-    const handshake = token ? setTimeout(() => socket.terminate(), 15_000) : undefined
+    const handshake = token ? setTimeout(() => socket.terminate(), RELAY_HANDSHAKE_TIMEOUT_MS) : undefined
     handshake?.unref?.()
     socket.on('open', () => {
       if (timing) timing.opened = performance.now()

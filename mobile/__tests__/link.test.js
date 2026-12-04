@@ -358,6 +358,33 @@ test('a quick reconnect reuses an accepted admission and requests a fresh one if
   }
 });
 
+test.each(['never opens', 'opens just before the deadline'])('a stalled Cloudflare handshake is replaced when the socket %s', async stage => {
+  const admission = jest.fn(async () => 'relay-admission');
+  const { link, sockets } = fixture({ admission, delays: [10] });
+  try {
+    await jest.advanceTimersByTimeAsync(14_999);
+    const [first] = sockets;
+    if (stage === 'opens just before the deadline') first.emit('open');
+    expect(first.close).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(first.close).toHaveBeenCalledTimes(1);
+    // Native WebSocket may leave the close callback pending. The next attempt can still start.
+    await jest.advanceTimersByTimeAsync(12);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(sockets).toHaveLength(2);
+
+    welcome(first);
+    expect(link.state).toBe('connecting');
+    welcome(sockets[1]);
+    expect(link.state).toBe('member');
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(sockets[1].close).not.toHaveBeenCalled();
+  } finally {
+    link.stop();
+  }
+});
+
 test.each([
   { label: 'the previous socket never received a welcome', accepted: false, elapsed: 0, current: true },
   { label: 'the reconnect window ended', accepted: true, elapsed: 30_000, current: true },

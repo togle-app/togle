@@ -4,7 +4,7 @@
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
-import { CLOUDFLARE_RETRY_DELAYS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
+import { CLOUDFLARE_RETRY_DELAYS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -192,13 +192,15 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     const { identity, kind } = this.options
     const url = token ? this.options.url + '?handshake=early' : this.options.url
     const headers = token ? { Authorization: 'Bearer ' + token } : undefined
-    const socket = this.options.open?.(url, headers) ?? new WebSocket(url, { headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000 })
+    const socket = this.options.open?.(url, headers) ?? new WebSocket(url, {
+      headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: RELAY_HANDSHAKE_TIMEOUT_MS
+    })
     this.socket = socket
+    this.waitForWelcome(socket, RELAY_HANDSHAKE_TIMEOUT_MS)
     socket.on('open', () => {
-      // The native socket can open while the relay's welcome never arrives.
-      this.livenessTimer = setTimeout(() => this.closed(socket, true), 20_000)
-      this.livenessTimer.unref?.()
-      if (!token) socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
+      if (token || socket !== this.socket) return
+      this.waitForWelcome(socket, 20_000)
+      socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
     })
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
@@ -208,6 +210,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     })
     socket.on('close', () => this.closed(socket))
     socket.on('error', () => { /* close follows */ })
+  }
+
+  private waitForWelcome(socket: WebSocket, timeout: number): void {
+    clearTimeout(this.livenessTimer)
+    this.livenessTimer = setTimeout(() => this.closed(socket, true), timeout)
+    this.livenessTimer.unref?.()
   }
 
   private async prove(socket: WebSocket, nonce: string): Promise<void> {
