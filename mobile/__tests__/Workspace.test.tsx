@@ -138,12 +138,14 @@ test('reconciles sessions while visible and on resume, and stops when remote acc
     expect(refreshSessions).toHaveBeenCalledTimes(0);
     await Renderer.act(async () => jest.advanceTimersByTime(60_000));
     expect(refreshSessions).toHaveBeenCalledTimes(1);
+    expect(refreshSessions).toHaveBeenNthCalledWith(1, true);
     await change('background');
     await Renderer.act(async () => jest.advanceTimersByTime(180_000));
     expect(refreshSessions).toHaveBeenCalledTimes(1);
     await change('active');
     await change('active');
     expect(refreshSessions).toHaveBeenCalledTimes(2);
+    expect(refreshSessions).toHaveBeenNthCalledWith(2, undefined);
     await Renderer.act(async () => update({ ...state, connection: 'off' }));
     await Renderer.act(async () => jest.advanceTimersByTime(180_000));
     expect(refreshSessions).toHaveBeenCalledTimes(2);

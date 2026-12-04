@@ -66,7 +66,7 @@ export type PhoneClient = {
   pair(): Promise<void>;
   joinInvitation(invitation: string): Promise<void>;
   cancelPair(): void;
-  refreshSessions?(): void;
+  refreshSessions?(scheduled?: boolean): void;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
   chat(

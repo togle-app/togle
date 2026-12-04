@@ -93,6 +93,7 @@ type Note =
 const ACT_FRESH_MS = 2 * 60_000
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
+const RECENT_TASK_REPORT_MS = 15_000
 
 const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted' }
 
@@ -110,8 +111,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private acted: ActedHere[] = []
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
-  /** A cached list becomes readable again after a report or confirmation on the current connection. */
-  private readonly receivedReports = new Set<string>()
+  /** Local receipt times for reports confirmed on the current connection. */
+  private readonly receivedReports = new Map<string, number>()
   private readonly awaitingTaskReports = new Map<string, { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }>()
   private readonly taskRecoveries = new Map<string, TaskRecovery>()
   private readonly taskRefreshes = new Map<string, { base?: number; sent: Promise<void> }>()
@@ -578,14 +579,20 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   // ---- The courier ------------------------------------------------------------------------------------------------------
 
   /** Reuse the same authenticated summary request used when an approved computer comes online. */
-  async refreshSessionSummaries(): Promise<void> {
+  async refreshSessionSummaries(scheduled = false): Promise<void> {
     if (this.options.kind !== 'phone' || this.standing !== 'member' ||
       this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
+    const now = this.now
     await Promise.all([...this.online].map(async device => {
-      const peer = this.book?.trusted(device, this.now)
+      const peer = this.book?.trusted(device, now)
       if (device === this.identity?.device || !peer || peer.role === 'phone' || this.taskRecoveries.has(device) || this.awaitingTaskReports.has(device)) return
       const snapshot = this.remote.get(device)
-      const base = snapshot?.deltaBase && this.receivedReports.has(device) ? snapshot.at : undefined
+      const receivedAt = this.receivedReports.get(device)
+      if (scheduled && snapshot?.deltaBase && receivedAt !== undefined) {
+        const age = now - receivedAt
+        if (age >= 0 && age < RECENT_TASK_REPORT_MS) return
+      }
+      const base = snapshot?.deltaBase && receivedAt !== undefined ? snapshot.at : undefined
       const pending = this.taskRefreshes.get(device)
       if (pending && pending.base === base) return pending.sent
       const refresh = { base, sent: this.wantTasks(device, { base }).catch(() => undefined) }
@@ -675,10 +682,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private acceptTaskReport(report: DeviceTasks): void {
-    this.clearTaskRecovery(report.device)
-    this.clearAwaitingTaskReport(report.device)
-    this.remote.set(report.device, report)
-    this.receivedReports.add(report.device)
+    const { device, at } = report
+    this.clearTaskRecovery(device)
+    this.clearAwaitingTaskReport(device)
+    if (!this.receivedReports.has(device) || this.remote.get(device)?.at !== at) this.receivedReports.set(device, this.now)
+    this.remote.set(device, report)
     this.checkPhoneRequests()
     this.emit('changed')
   }

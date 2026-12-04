@@ -42,8 +42,8 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
 
   return {
     ready,
-    refreshSessions() {
-      if (!closed) void phone.refreshSessionSummaries()
+    refreshSessions(scheduled) {
+      if (!closed) void phone.refreshSessionSummaries(scheduled)
     },
     async pair() {
       const generation = pairingGeneration

@@ -315,6 +315,40 @@ test('overlapping phone summary checks share a request for the same host revisio
   }
 });
 
+test('scheduled phone refreshes skip recently updated hosts and resume checks every host', async () => {
+  jest.useFakeTimers();
+  const { phone, host, receive } = pairedPhone();
+  const quiet = { device: 'quiet', name: 'Quiet host', role: 'server' };
+  phone.book.list().push(quiet);
+  phone.online.add(quiet.device);
+  const row = { ...task, pending: [], commandsRunning: false, updatedAt: 3 };
+  const requested = () => phone.send.mock.calls.map(([device]) => device);
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [row] });
+    await phone.received({ from: quiet.device, to: phone.identity.device, note: { kind: 'tasks', at: 20, tasks: [row] } });
+    await jest.advanceTimersByTimeAsync(55_000);
+    await receive({ kind: 'task-changes', base: 10, at: 11, changed: [], status: [{ key: row.key, line: 'New output' }] });
+    await jest.advanceTimersByTimeAsync(5_000);
+
+    await phone.refreshSessionSummaries(true);
+    expect(requested()).toEqual([quiet.device]);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want', base: 20 });
+    phone.send.mockClear();
+    await phone.refreshSessionSummaries();
+    expect(requested()).toEqual([host, quiet.device]);
+
+    await jest.advanceTimersByTimeAsync(9_999);
+    await receive({ kind: 'tasks', at: 11, tasks: [{ ...row, line: 'New output' }] });
+    await jest.advanceTimersByTimeAsync(1);
+    phone.send.mockClear();
+    await phone.refreshSessionSummaries(true);
+    expect(requested()).toEqual([host, quiet.device]);
+  } finally {
+    phone.stop();
+    jest.useRealTimers();
+  }
+});
+
 test('a phone retries a missing first task list while relay acknowledgments are held', async () => {
   jest.useFakeTimers();
   const { phone, host, receive, link } = pairedPhone();
