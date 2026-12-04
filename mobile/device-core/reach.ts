@@ -191,8 +191,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.remote.clear()
     this.clearTaskSync()
     this.cancelPhoneReads()
-    for (const waiter of this.asked.values()) { clearTimeout(waiter.timer); waiter.reject(new Error('Togle is closing.')) }
-    this.asked.clear()
+    for (const n of this.asked.keys()) this.takeActionReply(n)?.reject(new Error('Togle is closing.'))
   }
 
   // ---- What the window shows ------------------------------------------------------------------------------------------
@@ -563,17 +562,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.online.has(device)) throw new Error(`${pass.name} is offline. It can be answered once it is back.`)
     const n = randomBytes(12).toString('base64url')
     const answered = new Promise<PhoneDelivery | undefined>((resolve, reject) => {
-      const timer = setTimeout(() => { this.asked.delete(n); reject(new Error(`${pass.name} didn’t answer in time.`)) }, 15_000)
+      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new Error(`${pass.name} didn’t answer in time.`)), 15_000)
       timer.unref?.()
       this.asked.set(n, { device, name: pass.name, resolve, reject, timer })
     })
-    try {
-      const [delivery] = await Promise.all([answered, this.send(device, { kind: 'act', act, n, at: this.now })])
-      return delivery
-    } finally {
-      clearTimeout(this.asked.get(n)?.timer)
+    // The host's receipt confirms the result even if the relay reply is late.
+    void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
+    return answered
+  }
+
+  private takeActionReply(n: string) {
+    const reply = this.asked.get(n)
+    if (reply) {
       this.asked.delete(n)
+      clearTimeout(reply.timer)
     }
+    return reply
   }
 
   // ---- The courier ------------------------------------------------------------------------------------------------------
@@ -658,9 +662,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const connected = this.standing === 'member' && this.link?.state === 'member' && this.link.welcome?.connection === 'on'
     for (const [n, action] of this.asked) {
       if (connected && this.online.has(action.device) && this.book?.trusted(action.device, this.now)) continue
-      this.asked.delete(n)
-      clearTimeout(action.timer)
-      action.reject(new Error(`Togle lost its connection to ${action.name} before confirming the result.`))
+      this.takeActionReply(n)?.reject(new Error(`Togle lost its connection to ${action.name} before confirming the result.`))
     }
   }
 
@@ -1122,8 +1124,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       case 'acted': {
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.device !== pass.device) return
-        this.asked.delete(note.n)
-        clearTimeout(waiter.timer)
+        this.takeActionReply(note.n)
         if (note.ok) waiter.resolve(note.delivery); else waiter.reject(new Error(note.message ?? 'It wasn’t done.'))
         return
       }

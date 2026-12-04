@@ -551,6 +551,30 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
   }
 });
 
+test.each(['sent', 'queued'])('a host receipt marks a phone message %s while the relay reply is held', async delivery => {
+  const { phone, host, receive } = pairedPhone();
+  let rejectRelay;
+  phone.send.mockImplementationOnce(() => new Promise((_, reject) => { rejectRelay = reject; }));
+  const confirmed = jest.fn();
+  const failed = jest.fn();
+  jest.useFakeTimers();
+  const result = phone.act(host, { what: 'send-message', task: task.key, id: 'a'.repeat(24), text: 'Check the result' })
+    .then(confirmed, failed);
+  try {
+    const { n } = phone.send.mock.lastCall[1];
+    await receive({ kind: 'acted', n, ok: true, delivery });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(confirmed).toHaveBeenCalledWith(delivery);
+    expect(phone.asked.size).toBe(0);
+  } finally {
+    rejectRelay(new Error('The relay connection closed.'));
+    await result;
+    phone.stop();
+    jest.useRealTimers();
+  }
+  expect(failed).not.toHaveBeenCalled();
+});
+
 test('a dropped host settles a pending phone action as unconfirmed right away', async () => {
   const { phone, host, link } = pairedPhone();
   const rejected = jest.fn();
