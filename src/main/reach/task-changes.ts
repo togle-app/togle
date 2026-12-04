@@ -1,7 +1,9 @@
 import type { RemoteTask } from '@shared/reach'
 import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, type TaskStatusChange } from './task-summaries'
 
-export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] }
+// A recent order sorts the existing tasks by their updated timestamps.
+export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] | 'recent' }
+export type TaskChangeOptions = { status?: boolean; recentOrder?: boolean }
 
 function statusChange(before: RemoteTask, task: RemoteTask, encoded: string): TaskStatusChange | undefined {
   const { key, title, state, line, commandsRunning, updatedAt } = task
@@ -17,7 +19,7 @@ function statusChange(before: RemoteTask, task: RemoteTask, encoded: string): Ta
   if (JSON.stringify({ ...before, ...change }) === encoded) return change
 }
 
-export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[], allowStatus = false): TaskChanges | undefined {
+export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[], { status: allowStatus, recentOrder }: TaskChangeOptions = {}): TaskChanges | undefined {
   const known = new Map(previous.map(task => [task.key, task]))
   const order = tasks.map(task => task.key)
   if (known.size !== previous.length || new Set(order).size !== tasks.length) return
@@ -31,9 +33,16 @@ export function taskChanges(previous: RemoteTask[], tasks: RemoteTask[], allowSt
     if (change) status.push(change)
     else changed.push(task)
   }
-  // When the order changes, the new order also identifies additions and removals.
-  const sameOrder = order.length === previous.length && order.every((key, index) => key === previous[index].key)
-  return { changed, ...(status.length ? { status } : {}), ...(sameOrder ? {} : { order }) }
+  const changes: TaskChanges = { changed, ...(status.length ? { status } : {}) }
+  if (order.length === previous.length) {
+    if (order.every((key, index) => key === previous[index].key)) return changes
+    if (recentOrder) {
+      const recent = applyTaskChanges(previous, { ...changes, order: 'recent' })
+      if (recent?.every((task, index) => task.key === order[index])) return { ...changes, order: 'recent' }
+    }
+  }
+  // An explicit order also identifies additions and removals.
+  return { ...changes, order }
 }
 
 export function validTaskChanges({ changed, status, order }: TaskChanges): boolean {
@@ -44,15 +53,16 @@ export function validTaskChanges({ changed, status, order }: TaskChanges): boole
     for (const task of status) updated.add(task.key)
     if (updated.size !== changed.length + status.length) return false
   }
-  if (order === undefined) return true
+  if (order === undefined || order === 'recent') return true
   if (!Array.isArray(order) || order.length > RECEIVED_TASK_LIMIT || !order.every(taskKey)) return false
   const keys = new Set(order)
   return keys.size === order.length && [...updated].every(key => keys.has(key))
 }
 
 /** Apply validated changes to the exact list they were based on. */
-export function applyTaskChanges(previous: RemoteTask[], { changed, status = [], order = previous.map(task => task.key) }: TaskChanges): RemoteTask[] | undefined {
-  const keys = new Set(order)
+export function applyTaskChanges(previous: RemoteTask[], { changed, status = [], order }: TaskChanges): RemoteTask[] | undefined {
+  const orderKeys = Array.isArray(order) ? order : previous.map(task => task.key)
+  const keys = new Set(orderKeys)
   const tasks = new Map(previous.map(task => [task.key, task]))
   for (const task of changed) {
     if (!keys.has(task.key)) return
@@ -64,10 +74,10 @@ export function applyTaskChanges(previous: RemoteTask[], { changed, status = [],
     tasks.set(change.key, { ...task, ...change })
   }
   const next: RemoteTask[] = []
-  for (const key of order) {
+  for (const key of orderKeys) {
     const task = tasks.get(key)
     if (!task) return
     next.push(task)
   }
-  return next
+  return order === 'recent' ? next.sort((a, b) => b.updatedAt - a.updatedAt) : next
 }

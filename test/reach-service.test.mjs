@@ -625,7 +625,7 @@ test('task lists send only changes to compatible desktops and recover from a mis
   const reader = await device('Desktop reader', 'computer', { courier: relay.url, account: signedIn('token-task-sync'), hostedBeta: true })
   const legacy = await device('Older desktop', 'computer', { courier: relay.url })
   const sendLegacy = legacy.send.bind(legacy)
-  legacy.send = (device, note) => sendLegacy(device, { ...note, taskChanges: undefined, taskStatusChanges: undefined })
+  legacy.send = (device, note) => sendLegacy(device, { ...note, taskChanges: undefined, taskStatusChanges: undefined, taskRecentOrder: undefined })
   const tasks = new Tasks()
   const sample = tasks.tasks[0]
   const makeTask = (id, offset) => ({ ...sample, id, key: `codex:${id}`, folder, title: `Task ${id}`, state: 'idle',
@@ -680,18 +680,33 @@ test('task lists send only changes to compatible desktops and recover from a mis
   const beforeStatus = legacyNotes.length
   edited.line = 'Waiting for tests to finish'
   edited.state = 'working'
+  edited.updatedAt = added.updatedAt + 1
   host.tasksChanged()
   await until(() => report(reader)?.tasks.find(row => row.key === edited.key)?.line === edited.line &&
     legacyNotes.length > beforeStatus && !host.sharing, 'the status to reach both desktop versions')
-  const latest = desktopNotes.at(-1)
+  const statusUpdate = desktopNotes.at(-1)
   const fullRow = legacyNotes.at(-1)
-  assert.deepEqual(latest.changed, [])
-  assert.deepEqual(latest.status, [{ key: edited.key, state: edited.state, line: edited.line }])
-  assert.equal(report(reader).tasks.find(row => row.key === edited.key).state, edited.state)
+  const recentKeys = [edited.key, added.key, second.key, first.key]
+  assert.deepEqual(statusUpdate.changed, [])
+  assert.deepEqual(statusUpdate.status, [{ key: edited.key, state: edited.state, line: edited.line, updatedAt: edited.updatedAt }])
+  assert.equal(statusUpdate.order, 'recent')
+  assert.deepEqual(report(reader).tasks.map(task => task.key), recentKeys)
+  assert.equal(report(reader).tasks[0].state, edited.state)
   assert.equal(fullRow.kind, 'task-changes')
   assert.equal(fullRow.status, undefined)
-  assert.deepEqual(fullRow.changed, [report(reader).tasks.find(row => row.key === edited.key)])
-  assert.ok(Buffer.byteLength(JSON.stringify(latest)) < Buffer.byteLength(JSON.stringify(fullRow)))
+  assert.deepEqual(fullRow.order, recentKeys)
+  assert.deepEqual(fullRow.changed, [report(reader).tasks[0]])
+  assert.ok(Buffer.byteLength(JSON.stringify(statusUpdate)) < Buffer.byteLength(JSON.stringify(fullRow)))
+
+  const beforeTie = desktopNotes.length
+  first.updatedAt = edited.updatedAt
+  tasks.tasks = [first, edited, second, added]
+  host.tasksChanged()
+  await until(() => desktopNotes.length > beforeTie && !host.sharing, 'the task order with tied timestamps')
+  const latest = desktopNotes.at(-1)
+  const tiedKeys = [first.key, edited.key, added.key, second.key]
+  assert.deepEqual(latest.order, tiedKeys, 'a timestamp tie can require an explicit order')
+  assert.deepEqual(report(reader).tasks.map(task => task.key), tiedKeys)
 
   const socket = relay.online.get(readerId)
   const send = socket.send
@@ -720,14 +735,14 @@ test('task lists send only changes to compatible desktops and recover from a mis
   const repaired = await until(() => report(reader).tasks.some(task => task.title === second.title) &&
     !host.sharing && report(reader), 'the full task list to repair the gap')
   assert.ok(repaired.tasks.some(task => task.title === first.title))
-  assert.deepEqual(repaired.tasks.map(task => task.key), keys)
+  assert.deepEqual(repaired.tasks.map(task => task.key), tiedKeys)
 
   const notesBeforeReconnect = desktopNotes.length
   socket.ws.terminate()
   await until(() => relay.online.get(readerId) !== socket && desktopNotes.length > notesBeforeReconnect,
     'a fresh task report after reconnect')
   assert.equal(desktopNotes[notesBeforeReconnect].kind, 'tasks')
-  assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), keys)
+  assert.deepEqual(desktopNotes[notesBeforeReconnect].tasks.map(task => task.key), tiedKeys)
 })
 
 test('a busy host shares its full task list within the encrypted frame limit', { timeout: 15_000 }, async t => {
@@ -830,7 +845,8 @@ test('a desktop keeps its last valid task list while a malformed report is repla
     { kind: 'task-changes', base: initial.at, at: at + 3, order: ['codex:missing-task'], changed: [] },
     { kind: 'task-changes', base: initial.at, at: at + 4, changed: [], status: [{ key: task.key, state: 'invalid' }] },
     { kind: 'task-changes', base: initial.at, at: at + 5, changed: [], status: [{ key: task.key, canSend: true }] },
-    { kind: 'task-changes', base: initial.at, at: at + 6, changed: [], status: [{ key: 'codex:missing-task', line: 'Unknown task' }] }
+    { kind: 'task-changes', base: initial.at, at: at + 6, changed: [], status: [{ key: 'codex:missing-task', line: 'Unknown task' }] },
+    { kind: 'task-changes', base: initial.at, at: at + 7, changed: [{ ...task, key: 'codex:new-task' }], order: 'recent' }
   ]
   for (const note of malformed) {
     await send(readerId, note)
