@@ -372,9 +372,14 @@ test('a phone resumes current task lists and applies authenticated changes after
     await expect(phone.readPhoneReport(host, { kind: 'usage' })).rejects.toThrow('That report is unavailable.');
 
     const confirmation = { kind: 'tasks-current', at: 11, resume };
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want', greeting: true, resume });
     await receive(confirmation);
     expect(phone.remoteTasks()[0]).toMatchObject({ at: 11, canAct: true });
     expect(phone.remoteTasks()[0].tasks).toBe(cached);
+    const sent = phone.send.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(phone.send).toHaveBeenCalledTimes(sent);
 
     const next = reconnect();
     expect(next.base).toBe(11);
@@ -383,15 +388,22 @@ test('a phone resumes current task lists and applies authenticated changes after
       changed: [], status: [{ key: row.key, title: 'Updated while away' }] };
     await receive({ ...change, resume: { ...change.resume, nonce: resume.nonce } });
     expect(phone.remoteTasks()).toEqual([]);
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want', greeting: true, resume: next });
     await receive(change);
     expect(phone.remoteTasks()[0]).toMatchObject({ at: 12, tasks: [{ title: 'Updated while away' }] });
 
-    expect(reconnect().base).toBe(12);
+    const stalled = reconnect();
+    expect(stalled.base).toBe(12);
     await receive(change);
     expect(phone.remoteTasks()).toEqual([]);
     await jest.advanceTimersByTimeAsync(2_000);
+    expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want', greeting: true, resume: stalled });
+    await jest.advanceTimersByTimeAsync(2_000);
     expect(phone.send.mock.lastCall[1]).toMatchObject({ kind: 'want' });
     expect(phone.send.mock.lastCall[1].resume).toBeUndefined();
+    await receive({ kind: 'tasks-current', at: 13, resume: stalled });
+    expect(phone.remoteTasks()).toEqual([]);
 
     await receive({ kind: 'tasks', at: 13, tasks: [row], phoneReports: true, canAct: false });
     expect(phone.remoteTasks()[0]).toMatchObject({ at: 13, canAct: false });

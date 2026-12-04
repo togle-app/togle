@@ -42,7 +42,7 @@ import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceip
 import { nodeRelayPost } from './relay-http'
 import {
   applyTaskChanges, isTaskResume, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS,
-  TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, type TaskChangeOptions, type TaskListCurrent,
+  TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, validTaskChanges, waitForTaskReport, type TaskChangeOptions, type TaskListCurrent,
   type TaskListDelta, type TaskListRequest, type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
@@ -147,7 +147,7 @@ type TaskPeer = {
   waitingForResume?: ReturnType<typeof setTimeout>
   awaitingReport?: { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }
   greeted?: true
-  sent?: TaskReportBase & { snapshot: string }
+  sent?: TaskReportBase & { snapshot: string; resumeReply?: TaskListCurrent | TaskListDelta }
   sending?: Promise<void>
   updatePending?: boolean
   requests?: Set<string>
@@ -2227,7 +2227,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     clearTimeout(peer?.waitingForResume)
     if (!reconnecting || !this.options.cloudflareOnly) this.retainedTaskReports.delete(device)
     else if (peer?.canResume && peer.sent && this.book?.trusted(device, this.now)) {
-      const { snapshot, ...report } = peer.sent
+      const { snapshot, resumeReply: _resumeReply, ...report } = peer.sent
       const digest = createHash('sha256').update(snapshot).digest('base64url')
       this.retainedTaskReports.delete(device)
       this.retainedTaskReports.set(device, { at: report.at, digest, report })
@@ -2248,20 +2248,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const computer = this.options.kind === 'computer'
     const pass = this.book?.trusted(device, this.now)
     let resume: TaskResumeRequest | undefined
+    const send = () => this.send(device, {
+      kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
+      ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {})
+    }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
     if (computer && greeting && this.options.cloudflareOnly && pass && pass.role !== 'phone' &&
         !this.receivedReports.has(device)) {
       const peer = this.taskPeer(device)
       if (peer.awaitingReport || peer.recovery) return Promise.resolve()
       const base = this.remote.get(device)?.at
       if (taskReportTime(base)) resume = { base, nonce: randomBytes(12).toString('base64url'), changes: true }
-      const timer = setTimeout(() => this.recoverTaskReport(pass, 0), TASK_REPORT_WAIT_MS)
-      timer.unref?.()
-      peer.awaitingReport = { resume, timer }
+      peer.awaitingReport = waitForTaskReport(() => this.recoverTaskReport(pass, 0), resume, send)
     }
-    return this.send(device, {
-      kind: 'want', at: this.now, ...(computer ? TASK_SYNC_FEATURES : {}),
-      ...(computer && greeting ? { greeting: true } : {}), ...(resume ? { resume } : {})
-    }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
+    return send()
   }
 
   private sendTasks(pass: Pass, { updated, revision = this.sharingRevision, deltaFrom = updated ? true : undefined, resume }: {
@@ -2328,6 +2327,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
     const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
     const previous = peer.sent?.revision === revision ? peer.sent : undefined
+    const resumeReply = previous?.resumeReply
+    const timeout = this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined
+    // A retry of the same greeting keeps the report's version in case both replies arrive.
+    if (resume && resumeReply && previous?.snapshot === snapshot && matchesTaskResume(resumeReply.resume, resume, resume.base) &&
+        (resumeReply.kind === 'tasks-current' || resume.changes === true)) return this.send(pass.device, resumeReply, timeout)
     // A matching base confirms the peer already has this snapshot.
     if (!resume && previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
     const { tasks: published, ...publishedSettings } = report
@@ -2351,9 +2355,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       delta && Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(snapshot) ? delta : { kind: 'tasks', ...report, at }
     // A failed delivery leaves an uncertain base. The next publication starts with a full list.
     peer.sent = undefined
-    await this.send(pass.device, note, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined)
+    await this.send(pass.device, note, timeout)
     if (current()) {
-      peer.sent = { at, revision, snapshot, metadata, tasks: published }
+      const resumeReply = note.kind === 'tasks-current' || (note.kind === 'task-changes' && note.resume) ? note : undefined
+      peer.sent = { at, revision, snapshot, metadata, tasks: published, resumeReply }
       this.retainedTaskReports.delete(pass.device)
     }
   }

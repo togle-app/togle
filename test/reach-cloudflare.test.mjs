@@ -854,6 +854,11 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     assert.equal(want.resume.base, cached.at)
     assert.deepEqual(confirmation.resume, { base: want.resume.base, nonce: want.resume.nonce })
     assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks-current'])
+    const first = heldConfirmation
+    await until(() => notesFrom(device).length >= 3, 'the host to retry the short confirmation')
+    assert.deepEqual(notesFrom(device).slice(1), [confirmation, confirmation])
+    assert.deepEqual(notesFrom(manager.device).filter(note => note.kind === 'want').map(note => note.resume), [want.resume, want.resume])
+    first()
     heldConfirmation()
     await until(() => view().online && view().at === confirmation.at, 'the confirmed list to become current')
     assert.equal(view().tasks, cached.tasks)
@@ -874,6 +879,8 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     assert.deepEqual(change.changed, [])
     assert.deepEqual(change.status, [{ key: task.key, title: task.title, updatedAt: task.updatedAt }])
     assert.equal(view().online, false, 'the reader waits for the changed list to arrive')
+    await until(() => notesFrom(device).length >= 3, 'the host to retry the short change')
+    assert.deepEqual(notesFrom(device).slice(1), [change, change])
     heldConfirmation()
     await until(() => view().online && title() === task.title, 'the change to make the cached list current')
     assert.equal(view().tasks.find(row => row.key === quiet.key), beforeChange.tasks.find(row => row.key === quiet.key))
@@ -882,8 +889,10 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   disconnect()
   try {
     await until(() => heldConfirmation, 'the next short confirmation to be sent')
-    await until(() => view().online && notesFrom(device).some(note => note.kind === 'tasks'), 'a full list after the confirmation was lost')
-    assert.deepEqual(kinds(notesFrom(manager.device)), ['book', 'want', 'want'])
+    await until(() => view().online && notesFrom(device).some(note => note.kind === 'tasks'), 'a full list after both confirmations were lost')
+    assert.deepEqual(kinds(notesFrom(device)), ['book', 'tasks-current', 'tasks-current', 'tasks'])
+    assert.deepEqual(kinds(notesFrom(manager.device)), ['book', 'want', 'want', 'want'])
+    assert.deepEqual(notesFrom(manager.device)[2].resume, notesFrom(manager.device)[1].resume)
     assert.equal(notesFrom(manager.device).at(-1).resume, undefined)
   } finally { finish() }
 

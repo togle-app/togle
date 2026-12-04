@@ -16,6 +16,18 @@ export const TASK_REPORT_WAIT_MS = 2_000
 export const TASK_REPORT_RETRY_MS = 5_000
 export const TASK_REPORT_MAX_RETRY_MS = 15_000
 
+/** Give a reconnect with a cached list one more chance to receive a compact reply. */
+export function waitForTaskReport(recover: () => void, resume: TaskResumeRequest | undefined, retry: () => Promise<void>) {
+  const waiting = { resume, timer: setTimeout(() => {
+    if (!resume) return recover()
+    waiting.timer = setTimeout(recover, TASK_REPORT_WAIT_MS)
+    waiting.timer.unref?.()
+    void retry().catch(() => undefined)
+  }, TASK_REPORT_WAIT_MS) }
+  waiting.timer.unref?.()
+  return waiting
+}
+
 export function isTaskResume(value: unknown): value is TaskResume {
   if (!value || typeof value !== 'object') return false
   const { base, nonce } = value as Partial<TaskResume>
