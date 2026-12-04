@@ -261,7 +261,16 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     await receive({ kind: 'phone-report', n: request.n, report: full });
     const cached = await initial;
 
-    const refresh = phone.readPhoneReport(host, query, cached);
+    const temporarilyEmpty = phone.readPhoneReport(host, query, cached);
+    void temporarilyEmpty.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    const emptyQueue = { revision: 'z'.repeat(43), messages: [], canSend: true };
+    await receive({ kind: 'phone-report', n: request.n, report: { ...full, activity: [], queue: emptyQueue,
+      history: { session, recorded: false, cursor: [] } } });
+    const retained = await temporarilyEmpty;
+    expect(retained).toEqual({ ...full, queue: emptyQueue });
+
+    const refresh = phone.readPhoneReport(host, query, retained);
     void refresh.catch(() => undefined);
     request = phone.send.mock.lastCall[1];
     expect(request.query).toEqual({ ...query, since: null, cursorToken: token });
@@ -274,6 +283,21 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     expect(refreshed.activity).toEqual([messages[0], update]);
     expect(refreshed.history.cursor).toEqual(nextCursor);
     expect(refreshed.queue).toEqual(queue);
+
+    const followingLive = phone.readPhoneReport(host, query, refreshed);
+    void followingLive.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    const live = { ...full, activity: [{ kind: 'agent', text: 'Next steps' }],
+      history: { session, recorded: false, cursor: ['d'.repeat(43)] } };
+    await receive({ kind: 'phone-report', n: request.n, report: live });
+    await expect(followingLive).resolves.toEqual(live);
+
+    const replaced = phone.readPhoneReport(host, query, refreshed);
+    void replaced.catch(() => undefined);
+    request = phone.send.mock.lastCall[1];
+    const nextSession = { ...full, activity: [], history: { session: 't'.repeat(43), recorded: false, cursor: [] } };
+    await receive({ kind: 'phone-report', n: request.n, report: nextSession });
+    await expect(replaced).resolves.toEqual(nextSession);
 
     await receive({ kind: 'tasks', at: 11, tasks: [task], phoneReports: true });
     expect(phone.queuesPhoneReports(host)).toBe(false);

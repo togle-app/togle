@@ -1036,8 +1036,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const report = read.query.kind === 'session' ? expandSessionCursor(note.report, read.since) : note.report
         if (!allowed || !isPhoneReport(report, read.query, read.since))
           return this.finishPhoneRead(note.n, undefined, allowed && note.error === 'request-time')
-        try { this.finishPhoneRead(note.n, report.kind === 'session' ? fillRecentReport(report, read.recent) : report) }
-        catch { this.finishPhoneRead(note.n) }
+        if (report.kind !== 'session') return this.finishPhoneRead(note.n, report)
+        try {
+          const current = fillRecentReport(report, read.recent)
+          const cached = read.recent
+          // An empty live log can arrive while the saved record is being reopened. Keep its rows and cursor.
+          if (!current.activity.length && current.history?.recorded === false && cached?.activity.length &&
+            cached.history?.recorded && current.history.session === cached.history.session) {
+            return this.finishPhoneRead(note.n, { ...current, activity: cached.activity, history: cached.history })
+          }
+          this.finishPhoneRead(note.n, current)
+        } catch { this.finishPhoneRead(note.n) }
         return
       }
     }
