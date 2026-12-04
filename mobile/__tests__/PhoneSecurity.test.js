@@ -67,6 +67,26 @@ function pairedPhone() {
   return { phone, host: host.device, receive, link };
 }
 
+test('a held relay reply does not delay sending the device book to other peers', async () => {
+  const { phone, host } = pairedPhone();
+  const laptop = { device: 'laptop', role: 'computer' };
+  const trusted = phone.book.trusted;
+  phone.book.trusted = id => id === laptop.device ? laptop : trusted(id);
+  phone.online.add(laptop.device);
+  let release;
+  phone.send.mockImplementation(id => id === host
+    ? new Promise(resolve => { release = resolve; })
+    : Promise.reject(new Error('Device went offline')));
+  const broadcast = phone.sendBookToAll();
+  try {
+    expect(phone.send.mock.calls.map(([id]) => id)).toEqual([host, laptop.device]);
+  } finally {
+    release();
+    await broadcast;
+    phone.stop();
+  }
+});
+
 test('canceling a signed-in phone stops its guest connection and promptly releases the pending code request', async () => {
   jest.useFakeTimers();
   try {

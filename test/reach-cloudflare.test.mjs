@@ -720,6 +720,61 @@ test('a reconnecting manager saves renewed passes before requesting Cloudflare a
   assert.deepEqual(fast.errors, [])
 })
 
+test('renewed passes reach a phone while another device’s relay reply is held', async t => {
+  const manager = makeIdentity()
+  const laptop = makeIdentity()
+  const phone = makeIdentity()
+  let offset = 0
+  const now = () => Date.now() + offset
+  const book = Book.start(manager, 'Managing PC', undefined, now())
+  const memberPass = ({ device, sign, agree }, name, role) => issuePass(manager, { device, sign, agree, name, role }, now())
+  const laptopPass = memberPass(laptop, 'Laptop', 'computer')
+  const phonePass = memberPass(phone, 'Phone', 'phone')
+  assert.ok(book.add(laptopPass))
+  assert.ok(book.add(phonePass))
+
+  let replyToLaptop
+  const laptopKey = pairKey(manager, laptopPass)
+  const fast = await fastCourier(now, (box, forward, reply) => {
+    forward()
+    if (offset && box.from === manager.device && box.to === laptop.device && unlock(laptopKey, box).kind === 'book') {
+      replyToLaptop = reply
+    } else reply()
+  })
+  const clients = []
+  t.after(async () => { clients.forEach(client => client.stop()); await fast.close() })
+  const connect = async (identity, pass) => {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    store.values.set('reach-book', { standing: 'member', book: book.for(pass),
+      account: pass.role === 'computer' ? account : undefined, relayPass: issueRelayPass(manager, account, pass) })
+    const client = new Reach({
+      courier: fast.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store, now,
+      hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+    })
+    clients.push(client)
+    await client.start()
+    await until(() => client.state().link === 'member', `${pass.name} to connect`)
+    return { client, store }
+  }
+  const { client: desktop } = await connect(manager, book.get(manager.device))
+  await connect(laptop, laptopPass)
+  const { store } = await connect(phone, phonePass)
+  await until(() => desktop.online.has(laptop.device) && desktop.online.has(phone.device), 'both devices to be online')
+
+  offset = 3 * 86_400_000
+  const renewal = desktop.renew()
+  try {
+    await until(() => replyToLaptop, 'the relay to hold the laptop reply')
+    await until(() => store.values.get('reach-book').book.members.some(pass =>
+      pass.device === phone.device && pass.issuedAt > phonePass.issuedAt), 'the phone to save its renewed pass')
+  } finally {
+    replyToLaptop?.()
+    await renewal
+  }
+  assert.deepEqual(fast.errors, [])
+})
+
 test('an older Cloudflare-only host keeps its saved group while waiting for an invitation', async t => {
   const store = memoryStore()
   const hostIdentity = makeIdentity()

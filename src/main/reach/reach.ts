@@ -2215,10 +2215,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private async sendBookToAll(): Promise<void> {
+    const sent: Promise<void>[] = []
     for (const device of this.online) {
       const pass = this.book?.trusted(device, this.now)
-      if (pass) await this.send(device, this.bookNote(pass)).catch(() => undefined)
+      if (pass) sent.push(this.send(device, this.bookNote(pass)).catch(() => undefined))
     }
+    await Promise.all(sent)
   }
 
   private taskPeer(device: string): TaskPeer {
