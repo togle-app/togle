@@ -262,10 +262,11 @@ test('Cloudflare measures held connection stages and retries a dropped socket in
   }
 })
 
-test('a desktop wake checks the current relay right away and reconnects if its reply is lost', async t => {
+test('a desktop wake keeps an active socket and reconnects when the relay goes silent', async t => {
   const sockets = []
   let admissions = 0
-  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity: makeIdentity(), kind: 'computer',
+  const identity = makeIdentity()
+  const link = new CourierLink({ url: 'wss://relay.example.test/v1', identity, kind: 'computer',
     admission: async () => { admissions++; return 'fixture-admission' },
     open: () => {
       const sent = []
@@ -301,9 +302,25 @@ test('a desktop wake checks the current relay right away and reconnects if its r
   receive(socket, { t: 'error', id: socket.sent[1].id, code: 'later', message: 'Try again later.' })
   await Promise.resolve()
   assert.equal(link.state, 'member', 'a relay error also proves the connection is alive')
+
   link.resumeConnection()
-  assert.equal(socket.sent.length, 3)
+  const peer = makeIdentity().device
+  const separate = link.request({ t: 'devices', device: peer })
+  receive(socket, { t: 'ok', id: socket.sent.at(-1).id, devices: [] })
+  await separate
   t.mock.timers.tick(5_000)
+  await Promise.resolve()
+  assert.equal(link.state, 'member', 'a separate reply keeps the socket open during a missing roster reply')
+  t.mock.timers.tick(20_000)
+  assert.deepEqual(socket.sent.map(frame => frame.t), Array(5).fill('devices'))
+  receive(socket, { t: 'box', box: { from: peer, to: identity.device, nonce: 'fixture', box: 'sealed' }, at: 1 })
+  t.mock.timers.tick(12_000)
+  await Promise.resolve()
+  assert.equal(link.state, 'member', 'a session message also keeps the socket open')
+  t.mock.timers.tick(20_000)
+  assert.equal(socket.sent.length, 6)
+  assert.equal(socket.sent.at(-1).t, 'devices')
+  t.mock.timers.tick(12_000)
   await Promise.resolve()
   assert.equal(link.state, 'connecting', 'an unanswered check discards the stale socket')
   assert.equal(admissions, 1)

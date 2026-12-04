@@ -85,6 +85,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private retryStarted?: number
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceRevision = 0
+  private activityRevision = 0
   private probing?: WebSocket
   private pingsSinceRoster = 0
   private expectedPong?: Buffer
@@ -303,6 +304,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'ok': {
         const waiter = this.waiting.get(frame.id)
         if (!waiter) return
+        this.activityRevision++
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
         try { waiter.accept?.(frame); waiter.resolve(frame) }
@@ -312,12 +314,16 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'error': {
         const waiter = frame.id ? this.waiting.get(frame.id) : undefined
         if (!waiter || !frame.id) return
+        this.activityRevision++
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
         waiter.reject(new CourierError(frame.code, frame.message, true))
         return
       }
-      case 'box': this.emit('box', frame.box, frame.at, receivedAt); return
+      case 'box':
+        if (frame.box?.to === this.options.identity.device && typeof frame.box.box === 'string') this.activityRevision++
+        this.emit('box', frame.box, frame.at, receivedAt)
+        return
       case 'online': this.presenceRevision++; this.emit('online', frame.device, frame.online); return
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
@@ -400,6 +406,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.clearPresenceCheck()
     this.probing = socket
     const before = this.presenceRevision
+    const activity = this.activityRevision
     try {
       const reply = await this.request({ t: 'devices' }, timeout)
       if (current() && before === this.presenceRevision && Array.isArray(reply.devices)) {
@@ -407,8 +414,10 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         this.emit('presence', reply.devices)
       }
     } catch (error) {
-      // Only a failed connection check warrants reconnecting. A matching relay error proves the socket works.
-      if (current() && error instanceof CourierError && error.code === 'later' && !error.fromRelay) socket.terminate()
+      if (current() && error instanceof CourierError && error.code === 'later' && !error.fromRelay) {
+        if (activity === this.activityRevision) socket.terminate()
+        else this.pingsSinceRoster = PINGS_BETWEEN_ROSTER_CHECKS
+      }
     } finally {
       if (this.probing === socket) this.probing = undefined
       if (current()) this.checkPresenceLater(socket)

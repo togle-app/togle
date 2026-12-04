@@ -77,10 +77,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
   private livenessTimer?: ReturnType<typeof setTimeout>
-  private probing?: { resumed: boolean }
+  private probing?: { resumed: boolean; activity: number }
   private rosterDue = false
   private keepaliveUnavailable = false
   private presenceRevision = 0
+  private activityRevision = 0
   private unwatch?: () => void
   private signIn?: { account: string; restart?: boolean }
   private ids = 0
@@ -273,6 +274,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'ok': {
         const waiter = this.waiting.get(frame.id)
         if (!waiter) return
+        this.activityRevision++
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
         waiter.resolve(frame)
@@ -281,12 +283,16 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'error': {
         const waiter = frame.id ? this.waiting.get(frame.id) : undefined
         if (!waiter || !frame.id) return
+        this.activityRevision++
         this.waiting.delete(frame.id)
         clearTimeout(waiter.timer)
         waiter.reject(new CourierError(frame.code, frame.message))
         return
       }
-      case 'box': this.emit('box', frame.box, frame.at); return
+      case 'box':
+        if (frame.box?.to === this.options.identity.device && typeof frame.box.box === 'string') this.activityRevision++
+        this.emit('box', frame.box, frame.at)
+        return
       case 'online': this.presenceRevision++; this.emit('online', frame.device, frame.online); return
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
@@ -359,16 +365,19 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (pending) {
       if (resumed && !pending.resumed) {
         pending.resumed = true
+        pending.activity = this.activityRevision
         clearTimeout(this.livenessTimer)
         this.livenessTimer = setTimeout(() => {
-          if (current() && this.probing === pending) this.closed(socket, true)
+          if (current() && this.probing === pending && (pending.activity === this.activityRevision || socket.readyState !== WebSocket.OPEN)) {
+            this.closed(socket, true)
+          }
         }, timeout)
         this.livenessTimer.unref?.()
       }
       return
     }
     clearTimeout(this.livenessTimer)
-    const check = { resumed }
+    const check = { resumed, activity: this.activityRevision }
     this.probing = check
     let revision = this.presenceRevision
     let devices: DeviceSeen[] | undefined
@@ -389,10 +398,13 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         }
       }
       revision = this.presenceRevision
+      check.activity = this.activityRevision
+      this.rosterDue = true
       const reply = await this.request({ t: 'devices' }, timeout)
       devices = reply.devices
     } catch (error) {
-      if (current() && (error instanceof RequestTimeout || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN)) {
+      const silent = error instanceof RequestTimeout && check.activity === this.activityRevision
+      if (current() && (silent || !(error instanceof CourierError) || socket.readyState !== WebSocket.OPEN)) {
         this.closed(socket, true)
       }
     } finally {

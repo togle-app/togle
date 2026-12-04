@@ -310,6 +310,35 @@ test.each([
   }
 });
 
+test.each([false, true])('session traffic keeps the phone connected during a missing wake roster (probe pending %s)', async pending => {
+  const { link, sockets, foreground } = fixture({
+    admission: async () => 'relay-admission', delays: [10], liveness: { every: 200, timeout: 10_000 },
+  });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [socket] = sockets;
+    welcome(socket, { autoPong: !pending });
+    if (pending) await jest.advanceTimersByTimeAsync(200);
+
+    foreground();
+    expect(socket.sent.map(frame => frame.t)).toEqual(['devices']);
+    await jest.advanceTimersByTimeAsync(4_999);
+    socket.receive({ t: 'box', box: { from: 'a'.repeat(22), to: 'test-phone', nonce: 'fixture', box: 'sealed' }, at: 1 });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(link.state).toBe('member');
+    if (pending) await jest.advanceTimersByTimeAsync(5_000);
+
+    await jest.advanceTimersByTimeAsync(200);
+    expect(socket.sent.map(frame => frame.t)).toEqual(['devices', 'devices']);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(socket.close).toHaveBeenCalledTimes(1);
+    expect(link.state).toBe('connecting');
+  } finally {
+    link.stop();
+  }
+});
+
 test('foreground refreshes the roster and keeps a live update newer than a delayed roster reply', async () => {
   const { link, sockets, foreground } = fixture();
   const [socket] = sockets;
