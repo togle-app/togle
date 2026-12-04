@@ -60,6 +60,7 @@ export interface LinkOptions {
 }
 
 const LIVENESS = { every: 30_000, timeout: 10_000 }
+const ADMISSION_TIMEOUT_MS = 15_000
 const KEEPALIVE_REPLY_MS = 5_000
 /** Refusals that another try would only repeat. */
 const FINAL: Refused['code'][] = ['elsewhere', 'bad-hello', 'bad-proof', 'version']
@@ -70,7 +71,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   refusal?: Refused
   private readonly options: LinkOptions
   private socket?: WebSocket
-  private pendingAdmission?: AbortController
+  private pendingAdmission?: { controller: AbortController; timeout: ReturnType<typeof setTimeout> }
   private reconnectAdmission?: { grant: ReconnectAdmission; accepted: boolean; reused?: true }
   private wanted = false
   private tries = 0
@@ -173,19 +174,31 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       try { this.openSocket(saved.grant.token); return }
       catch { this.reconnectAdmission = undefined }
     }
-    const pending = new AbortController()
-    this.pendingAdmission = pending
-    void this.options.admission(pending.signal).then(grant => {
-      if (this.pendingAdmission !== pending) return
-      if (typeof grant !== 'string') this.reconnectAdmission = { grant, accepted: false }
-      this.openSocket(typeof grant === 'string' ? grant : grant.token)
-      this.pendingAdmission = undefined
-    }).catch(() => {
-      if (this.pendingAdmission !== pending) return
-      this.pendingAdmission = undefined
+    const controller = new AbortController()
+    const failed = () => {
+      if (this.pendingAdmission?.controller !== controller) return
+      this.cancelAdmission()
       this.reconnectAdmission = undefined
       this.retryLater()
-    })
+    }
+    const timeout = setTimeout(failed, ADMISSION_TIMEOUT_MS)
+    timeout.unref?.()
+    this.pendingAdmission = { controller, timeout }
+    void this.options.admission(controller.signal).then(grant => {
+      if (this.pendingAdmission?.controller !== controller) return
+      if (typeof grant !== 'string') this.reconnectAdmission = { grant, accepted: false }
+      this.openSocket(typeof grant === 'string' ? grant : grant.token)
+      clearTimeout(timeout)
+      this.pendingAdmission = undefined
+    }).catch(failed)
+  }
+
+  private cancelAdmission(): void {
+    const pending = this.pendingAdmission
+    this.pendingAdmission = undefined
+    if (!pending) return
+    clearTimeout(pending.timeout)
+    pending.controller.abort()
   }
 
   private openSocket(token?: string): void {
@@ -284,8 +297,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private resetSocket(close: boolean): void {
-    this.pendingAdmission?.abort()
-    this.pendingAdmission = undefined
+    this.cancelAdmission()
     if (!this.reconnectAdmission?.accepted) this.reconnectAdmission = undefined
     const old = this.socket
     this.socket = undefined

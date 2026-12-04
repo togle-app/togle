@@ -339,7 +339,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       url: this.options.courier + '/pair', identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       admission: async signal => {
         const token = await this.options.account?.token()
-        if (!token) throw new Error('Sign in with the managing computer’s Togle account.')
+        if (!token || signal.aborted) throw new Error('Sign in with the managing computer’s Togle account.')
         return requestCloudflarePair(this.options.courier, attempt.room, identity, 'phone', token, signal)
       }
     })

@@ -73,6 +73,39 @@ test('stopping cancels a pending Cloudflare admission without opening a late soc
   expect(open).not.toHaveBeenCalled();
 });
 
+test('a stalled admission is aborted and a late ticket cannot replace its retry', async () => {
+  jest.spyOn(Math, 'random').mockReturnValue(0.5);
+  const attempts = [];
+  const { link, sockets } = fixture({
+    admission: signal => new Promise(resolve => attempts.push({ signal, resolve })),
+  });
+  try {
+    await jest.advanceTimersByTimeAsync(14_999);
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0].signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(attempts[0].signal.aborted).toBe(true);
+
+    // The original operation can stay pending even after its signal is aborted.
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(attempts).toHaveLength(2);
+    attempts[0].resolve('late-admission');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(0);
+
+    attempts[1].resolve('retry-admission');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].headers.Authorization).toBe('Bearer retry-admission');
+    welcome(sockets[0]);
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(attempts[1].signal.aborted).toBe(false);
+    expect(link.state).toBe('member');
+  } finally {
+    link.stop();
+  }
+});
+
 test('a phone opened offline reconnects as soon as a network returns before its first socket', async () => {
   const attempts = [];
   const { link, sockets, foreground, network, unsubscribe } = fixture({
