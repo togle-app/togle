@@ -31,7 +31,7 @@ function fixture(options = {}, initialNetwork = { type: 'wifi', isConnected: tru
   });
   const link = new CourierLink({
     url: 'ws://relay.test/v1', identity: { device: 'test-phone' }, kind: 'phone',
-    open: () => { const socket = new Socket(); sockets.push(socket); return socket; },
+    open: (_url, headers) => { const socket = new Socket(); socket.headers = headers; sockets.push(socket); return socket; },
     ...options,
   });
   link.start();
@@ -330,6 +330,48 @@ test('a dropped Cloudflare session starts reconnecting after a quarter second', 
     await jest.advanceTimersByTimeAsync(249);
     expect(sockets).toHaveLength(1);
     await jest.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+  } finally {
+    link.stop();
+  }
+});
+
+test('a quick reconnect reuses an accepted admission and requests a fresh one if rejected', async () => {
+  const admission = jest.fn()
+    .mockImplementationOnce(async () => ({ token: 'first-admission', reconnectUntil: Date.now() + 30_000, canReuse: () => true }))
+    .mockResolvedValue('fresh-admission');
+  const { link, sockets, network } = fixture({ admission });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    welcome(sockets[0]);
+    network('cellular');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(1);
+    expect(sockets[1].headers.Authorization).toBe('Bearer first-admission');
+
+    sockets[1].emit('close');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(sockets[2].headers.Authorization).toBe('Bearer fresh-admission');
+  } finally {
+    link.stop();
+  }
+});
+
+test.each([
+  { label: 'the previous socket never received a welcome', accepted: false, elapsed: 0, current: true },
+  { label: 'the reconnect window ended', accepted: true, elapsed: 30_000, current: true },
+  { label: 'the current device credentials changed', accepted: true, elapsed: 0, current: false },
+])('a reconnect requests a new admission when $label', async ({ accepted, elapsed, current }) => {
+  const admission = jest.fn(async () => ({ token: 'admission', reconnectUntil: Date.now() + 30_000, canReuse: () => current }));
+  const { link, sockets, network } = fixture({ admission, liveness: { every: 60_000, timeout: 10_000 } });
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    if (accepted) welcome(sockets[0]);
+    await jest.advanceTimersByTimeAsync(elapsed);
+    network('cellular');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(admission).toHaveBeenCalledTimes(2);
     expect(sockets).toHaveLength(2);
   } finally {
     link.stop();

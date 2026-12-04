@@ -6,6 +6,7 @@ export interface DeviceKeys { device: string; sign: string; agree: string }
 type SigningDevice = DeviceKeys & { signKey: string }
 type Member = DeviceKeys & { role: DeviceKind; issuedAt: number; expiresAt: number }
 export interface RelayPass { account: string; pass: string }
+export interface RelayAdmission { token: string; expiresAt: number; reconnectUntil?: number }
 
 const ROSTER_PURPOSE = 'togle-courier-roster-pass-v1'
 const DEVICE_PURPOSE = 'togle-courier-device-admission-v1'
@@ -113,18 +114,25 @@ function readAdmissionTiming(header: string | null): RelayAdmissionStages | unde
   if (Object.keys(stages).length) return stages
 }
 
-function admissionToken({ token, expiresAt }: Record<string, unknown>): string {
+function readAdmission({ token, expiresAt, reconnectUntil }: Record<string, unknown>): RelayAdmission {
+  const now = Date.now()
   if (typeof token !== 'string' || token.length > 4089 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(token) ||
-      typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+      typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
     throw new Error('The Cloudflare relay returned an invalid admission.')
   }
-  return token
+  const canReconnect = typeof reconnectUntil === 'number' && Number.isSafeInteger(reconnectUntil) &&
+    reconnectUntil > now && reconnectUntil < expiresAt
+  return { token, expiresAt, ...(canReconnect ? { reconnectUntil } : {}) }
 }
 
-export async function requestCloudflareAdmission(
+export async function requestCloudflareAdmission(...args: Parameters<typeof requestCloudflareAdmissionDetails>): Promise<string> {
+  return (await requestCloudflareAdmissionDetails(...args)).token
+}
+
+export async function requestCloudflareAdmissionDetails(
   relay: string, owner: DeviceKeys, credential: RelayPass, access: string | SigningDevice, signal: AbortSignal,
   timing?: (value: RelayAdmissionTiming) => void, post?: RelayPost
-): Promise<string> {
+): Promise<RelayAdmission> {
   const { account, pass } = credential
   const claim = { owner: publicDeviceKeys(owner), pass }
   const at = Date.now()
@@ -134,12 +142,12 @@ export async function requestCloudflareAdmission(
   const started = timing ? performance.now() : 0
   const reply = await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,
     'The Cloudflare relay could not admit this device.', post)
-  const token = admissionToken(reply.body)
+  const admission = readAdmission(reply.body)
   if (timing) {
     const requestMs = Math.round(performance.now() - started)
     timing({ requestMs, ...readAdmissionTiming(reply.headers.get('Server-Timing')) })
   }
-  return token
+  return admission
 }
 
 export async function requestCloudflarePair(
@@ -151,5 +159,5 @@ export async function requestCloudflarePair(
   const signature = signRelayText(identity, INVITE_PROOF + '\n' + JSON.stringify({ origin, invitation, guest, at }))
   const reply = await postToRelay(relay, '/invitations/admission', { invitation, guest, at, signature }, access, signal,
     'Togle could not open this invitation.')
-  return admissionToken(reply.body)
+  return readAdmission(reply.body).token
 }

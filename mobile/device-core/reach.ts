@@ -18,13 +18,13 @@ import { chatCursorToken } from '../../src/shared/chat-cursor-token'
 import { expandSessionCursor, fillRecentReport, isChatCursor, type ChatCursor, type PhoneQuery as WirePhoneQuery } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
-import { CourierError, CourierLink, type LinkOptions } from './link'
+import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
 import { applyTaskChanges, TASK_SYNC_FEATURES, validTaskChanges, type TaskListDelta, type TaskListRequest, type TaskSyncFeatures } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
-import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmission, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -383,12 +383,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       (this.admissionDenied || this.link?.refusal?.code === 'account' || !this.cloudflareMember())
   }
 
-  private async admitCloudflare(signal: AbortSignal): Promise<string> {
+  private async admitCloudflare(signal: AbortSignal): Promise<LinkAdmission> {
     const claim = this.cloudflareMember()
-    const token = await this.options.account?.token()
+    const token = claim && !signal.aborted ? await this.options.account?.token() : undefined
     if (!claim || !token || signal.aborted) throw new Error('Use an invitation from the managing computer.')
     try {
-      return await requestCloudflareAdmission(this.options.courier, claim.owner, claim.credential, token, signal)
+      const admission = await requestCloudflareAdmissionDetails(this.options.courier, claim.owner, claim.credential, token, signal)
+      if (admission.reconnectUntil === undefined) return admission.token
+      return { token: admission.token, reconnectUntil: admission.reconnectUntil,
+        canReuse: () => !this.admissionDenied && this.cloudflareMember()?.credential.pass === claim.credential.pass }
     } catch (error) {
       if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
         this.admissionDenied = true

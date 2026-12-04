@@ -41,13 +41,16 @@ export interface LinkEvents {
   forgotten: []
 }
 
+type ReconnectAdmission = { token: string; reconnectUntil: number; canReuse(): boolean }
+export type LinkAdmission = string | ReconnectAdmission
+
 export interface LinkOptions {
   url: string
   identity: Identity
   kind: DeviceKind
   /** Opens a socket (a test can hand its own). */
   open?: (url: string, headers?: Record<string, string>) => WebSocket
-  admission?: (signal: AbortSignal) => Promise<string>
+  admission?: (signal: AbortSignal) => Promise<LinkAdmission>
   /** How long to wait before each try after a drop. */
   delays?: number[]
   /** Timing for the liveness check. */
@@ -68,6 +71,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private readonly options: LinkOptions
   private socket?: WebSocket
   private pendingAdmission?: AbortController
+  private reconnectAdmission?: { grant: ReconnectAdmission; accepted: boolean; reused?: true }
   private wanted = false
   private tries = 0
   private retry?: ReturnType<typeof setTimeout>
@@ -100,6 +104,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.signIn = { account, ...(restart ? { restart: true } : {}) }
     this.wanted = true
     this.refusal = undefined
+    this.reconnectAdmission = undefined
     this.resetSocket(true)
     this.connect()
   }
@@ -107,6 +112,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   stop(): void {
     this.signIn = undefined
     this.welcome = undefined
+    this.reconnectAdmission = undefined
     this.wanted = false
     clearTimeout(this.retry)
     this.unwatch?.()
@@ -160,15 +166,24 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (!this.wanted) return
     if (this.options.kind === 'phone') this.unwatch ??= watchConnection(reason => this.wake(reason))
     if (!this.options.admission) { this.openSocket(); return }
+    const saved = this.reconnectAdmission
+    this.reconnectAdmission = undefined
+    if (saved?.accepted && saved.grant.reconnectUntil > Date.now() && saved.grant.canReuse()) {
+      this.reconnectAdmission = { grant: saved.grant, accepted: false, reused: true }
+      try { this.openSocket(saved.grant.token); return }
+      catch { this.reconnectAdmission = undefined }
+    }
     const pending = new AbortController()
     this.pendingAdmission = pending
-    void this.options.admission(pending.signal).then(token => {
+    void this.options.admission(pending.signal).then(grant => {
       if (this.pendingAdmission !== pending) return
-      this.openSocket(token)
+      if (typeof grant !== 'string') this.reconnectAdmission = { grant, accepted: false }
+      this.openSocket(typeof grant === 'string' ? grant : grant.token)
       this.pendingAdmission = undefined
     }).catch(() => {
       if (this.pendingAdmission !== pending) return
       this.pendingAdmission = undefined
+      this.reconnectAdmission = undefined
       this.retryLater()
     })
   }
@@ -210,10 +225,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       }
       case 'welcome':
-        // The token was for this one hello: a member from now on shows its key alone.
+        // The legacy sign-in token was only needed for the hello.
         this.signIn = undefined
         this.tries = 0
         this.welcome = frame
+        if (this.reconnectAdmission) this.reconnectAdmission.accepted = frame.member && frame.connection === 'on'
         this.rosterDue = false
         this.keepaliveUnavailable = false
         this.refusal = undefined
@@ -223,6 +239,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       case 'refused':
         this.refusal = frame
+        this.reconnectAdmission = undefined
         if (frame.code === 'account') this.signIn = undefined
         if (FINAL.includes(frame.code) || ((this.options.accountToken || this.options.admission) && frame.code === 'account')) {
           this.wanted = false
@@ -261,6 +278,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private resetSocket(close: boolean): void {
     this.pendingAdmission?.abort()
     this.pendingAdmission = undefined
+    if (!this.reconnectAdmission?.accepted) this.reconnectAdmission = undefined
     const old = this.socket
     this.socket = undefined
     this.probing = undefined
@@ -276,10 +294,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private closed(socket: WebSocket, close = false): void {
     if (socket !== this.socket) return
     const wasConnected = this.state === 'member' || this.state === 'guest'
+    const retryAdmission = this.reconnectAdmission?.reused && !this.reconnectAdmission.accepted
     this.resetSocket(close)
     if (!this.wanted) { if (this.state !== 'refused') this.set('off'); return }
     this.set('connecting')
-    this.retryLater(wasConnected)
+    if (retryAdmission) this.connect()
+    else this.retryLater(wasConnected)
   }
 
   private retryLater(wasConnected = false): void {
