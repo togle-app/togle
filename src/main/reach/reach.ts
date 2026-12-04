@@ -1746,12 +1746,22 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       }
       const revision = this.sharingRevision
-      if (!await this.rememberAction(pass.device + ':terminal:' + id, at + TERMINAL_REQUEST_MS)) throw new Error('Open the terminal again.')
-      if (!this.canHostTerminal(pass.device) || revision !== this.sharingRevision) throw new Error('Terminal access ended on the host.')
+      const link = this.link!
+      const welcome = link.welcome
+      const sameConnection = () => this.link === link && link.welcome === welcome
+      const canOpen = () => sameConnection() && revision === this.sharingRevision && this.canHostTerminal(pass.device)
+      const key = `${pass.device}:terminal:${id}`
+      const previous = this.seen.get(key)
+      if (previous !== undefined && previous >= this.now) throw new Error('Open the terminal again.')
+      const receipt = this.rememberAction(key, at + TERMINAL_REQUEST_MS)
+      const online = link.confirmPeerOnline(pass.device, 'computer')
+      if (!await receipt) throw new Error('Open the terminal again.')
+      if (!canOpen()) throw new Error('Terminal access ended on the host.')
       const frame = await this.terminalHost.open(pass.device, async () => {
-        const online = await this.link!.confirmPeerOnline(pass.device, 'computer')
+        const verified = await online
         if (!requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)) throw new Error(REQUEST_TIME_ERROR)
-        if (!online) throw new Error('Could not verify this desktop’s connection.')
+        if (!verified) throw new Error('Could not verify this desktop’s connection.')
+        if (!canOpen()) throw new Error('Terminal access ended on the host.')
         if ('review' in request) {
           const review = this.remoteStarts.get(`${pass.device}:${request.review}`)?.review
           const openReview = this.options.tasks?.reviewFolder
@@ -1771,9 +1781,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           if (revision !== this.sharingRevision || !this.canHostTerminal(pass.device)) return false
           try { return realpathSync(root) === workspace && realpathSync(task.folder) === folder } catch { return false }
         }
-        if (!allowed()) throw new Error('Terminal access ended on the host.')
+        if (!sameConnection() || !allowed()) throw new Error('Terminal access ended on the host.')
         return { terminal: await this.options.tasks!.terminal!(task.key, task.folder), allowed }
       }, request.cursor, request.resume)
+      if (!canOpen()) {
+        this.terminalHost.release(pass.device, frame.lease)
+        throw new Error('Terminal access ended on the host.')
+      }
       if (request.resume === undefined) {
         this.recordActivity(pass, 'review' in request ? 'Opened remote Terminal for folder review' : 'Opened remote Terminal')
         this.emit('changed')

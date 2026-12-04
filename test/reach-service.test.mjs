@@ -941,11 +941,13 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   let start = 0
   let live = false
   let notifyOutput
+  let opened = 0
   const writes = []
   const sizes = []
   tasks.terminal = async (key, folder) => {
     assert.equal(key, task.key)
     assert.equal(folder, root)
+    opened++
     let active = true
     return {
       stream: 's'.repeat(22),
@@ -965,7 +967,10 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const store = memoryStore()
   const save = store.write
   const activityWrite = Promise.withResolvers()
+  const receiptWrite = Promise.withResolvers()
+  let writingReceipt = false
   store.write = async (name, value) => {
+    if (name === 'reach-action-receipts') { writingReceipt = true; await receiptWrite.promise }
     if (name === 'reach-acted') await activityWrite.promise
     await save(name, value)
   }
@@ -994,17 +999,32 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await assert.rejects(phone.remoteTerminal(id, { op: 'open', task: task.key }), /unavailable/)
   await host.setTerminalAccess(desktop.state().me.device, true)
   await until(() => offered(desktop)?.[0] === task.key, 'the independently granted desktop')
+  const hostConnection = courier.online.get(id)
+  const sendToHost = hostConnection.send
+  let directory
+  hostConnection.send = frame => {
+    if (frame.t === 'ok' && frame.devices) { directory = frame; return }
+    sendToHost(frame)
+  }
   let first
   const opening = owner.remoteTerminal(id, { op: 'open', task: task.key })
     .then(frame => { first = frame })
   void opening.catch(() => undefined)
   try {
+    const available = await until(() => writingReceipt && directory, 'the relay check while saving the open receipt', 2000)
+    sendToHost(available)
+    await until(() => !host.link.waiting.has(available.id), 'the host to receive the directory reply')
+    assert.equal(opened, 0, 'an online viewer still needs a saved receipt')
+    receiptWrite.resolve()
     await until(() => first, 'Terminal to open while saving activity is held', 1500)
     assert.deepEqual(host.state().acted.map(({ device, name, what }) => ({ device, name, what })), [
       { device: owner.state().me.device, name: 'Terminal controller', what: 'Opened remote Terminal' }
     ])
     assert.equal(await store.read('reach-acted'), null)
   } finally {
+    hostConnection.send = sendToHost
+    if (directory && host.link.waiting.has(directory.id)) sendToHost(directory)
+    receiptWrite.resolve()
     activityWrite.resolve()
     await opening
   }
