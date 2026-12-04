@@ -7,6 +7,12 @@ const REST_MS = 250;
 /** An older host can turn away a read immediately while it is still sending an answer. */
 const TURNED_AWAY_MS = 4_000;
 const AGAIN_MS = 600;
+const MAX_ACTIVE_READS = 2;
+
+type ReadLine = {
+  active: number;
+  waiting: ((queuesReports: boolean) => Promise<void>)[];
+};
 
 const questionOf = (query: PhoneQuery) =>
   query.kind === 'session'
@@ -17,22 +23,37 @@ const pause = (ms: number) =>
   new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
- * A page can join the read its press started. Different reads of the same kind to one host run in order.
- * Older hosts need a pause between reads and one retry if they turn a queued read away quickly.
+ * A page can join the read its press started. Hosts with a report queue can take a second read while a reply is in flight.
+ * Older hosts read one at a time and need a pause before a queued read and a retry if they turn it away quickly.
  */
 export function shareReads(read: LoadReport, queuesReports?: (device: string) => boolean): LoadReport {
   const asked = new Map<string, Promise<PhoneReport>>();
-  const lines = new Map<string, Promise<void>>();
+  const lines = new Map<string, ReadLine>();
+
+  function sendWaiting(device: string, key: string, line: ReadLine) {
+    const canQueue = queuesReports?.(device) === true;
+    const limit = canQueue ? MAX_ACTIVE_READS : 1;
+    while (line.waiting.length && line.active < limit) {
+      const start = line.waiting.shift()!;
+      line.active++;
+      void start(canQueue).then(() => {
+        line.active--;
+        if (!line.active && !line.waiting.length) lines.delete(key);
+        else sendWaiting(device, key, line);
+      });
+    }
+  }
+
   return (device, query) => {
     const question = device + '\n' + questionOf(query);
     const same = asked.get(question);
     if (same) return same;
-    const line = device + '\n' + query.kind;
-    const before = lines.get(line);
-    const answer = (async () => {
-      if (!before) return read(device, query);
-      await before;
-      if (queuesReports?.(device)) return read(device, query);
+    const key = device + '\n' + query.kind;
+    const line = lines.get(key) ?? { active: 0, waiting: [] };
+    lines.set(key, line);
+    const waited = line.active > 0 || line.waiting.length > 0;
+    const send = async (canQueue: boolean) => {
+      if (!waited || canQueue) return read(device, query);
       await pause(REST_MS);
       const started = Date.now();
       try {
@@ -43,17 +64,14 @@ export function shareReads(read: LoadReport, queuesReports?: (device: string) =>
         await pause(AGAIN_MS);
         return read(device, query);
       }
-    })();
-    const done = answer.then(
-      () => undefined,
-      () => undefined,
-    );
-    asked.set(question, answer);
-    lines.set(line, done);
-    done.then(() => {
-      if (asked.get(question) === answer) asked.delete(question);
-      if (lines.get(line) === done) lines.delete(line);
+    };
+    const answer = new Promise<PhoneReport>((resolve, reject) => {
+      line.waiting.push(canQueue => send(canQueue).then(resolve, reject));
     });
+    asked.set(question, answer);
+    const clear = () => { asked.delete(question); };
+    void answer.then(clear, clear);
+    sendWaiting(device, key, line);
     return answer;
   };
 }

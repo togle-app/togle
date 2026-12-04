@@ -171,8 +171,7 @@ export function Workspace({
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
   const activeSession = tab === 'Agents' && !!selected && !!host;
   const canReply = connected && !!host?.canAct;
-  // One read at a time for each host and kind of report, and one read for the same question: a page that opens joins
-  // the read its press started (see shareReads).
+  // A page joins the read its press started. Overlapping reads depend on the host's report queue support.
   const loadReport = useMemo<LoadReport>(
     () =>
       shareReads(
