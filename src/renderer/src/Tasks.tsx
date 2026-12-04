@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
+import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
@@ -1175,6 +1176,19 @@ interface RowProps {
 }
 
 function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onTakeOver, onDragStart, onDragEnd, onPreview, onMenu }: RowProps) {
+  const canPreview = !selected && !!onPreview
+  const preview = useRef(onPreview)
+  preview.current = canPreview ? onPreview : undefined
+  const previewTimer = useRef<number>(undefined)
+  useEffect(() => {
+    if (canPreview) return () => window.clearTimeout(previewTimer.current)
+  }, [canPreview])
+  const cancelPreview = () => window.clearTimeout(previewTimer.current)
+  const schedulePreview = () => {
+    cancelPreview()
+    previewTimer.current = window.setTimeout(() => preview.current?.(), CHAT_PREVIEW_WAIT_MS)
+  }
+
   const local = 'runner' in task ? task : undefined
   const stoppedHere = task.mine && !task.terminal && (task.state === 'stopped' || task.state === 'failed')
   const elsewhere = !task.mine && !!(local ? local.pid : task.terminal)
@@ -1211,7 +1225,11 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
       })}
     >
       <button className={`task-row ${selected ? 'selected' : ''} ${onTakeOver ? 'with-action' : ''}`} data-state={task.state} data-needs={needsYou(task) ? 'you' : undefined}
-        aria-current={selected ? 'true' : undefined} onClick={onSelect} onFocus={onPreview} onPointerEnter={onPreview}>
+        aria-current={selected ? 'true' : undefined}
+        onClick={canPreview ? () => { cancelPreview(); onSelect() } : onSelect}
+        onFocus={canPreview ? schedulePreview : undefined} onBlur={canPreview ? cancelPreview : undefined}
+        onPointerEnter={canPreview ? event => { if (event.buttons === 0) schedulePreview() } : undefined}
+        onPointerLeave={canPreview ? cancelPreview : undefined} onPointerCancel={canPreview ? cancelPreview : undefined}>
         <StateMark kind={markOf(task)} />
         <span className="task-copy">
           <strong>{task.title}</strong>

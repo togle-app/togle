@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -7,6 +7,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Turn } from './motion';
@@ -369,6 +370,29 @@ function DeviceCard({
   const { s, colors } = useTheme();
   const deviceKey = JSON.stringify([device.device]);
   const expanded = !folded[deviceKey];
+  const canPreview = active && expanded && device.online && !!onPeek;
+  const preview = useRef({ tasks, onPeek });
+  preview.current = { tasks, onPeek: canPreview ? onPeek : undefined };
+  const pendingPreview = useRef<{ key: string; timer: ReturnType<typeof setTimeout> }>(undefined);
+  const cancelPreview = useCallback((key?: string) => {
+    const pending = pendingPreview.current;
+    if (!pending || (key !== undefined && key !== pending.key)) return;
+    clearTimeout(pending.timer);
+    pendingPreview.current = undefined;
+  }, []);
+  useEffect(() => {
+    if (canPreview) return cancelPreview;
+  }, [canPreview, cancelPreview]);
+  const schedulePreview = (key: string) => {
+    cancelPreview();
+    const timer = setTimeout(() => {
+      pendingPreview.current = undefined;
+      const latest = preview.current;
+      const task = latest.tasks.find(item => item.key === key);
+      if (task) latest.onPeek?.(task);
+    }, CHAT_PREVIEW_WAIT_MS);
+    pendingPreview.current = { key, timer };
+  };
   const server = device.role === 'server';
   const noSessions = server && !device.phoneReports
     ? 'Finish setup in the server terminal to share a project folder.'
@@ -454,8 +478,9 @@ function DeviceCard({
                       accessibilityHint={
                         'Opens the conversation on ' + device.name
                       }
-                      onPressIn={onPeek && (() => onPeek(item))}
-                      onPress={() => onOpen(item)}
+                      onPressIn={canPreview ? () => schedulePreview(item.key) : undefined}
+                      onPressOut={canPreview ? () => cancelPreview(item.key) : undefined}
+                      onPress={() => { cancelPreview(item.key); onOpen(item); }}
                       android_ripple={{ color: colors.line }}
                       style={({ pressed }) => [
                         styles.row,

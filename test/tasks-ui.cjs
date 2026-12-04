@@ -4703,6 +4703,35 @@ async function checkRemoteEarlierHistory(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteChatPreviewIntent(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true })
+  const row = title => `([...document.querySelectorAll('.task-row')].find(row => row.querySelector('strong').textContent === ${JSON.stringify(title)}))`
+  const nightly = row('Write the nightly report')
+  const color = row('Set the chart color')
+  const pointer = (target, event) => `${target}.dispatchEvent(new PointerEvent('${event}', { bubbles: true, pointerType: 'mouse' }))`
+  const focus = (target, event) => `${target}.dispatchEvent(new FocusEvent('${event}', { bubbles: true }))`
+  const reads = () => ui.calls('reachSession')
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.wait(`!!${nightly} && !!${color}`)
+    const before = (await reads()).length
+    await ui.evaluate(`${pointer(nightly, 'pointerover')}; ${pointer(nightly, 'pointerout')}; ${focus(color, 'focusin')}; ${focus(color, 'focusout')}`)
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal((await reads()).length, before, 'passing over a row or tabbing past it leaves Chat unread')
+
+    await ui.evaluate(pointer(color, 'pointerover'))
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachSession' && call.args[1] === 'codex:color')")
+    assert.equal((await reads()).length, before + 1, 'pausing over one session warms that conversation')
+
+    await ui.evaluate(`${pointer(color, 'pointerout')}; ${pointer(nightly, 'pointerover')}; ${nightly}.click()`)
+    await ui.wait("document.querySelector('.task-log')?.textContent.includes('Reading the logs')")
+    assert.deepEqual((await reads()).slice(before).map(call => call.args[1]), ['codex:color', 'hermes:report'])
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteChatBatchesUpdates(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true, remoteLiveHistory: true })
   const thread = 'document.querySelector(".task-log")'
@@ -5411,6 +5440,7 @@ app.whenReady().then(async () => {
     await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
+    await go(checkRemoteChatPreviewIntent)
     await go(checkRemoteChatBatchesUpdates)
     await go(checkRemoteBackgroundWork)
     await go(checkRemoteTerminalAttachments)

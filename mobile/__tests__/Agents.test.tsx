@@ -157,28 +157,43 @@ test('usage distinguishes a failed read from a successful report and can be retr
   await Renderer.act(() => tree.unmount());
 });
 
-test('a finger on a session asks for its conversation before the page opens', async () => {
+test('a pause previews a conversation and a canceled touch leaves it unread', async () => {
+  jest.useFakeTimers();
   const onPeek = jest.fn();
+  const onOpen = jest.fn();
   const host = device([task('a', 'website', 'working')]);
   let tree!: Renderer.ReactTestRenderer;
-  await Renderer.act(async () => {
-    tree = Renderer.create(
-      <Agents
-        devices={[host]}
-        active
-        loadReport={jest.fn()}
-        onPeek={onPeek}
-        onOpen={jest.fn()}
-      />,
-    );
-  });
-  const row = tree.root.findAll(
-    node =>
-      typeof node.props.onPressIn === 'function' &&
-      node.findAllByType(Text).some(child => child.props.children === 'Task a'),
-  )[0];
-  expect(row).toBeDefined();
-  await Renderer.act(async () => row.props.onPressIn());
-  expect(onPeek).toHaveBeenCalledWith(host, host.tasks[0]);
-  await Renderer.act(() => tree.unmount());
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(
+        <Agents devices={[host]} active loadReport={jest.fn()} onPeek={onPeek} onOpen={onOpen} />,
+      );
+    });
+    const row = tree.root.findAll(
+      node =>
+        typeof node.props.onPressIn === 'function' &&
+        node.findAllByType(Text).some(child => child.props.children === 'Task a'),
+    )[0];
+    expect(row).toBeDefined();
+
+    await Renderer.act(async () => row.props.onPressIn());
+    await Renderer.act(async () => jest.advanceTimersByTime(120));
+    expect(onPeek).not.toHaveBeenCalled();
+    await Renderer.act(async () => row.props.onPressOut());
+    await Renderer.act(async () => jest.advanceTimersByTime(180));
+    expect(onPeek).not.toHaveBeenCalled();
+
+    await Renderer.act(async () => row.props.onPressIn());
+    await Renderer.act(async () => jest.advanceTimersByTime(180));
+    expect(onPeek).toHaveBeenCalledWith(host, host.tasks[0]);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    await Renderer.act(async () => { row.props.onPressIn(); row.props.onPress(); });
+    expect(onOpen).toHaveBeenCalledWith(host, host.tasks[0]);
+    await Renderer.act(async () => jest.advanceTimersByTime(180));
+    expect(onPeek).toHaveBeenCalledTimes(1);
+  } finally {
+    await Renderer.act(() => tree?.unmount());
+    jest.useRealTimers();
+  }
 });

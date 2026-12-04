@@ -8,6 +8,7 @@ export const CLOUDFLARE_RETRY_DELAYS = [250, ...RELAY_RETRY_DELAYS.slice(1)]
 export const RELAY_HANDSHAKE_TIMEOUT_MS = 15_000
 export const RESUME_TIMEOUT_MS = 5_000
 export const NETWORK_CHECK_TIMEOUT_MS = 2_000
+export const CHAT_PREVIEW_WAIT_MS = 180
 const CHAT_UPDATE_INTERVAL_MS = 2_000
 
 /** Read the first streaming update immediately and combine the rest until the next read. */
