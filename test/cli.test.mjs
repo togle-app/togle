@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -87,6 +88,60 @@ const run = async (argv, { dataFolder, cwd = os.tmpdir(), stdin = null } = {}) =
   const code = await T.runCli(argv, { cwd, env: { TOGLE_DATA: dataFolder }, stdin: async () => stdin, out: (t) => out.push(t), err: (t) => err.push(t) })
   return { code, out: out.join(''), err: err.join('') }
 }
+
+test('Linux host setup requires an explicit Terminal grant and keeps a saved grant', async () => {
+  const dataFolder = scratch()
+  const project = scratch()
+  const device = 'managing-desktop'
+  let host, configured
+  const server = new T.ChannelServer({
+    address: T.channelAddress(dataFolder),
+    secret: await T.loadSecret(dataFolder),
+    handlers: {
+      'host-status': async () => host,
+      'host-setup': async body => {
+        configured = JSON.parse(body)
+        return { ...host, folder: configured.folder, terminalSetup: { ...host.terminalSetup, allowed: configured.terminalAccess.on } }
+      }
+    }
+  })
+  const terminal = 'data:text/javascript,' + encodeURIComponent('process.stdin.isTTY = true; process.stdout.isTTY = true')
+  const cli = path.join(import.meta.dirname, '.build/headless-cli.mjs')
+  await server.listen()
+  try {
+    for (const [saved, answer, enabled] of [[false, '', false], [false, 'y', true], [true, '', true]]) {
+      host = {
+        online: true, standing: 'member', name: 'Build server', setupAvailable: true,
+        folder: saved ? project : undefined, canAct: saved,
+        terminalSetup: { device, name: 'Managing desktop', allowed: saved }
+      }
+      configured = undefined
+      const output = await new Promise((resolve, reject) => {
+        const answers = [
+          ['Project folder [', '\n'],
+          ['Enable remote control?', '\n'],
+          ['Allow remote Terminal from Managing desktop?', answer + '\n']
+        ]
+        const child = execFile(process.execPath, ['--import', terminal, cli, 'setup'], {
+          cwd: project, env: { ...process.env, TOGLE_DATA: dataFolder }, timeout: 8_000, windowsHide: true
+        }, (error, stdout) => error ? reject(error) : resolve(stdout))
+        let heard = ''
+        child.stdout.on('data', text => {
+          heard += text
+          const next = answers[0]
+          if (!next || !heard.includes(next[0])) return
+          answers.shift()
+          child.stdin.write(next[1])
+        })
+      })
+      assert.deepEqual(configured?.terminalAccess, { device, on: enabled })
+      assert.equal(configured.actions, true)
+      assert.ok(output.includes(`Allow remote Terminal from Managing desktop? ${saved ? '[Y/n]' : '[y/N]'}:`))
+    }
+  } finally {
+    await server.close()
+  }
+})
 
 test('togle run starts a task in the running Togle, which follows the agent’s own settings for what it asks', async () => {
   const running = await togle()

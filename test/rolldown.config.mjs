@@ -14,6 +14,12 @@ export default [
     resolve: { alias: { '@shared': shared, electron: path.join(here, 'electron.mjs') } }
   },
   {
+    input: path.resolve(here, '../src/main/cli/headless.ts'),
+    output: { file: path.join(here, '.build/headless-cli.mjs'), format: 'esm' },
+    platform: 'node',
+    resolve: { alias: { '@shared': shared } }
+  },
+  {
     input: path.resolve(here, '../src/renderer/src/audio/capture.ts'),
     output: { file: path.join(here, '.build/capture.mjs'), format: 'esm' },
     platform: 'node',

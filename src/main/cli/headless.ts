@@ -263,7 +263,7 @@ async function setup(reconfigure = false): Promise<void> {
     let terminalAccess: { device: string; on: boolean } | undefined
     if (actions && host.terminalSetup) {
       say('Remote Terminal lets this desktop start tasks in the shared project. It can type in shared agent terminals, including commands and approval prompts, and approve supported requests in Chat.')
-      const allow = await askYesNo(`Allow remote Terminal from ${desktopName(host.terminalSetup.name)}?`, !host.folder || host.terminalSetup.allowed)
+      const allow = await askYesNo(`Allow remote Terminal from ${desktopName(host.terminalSetup.name)}?`, host.terminalSetup.allowed)
       if (allow === undefined) return resumeSetup()
       terminalAccess = { device: host.terminalSetup.device, on: allow }
     }
