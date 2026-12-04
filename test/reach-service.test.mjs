@@ -533,7 +533,8 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
     await until(() => listingStarted, 'the VPS to start listing tasks for the shared folder')
     await resetHost.setSharedFolder(null)
     finishListing()
-    await until(() => !resetHost.sharing, 'the task list refresh to finish after withdrawing the folder')
+    const readerId = controller.state().me.device
+    await until(() => !resetHost.sharing && !resetHost.taskPeers.get(readerId)?.sending, 'the task list refresh to finish after withdrawing the folder')
     assert.deepEqual(delivered, [], 'a list fetched before sharing was withdrawn never leaves the VPS')
   } finally {
     finishListing()
@@ -541,7 +542,7 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
 })
 
-test('task sharing starts immediately, sends to both devices and combines changes during a slow delivery', { timeout: 15_000 }, async t => {
+test('task sharing keeps the desktop up to date during a slow phone delivery', { timeout: 15_000 }, async t => {
   const relay = await fakeCourier({ tokens: new Map([['token-fast-tasks', 'fast-tasks']]) })
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-fast-task-sharing-')))
   t.after(async () => { await relay.close(); await rm(folder, { recursive: true, force: true }) })
@@ -571,48 +572,51 @@ test('task sharing starts immediately, sends to both devices and combines change
     snapshots.push(task.title)
     return structuredClone(tasks.tasks)
   }
-  const desktopConnection = relay.online.get(controller.state().me.device)
-  const sendToDesktop = desktopConnection.send
-  let desktopDelivery = false
-  desktopConnection.send = frame => {
+  const phoneConnection = relay.online.get(phone.state().me.device)
+  const sendToPhone = phoneConnection.send
+  const phoneTitles = []
+  phoneConnection.send = frame => {
     if (frame.t === 'box' && frame.box.from === hostId) {
-      const note = unlock(controller.keyFor(controller.book.get(hostId)), frame.box)
-      const rows = note.kind === 'tasks' ? note.tasks : note.kind === 'task-changes' ? [...note.changed, ...(note.status ?? [])] : []
-      if (rows.some(item => item.key === task.key && item.title === 'First update')) desktopDelivery = true
+      const note = unlock(phone.keyFor(phone.book.get(hostId)), frame.box)
+      const row = note.kind === 'tasks' && note.tasks.find(item => item.key === task.key)
+      if (row) phoneTitles.push(row.title)
     }
-    sendToDesktop(frame)
+    sendToPhone(frame)
   }
   const connection = relay.online.get(hostId)
   const send = connection.send
   let held
   connection.send = frame => {
-    if (frame.t === 'ok' && frame.queued === false && desktopDelivery && !held) { held = frame; return }
+    if (frame.t === 'ok' && frame.queued === false && phoneTitles.length && !held) { held = frame; return }
     send(frame)
   }
   try {
     task.title = 'First update'
     host.tasksChanged()
     assert.deepEqual(snapshots, ['First update'], 'the first listing starts without waiting for the batching timer')
-    await until(() => held && sharedTask(controller)?.title === 'First update', 'the desktop update and outstanding relay acknowledgement')
-    await until(() => sharedTask(phone)?.title === 'First update', 'the phone update while the desktop acknowledgement is held', 2000)
+    await until(() => held && bothSee('First update'), 'both updates and the outstanding phone acknowledgement')
     assert.equal(sharedTask(controller).line, task.line)
     assert.equal(sharedTask(phone).line, '')
 
     task.title = 'Intermediate update'
     host.tasksChanged()
+    task.title = 'Second update'
+    host.tasksChanged()
+    await until(() => sharedTask(controller)?.title === 'Second update', 'the desktop update while the phone acknowledgement is held', 2000)
     task.title = 'Latest update'
     host.tasksChanged()
-    await new Promise(resolve => setTimeout(resolve, 450))
-    assert.deepEqual(snapshots, ['First update'], 'a newer listing waits while the previous delivery is outstanding')
-    assert.ok(bothSee('First update'))
+    await until(() => sharedTask(controller)?.title === 'Latest update', 'another desktop update before the phone acknowledgement', 2000)
+    assert.deepEqual(phoneTitles, ['First update'])
+    assert.deepEqual(snapshots, ['First update', 'Second update', 'Latest update'])
 
     connection.send = send
     send(held)
-    await until(() => bothSee('Latest update') && !host.sharing, 'the combined update on both devices after the acknowledgement')
-    assert.deepEqual(snapshots, ['First update', 'Latest update'])
+    await until(() => bothSee('Latest update') && !host.sharing, 'the phone to catch up after the acknowledgement')
+    assert.deepEqual(phoneTitles, ['First update', 'Latest update'])
+    assert.deepEqual(snapshots, ['First update', 'Second update', 'Latest update', 'Latest update'])
   } finally {
     connection.send = send
-    desktopConnection.send = sendToDesktop
+    phoneConnection.send = sendToPhone
     host.stop()
     controller.stop()
     phone.stop()

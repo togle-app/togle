@@ -134,7 +134,7 @@ const START_RECEIPT_MS = 24 * 60 * 60_000
 const REPORT_QUEUE_LIMIT = 8
 const CHAT_CURSOR_LIMIT = 128
 type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number; expires: number }
-type TaskSharing = { timer?: ReturnType<typeof setTimeout>; sending: boolean; again: boolean }
+type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskPeer = {
@@ -142,6 +142,7 @@ type TaskPeer = {
   greeted?: true
   sent?: { at: number; revision: number; snapshot: string; metadata: string; tasks: RemoteTask[] }
   sending?: Promise<void>
+  updatePending?: boolean
   requested?: Promise<void>
   recovery?: { at: number; timer?: ReturnType<typeof setTimeout> }
 }
@@ -1148,28 +1149,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
 
   /** Share the first change right away and combine changes that arrive between snapshots. */
   tasksChanged(): void {
-    if (this.standing !== 'member' || !this.options.tasks || !this.online.size) return
-    if (this.sharing) {
-      this.sharing.again = true
-      return
-    }
-    const sharing: TaskSharing = { sending: true, again: false }
-    this.sharing = sharing
-    const finish = () => {
-      if (this.sharing !== sharing || sharing.timer || sharing.sending) return
-      this.sharing = undefined
-      if (sharing.again) this.tasksChanged()
-    }
-    sharing.timer = setTimeout(() => {
-      sharing.timer = undefined
-      finish()
-    }, TASKS_WAIT_MS)
-    sharing.timer.unref?.()
-    // Changes wait for both the batching window and the previous snapshot's delivery.
-    void this.shareTasks().catch(() => { /* Reconcile on the next change or when a peer asks for its current list. */ }).finally(() => {
-      sharing.sending = false
-      finish()
-    })
+    this.shareTasks(true)
   }
 
   /** Sends an action to the device that owns the task and waits for its receipt. */
@@ -2212,7 +2192,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const publish = () => this.publishTasks(pass, peer, read, revision, allowChanges)
     const sending = peer.sending ? peer.sending.catch(() => undefined).then(publish) : publish()
     peer.sending = sending
-    return sending.finally(() => { if (peer.sending === sending) peer.sending = undefined })
+    return sending.finally(() => {
+      if (peer.sending !== sending) return
+      peer.sending = undefined
+      if (peer.updatePending && this.taskPeers.get(pass.device) === peer) this.shareTasks()
+    })
   }
 
   private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number, allowChanges: boolean): Promise<void> {
@@ -2349,19 +2333,40 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       : scoped
   }
 
-  private async shareTasks(): Promise<void> {
-    if (this.standing !== 'member' || !this.options.tasks) return
+  private shareTasks(changed = false): void {
+    if (this.standing !== 'member' || !this.options.tasks || !this.online.size) return
+    if (this.sharing) {
+      if (changed) this.sharing.again = true
+      return
+    }
     const revision = this.sharingRevision
-    const peers = [...this.online].flatMap(device => {
-      const pass = this.book?.trusted(device, this.now)
+    const ready: Pass[] = []
+    for (const device of this.online) {
+      const pass = this.book?.get(device)
       // A server only runs agents: it doesn't see the person's other devices.
-      return pass && pass.role !== 'server' && this.connectedDevice(pass.device, pass.role) ? [pass] : []
-    })
-    if (!peers.length) return
+      if (!pass || pass.role === 'server') continue
+      const peer = this.taskPeers.get(device)
+      if (!changed && !peer?.updatePending) continue
+      // A device with an outstanding send only needs the latest task list when it can catch up.
+      if (peer?.sending) { peer.updatePending = true; continue }
+      if (peer) peer.updatePending = false
+      if (this.connectedDevice(device, pass.role)) ready.push(pass)
+    }
+    if (!ready.length) return
+
+    const sharing: TaskSharing = {
+      again: false,
+      timer: setTimeout(() => {
+        if (this.sharing !== sharing) return
+        this.sharing = undefined
+        this.shareTasks(sharing.again)
+      }, TASKS_WAIT_MS)
+    }
+    this.sharing = sharing
+    sharing.timer.unref?.()
     let list: Promise<TaskView[]> | undefined
     const read = () => list ??= this.localTasks()
-    // Finish this snapshot's sends before the next snapshot starts.
-    await Promise.allSettled(peers.map(pass => this.sendTasks(pass, { updated: read, revision })))
+    for (const pass of ready) void this.sendTasks(pass, { updated: read, revision }).catch(() => undefined)
   }
 
   private acceptTaskReport(report: DeviceTasks): void {
