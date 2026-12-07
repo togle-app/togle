@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { rolldown } from 'rolldown'
+import { installers, pinnedReleaseKey } from './release-key.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const require = createRequire(import.meta.url)
@@ -68,6 +69,8 @@ try {
     }
   }
   await fs.writeFile(path.join(staged, 'togle-beta'), '#!/bin/sh\nset -eu\nroot=$(dirname "$(readlink -f "$0")")\nexec "$root/node" "$root/cli.mjs" "$@"\n', { mode: 0o755 })
+  const releaseKey = pinnedReleaseKey()
+  if (releaseKey) await fs.writeFile(path.join(staged, 'install-host.sh'), installers(releaseKey, `v${version}`).sh)
   // Check the packaged native module against the runtime that ships beside it.
   execFileSync(path.join(staged, 'node'), ['-e', "require('./node_modules/node-pty')"], { cwd: staged })
   execFileSync(path.join(staged, 'togle-beta'), ['--help'], { cwd: staged })

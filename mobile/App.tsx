@@ -31,6 +31,7 @@ import {
   useTheme,
 } from './src/ui';
 import { Workspace } from './src/Workspace';
+import { UpdateSettings, useAndroidUpdates } from './src/UpdateSettings';
 
 const logo = require('./assets/togle.png');
 // The plan the account service gave last time, kept on the phone under the account's name.
@@ -68,6 +69,8 @@ function Togle() {
   const [retry, setRetry] = useState(0);
   const [planRetry, setPlanRetry] = useState(0);
   const [showAccount, setShowAccount] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const updateSettings = useAndroidUpdates();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
   const userId = session?.user.id;
@@ -233,29 +236,32 @@ function Togle() {
           <Image source={logo} style={s.logo} />
           <Text style={s.wordmark}>Togle</Text>
         </View>
-        {email && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Togle account"
-            accessibilityState={{ expanded: showAccount }}
-            onPress={openAccount}
-            android_ripple={{
-              color: colors.line,
-              borderless: true,
-              radius: 22,
-            }}
-            style={styles.account}
-          >
-            <View style={[styles.avatar, { backgroundColor: colors.tint }]}>
-              <Text
-                maxFontSizeMultiplier={1.4}
-                style={[s.small, { color: colors.accent }]}
-              >
-                {email.slice(0, 2).toUpperCase()}
-              </Text>
-            </View>
-          </Pressable>
-        )}
+        <View style={styles.headerControls}>
+          {updateSettings ? <Button title="Settings" link onPress={() => setShowSettings(true)} /> : null}
+          {email && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Togle account"
+              accessibilityState={{ expanded: showAccount }}
+              onPress={openAccount}
+              android_ripple={{
+                color: colors.line,
+                borderless: true,
+                radius: 22,
+              }}
+              style={styles.account}
+            >
+              <View style={[styles.avatar, { backgroundColor: colors.tint }]}>
+                <Text
+                  maxFontSizeMultiplier={1.4}
+                  style={[s.small, { color: colors.accent }]}
+                >
+                  {email.slice(0, 2).toUpperCase()}
+                </Text>
+              </View>
+            </Pressable>
+          )}
+        </View>
       </View>
       {session === undefined ? (
         <View style={s.loading}>
@@ -314,11 +320,18 @@ function Togle() {
           </Sheet>
         </>
       )}
+      {updateSettings ? (
+        <Sheet open={showSettings} onClose={() => setShowSettings(false)}>
+          <UpdateSettings {...updateSettings} />
+          <Button title="Close" link onPress={() => setShowSettings(false)} />
+        </Sheet>
+      ) : null}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  headerControls: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   // A 48 target around the 34 circle of the design.
   account: {
     width: 48,

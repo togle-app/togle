@@ -7,7 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { generate, sign, writeUpdateManifest } from '../scripts/release-key.mjs'
 
-const { Updates, newer, assetFor, releaseFeed, prepareMacUpdate } = await import('./.build/togle.mjs')
+const { Updates, HostUpdates, newer, assetFor, releaseFeed, prepareMacUpdate } = await import('./.build/togle.mjs')
 const { key, pub } = generate()
 const manifestName = 'togle-update.json'
 const togle = Buffer.from('a simulated Togle installer')
@@ -237,4 +237,57 @@ test('the release tool binds a signed installer to its release tag', async t => 
   writeUpdateManifest(key, tag, folder, [asset])
   await updates.check()
   assert.equal(updates.status().phase, 'ready')
+})
+
+test('a Linux host schedules only a verified update and checks for work again at restart', async t => {
+  const current = '0.1.0-beta.22', next = '0.1.0-beta.23'
+  const asset = `Togle-${next}-linux-${process.arch}-host.tar.gz`
+  const catalog = feed(release(`v${next}`, { [asset]: togle }))
+  const signature = Promise.withResolvers()
+  const jobs = []
+  let idle = false
+  let allowed = true
+  const updates = new HostUpdates(current, (version, ticket, mode) => {
+    const child = new EventEmitter()
+    child.unref = () => {}
+    child.kill = () => { child.killed = true }
+    jobs.push({ version, ticket, mode, child })
+    return child
+  }, () => idle, () => {}, {
+    key: pub, fetch: async url => {
+      if (url.endsWith('.sig')) await signature.promise
+      return catalog.fetch(url)
+    }
+  })
+  t.after(() => updates.close())
+
+  const check = updates.check()
+  assert.equal(updates.status().phase, 'checking')
+  assert.throws(() => updates.request(next, 'when-idle', () => allowed), /unavailable/)
+  signature.resolve()
+  assert.deepEqual(await check, { current, available: next, phase: 'available', canUpdate: true })
+  assert.equal(catalog.calls.some(url => url.endsWith('.tar.gz')), false)
+  assert.throws(() => updates.request(next, 'now', () => allowed), /host is in use/)
+
+  updates.request(next, 'when-idle', () => allowed)
+  assert.equal(updates.status().phase, 'queued')
+  assert.throws(() => updates.request(next, 'when-idle', () => allowed), /already scheduled/)
+  const job = jobs[0]
+  assert.equal(updates.handoff(job.ticket, next), 'busy')
+  idle = true
+  allowed = false
+  assert.throws(() => updates.handoff(job.ticket, next), /no longer authorized/)
+  job.child.emit('exit', 1)
+  assert.deepEqual(updates.status(), { current, available: next, phase: 'failed', canUpdate: true })
+
+  allowed = true
+  updates.request(next, 'now', () => allowed)
+  idle = false
+  const retry = jobs[1]
+  assert.equal(updates.handoff(retry.ticket, next), 'busy')
+  assert.throws(() => updates.handoff(job.ticket, next), /no longer authorized/)
+  idle = true
+  assert.equal(updates.handoff(retry.ticket, next), 'ready')
+  updates.close()
+  assert.equal(retry.child.killed, undefined, 'the staged installer survives the host shutdown')
 })

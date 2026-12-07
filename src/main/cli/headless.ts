@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { version } from '../../../package.json'
+import type { HostUpdateStatus } from '@shared/updates'
 import { askChannel, ChannelUnavailable } from '../channel/client'
 import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
 import { runCli } from './togle'
@@ -23,6 +24,7 @@ type HostStatus = {
   standing: 'alone' | 'member' | 'removed'
   connection?: 'on' | 'off' | 'needs-pro'
   name: string
+  version?: string
   folder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean
@@ -52,6 +54,7 @@ async function request<T>(kind: string, body: object = {}, timeoutMs = 5_000): P
 
 function status(host: HostStatus) {
   say(`Togle is running on ${host.name}.`)
+  if (host.version) say(`Host version: ${host.version}`)
   let connection = 'waiting to pair'
   if (host.online) connection = 'connected'
   else if (host.standing === 'member') {
@@ -281,6 +284,21 @@ async function main([command, ...args]: string[]) {
   if (command === '--version' && !args.length) return say(version)
   if (command === 'start' && !args.length) return status(await runningHost())
   if (command === 'status' && !args.length) return status(await request<HostStatus>('host-status'))
+  if (command === 'update' && (!args.length || (args.length === 1 && ['--check', '--when-idle'].includes(args[0])))) {
+    const mode = args[0] === '--check' ? 'check' : args[0] === '--when-idle' ? 'when-idle' : 'now'
+    const update = await request<HostUpdateStatus>('host-updates', { mode }, 60_000)
+    if (mode === 'check') {
+      say(`Host version: ${update.current}`)
+      say(update.available ? `Update available: ${update.available}` : update.phase === 'failed'
+        ? 'Could not check for a signed update.' : update.canUpdate ? 'No newer signed host build is available.' : 'Use the Togle Beta installer to update this host.')
+    } else say(mode === 'when-idle' ? `Togle ${update.available} will install when the host is idle.` : `Installing Togle ${update.available}.`)
+    return
+  }
+  if (command === 'update-handoff' && args.length === 2) {
+    const handoff = await request<{ busy: boolean }>('host-update-handoff', { version: args[0], ticket: args[1] })
+    if (handoff.busy) process.exitCode = 75
+    return
+  }
   if (command === 'shutdown' && !args.length) {
     await request('host-shutdown')
     say('Togle is shutting down.')
@@ -390,6 +408,8 @@ async function main([command, ...args]: string[]) {
 togle-beta setup                  Set up or change this server
 togle-beta start                  Start Togle in the background
 togle-beta status                 Check if Togle is running and paired
+togle-beta update [--check|--when-idle]
+                                   Check or install a signed host update
 togle-beta shutdown               Shut down the background host
 togle-beta pair                   Pair with your managing computer
 togle-beta share <folder|--off>   Set the folder available to paired devices

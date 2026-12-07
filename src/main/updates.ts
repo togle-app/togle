@@ -2,37 +2,15 @@ import { createHash, verify as verifySignature } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { UpdateChannel, UpdateState } from '@shared/updates'
+import { releaseCandidates, releaseFeed, signedAsset, UPDATE_MANIFEST, versionOf, type ReleaseAsset } from '@shared/update-release'
 import { betaBuild } from './release-channel'
 
 export type { UpdateChannel, UpdatePhase, UpdateState } from '@shared/updates'
+export { newer, releaseFeed, type ReleaseAsset } from '@shared/update-release'
 
-const RELEASES = 'https://api.github.com/repos/togle-app/togle/releases'
-const MANIFEST = 'togle-update.json'
-const VERSION = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/
 const digestOf = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
 
-export interface ReleaseAsset { name: string; browser_download_url: string }
-interface Release { tag_name: string; assets: ReleaseAsset[]; prerelease?: boolean; draft?: boolean }
 type Target = 'desktop' | 'host'
-
-/** Public releases use GitHub's stable feed. Beta follows published prereleases from the same repository. */
-export function releaseFeed(channel: UpdateChannel): string {
-  return channel === 'beta' ? `${RELEASES}?per_page=50` : `${RELEASES}/latest`
-}
-
-function versionOf(value: string): number[] | undefined {
-  const match = VERSION.exec(value)
-  if (!match) return
-  const version = match.slice(1, 4).map(Number).concat(match[4] === undefined ? Infinity : Number(match[4]))
-  if (version.slice(0, match[4] === undefined ? 3 : 4).every(Number.isSafeInteger)) return version
-}
-
-export function newer(candidate: string, current: string): boolean {
-  const next = versionOf(candidate), installed = versionOf(current)
-  if (!next || !installed) return false
-  const firstDifference = next.findIndex((part, index) => part !== installed[index])
-  return firstDifference >= 0 && next[firstDifference] > installed[firstDifference]
-}
 
 /** Find an artifact that names the requested version and platform exactly. */
 export function assetFor(platform: NodeJS.Platform, arch: string, assets: ReleaseAsset[], tag: string, target: Target = 'desktop'): ReleaseAsset | undefined {
@@ -51,15 +29,6 @@ export function assetFor(platform: NodeJS.Platform, arch: string, assets: Releas
   return assets.find(asset => names.includes(asset.name))
 }
 
-function published(value: unknown, channel: UpdateChannel): value is Release {
-  if (!value || typeof value !== 'object') return false
-  const release = value as Partial<Release>
-  if (release.draft || typeof release.tag_name !== 'string' || !Array.isArray(release.assets) || !release.tag_name.startsWith('v')) return false
-  const version = versionOf(release.tag_name)
-  return !!version && (channel === 'beta' ? release.prerelease === true && version[3] !== Infinity
-    : release.prerelease !== true && version[3] === Infinity)
-}
-
 export interface UpdateOptions {
   current: string
   key: string
@@ -71,6 +40,7 @@ export interface UpdateOptions {
   platform?: NodeJS.Platform
   arch?: string
   target?: Target
+  downloadOnCheck?: boolean
   nativeMac?: boolean
   now?: () => number
 }
@@ -131,16 +101,12 @@ export class Updates {
         return
       }
       if (!response.ok) throw new Error(`The release list answered ${response.status}.`)
-      const document: unknown = await response.json()
-      if ((!Array.isArray(document) && !document) || typeof document !== 'object') throw new Error('The release list is unavailable.')
-      const candidates = (Array.isArray(document) ? document : [document])
-        .filter((item): item is Release => published(item, this.channel) && newer(item.tag_name, this.options.current))
-        .sort((a, b) => newer(a.tag_name, b.tag_name) ? -1 : newer(b.tag_name, a.tag_name) ? 1 : 0)
+      const candidates = releaseCandidates(await response.json(), this.channel, this.options.current)
       for (const release of candidates) {
         const assets = release.assets.filter(asset => asset && typeof asset.name === 'string' && typeof asset.browser_download_url === 'string')
         const build = assetFor(this.platform, this.arch, assets, release.tag_name, this.options.target)
-        const manifest = assets.find(asset => asset.name === MANIFEST)
-        const signature = assets.find(asset => asset.name === MANIFEST + '.sig')
+        const manifest = assets.find(asset => asset.name === UPDATE_MANIFEST)
+        const signature = assets.find(asset => asset.name === UPDATE_MANIFEST + '.sig')
         if (!build || !manifest || !signature) continue
         await this.stage(release.tag_name, build, manifest, signature, checkedAt)
         return
@@ -193,11 +159,13 @@ export class Updates {
       this.set({ phase: 'refused', version, checkedAt, message: 'Togle could not verify the release signature.' })
       return
     }
-    const release = JSON.parse(metadata.toString('utf8')) as { schema?: number; tag?: string; assets?: Record<string, { sha256?: string; size?: number }> } | null
-    const entry = release?.assets?.[build.name]
-    if (release?.schema !== 1 || release.tag !== tag || typeof entry?.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256) ||
-      typeof entry.size !== 'number' || !Number.isSafeInteger(entry.size) || entry.size <= 0) {
+    const entry = signedAsset(JSON.parse(metadata.toString('utf8')), tag, build.name)
+    if (!entry) {
       this.set({ phase: 'refused', version, checkedAt, message: 'The signed release details do not match this installer.' })
+      return
+    }
+    if (this.options.downloadOnCheck === false) {
+      this.set({ phase: 'available', version, checkedAt })
       return
     }
     if (this.staged?.version === version && this.staged.digest === entry.sha256 && (await fs.stat(this.staged.file).catch(() => undefined))?.isFile()) {

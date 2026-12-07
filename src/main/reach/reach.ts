@@ -15,6 +15,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
+import { isHostUpdateStatus, versionOf } from '@shared/update-release'
+import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
@@ -97,6 +99,7 @@ export interface ReachOptions {
   name: () => string
   account?: StudioAccount
   tasks?: ReachTasks
+  hostUpdates?: { status(): HostUpdateStatus; request(version: string, mode: HostUpdateMode, allowed: () => boolean): void }
   attachmentFolder?: string
   /** Opt-in for listed Codex answers from paired controllers in the private pilot. */
   phonePilot?: boolean
@@ -119,14 +122,16 @@ export interface ReachOptions {
 
 /** What passes between two devices, inside a locked box. */
 type CheckStart = { what: 'check-start'; id: string; token: string }
+type UpdateHost = { what: 'update-host'; version: string; mode: HostUpdateMode }
 type AttachmentData = string | Buffer
-type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
+type DeviceAction = RemoteAct | RemoteStart | CheckStart | UpdateHost | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
 type Note =
   | ({ kind: 'book'; book: BookData; relayPass?: RelayPass } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
   | TaskListRequest
   | ChatFollowNote
+  | { kind: 'host-update'; status: HostUpdateStatus; at: number }
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
@@ -314,6 +319,8 @@ export class Reach extends EventEmitter<{
   private mutedNotifications = new Set<string>()
   private savingNotifications: Promise<unknown> = Promise.resolve()
   private readonly remote = new Map<string, DeviceTasks>()
+  private readonly hostUpdates = new Map<string, { at: number; status: HostUpdateStatus }>()
+  private readonly sentHostUpdates = new Map<string, string>()
   private readonly keys = new Map<string, Buffer>()
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
@@ -517,6 +524,7 @@ export class Reach extends EventEmitter<{
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => ({
       device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
       online: pass.device === this.identity?.device ? this.link?.state === 'member' : this.online.has(pass.device),
+      ...(pass.role === 'server' && this.hostUpdates.has(pass.device) ? { update: this.hostUpdates.get(pass.device)!.status } : {}),
       ...(pass.role === 'phone' ? { starts: !!pass.starts }
         : manages && pass.device !== me?.device ? { notifications: !this.mutedNotifications.has(pass.device) } : {}),
       ...(pass.device !== me?.device && this.canConfigureDeviceAccess('chat', pass.role) ? { chatReplies: this.deviceAllowed('chat', pass.device) } : {}),
@@ -584,6 +592,36 @@ export class Reach extends EventEmitter<{
     return this.remoteTasks().filter(host => !this.mutedNotifications.has(host.device)).map(host => ({
       ...host, online: host.online && this.link?.welcome?.connection === 'on' && this.receivedReports.has(host.device)
     }))
+  }
+
+  private mayUpdateHost(controller: string): boolean {
+    return this.options.kind === 'server' && this.standing === 'member' && this.link?.welcome?.connection === 'on' &&
+      !this.accountPaused() && !this.legacyBinding && this.book?.trusted(controller, this.now)?.role === 'computer' &&
+      this.book.manages(controller) && this.canActFrom(controller)
+  }
+
+  publishHostUpdates(only?: string): void {
+    const updates = this.options.hostUpdates
+    if (!updates || this.options.kind !== 'server') return
+    for (const device of only ? [only] : this.online) {
+      if (!this.connectedDevice(device, 'computer')) continue
+      const current = updates.status()
+      const status = { ...current, canUpdate: current.canUpdate && this.mayUpdateHost(device) }
+      const snapshot = JSON.stringify(status)
+      if (!only && this.sentHostUpdates.get(device) === snapshot) continue
+      this.sentHostUpdates.set(device, snapshot)
+      void this.send(device, { kind: 'host-update', status, at: this.now }).catch(() => {
+        if (this.sentHostUpdates.get(device) === snapshot) this.sentHostUpdates.delete(device)
+      })
+    }
+  }
+
+  async updateHost(device: string, version: string, mode: HostUpdateMode): Promise<void> {
+    const status = this.hostUpdates.get(device)?.status
+    if (this.options.kind !== 'computer' || !this.identity || !this.book?.manages(this.identity.device) ||
+        !this.connectedDevice(device, 'server') || !status?.canUpdate || status.available !== version ||
+        (mode !== 'now' && mode !== 'when-idle')) throw new Error('That host update is unavailable.')
+    await this.requestAct(device, { what: 'update-host', version, mode })
   }
 
   async setDeviceNotifications(device: string, on: boolean): Promise<void> {
@@ -736,6 +774,7 @@ export class Reach extends EventEmitter<{
       this.rejectActionReplies(new Error('Remote access is paused.'))
       this.link.stop()
       this.remote.clear()
+      this.hostUpdates.clear()
       this.online.clear()
       this.keys.clear()
       this.taskDelivery.clear()
@@ -1054,6 +1093,7 @@ export class Reach extends EventEmitter<{
     this.taskDelivery.forget(device)
     void this.outbox.discard(device).catch(() => undefined)
     this.remote.delete(device)
+    this.hostUpdates.delete(device)
     this.resetTaskPeer(device)
     this.checkRemoteRequests()
     if (this.terminalPeers.has(device)) await this.setTerminalAccess(device, false)
@@ -2304,6 +2344,7 @@ export class Reach extends EventEmitter<{
     if (!pass) return
     try {
       const book = this.send(device, this.bookNote(pass))
+      this.publishHostUpdates(device)
       if (this.options.cloudflareOnly) {
         // The book is already first on the same socket. Task sync can start while the relay replies.
         await Promise.allSettled([
@@ -2784,7 +2825,11 @@ export class Reach extends EventEmitter<{
         const newlyTrusted: string[] = []
         const changed = book.merge(note.book, this.now, newlyTrusted)
         if (book.wasRemoved(this.identity.device)) return this.letGo()
-        if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
+        if (changed) {
+          this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
+          for (const device of this.hostUpdates.keys()) if (book.wasRemoved(device)) this.hostUpdates.delete(device)
+          for (const device of this.sentHostUpdates.keys()) if (book.wasRemoved(device)) this.sentHostUpdates.delete(device)
+        }
         const member = book.trusted(pass.device, this.now)
         if (this.options.cloudflareOnly && member && this.online.has(pass.device))
           this.taskDelivery.advertise(pass.device, note.taskDelivery === 2, note.taskReportAck === true)
@@ -2851,6 +2896,14 @@ export class Reach extends EventEmitter<{
       case 'act':
         await this.actOn(pass, note)
         return
+      case 'host-update': {
+        if (this.options.kind !== 'computer' || pass.role !== 'server' || !this.connectedDevice(pass.device, 'server') ||
+            !Number.isFinite(note.at) || !isHostUpdateStatus(note.status) ||
+            (this.hostUpdates.get(pass.device)?.at ?? -Infinity) > note.at) return
+        this.hostUpdates.set(pass.device, { at: note.at, status: note.status })
+        this.emit('changed')
+        return
+      }
       case 'phone-read':
         await this.reportTo(pass, note)
         return
@@ -3194,6 +3247,17 @@ export class Reach extends EventEmitter<{
       return answer(false, REQUEST_TIME_ERROR)
     }
     const act = note.act
+    if (act?.what === 'update-host') {
+      const updates = this.options.hostUpdates
+      const allowed = () => this.mayUpdateHost(pass.device)
+      if (!updates || !allowed() || typeof act.version !== 'string' || !versionOf(act.version) ||
+          (act.mode !== 'now' && act.mode !== 'when-idle')) return answer(false, 'That host update is unavailable.')
+      try {
+        if (!await this.canDispatch(pass, note) || !allowed()) return answer(false, 'That host update is unavailable.')
+        updates.request(act.version, act.mode, allowed)
+        return answer(true)
+      } catch (error) { return answer(false, (error as Error).message) }
+    }
     if (act?.what === 'attachment-picture') {
       const picture = await this.pictureChunk(pass, act).catch(() => null)
       return answer(true, undefined, { picture })
@@ -3399,6 +3463,8 @@ export class Reach extends EventEmitter<{
     this.bookRenewal = undefined
     if (this.options.kind === 'computer') void this.outbox.discard().catch(() => undefined)
     this.remote.clear()
+    this.hostUpdates.clear()
+    this.sentHostUpdates.clear()
     this.resetTaskPeers()
     this.phoneSends.clear()
     this.online.clear()

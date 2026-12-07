@@ -1141,6 +1141,13 @@ export class RunnerHub {
       .map(({ key, handle }) => ({ key, title: this.titleOf(key, handle.title), waiting: handle.state === 'waiting' }))
   }
 
+  /** Restart only when there is no running work, remote keyboard or reply held in memory. */
+  idleForRestart(): boolean {
+    if (this.disposed || this.folderReview || this.resuming.size || this.terminalLeases.size) return false
+    return [...this.owned.values()].every(({ handle, running, held }) =>
+      handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
+  }
+
   /**
    * Takes up the tasks that went on while Togle was closed, for the agents whose tasks outlive it. Each is Togle's own
    * again, with what it asks; one that asks later is taken up then.

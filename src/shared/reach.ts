@@ -5,6 +5,7 @@ import type { PhoneDelivery } from './phone-report'
 import type { AgentSetupIssue, BackgroundShell, TaskState } from './runner'
 import type { TodoRef } from './todo'
 import type { FileOffer } from './remote-attachments'
+import type { HostUpdateStatus } from './updates'
 
 /** A device of the person's, as Togle's settings list it. */
 export interface ReachDevice {
@@ -14,6 +15,8 @@ export interface ReachDevice {
   /** This device. */
   me: boolean
   online: boolean
+  /** The Linux host's own build and its signed update offer. */
+  update?: HostUpdateStatus
   /** Whether this managing computer shows approval notifications for the paired host. */
   notifications?: boolean
   /** Whether this device can act when remote control is enabled on the host. */

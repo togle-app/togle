@@ -123,6 +123,7 @@ export { PLAN_DONE_KEPT, PLAN_OPEN_KEPT, tidyPlan } from '../src/shared/plan-ite
 export { DELIVERY_WORDS, KEY_LETTERS_MOST, RECORD_WORDS_MOST, knownWith, messageKey, placeSent, tailDelivery } from '../src/shared/sent-messages'
 export { KNOWN_AGENTS, addedAgentProblem, addedAgentsFrom, agentIdOf, hiddenAgentsFrom } from '../src/shared/runner'
 export { Updates, assetFor, newer, releaseFeed } from '../src/main/updates'
+export { HostUpdates } from '../src/main/headless/updates'
 export { prepareMacUpdate } from '../src/main/update-mac'
 export { Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, pairingCode, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock } from '../src/main/reach/crypto'
 export { Book, RENEW_WITHIN_MS, REMOVAL_KEEP_MS, isPass } from '../src/main/reach/book'

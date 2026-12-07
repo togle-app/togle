@@ -184,6 +184,7 @@ const api: TogleApi = {
   proWaitlist: (id, action) => ipcRenderer.invoke('togle-account:waitlist', id, action),
   onTogleAccountChanged: cb => subscribe('togle-account:changed', () => cb()),
   reachState: () => ipcRenderer.invoke('reach:state'),
+  reachHostUpdate: (device, version, mode) => ipcRenderer.invoke('reach:host-update', device, version, mode),
   onReachChanged: cb => subscribe('reach:changed', () => cb()),
   reachRemoteTasks: () => ipcRenderer.invoke('reach:remote-tasks'),
   reachDeviceNotifications: (device, on) => ipcRenderer.invoke('reach:device-notifications', device, on),

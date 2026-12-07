@@ -123,6 +123,10 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   if (!account) void reach.start().catch((error: Error) => console.warn('[reach]', error.message))
 
   handle('reach:state', () => reach.state())
+  handle('reach:host-update', (device, version, mode) => {
+    if (mode !== 'now' && mode !== 'when-idle') throw new Error('Choose how to update the host.')
+    return reach.updateHost(text(device, 'The device', 40), text(version, 'The version', 80), mode)
+  })
   handle('reach:remote-tasks', () => reach.remoteTasks())
   handle('reach:device-notifications', async (device, on) => {
     if (typeof on !== 'boolean') throw new Error('Choose whether to show notifications for this device.')

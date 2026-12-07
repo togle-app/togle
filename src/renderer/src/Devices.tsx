@@ -174,7 +174,15 @@ function Member({ reach, busy, run }: PartProps) {
         note="Share sessions in subfolders and let desktops with Terminal access choose or create folders inside this project."
         checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
       {reach.devices.map((device) => (
-        <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : `${ROLE_WORDS[device.role]}${device.online ? '' : ' · offline'}`}>
+        <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
+          {manages && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
+            <div className="row">
+              <button className="small" disabled={!!busy || !device.online}
+                onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, device.update!.available!, 'now'))}>Update now</button>
+              <button className="ghost small" disabled={!!busy || !device.online}
+                onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, device.update!.available!, 'when-idle'))}>Update when idle</button>
+            </div>
+          )}
           {device.notifications !== undefined && (
             <label className="reach-device-switch" title="Show approval requests and questions from this device on this computer.">
               <span>Notifications</span>
@@ -235,6 +243,17 @@ function Member({ reach, busy, run }: PartProps) {
       )}
     </>
   )
+}
+
+function deviceNote(device: ReachDevice): string {
+  const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline')
+  const update = device.update
+  if (!update) return kind
+  const installed = `${kind} · Togle ${update.current}`
+  if (!update.available) return update.phase === 'failed' ? `${installed} · Couldn't check for updates` : installed
+  const what = update.phase === 'queued' ? 'will install when idle' : update.phase === 'installing' ? 'is installing'
+    : update.phase === 'failed' ? 'update failed' : 'available'
+  return `${installed} · ${update.available} ${what}`
 }
 
 function SaveRecoveryKey({ reach, busy, run }: PartProps) {

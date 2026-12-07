@@ -16,6 +16,12 @@ import { fileURLToPath } from 'node:url'
 const scriptPath = fileURLToPath(import.meta.url)
 const here = path.dirname(scriptPath)
 
+/** The public key pinned by each Togle updater. */
+export function pinnedReleaseKey() {
+  return fs.readFileSync(path.join(here, '../src/main/release-key.ts'), 'utf8')
+    .match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/)?.[0].replace(/\r\n/g, '\n') ?? ''
+}
+
 export function generate() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 3072, publicExponent: 0x10001 })
   return {

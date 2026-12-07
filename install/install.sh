@@ -22,9 +22,11 @@ die() {
 }
 
 mode=auto
+managed_update=0
 for arg in "$@"; do
   case "$arg" in
     --headless|--connector) mode=host ;;
+    --managed-update) mode=host; managed_update=1 ;;
     --desktop) mode=desktop ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
@@ -32,6 +34,13 @@ done
 case "$PUBLIC_KEY" in
   __*) die "This install script has no release key written in. Get it from https://togle.app/beta/install.sh." ;;
 esac
+release_target=${RELEASE_SOURCE##*/}
+if [ "$managed_update" = 1 ]; then
+  # A bundled installer is pinned to its own release for manual use. The running host selects the managed target.
+  release_target=${RELEASES##*/}
+  printf '%s\n' "$release_target" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$' ||
+    die 'Choose a specific Togle Beta release to update.'
+fi
 
 platform=${TOGLE_INSTALL_PLATFORM:-}
 if [ -z "$platform" ]; then
@@ -121,7 +130,7 @@ trap 'exit 1' HUP INT TERM
 
 status=$(fetch --write-out '%{http_code}' --output "$work/release.json" "$RELEASES") || die "Couldn't reach GitHub Releases. Try again in a moment."
 no_stable='No stable release of Togle Free is available yet. The beta command is at https://togle.app/beta/install.sh.'
-if [ "${RELEASE_SOURCE##*/}" = latest ]; then
+if [ "$release_target" = latest ]; then
   if [ "$status" = 404 ] || grep -Eq '"prerelease"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then
     die "$no_stable"
   fi
@@ -131,11 +140,11 @@ if grep -Eq '"draft"[[:space:]]*:[[:space:]]*true' "$work/release.json"; then di
 
 tag=$(grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$work/release.json" | sed -E 's/^[^:]+:[[:space:]]*"([^"]+)"$/\1/' | head -n 1)
 printf '%s\n' "$tag" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.][0-9]+)?$' || die "Couldn't read the Togle Free release version from GitHub."
-case "${RELEASE_SOURCE##*/}" in
+case "$release_target" in
   latest)
     case "$tag" in *-beta.*) die "$no_stable" ;; esac ;;
   "$tag") ;;
-  *) die "Expected Togle ${RELEASE_SOURCE##*/}, but the release listing returned $tag." ;;
+  *) die "Expected Togle $release_target, but the release listing returned $tag." ;;
 esac
 version=${tag#v}
 assets=$(grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"https?://[^"]+"' "$work/release.json" \
@@ -268,18 +277,31 @@ if [ "$mode" = host ]; then
         host="${runtime%/node}/togle-beta"
         ;;
       *)
-        remote_control=off
-        if printf '%s\n' "$host_status" | grep -Fxq 'Remote control: on'; then remote_control=on; fi
-        if host_tasks_idle; then
-          previous_host="${runtime%/node}/togle-beta"
+        previous_host="${runtime%/node}/togle-beta"
+        if [ "$managed_update" = 1 ]; then
+          # The live host checks this update's ticket, permissions and all local work together before it stops.
+          while :; do
+            if "$previous_host" update-handoff "$version" "${TOGLE_HOST_UPDATE_TICKET:-}"; then
+              break
+            else
+              result=$?
+            fi
+            [ "$result" = 75 ] && [ "${TOGLE_HOST_UPDATE_MODE:-}" = when-idle ] || die 'The host could not restart for the update.'
+            sleep 10
+          done
         else
-          if [ "$?" = 2 ]; then
-            die 'Pause remote control on the host, then run the install command again to upgrade.'
+          remote_control=off
+          if printf '%s\n' "$host_status" | grep -Fxq 'Remote control: on'; then remote_control=on; fi
+          if host_tasks_idle; then
+            printf '%s\n' 'Restarting the Togle service to finish the upgrade...'
+            "$host" shutdown >/dev/null || die 'Could not shut down the previous Togle service. Try the install command again.'
+          else
+            if [ "$?" = 2 ]; then
+              die 'Pause remote control on the host, then run the install command again to upgrade.'
+            fi
+            die 'Could not confirm that all Togle tasks are idle. Run the install command again when the host is idle.'
           fi
-          die 'Could not confirm that all Togle tasks are idle. Run the install command again when the host is idle.'
         fi
-        printf '%s\n' 'Restarting the Togle service to finish the upgrade...'
-        "$host" shutdown >/dev/null || die 'Could not shut down the previous Togle service. Try the install command again.'
         for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
           if [ "$(readlink "$process/exe" 2>/dev/null || true)" != "$runtime" ]; then break; fi
           sleep 0.5
@@ -288,6 +310,8 @@ if [ "$mode" = host ]; then
         setup_command=setup
         ;;
     esac
+  elif [ "$managed_update" = 1 ]; then
+    die 'The Togle host being updated is no longer running.'
   fi
   if ! "$host" start; then
     if [ -n "$previous_host" ]; then "$previous_host" start >/dev/null 2>&1 || true; fi

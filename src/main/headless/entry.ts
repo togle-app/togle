@@ -15,6 +15,7 @@ import { HermesBackend } from '../runners/hermes'
 import { RunnerHub } from '../runners/hub'
 import { widenSearchPath } from '../runners/search-path'
 import { hostStorage, hostTaskGroups, hostTaskRecords } from './storage'
+import { HostUpdates, launchHostInstaller, managedHost } from './updates'
 import { logReachTiming } from '../reach/timing'
 
 declare const __TOGLE_HEADLESS_DEV__: boolean
@@ -57,6 +58,7 @@ function statusOf(host: Reach) {
   const state = host.state()
   return {
     name: state.me?.name ?? os.hostname(),
+    version,
     standing: state.standing,
     link: state.link,
     online: state.link === 'member' && state.connection === 'on',
@@ -94,16 +96,31 @@ async function serve(shutdown: AbortController): Promise<void> {
   let hub: RunnerHub | undefined
   let reach: Reach | undefined
   let ready = false
+  let restoring = true
+  let workInFlight = 0
   let refreshSharedTasks: ReturnType<typeof setInterval> | undefined
   const running = () => {
     if (!ready || !hub || !reach || signal.aborted) throw new Error('Togle is starting or stopping. Try again in a moment.')
     return { hub, reach }
   }
+  async function work<T>(perform: () => Promise<T>): Promise<T> {
+    running()
+    workInFlight++
+    try { return await perform() }
+    finally { workInFlight-- }
+  }
+  const bundle = import.meta.dirname
+  const canInstall = !localTest && await managedHost(bundle)
+  const updates = new HostUpdates(version, canInstall ? launchHostInstaller(bundle, dataFolder) : undefined,
+    () => ready && !restoring && !signal.aborted && workInFlight === 0 && hub?.idleForRestart() === true,
+    () => reach?.publishHostUpdates())
+  let checkUpdates: ReturnType<typeof setInterval> | undefined
+  let firstUpdateCheck: ReturnType<typeof setTimeout> | undefined
 
   let pairing: Promise<{ code: string; expiresAt: number }> | undefined
   let settings = Promise.resolve()
   function changeSetting(change: () => Promise<void>) {
-    const changed = settings.then(change)
+    const changed = work(() => settings.then(change))
     settings = changed.catch(() => undefined)
     return changed
   }
@@ -112,16 +129,36 @@ async function serve(shutdown: AbortController): Promise<void> {
     secret: await loadSecret(dataFolder),
     address: channelAddress(dataFolder),
     handlers: {
-      run: async (body) => {
+      run: body => work(async () => {
         const given = request(body)
         const folder = await folderAt(given.folder)
         return startTask(running().hub, JSON.stringify({ ...given, folder }))
-      },
+      }),
       tasks: async () => listTasks(running().hub),
       box: async () => {
         throw new Error('Include the task as text after the agent name when running Togle from a terminal.')
       },
       'host-status': async () => statusOf(running().reach),
+      'host-updates': async body => {
+        running()
+        const { mode } = request(body)
+        if (mode !== 'check' && mode !== 'now' && mode !== 'when-idle') throw new Error('Choose how to update Togle.')
+        const state = await updates.check()
+        if (mode === 'check') return state
+        if (!state.available) throw new Error('No signed update is available for this host.')
+        updates.request(state.available, mode, () => !signal.aborted)
+        return updates.status()
+      },
+      'host-update-handoff': async (body, call) => {
+        running()
+        const { ticket, version: requested } = request(body)
+        const result = updates.handoff(ticket, requested)
+        if (result === 'busy') return { busy: true }
+        // Reserve the idle host before acknowledging the installer, so pending remote requests cannot start new work.
+        ready = false
+        call.signal.addEventListener('abort', () => shutdown.abort(), { once: true })
+        return { busy: false }
+      },
       'host-join-invitation': async body => {
         const host = running().reach
         await host.joinInvitation(word(request(body).invitation, 'the invitation', 1200))
@@ -244,7 +281,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         }
         return result
       },
-      'host-answer': async (body) => {
+      'host-answer': body => work(async () => {
         const given = request(body)
         const task = word(given.task, 'the task')
         const id = word(given.request, 'the request')
@@ -257,8 +294,8 @@ async function serve(shutdown: AbortController): Promise<void> {
         }
         local.answer(task, id, decision)
         return {}
-      },
-      'host-reply': async (body) => {
+      }),
+      'host-reply': body => work(async () => {
         const given = request(body)
         const task = word(given.task, 'the task')
         const id = word(given.request, 'the question')
@@ -270,11 +307,11 @@ async function serve(shutdown: AbortController): Promise<void> {
         }
         local.reply(task, id, answer)
         return {}
-      },
-      'host-stop': async (body) => {
+      }),
+      'host-stop': body => work(async () => {
         await running().hub.stop(word(request(body).task, 'the task'))
         return {}
-      },
+      }),
       'host-shutdown': async (_body, call) => {
         running()
         // The local channel closes this call after returning the signed acknowledgment.
@@ -316,27 +353,28 @@ async function serve(shutdown: AbortController): Promise<void> {
       phoneActivity: true,
       phoneMessages: true,
       desktopActivity: true,
+      hostUpdates: updates,
       tasks: {
         groups,
         status: () => hostHub.status(),
-        start: (request, checkAccess) => hostHub.start(request, checkAccess),
-        reviewFolder: (folder, checkAccess) => hostHub.reviewRemoteClaudeFolder(folder, checkAccess),
+        start: (request, checkAccess) => work(() => hostHub.start(request, checkAccess)),
+        reviewFolder: (folder, checkAccess) => work(() => hostHub.reviewRemoteClaudeFolder(folder, checkAccess)),
         list: async view => {
           const folder = host.state().sharedFolder
           return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list(view) : []
         },
-        answer: (key, id, decision) => hostHub.answer(key, id, decision),
-        approve: (key, id, matches) => hostHub.approveFromDevice(key, id, matches),
-        setYolo: (key, enabled, version, allowed) => hostHub.setYolo(key, enabled, version, allowed),
-        terminal: (key, folder, size) => hostHub.acquireRemoteTerminal(key, folder, size),
-        replyChoice: (key, id, choice) => hostHub.replyChoice(key, id, choice),
-        stop: key => hostHub.stop(key),
-        endCommands: key => hostHub.endCommands(key),
-        phoneMessage: (key, words, quote) => hostHub.sendFromPhone(key, words, quote),
-        phoneQueue: (key, revision, action, index) => hostHub.changePhoneQueue(key, revision, action, index),
+        answer: (key, id, decision) => running().hub.answer(key, id, decision),
+        approve: (key, id, matches) => running().hub.approveFromDevice(key, id, matches),
+        setYolo: (key, enabled, version, allowed) => running().hub.setYolo(key, enabled, version, allowed),
+        terminal: (key, folder, size) => work(() => hostHub.acquireRemoteTerminal(key, folder, size)),
+        replyChoice: (key, id, choice) => running().hub.replyChoice(key, id, choice),
+        stop: key => work(() => hostHub.stop(key)),
+        endCommands: key => work(() => hostHub.endCommands(key)),
+        phoneMessage: (key, words, quote) => work(() => hostHub.sendFromPhone(key, words, quote)),
+        phoneQueue: (key, revision, action, index) => work(() => hostHub.changePhoneQueue(key, revision, action, index)),
         terminalHandoff: {
           offer: task => claudeHandoffOffer(task),
-          takeOver: (task, token, allowed) => hostHub.takeOverFromDevice(task, token, allowed)
+          takeOver: (task, token, allowed) => work(() => hostHub.takeOverFromDevice(task, token, allowed))
         },
         phone: {
           detail: key => hostHub.detail(key, 'report'),
@@ -349,10 +387,15 @@ async function serve(shutdown: AbortController): Promise<void> {
         }
       }
     })
+    host.on('changed', () => host.publishHostUpdates())
     await host.start()
     if (signal.aborted) return
     ready = true
-    void hostHub.restore()
+    void hostHub.restore().finally(() => { restoring = false })
+    firstUpdateCheck = setTimeout(() => void updates.check(), 30_000)
+    firstUpdateCheck.unref()
+    checkUpdates = setInterval(() => void updates.check(), 6 * 3600_000)
+    checkUpdates.unref()
     refreshSharedTasks = setInterval(() => {
       const { shareSubfolders, shareTerminalSessions } = host.state()
       if (shareSubfolders || shareTerminalSessions) host.tasksChanged()
@@ -361,7 +404,10 @@ async function serve(shutdown: AbortController): Promise<void> {
     await stopped
   } finally {
     ready = false
+    clearTimeout(firstUpdateCheck)
+    clearInterval(checkUpdates)
     clearInterval(refreshSharedTasks)
+    updates.close()
     reach?.cancelCode()
     reach?.stop()
     await channel.close()

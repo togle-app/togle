@@ -103,7 +103,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -120,6 +120,44 @@ async function add(computer, newDevice) {
   await until(() => newDevice.state().standing === 'member' && computer.state().adding?.stage === 'added', 'the device to be added')
   return shown
 }
+
+test('a paired Linux host offers signed updates only to the managing desktop with remote control', async () => {
+  const manager = await device('Manager', 'computer', { account: signedIn('token-updates') })
+  await manager.connectAccount()
+  await until(() => manager.state().standing === 'member', 'the device group')
+  const viewer = await device('Paired desktop')
+  await add(manager, viewer)
+
+  const status = { current: '0.1.0-beta.22', available: '0.1.0-beta.23', phase: 'available', canUpdate: true }
+  const scheduled = []
+  const host = await device('Linux host', 'server', {
+    tasks: new Tasks(),
+    hostUpdates: {
+      status: () => status,
+      request: (version, mode, allowed) => scheduled.push({ version, mode, allowed })
+    }
+  })
+  host.on('changed', () => host.publishHostUpdates())
+  await add(manager, host)
+  const hostId = host.state().me.device
+  const reported = desktop => desktop.state().devices.find(item => item.device === hostId)?.update
+  await host.setActOnThis(true)
+  await until(() => reported(manager)?.canUpdate, 'the update for the managing desktop')
+  await until(() => reported(viewer)?.current, 'the version for the paired desktop')
+  assert.deepEqual(reported(manager), status)
+  assert.deepEqual(reported(viewer), { ...status, canUpdate: false })
+  await assert.rejects(viewer.act(hostId, { what: 'update-host', version: status.available, mode: 'now' }), /unavailable/)
+  assert.deepEqual(scheduled, [])
+
+  await manager.updateHost(hostId, status.available, 'when-idle')
+  assert.equal(scheduled.length, 1)
+  assert.equal(scheduled[0].version, status.available)
+  assert.equal(scheduled[0].mode, 'when-idle')
+  assert.equal(scheduled[0].allowed(), true)
+  await host.setControlAccess(manager.state().me.device, false)
+  assert.equal(scheduled[0].allowed(), false, 'permission is checked again when the installer is ready')
+  await until(() => reported(manager)?.canUpdate === false, 'the updated permission')
+})
 
 test('hosted beta shares only the selected folder, with remote actions off until enabled', async () => {
   const tasks = new Tasks()

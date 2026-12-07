@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { rolldown } from 'rolldown'
+import { pinnedReleaseKey } from '../../scripts/release-key.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const core = path.join(root, 'device-core')
@@ -55,4 +56,5 @@ const build = await rolldown({
 })
 try { await build.write({ file: path.join(output, 'device-client.js'), format: 'esm' }) }
 finally { await build.close() }
-await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local, cloudflareOnly }) + ';\n')
+await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local, cloudflareOnly,
+  releaseKey: development ? '' : pinnedReleaseKey() }) + ';\n')
