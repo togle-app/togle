@@ -234,8 +234,17 @@ export interface ReachState {
   devices: ReachDevice[]
   /** This device's code, while it shows one. */
   code?: { code: string; expiresAt: number; joined: boolean; problem?: string }
-  /** A device being added here, by the code the person typed. */
-  adding?: { stage: 'joining' | 'confirm' | 'adding' | 'added' | 'failed'; name?: string; role?: DeviceKind; message?: string }
+  /** A device waiting for this computer to approve it. */
+  adding?: {
+    stage: 'joining' | 'confirm' | 'adding' | 'added' | 'failed'
+    device?: string
+    name?: string
+    role?: DeviceKind
+    alreadyPaired?: boolean
+    canAllowControl?: boolean
+    canAllowChat?: boolean
+    message?: string
+  }
   /** Other devices may act on this computer. */
   actOnThis: boolean
   /** What other devices did here lately, newest first. */

@@ -786,8 +786,25 @@ module.exports = function install(fixture) {
       reachChanged()
       return clone(reach)
     }
-    api.reachAdd = async code => { record('reachAdd', [code]); reach = { ...reach, adding: { stage: 'confirm', name: 'gpu-box', role: 'server' } }; reachChanged(); return clone(reach) }
-    api.reachConfirmAdd = async () => { record('reachConfirmAdd', []); reach = { ...reach, adding: { stage: 'added', name: 'gpu-box', role: 'server' }, devices: [...reach.devices, { device: 'gpu', name: 'gpu-box', role: 'server', me: false, online: true }] }; reachChanged(); return clone(reach) }
+    api.reachAdd = async code => {
+      record('reachAdd', [code])
+      const candidate = code === 'W9GQ-4MAR'
+        ? { device: 'phone', name: 'Travel phone', role: 'phone', canAllowControl: true, canAllowChat: true }
+        : { device: 'gpu', name: 'gpu-box', role: 'server' }
+      reach = { ...reach, adding: { stage: 'confirm', ...candidate } }
+      reachChanged()
+      return clone(reach)
+    }
+    api.reachConfirmAdd = async (device, allowControl) => {
+      record('reachConfirmAdd', [device, allowControl])
+      const { name, role, canAllowControl, canAllowChat } = reach.adding
+      const peer = { device, name, role, me: false, online: true }
+      if (canAllowControl) peer.remoteControl = allowControl === true
+      if (canAllowChat) peer.chatReplies = allowControl === true
+      reach = { ...reach, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, peer] }
+      reachChanged()
+      return clone(reach)
+    }
     api.reachRemove = async device => {
       record('reachRemove', [device])
       reach = { ...reach, devices: reach.devices.filter(item => item.device !== device) }

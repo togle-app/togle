@@ -1674,7 +1674,7 @@ test('the paired PC and headless client admit, send updates through Cloudflare, 
   assert.equal(fast.members.has(hostId), false)
 
   const title = () => desktop.remoteTasks().find(device => device.device === hostId)?.tasks[0]?.title
-  await host.setSharedFolder(task.folder, { actOnThis: true })
+  await host.setSharedFolder(task.folder, { actOnThis: true, managingControl: desktopId })
   await until(() => title() === task.title, 'sharing through the current relay while admission is pending')
 
   fast.allowServer()

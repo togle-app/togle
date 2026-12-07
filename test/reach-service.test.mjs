@@ -110,13 +110,13 @@ after(async () => {
 })
 
 /** Adds a device by its code at a computer, the way the person does: type the code, read the add screen, say yes. */
-async function add(computer, newDevice) {
+async function add(computer, newDevice, allowControl = false) {
   await newDevice.showCode()
   const { code } = newDevice.state().code
   await computer.addByCode(code.toLowerCase())
   await until(() => computer.state().adding?.stage === 'confirm', 'the add screen')
   const shown = computer.state().adding
-  await computer.confirmAdd()
+  await computer.confirmAdd(shown.device, allowControl)
   await until(() => newDevice.state().standing === 'member' && computer.state().adding?.stage === 'added', 'the device to be added')
   return shown
 }
@@ -142,6 +142,7 @@ test('a paired Linux host offers signed updates only to the managing desktop wit
   const hostId = host.state().me.device
   const reported = desktop => desktop.state().devices.find(item => item.device === hostId)?.update
   await host.setActOnThis(true)
+  await host.setControlAccess(manager.state().me.device, true)
   await until(() => reported(manager)?.canUpdate, 'the update for the managing desktop')
   await until(() => reported(viewer)?.current, 'the version for the paired desktop')
   assert.deepEqual(reported(manager), status)
@@ -159,14 +160,17 @@ test('a paired Linux host offers signed updates only to the managing desktop wit
   await until(() => reported(manager)?.canUpdate === false, 'the updated permission')
 })
 
-test('hosted beta shares only the selected folder, with remote actions off until enabled', async () => {
+test('new devices are view-only on a host that allows remote actions', async () => {
   const tasks = new Tasks()
   for (const task of tasks.tasks) task.folder = path.resolve(task.folder)
+  tasks.tasks[0].screen = true
+  tasks.terminal = async () => assert.fail('Pairing grants must leave Terminal off')
   tasks.tasks.push({ ...tasks.tasks[0], key: 'nested', folder: path.join(tasks.tasks[0].folder, 'nested') })
   const store = memoryStore()
-  const host = await device('Beta PC', 'computer', {
+  const options = {
     account: signedIn('token-beta'), tasks, store, hostedBeta: true, phonePilot: true, desktopActivity: true
-  })
+  }
+  let host = await device('Beta PC', 'computer', options)
   await host.connectAccount()
   await until(() => host.state().standing === 'member', 'the hosted beta computer')
   const viewer = await device('Beta laptop')
@@ -179,11 +183,42 @@ test('hosted beta shares only the selected folder, with remote actions off until
   await until(() => remote()?.tasks.length === 1, 'the selected folder report')
   assert.equal(remote().tasks[0].key, tasks.tasks[0].key)
   assert.equal(store.files.get('reach-settings').sharedFolder, tasks.tasks[0].folder)
+  const task = tasks.tasks[0].key
+  const hostId = host.state().me.device
+  const viewerId = viewer.state().me.device
+  const stop = () => viewer.act(hostId, { what: 'stop', task })
+  await host.setActOnThis(true)
+  assert.equal(remote().canAct, false)
+  await assert.rejects(stop(), /view-only access/)
+
+  host.stop()
+  await until(() => !remote()?.online, 'the original host to disconnect')
+  host = await device('Beta PC', 'computer', options)
+  await until(() => remote()?.online && remote().canAct === false, 'the new host to keep view-only access after restart')
+  assert.equal(host.state().devices.find(peer => peer.device === viewerId)?.remoteControl, false)
+  await assert.rejects(stop(), /view-only access/)
+
+  const controller = await device('Beta controller')
+  await controller.showCode()
+  await host.addByCode(controller.state().code.code)
+  await until(() => host.state().adding?.stage === 'confirm', 'the controller approval')
+  const pending = host.state().adding
+  assert.equal(pending.canAllowControl, true)
+  await assert.rejects(host.confirmAdd(viewerId, true), /Review the device/)
+  await host.confirmAdd(pending.device, true)
+  const granted = () => controller.remoteTasks().find(peer => peer.device === hostId)
+  await until(() => granted()?.canAct && granted().tasks.length === 1, 'the explicitly approved controls')
+  assert.deepEqual(host.state().terminalPeers, [])
+  assert.equal(granted().tasks[0].remoteTerminal, undefined)
+  assert.equal(granted().start, undefined)
+  assert.equal(remote().canAct, false)
+  await controller.act(hostId, { what: 'stop', task })
+  assert.deepEqual(tasks.done, [['stop', task]])
   await host.setSharedFolder(null)
   await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
 })
 
-test('per-device permissions block pending replies and controls while other devices keep working', { timeout: 30_000 }, async t => {
+test('legacy permissions survive upgrade and per-device revocation blocks pending actions', { timeout: 30_000 }, async t => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-chat-access-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const controller = await device('Chat controller', 'computer', { account: signedIn('token-chat-access'), hostedBeta: true })
@@ -207,13 +242,18 @@ test('per-device permissions block pending replies and controls while other devi
   })
   const store = memoryStore()
   const options = { store, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
-  const host = await device('Chat host', 'server', options)
+  let host = await device('Chat host', 'server', options)
   await add(controller, host)
   const hostId = host.state().me.device, phoneId = phone.state().me.device, controllerId = controller.state().me.device
   const canSend = viewer => viewer.remoteTasks().find(item => item.device === hostId)?.tasks[0]?.canSend === true
   const send = (viewer, id, text) => viewer.act(hostId, { what: 'send-message', task: task.key, id: id.repeat(24), text })
   await host.setSharedFolder(folder, { actOnThis: true })
-  await host.setTerminalAccess(controllerId, true)
+  host.stop()
+  await until(() => !controller.state().devices.find(item => item.device === hostId)?.online, 'the host to stop before upgrade')
+  // An older host has no access policy until a device's permission has been edited.
+  delete store.files.get('reach-book').deviceAccessScope
+  Object.assign(store.files.get('reach-settings'), { terminalOwner: controllerId, terminalPeers: [controllerId] })
+  host = await device('Chat host', 'server', options)
   await until(() => canSend(phone) && canSend(controller), 'the initial Chat composers')
   const { lease, next: from } = await controller.remoteTerminal(hostId, { op: 'open', task: task.key })
 
@@ -246,6 +286,8 @@ test('per-device permissions block pending replies and controls while other devi
   await until(() => laptop.remoteTasks().find(item => item.device === hostId)?.tasks.length, 'the newly paired laptop to see the shared session')
   assert.equal(canSend(laptop), false)
   const laptopId = laptop.state().me.device
+  await assert.rejects(laptop.act(hostId, { what: 'stop', task: task.key }), /view-only access/)
+  await host.setControlAccess(laptopId, true)
   await host.setChatAccess(laptopId, true)
   await until(() => canSend(laptop), 'the granted laptop composer')
   assert.equal(await send(laptop, 'd', 'New grant'), 'sent')
@@ -356,6 +398,10 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   })
   await until(() => desktopSnapshot()?.at, 'the empty Linux host summary')
   assert.equal(host.state().actOnThis, false)
+  for (const peer of [controller, phone]) {
+    await host.setControlAccess(peer.state().me.device, true)
+    await host.setChatAccess(peer.state().me.device, true)
+  }
   assert.deepEqual(desktopSnapshot().tasks, [])
   await assert.rejects(controller.readSession(hostId, task.key), /not sharing/)
 
@@ -950,6 +996,7 @@ test('a busy host shares its full task list within the encrypted frame limit', {
     }
     send(frame)
   }
+  await host.setControlAccess(ownerId, true)
   await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
   const first = await until(() => reports[0], 'the relay to hold the full task list')
   assert.ok(first.bytes <= MAX_FRAME_BYTES, `Encrypted task list was ${first.bytes} bytes`)
@@ -1056,7 +1103,7 @@ test('a clock difference rejects remote controls and reads promptly and they wor
   await owner.connectAccount()
   await add(owner, host)
   const ownerId = owner.state().me.device, hostId = host.state().me.device
-  await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: ownerId, managingTerminal: { device: ownerId, on: true } })
   await until(() => owner.remoteTasks().some(peer => peer.device === hostId && peer.desktopReports &&
     peer.tasks.some(row => row.key === task.key && row.remoteTerminal)), 'Chat and Terminal access to be advertised')
 
@@ -1158,8 +1205,10 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   assert.equal(host.terminalSetup().allowed, false)
   await assert.rejects(host.setTerminalAccess(undefined, true), /enable remote control/)
   await assert.rejects(host.setTerminalAccess(phone.state().me.device, true), /paired desktop/)
+  const ownerId = owner.state().me.device
+  const desktopId = desktop.state().me.device
   await host.setSharedFolder(root, {
-    includeTerminal: true, actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true }
+    includeTerminal: true, actOnThis: true, managingControl: ownerId, managingTerminal: { device: ownerId, on: true }
   })
   assert.equal(host.terminalSetup().allowed, true)
   const offered = (viewer) => viewer.remoteTasks().find(item => item.device === id)?.tasks.filter(item => item.remoteTerminal).map(item => item.key)
@@ -1167,7 +1216,10 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   assert.deepEqual(offered(owner), [task.key])
   await assert.rejects(desktop.remoteTerminal(id, { op: 'open', task: task.key }), /not shared/)
   await assert.rejects(phone.remoteTerminal(id, { op: 'open', task: task.key }), /unavailable/)
-  await host.setTerminalAccess(desktop.state().me.device, true)
+  assert.equal(host.state().devices.find(peer => peer.device === desktopId)?.remoteControl, false)
+  await assert.rejects(host.setTerminalAccess(desktopId, true), /enable remote control for this desktop/)
+  await host.setControlAccess(desktopId, true)
+  await host.setTerminalAccess(desktopId, true)
   await until(() => offered(desktop)?.[0] === task.key, 'the independently granted desktop')
   const hostConnection = courier.online.get(id)
   const sendToHost = hostConnection.send
@@ -1342,7 +1394,9 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   for (const peer of [desktop, host]) await add(owner, peer)
   const id = host.state().me.device
   const offered = viewer => viewer.remoteTasks().find(item => item.device === id)?.tasks[0]?.pending
-  await host.setSharedFolder(root, { actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true } })
+  await host.setControlAccess(desktop.state().me.device, true)
+  const ownerId = owner.state().me.device
+  await host.setSharedFolder(root, { actOnThis: true, managingControl: ownerId, managingTerminal: { device: ownerId, on: true } })
   const first = await until(() => offered(owner)?.find(item => item.approval), 'a reviewable approval')
   assert.equal(first.folder, root)
   assert.equal(first.command, request.raw)
@@ -1380,7 +1434,7 @@ test('a paired desktop sees when the Claude turn ends while its monitors continu
   await host.connectAccount()
   await host.setActOnThis(true)
   const desktop = await device('Monitoring desktop')
-  await add(host, desktop)
+  await add(host, desktop, true)
   const id = host.state().me.device
   const received = () => desktop.remoteTasks().find(peer => peer.device === id)?.tasks.find(row => row.key === task.key)
   const working = await until(received, 'the task summary')
@@ -1440,6 +1494,8 @@ test('only Terminal access can start a new task on the host, in its current shar
   const id = host.state().me.device
   const report = from => from.remoteTasks().find(peer => peer.device === id)
   await host.setSharedFolder(root, { actOnThis: true, includeSubfolders: true })
+  for (const peer of [owner, viewer, phone]) await host.setControlAccess(peer.state().me.device, true)
+  await host.setChatAccess(viewer.state().me.device, true)
   await until(() => report(owner)?.canAct, 'remote actions to be enabled')
   assert.equal(report(owner).start, undefined)
   await host.setTerminalAccess(owner.state().me.device, true)
@@ -1569,7 +1625,7 @@ test('a remote task start can be confirmed after the reply is lost and the serve
   await add(owner, host)
   const ownerId = owner.state().me.device
   const hostId = host.state().me.device
-  await host.setSharedFolder(root, { actOnThis: true, managingTerminal: { device: ownerId, on: true } })
+  await host.setSharedFolder(root, { actOnThis: true, managingControl: ownerId, managingTerminal: { device: ownerId, on: true } })
   const offer = () => owner.remoteTasks().find(peer => peer.device === hostId && peer.online)?.start
   const { token } = await until(offer, 'the start offer')
   const start = { what: 'start-task', id: 'a'.repeat(24), token, runner: 'codex', text: 'Run the release checks' }
@@ -1660,7 +1716,10 @@ test('a remote Claude folder review opens only for the desktop whose task needs 
   const id = host.state().me.device
   const offerOf = peer => peer.remoteTasks().find(host => host.device === id)?.start
   await host.setSharedFolder(root, { actOnThis: true, includeSubfolders: true })
-  for (const peer of [owner, other]) await host.setTerminalAccess(peer.state().me.device, true)
+  for (const peer of [owner, other]) {
+    await host.setControlAccess(peer.state().me.device, true)
+    await host.setTerminalAccess(peer.state().me.device, true)
+  }
   const offer = await until(() => offerOf(owner), 'the Claude start offer')
   await until(() => offerOf(other)?.reviewClaudeFolder, 'the second desktop’s start offer')
   assert.equal(offer.reviewClaudeFolder, true)
@@ -1731,7 +1790,8 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true })
   await add(owner, host)
   const id = host.state().me.device
-  await host.setSharedFolder(folder, { actOnThis: true, managingTerminal: { device: owner.state().me.device, on: true } })
+  const ownerId = owner.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: ownerId, managingTerminal: { device: ownerId, on: true } })
   const hostReport = () => owner.remoteTasks().find(item => item.device === id)
   await until(() => hostReport()?.tasks.some(row => row.canSend), 'the conversation to become writable')
   assert.equal(hostReport().attachments, true)
@@ -1778,7 +1838,6 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
 
   const files = [{ name: 'screenshot.png', bytes: png }, { name: '../ notes.txt', bytes: Buffer.from('Some notes') }, { name: 'COM¹.txt', bytes: Buffer.from('Device logs') }]
   const reply = { what: 'send-message', task: task.key, id: 'f'.repeat(24), createdAt: Date.now(), text: '' }
-  const ownerId = owner.state().me.device
   const uploads = () => host.state().acted.filter(row => row.what.startsWith('Uploaded '))
   const connection = courier.online.get(id)
   const sendToHost = connection.send
@@ -1900,7 +1959,7 @@ test('the first computer to sign in starts the devices; a computer and a server 
   assert.equal(pc.state().connection, 'on')
 
   laptop = await device('MacBook', 'computer', { tasks: new Tasks() })
-  const shown = await add(pc, laptop)
+  const shown = await add(pc, laptop, true)
   assert.deepEqual([shown.name, shown.role], ['MacBook', 'computer'], 'the add screen says what joins, and as what')
   server = await device('build-server', 'server', { tasks: new Tasks() })
   assert.deepEqual([(await add(pc, server)).role], ['server'])
@@ -1939,11 +1998,13 @@ test('paired computers control each other and phones can answer a current Codex 
   const other = await device('Other PC', 'computer', { tasks: otherTasks, phonePilot: true, pilotFolder: path.resolve(otherTask.folder) })
   const spare = await device('Spare PC', 'computer', { phonePilot: true })
   const phone = await device('Pilot phone', 'phone')
-  await add(host, other)
+  await add(host, other, true)
   await add(host, spare)
-  await add(host, phone)
+  await add(host, phone, true)
   const hostId = host.state().me.device
   const otherId = other.state().me.device
+  await other.setControlAccess(hostId, true)
+  await other.setControlAccess(phone.state().me.device, true)
   const report = (viewer, device) => viewer.remoteTasks().find(entry => entry.device === device)
   const tasksOn = (viewer, device) => report(viewer, device)?.tasks
   const requestOn = (viewer, device) => tasksOn(viewer, device)?.find(item => item.key === task.key)?.pending[0]
@@ -1967,7 +2028,7 @@ test('paired computers control each other and phones can answer a current Codex 
   assert.equal(report(phone, spareId), undefined)
   const act = { what: 'reply-choice', task: task.key, request: request.id, choice: 1 }
   await until(() => phone.state().devices.some(device => device.device === spareId && device.online), 'the phone sees the spare computer')
-  await assert.rejects(phone.act(spareId, act), /not accepting remote answers/)
+  await assert.rejects(phone.act(spareId, act), /view-only access/)
   spare.stop()
   await until(() => report(other, spareId)?.online === false, 'the spare computer stays in the list when offline')
   await assert.rejects(phone.act(otherId, act), /no longer available/)
@@ -2076,7 +2137,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   await host.setActOnThis(false)
   const phone = await device('Reports phone', 'phone')
   const laptop = await device('Reports laptop', 'computer')
-  await add(host, phone)
+  await add(host, phone, true)
   await add(host, laptop)
   const hostId = host.state().me.device
   const report = await until(() => phone.remoteTasks().find(peer => peer.phoneReports && peer.device === hostId), 'the phone’s report capability')
@@ -2679,7 +2740,7 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   const host = await device('Action host', 'computer', { courier: relay.url, account: signedIn('token-action-checks'), tasks, store })
   await host.connectAccount()
   const controller = await device('Action controller', 'computer', { courier: relay.url })
-  await add(host, controller)
+  await add(host, controller, true)
   const hostId = host.state().me.device
   const task = tasks.tasks[0].key
   await until(() => controller.remoteTasks().some(peer => peer.device === hostId && peer.tasks.some(item => item.key === task)), 'the shared task')
@@ -2758,7 +2819,7 @@ test('a disconnect saves an unconfirmed desktop reply and its retry uses the hos
   t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
   await owner.connectAccount()
   await add(owner, host)
-  await host.setSharedFolder(folder, { actOnThis: true })
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: owner.state().me.device })
   const hostId = host.state().me.device
   const summary = () => owner.remoteTasks().find(peer => peer.device === hostId)
   await until(() => summary()?.tasks.some(row => row.canSend), 'the shared conversation')

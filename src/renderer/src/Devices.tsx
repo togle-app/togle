@@ -14,9 +14,9 @@ const ROLE_WORDS: Record<ReachDevice['role'], string> = {
   phone: 'A phone'
 }
 const JOINS_AS: Record<ReachDevice['role'], string> = {
-  computer: 'joins as a computer you sit at. It can see and answer the agents on your other computers.',
-  server: 'joins as a server. It runs agents only, and can’t see or answer your other devices.',
-  phone: 'joins as a phone. It sees your lists and can refuse and stop. Typing to agents stays off.'
+  computer: 'joins as a computer you sit at.',
+  server: 'joins as a server that can share its own agents.',
+  phone: 'joins as a phone.'
 }
 
 /** Reach's state, kept current. */
@@ -215,8 +215,8 @@ function Member({ reach, busy, run }: PartProps) {
             </label>
           )}
           {!device.me && device.role === 'computer' && reach.terminalPeers && (
-            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!reach.actOnThis || !reach.sharedFolder))}
-              title="Lets this desktop start tasks in the shared folder, use agent terminals, and approve supported requests."
+            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!reach.actOnThis || !reach.sharedFolder || !device.remoteControl))}
+              title={device.remoteControl ? 'Lets this desktop start tasks in the shared folder, use agent terminals, and approve supported requests.' : 'Enable Remote control for this desktop first.'}
               onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !reach.terminalPeers?.includes(device.device)))}>
               {reach.terminalPeers.includes(device.device) ? 'Revoke Terminal access' : 'Allow remote Terminal'}
             </button>
@@ -228,7 +228,7 @@ function Member({ reach, busy, run }: PartProps) {
           )}
         </Row>
       ))}
-      <Toggle name="Other devices may act on this computer" note={reach.phonePilot ? 'Paired computers can refuse or stop a task. Paired computers and phones can select a listed answer to an eligible Codex question. Turn this off for view-only access.' : 'Refuse a request or stop a task here from your other devices. Off, they can only look.'} checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
+      <Toggle name="Other devices may act on this computer" note="Only devices you allow can act here. Turn this off to make shared sessions view-only for all devices." checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
       {manages && <AddDevice reach={reach} busy={busy} run={run} />}
       {manages && reach.account && <SaveRecoveryKey key={reach.me?.device} reach={reach} busy={busy} run={run} />}
       {!!reach.acted.length && (
@@ -307,21 +307,39 @@ function connectionWords(reach: ReachState): string {
 }
 
 /** Add a device: type the code it shows, read what joins and as what, then say yes. */
+function PairingApproval({ reach, busy, run }: PartProps) {
+  const [allowControl, setAllowControl] = useState(false)
+  const adding = reach.adding!
+  const disabled = !!busy || adding.stage === 'adding'
+  return (
+    <div className="setting stacked" role="group" aria-label="Add this device?">
+      <span className="name">Add {adding.name}?</span>
+      <span className="note">{adding.name} {JOINS_AS[adding.role ?? 'computer']}</span>
+      {adding.role !== 'server' && <span className="note">{adding.alreadyPaired ? 'It keeps its access on this computer.' : 'View only on this computer by default.'}</span>}
+      {adding.canAllowControl && (
+        <>
+          <label className="reach-device-switch">
+            <span>Allow remote control on this computer</span>
+            <input type="checkbox" role="switch" className="switch" checked={allowControl} disabled={disabled} onChange={event => setAllowControl(event.target.checked)} />
+          </label>
+          {adding.canAllowChat && <span className="note">Remote control includes Chat replies.</span>}
+          {!reach.actOnThis && <span className="note">To use this access, turn on Other devices may act on this computer in Devices.</span>}
+        </>
+      )}
+      <span className="control row">
+        <button className="primary" disabled={disabled || !adding.device} onClick={() => void run('confirm', () => api.reachConfirmAdd(adding.device!, adding.canAllowControl && allowControl))}>{adding.stage === 'adding' ? 'Adding…' : 'Add'}</button>
+        <button className="ghost" disabled={disabled} onClick={() => void run('cancel-add', () => api.reachCancelAdd())}>Cancel</button>
+      </span>
+    </div>
+  )
+}
+
 function AddDevice({ reach, busy, run }: PartProps) {
   const [code, setCode] = useState('')
   const [open, setOpen] = useOneOpen()
   const adding = reach.adding
   if (adding?.stage === 'confirm' || adding?.stage === 'adding') {
-    return (
-      <div className="setting stacked" role="group" aria-label="Add this device?">
-        <span className="name">Add {adding.name}?</span>
-          <span className="note">{adding.name} {adding.role === 'phone' && reach.hostedBeta ? 'joins as a phone. It can see sessions you share and use the controls you enable on each computer.' : adding.role === 'phone' && reach.phonePilot ? 'joins as a phone. It can see eligible Codex questions and select a listed answer.' : JOINS_AS[adding.role ?? 'computer']}</span>
-        <span className="control row">
-          <button className="primary" disabled={!!busy || adding.stage === 'adding'} onClick={() => void run('confirm', () => api.reachConfirmAdd())}>{adding.stage === 'adding' ? 'Adding…' : 'Add'}</button>
-          <button className="ghost" disabled={!!busy || adding.stage === 'adding'} onClick={() => void run('cancel-add', () => api.reachCancelAdd())}>Cancel</button>
-        </span>
-      </div>
-    )
+    return <PairingApproval key={adding.device} reach={reach} busy={busy} run={run} />
   }
   const shown = open || adding?.stage === 'joining'
   const cancel = (): void => { setOpen(false); if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
@@ -329,7 +347,7 @@ function AddDevice({ reach, busy, run }: PartProps) {
   // The row stays where it is while its form is open under it, over the page.
   return (
     <>
-      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.` : adding?.stage === 'failed' ? adding.message : reach.cloudflareOnly ? 'Create an invitation for your phone, computer, or server.' : 'Show a QR code for your phone or enter the code from another computer or server.'}>
+      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.${adding.message ? ` ${adding.message}` : ''}` : adding?.stage === 'failed' ? adding.message : reach.cloudflareOnly ? 'Create an invitation for your phone, computer, or server.' : 'Show a QR code for your phone or enter the code from another computer or server.'}>
         <div className="row">
           <button className="small" disabled={!!busy || !!shown || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>{reach.cloudflareOnly ? 'Show invitation' : 'Show QR code'}</button>
           {!reach.cloudflareOnly && <button className="ghost small" aria-expanded={shown} disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => { if (shown) cancel(); else { setCode(''); setOpen(true) } }}>Enter a code</button>}

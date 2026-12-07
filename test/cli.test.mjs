@@ -101,7 +101,7 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
       'host-status': async () => host,
       'host-setup': async body => {
         configured = JSON.parse(body)
-        return { ...host, folder: configured.folder, terminalSetup: { ...host.terminalSetup, allowed: configured.terminalAccess.on } }
+        return { ...host, folder: configured.folder, terminalSetup: { ...host.terminalSetup, allowed: configured.terminalAccess?.on === true } }
       }
     }
   })
@@ -109,7 +109,8 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
   const cli = path.join(import.meta.dirname, '.build/headless-cli.mjs')
   await server.listen()
   try {
-    for (const [saved, answer, enabled] of [[false, '', false], [false, 'y', true], [true, '', true]]) {
+    for (const [saved, control, answer, enabled] of [[false, '', '', false], [false, 'y', '', false], [false, 'y', 'y', true], [true, '', '', true]]) {
+      const actions = saved || control === 'y'
       host = {
         online: true, standing: 'member', name: 'Build server', setupAvailable: true,
         folder: saved ? project : undefined, canAct: saved,
@@ -119,8 +120,8 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
       const output = await new Promise((resolve, reject) => {
         const answers = [
           ['Project folder [', '\n'],
-          ['Enable remote control?', '\n'],
-          ['Allow remote Terminal from Managing desktop?', answer + '\n']
+          ['Enable remote control?', control + '\n'],
+          ...(actions ? [['Allow remote Terminal from Managing desktop?', answer + '\n']] : [])
         ]
         const child = execFile(process.execPath, ['--import', terminal, cli, 'setup'], {
           cwd: project, env: { ...process.env, TOGLE_DATA: dataFolder }, timeout: 8_000, windowsHide: true
@@ -134,9 +135,10 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
           child.stdin.write(next[1])
         })
       })
-      assert.deepEqual(configured?.terminalAccess, { device, on: enabled })
-      assert.equal(configured.actions, true)
-      assert.ok(output.includes(`Allow remote Terminal from Managing desktop? ${saved ? '[Y/n]' : '[y/N]'}:`))
+      assert.equal(configured.actions, actions)
+      assert.deepEqual(configured.terminalAccess, actions ? { device, on: enabled } : undefined)
+      assert.ok(output.includes(`Enable remote control? ${saved ? '[Y/n]' : '[y/N]'}:`))
+      assert.equal(output.includes(`Allow remote Terminal from Managing desktop? ${saved ? '[Y/n]' : '[y/N]'}:`), actions)
     }
   } finally {
     await server.close()

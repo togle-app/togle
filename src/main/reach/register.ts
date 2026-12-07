@@ -175,7 +175,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:join-invitation', async (code) => { await reach.joinInvitation(text(code, 'The invitation', 1200)); return reach.state() })
   handle('reach:cancel-code', () => { reach.cancelCode(); return reach.state() })
   handle('reach:add', async (code) => { await reach.addByCode(text(code, 'The code', 20)); return reach.state() })
-  handle('reach:confirm-add', async () => { await reach.confirmAdd(); return reach.state() })
+  handle('reach:confirm-add', async (device, allowControl) => {
+    if (allowControl !== undefined && typeof allowControl !== 'boolean') throw new Error('Choose whether to allow remote control.')
+    await reach.confirmAdd(text(device, 'The device', 40), allowControl === true)
+    return reach.state()
+  })
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })
   handle('reach:remove', async (device) => { await reach.remove(text(device, 'The device', 40)); return reach.state() })
   handle('reach:act-on-this', async (on) => { await reach.setActOnThis(on === true); return reach.state() })

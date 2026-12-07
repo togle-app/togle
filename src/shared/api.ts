@@ -320,7 +320,7 @@ export interface TogleApi {
   reachCancelCode(): Promise<import('./reach').ReachState>
   /** Adds a device by the code it shows: the exchange runs up to the person's yes. */
   reachAdd(code: string): Promise<import('./reach').ReachState>
-  reachConfirmAdd(): Promise<import('./reach').ReachState>
+  reachConfirmAdd(device: string, allowControl?: boolean): Promise<import('./reach').ReachState>
   reachCancelAdd(): Promise<import('./reach').ReachState>
   reachRemove(device: string): Promise<import('./reach').ReachState>
   /** Whether other devices may act on this computer. */

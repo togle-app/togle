@@ -257,6 +257,7 @@ async function serve(shutdown: AbortController): Promise<void> {
             includeTerminal: true,
             includeTerminalHistory: includeTerminalHistory === true,
             actOnThis: actions,
+            managingControl: managingTerminal?.device,
             managingTerminal
           })
         })

@@ -156,7 +156,7 @@ type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number
 type ReportQueue = { reads: QueuedReport[]; active: Set<string | undefined> }
 type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
-type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
+type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string; deviceAccessScope?: string | null }
 type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
 type TaskPublication = TaskReportBase & { snapshot: string; confirmed?: true; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
@@ -197,7 +197,7 @@ type RunningStart = {
 }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
 type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalPeers?: string[]; terminalOwner?: string }
-type DeviceAccess = { owner: string; devices: string[] }
+type DeviceAccess = { owner: string; devices: string[]; scope?: string }
 const DEVICE_ACCESS_KINDS = ['chat', 'control'] as const
 type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
 export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = { chat: 'reach-chat-access', control: 'reach-control-access' }
@@ -305,7 +305,9 @@ export class Reach extends EventEmitter<{
   private shareTerminalHistory = false
   private terminalPeers = new Set<string>()
   private terminalOwner?: string
-  private readonly deviceAccess: Partial<Record<DeviceAccessKind, DeviceAccess | null>> = {}
+  private readonly deviceAccess: Partial<Record<DeviceAccessKind, DeviceAccess>> = {}
+  /** The local pairing that owns these grants. Existing groups use null. */
+  private deviceAccessScope: string | null = null
   private savingDeviceAccess: Promise<void> = Promise.resolve()
   private readonly terminalHost = new TerminalHost()
   private readonly terminalStreams = new Map<string, string>()
@@ -374,7 +376,7 @@ export class Reach extends EventEmitter<{
   private codeWanted = false
   private codeTries = 0
   /** A device being added here: its room, and the exchange once the room is joined. */
-  private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; expected?: Candidate['kind']; message?: string }
+  private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; expected?: Candidate['kind']; message?: string; alreadyPaired?: boolean }
   private boundAccount?: string
   private legacyBinding = false
   private verifyingAccount?: string
@@ -443,8 +445,9 @@ export class Reach extends EventEmitter<{
     }
     await this.deviceSessions?.load(this.identity.device)
     this.recovery = (await this.options.store.read<{ account: string; key: RecoveryKey }>('reach-recovery')) ?? undefined
-    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; account?: string; sharingKey?: string; relayPass?: unknown }>(FILES.book)
-    this.boundAccount = saved?.account
+    const saved = await this.options.store.read<Partial<SavedBook>>(FILES.book)
+    this.boundAccount = saved?.account ?? undefined
+    this.deviceAccessScope = saved?.deviceAccessScope ?? null
     if (this.options.cloudflareOnly || this.options.kind === 'server') this.relayPass = saved?.relayPass
     this.legacyBinding = this.options.kind === 'computer' && !!saved?.book && !Object.hasOwn(saved, 'account')
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
@@ -461,14 +464,8 @@ export class Reach extends EventEmitter<{
       this.terminalOwner = settings.terminalOwner
       this.terminalPeers = new Set(settings.terminalPeers.filter(isDeviceId).slice(0, 60))
     }
-    if (this.options.tasks && this.options.kind !== 'phone') {
-      await Promise.all(DEVICE_ACCESS_KINDS.map(async kind => {
-        if (kind === 'chat' && !this.options.phoneMessages) return
-        const saved = await this.options.store.read<DeviceAccess>(DEVICE_ACCESS_FILES[kind]).catch(() => undefined)
-        // A missing record inherits the host setting. An unreadable policy leaves the permission off.
-        if (saved !== null) this.deviceAccess[kind] = saved && isDeviceId(saved.owner) &&
-          Array.isArray(saved.devices) && saved.devices.every(isDeviceId) ? saved : null
-      }))
+    if (this.options.tasks && this.options.kind !== 'phone' && this.standing === 'member' && (loadSharing || this.deviceAccessScope !== null)) {
+      await this.loadDeviceAccess(saved?.deviceAccessScope === undefined)
     }
     this.actOnThis = this.options.hostedBeta || this.options.kind === 'server'
       ? loadSharing && settings?.actOnThis === true : settings?.actOnThis !== false
@@ -581,7 +578,7 @@ export class Reach extends EventEmitter<{
       ...(me ? { me: { device: me.device, name: me.name, role: me.role } } : this.identity ? { me: { device: this.identity.device, name: this.options.name(), role: this.options.kind } } : {}),
       devices: devices.sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name)),
       ...(this.code ? { code: { code: this.code.joining.code, expiresAt: this.code.expiresAt, joined: this.code.joined, ...(this.code.problem ? { problem: this.code.problem } : {}) } } : {}),
-      ...(this.adding ? { adding: { stage: this.adding.stage, ...(this.adding.candidate ? { name: this.adding.candidate.name, role: this.adding.candidate.kind } : {}), ...(this.adding.message ? { message: this.adding.message } : {}) } } : {}),
+      ...(this.adding ? { adding: this.addingState(this.adding) } : {}),
       actOnThis: this.actOnThis,
       acted: this.acted.slice(0, 20),
       ...(this.problem ? { problem: this.problem } : {})
@@ -738,7 +735,9 @@ export class Reach extends EventEmitter<{
         await requestCloudflareGroup(this.options.courier, this.identity!, account, token, key, previous, request.signal)
         if (request.signal.aborted || this.options.account?.who()?.user !== account) throw new Error('Sign in with your Togle account first.')
         const book = Book.start(this.identity!, this.options.name().slice(0, 60) || 'Computer', undefined, this.now)
-        await this.writeBook({ standing: 'member', account, book: book.data() })
+        const deviceAccessScope = randomBytes(16).toString('hex')
+        await this.writeBook({ standing: 'member', account, book: book.data(), deviceAccessScope })
+        this.deviceAccessScope = deviceAccessScope
         this.book = book
         this.standing = 'member'
         this.boundAccount = account
@@ -1015,7 +1014,8 @@ export class Reach extends EventEmitter<{
     }
     const sameGroup = prior?.device === welcome.adder.device
     const sharingKey = this.options.kind === 'server' ? (sameGroup ? this.sharingKey : randomBytes(16).toString('base64url')) : undefined
-    await this.writeBook({ standing: 'member', account: account ?? null, book: book.data(),
+    const deviceAccessScope = sameGroup ? this.deviceAccessScope : randomBytes(16).toString('hex')
+    await this.writeBook({ standing: 'member', account: account ?? null, book: book.data(), deviceAccessScope,
       relayPass: credential, ...(sharingKey ? { sharingKey } : {}) })
     if (this.joiningInvite !== attempt) return
     if (this.options.kind === 'server' && !sameGroup) this.resetServerSharing()
@@ -1024,6 +1024,7 @@ export class Reach extends EventEmitter<{
     this.legacyBinding = false
     this.relayPass = credential
     this.admissionDenied = false
+    this.deviceAccessScope = deviceAccessScope
     this.book = book
     this.standing = 'member'
     this.problem = undefined
@@ -1072,30 +1073,57 @@ export class Reach extends EventEmitter<{
     this.emit('changed')
   }
 
-  /** The person said yes to the device the add screen showed. */
-  async confirmAdd(): Promise<void> {
-    if (!this.identity || !this.book?.manages(this.identity.device)) throw new Error('Add devices on the computer that manages this group.')
+  private addingState(current: NonNullable<Reach['adding']>): NonNullable<ReachState['adding']> {
+    const { candidate, message, stage, alreadyPaired } = current
+    if (!candidate) return { stage, message }
+    return {
+      stage, message, alreadyPaired, name: candidate.name, role: candidate.kind, device: candidate.device,
+      canAllowControl: !alreadyPaired && this.canConfigureDeviceAccess('control', candidate.kind),
+      canAllowChat: !alreadyPaired && this.canConfigureDeviceAccess('chat', candidate.kind)
+    }
+  }
+
+  /** Approves the device shown on the add screen, with optional permissions on this computer. */
+  async confirmAdd(device?: string, allowControl = false): Promise<void> {
+    const { identity, book, link } = this
+    if (!identity || !book?.manages(identity.device) || !link) throw new Error('Add devices on the computer that manages this group.')
     const current = this.adding
     if (!current?.adding || current.stage !== 'confirm' || !current.candidate) throw new Error('There is no device waiting to be added.')
-    const { candidate } = current
+    const { candidate, adding } = current
+    if ((device !== undefined || allowControl) && device !== candidate.device) throw new Error('Review the device shown before adding it.')
+    const { canAllowControl, canAllowChat } = this.addingState(current)
+    if (allowControl && !canAllowControl) throw new Error('Remote control is unavailable for this device.')
+    const stillAdding = () => this.adding === current && this.book === book && this.link === link
     current.stage = 'adding'
     this.emit('changed')
     try {
-      await this.link!.request({ t: 'enroll', device: candidate.device, sign: candidate.sign, agree: candidate.agree, kind: candidate.kind })
-      const pass = issuePass(this.identity!, {
+      await link.request({ t: 'enroll', device: candidate.device, sign: candidate.sign, agree: candidate.agree, kind: candidate.kind })
+      if (!stillAdding()) return
+      const pass = issuePass(identity, {
         device: candidate.device, sign: candidate.sign, agree: candidate.agree, name: candidate.name, role: candidate.kind,
         ...(candidate.presence ? { presence: candidate.presence } : {}), ...(candidate.kind === 'phone' ? { starts: false } : {})
       }, this.now)
-      if (!this.book!.add(pass, this.now)) throw new Error('The new device’s pass didn’t hold.')
+      if (!book.add(pass, this.now)) throw new Error('The new device’s pass didn’t hold.')
       await this.saveBook()
-      const { book, relayPass } = this.bookNote(pass)
-      const welcome: Welcome = { pass, adder: this.book!.get(this.identity!.device)!, book, ...(relayPass ? { relayPass } : {}) }
-      this.link!.say({ t: 'room-say', room: current.room, data: current.adding!.welcome(welcome) })
+      if (!stillAdding()) return
+      if (allowControl) {
+        try {
+          if (canAllowChat) await this.setChatAccess(candidate.device, true)
+          if (!stillAdding()) return
+          await this.setControlAccess(candidate.device, true)
+        } catch {
+          current.message = `Togle couldn’t save remote control for ${candidate.name}. Review its permissions in Devices.`
+        }
+      }
+      if (!stillAdding()) return
+      const { book: roster, relayPass } = this.bookNote(pass)
+      const welcome: Welcome = { pass, adder: book.get(identity.device)!, book: roster, ...(relayPass ? { relayPass } : {}) }
+      link.say({ t: 'room-say', room: current.room, data: adding.welcome(welcome) })
       await this.sendBookToAll()
     } catch (error) {
       current.stage = 'failed'
       current.message = (error as Error).message
-      this.link?.say({ t: 'room-close', room: current.room })
+      if (stillAdding()) link.say({ t: 'room-close', room: current.room })
     }
     this.emit('changed')
   }
@@ -1148,29 +1176,52 @@ export class Reach extends EventEmitter<{
     return this.saveDeviceAccess('control', { device, on })
   }
 
+  private async loadDeviceAccess(legacy: boolean): Promise<void> {
+    const book = this.book
+    const owner = this.managingDesktop()
+    if (!book || !owner) return
+    await Promise.all(DEVICE_ACCESS_KINDS.map(async kind => {
+      if (kind === 'chat' && !this.options.phoneMessages) return
+      const file = DEVICE_ACCESS_FILES[kind]
+      const saved = await this.options.store.read<DeviceAccess>(file).catch(() => undefined)
+      if (saved && saved.owner === owner && (saved.scope ?? null) === this.deviceAccessScope &&
+        Array.isArray(saved.devices) && saved.devices.every(isDeviceId)) {
+        this.deviceAccess[kind] = saved
+      } else if (legacy && saved === null) {
+        // Freeze the permissions inherited by the old roster before connecting to the relay.
+        const devices = book.list()
+          .filter(peer => peer.device !== this.identity?.device && this.canConfigureDeviceAccess(kind, peer.role))
+          .map(peer => peer.device)
+        const access = { owner, devices }
+        await this.options.store.write(file, access).then(() => { this.deviceAccess[kind] = access }, () => undefined)
+      }
+    }))
+  }
+
+  private currentDeviceAccess(kind: DeviceAccessKind): DeviceAccess | undefined {
+    const access = this.deviceAccess[kind]
+    if (access && this.book?.manages(access.owner) && (access.scope ?? null) === this.deviceAccessScope) return access
+  }
+
   private saveDeviceAccess(kind: DeviceAccessKind, change?: { device: string; on: boolean }): Promise<void> {
     const book = this.book
     const update = this.savingDeviceAccess.then(async () => {
       const owner = this.managingDesktop()
       if (!owner || !book || book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
-      const saved = this.deviceAccess[kind]
-      if (!change && saved?.owner !== owner) return
+      const saved = this.currentDeviceAccess(kind)
+      if (!change && !saved) return
       if (change) {
+        if (!this.link) throw new Error('Wait for Devices to load before changing access.')
         const peer = book.trusted(change.device, this.now)
         if (!peer || peer.device === this.identity?.device || !this.canConfigureDeviceAccess(kind, peer.role) ||
           this.standing !== 'member' || this.accountPaused() || this.legacyBinding) throw new Error('Choose a paired desktop or phone.')
       }
-      const devices = new Set(saved?.owner === owner ? saved.devices.filter(device => book.get(device)) : [])
-      // The first edit records permissions for the current devices. Future devices need their own grant.
-      if (saved === undefined) {
-        for (const peer of book.list()) {
-          if (peer.device !== this.identity?.device && this.canConfigureDeviceAccess(kind, peer.role)) devices.add(peer.device)
-        }
-      }
+      const devices = new Set(saved?.devices.filter(device => book.get(device)))
       if (change?.on) devices.add(change.device)
       else if (change) devices.delete(change.device)
-      const access: DeviceAccess = { owner, devices: [...devices] }
+      const access: DeviceAccess = { owner, devices: [...devices], ...(this.deviceAccessScope ? { scope: this.deviceAccessScope } : {}) }
       await this.options.store.write(DEVICE_ACCESS_FILES[kind], access)
+      if (book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
       this.deviceAccess[kind] = access
       if (kind === 'control') this.terminalHost.check()
       this.tasksChanged()
@@ -1182,7 +1233,7 @@ export class Reach extends EventEmitter<{
 
   private async pruneDeviceAccess(): Promise<void> {
     for (const kind of DEVICE_ACCESS_KINDS) {
-      if (this.deviceAccess[kind]?.devices.some(device => this.book?.wasRemoved(device))) {
+      if (this.currentDeviceAccess(kind)?.devices.some(device => this.book?.wasRemoved(device))) {
         await this.saveDeviceAccess(kind).catch(() => undefined)
       }
     }
@@ -1192,8 +1243,8 @@ export class Reach extends EventEmitter<{
     const target = device ?? this.managingDesktop()
     if (!this.options.tasks?.terminal || !target || !isDeviceId(target) || target === this.identity?.device)
       throw new Error('Choose a paired desktop.')
-    if (on && (this.standing !== 'member' || this.book?.trusted(target, this.now)?.role !== 'computer' ||
-      !this.actOnThis || !this.sharingFolder())) throw new Error('Share a folder, enable remote control and choose a paired desktop first.')
+    if (on && (this.standing !== 'member' || this.book?.trusted(target, this.now)?.role !== 'computer')) throw new Error('Choose a paired desktop.')
+    if (on && (!this.canActFrom(target) || !this.sharingFolder())) throw new Error('Share a folder and enable remote control for this desktop first.')
     await this.saveSharingSettings({ terminalAccess: { device: target, on } })
   }
 
@@ -1202,9 +1253,15 @@ export class Reach extends EventEmitter<{
     includeTerminal?: boolean
     includeTerminalHistory?: boolean
     actOnThis?: boolean
+    managingControl?: string
     managingTerminal?: { device: string; on: boolean }
   } = {}): Promise<void> {
     if (!this.options.hostedBeta || (folder !== null && !path.isAbsolute(folder))) throw new Error('Choose a local folder to share.')
+    const { managingControl } = options
+    const book = this.book
+    if (managingControl && (this.options.kind !== 'server' || !folder || !options.actOnThis || managingControl !== this.managingDesktop())) {
+      throw new Error('Choose whether to allow remote control for the managing desktop.')
+    }
     const shareTerminalSessions = folder !== null && this.options.kind === 'server' && options.includeTerminal === true
     await this.saveSharingSettings({
       sharedFolder: folder === null ? null : path.resolve(folder),
@@ -1214,6 +1271,12 @@ export class Reach extends EventEmitter<{
       actOnThis: folder === null && this.options.kind === 'server' ? false : options.actOnThis,
       ...(options.managingTerminal ? { terminalAccess: { ...options.managingTerminal, managingOnly: true } } : {})
     })
+    if (managingControl) {
+      if (book !== this.book) throw new Error('The managing desktop changed. Run setup again to confirm remote control.')
+      if (this.canConfigureDeviceAccess('chat', 'computer') && !this.currentDeviceAccess('chat')) await this.setChatAccess(managingControl, true)
+      if (book !== this.book) throw new Error('The managing desktop changed. Run setup again to confirm remote control.')
+      await this.setControlAccess(managingControl, true)
+    }
   }
 
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
@@ -2089,6 +2152,7 @@ export class Reach extends EventEmitter<{
       // This computer signed in and started the person's devices (or started them again).
       this.boundAccount = this.options.account?.who()?.user
       this.book = Book.start(identity, this.options.name().slice(0, 60) || 'Computer', undefined, this.now)
+      this.deviceAccessScope = randomBytes(16).toString('hex')
       this.standing = 'member'
       this.problem = undefined
       this.remote.clear()
@@ -2154,6 +2218,7 @@ export class Reach extends EventEmitter<{
         this.link?.say({ t: 'room-close', room })
       } else {
         current.candidate = outcome.result
+        current.alreadyPaired = this.book?.get(outcome.result.device) !== undefined
         current.stage = 'confirm'
       }
     }
@@ -2183,6 +2248,7 @@ export class Reach extends EventEmitter<{
       this.sharingKey = randomBytes(16).toString('base64url')
     }
     this.book = book
+    this.deviceAccessScope = randomBytes(16).toString('hex')
     this.standing = 'member'
     this.problem = undefined
     try {
@@ -2641,8 +2707,7 @@ export class Reach extends EventEmitter<{
   }
 
   private deviceAllowed(kind: DeviceAccessKind, device: string): boolean {
-    const access = this.deviceAccess[kind]
-    return access === undefined || (!!access && access.owner === this.managingDesktop() && access.devices.includes(device))
+    return this.currentDeviceAccess(kind)?.devices.includes(device) === true
   }
 
   private canActFrom(device: string): boolean {
@@ -3547,6 +3612,7 @@ export class Reach extends EventEmitter<{
     return this.writeBook({
       standing: this.standing,
       account: this.boundAccount ?? null,
+      deviceAccessScope: this.deviceAccessScope,
       ...(this.relayPass ? { relayPass: this.relayPass } : {}),
       ...(this.book ? { book: this.book.data() } : {}),
       ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})

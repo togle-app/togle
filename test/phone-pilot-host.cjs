@@ -86,7 +86,7 @@ async function command(verb) {
     }, 'the device confirmation')
     assert.equal(state.role, 'phone')
     assert.equal(state.name, phoneName)
-    await call('reach:confirm-add')
+    await call('reach:confirm-add', state.device, true)
     phone = (await until(async () => (await call('reach:state')).devices.find(device => device.role === 'phone' && device.name === phoneName && device.online), 'the online phone')).device
     event('phone-paired', { peer: digest(phone), role: 'phone' })
   } else if (verb === 'start') {
