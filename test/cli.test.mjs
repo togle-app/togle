@@ -143,6 +143,37 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
   }
 })
 
+test('the incoming Linux host CLI checks isolation before an older installer can stop the host', async t => {
+  const { checkHostIsolation } = await import('./.build/headless-isolation.mjs')
+  let unavailable
+  try { await checkHostIsolation() } catch (error) { unavailable = error.message }
+  if (!unavailable) {
+    t.skip('This machine supports Linux agent isolation.')
+    return
+  }
+
+  const dataFolder = scratch()
+  let version = '0.1.0-beta.24'
+  const server = new T.ChannelServer({
+    address: T.channelAddress(dataFolder),
+    secret: await T.loadSecret(dataFolder),
+    handlers: { 'host-status': async () => ({ version, online: true, standing: 'member', name: 'Build server' }) }
+  })
+  await server.listen()
+  t.after(() => server.close())
+  const cli = path.join(import.meta.dirname, '.build/headless-cli.mjs')
+  const call = command => new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, command], { env: { ...process.env, TOGLE_DATA: dataFolder }, timeout: 5_000 },
+      (error, stdout, stderr) => error ? reject(new Error(stderr.trim())) : resolve(stdout.trim()))
+  })
+  const incoming = await call('--version')
+  assert.notEqual(incoming, version)
+  await assert.rejects(call('status'), { message: unavailable })
+  await assert.rejects(call('start'), { message: unavailable })
+  version = incoming
+  assert.match(await call('status'), /Togle is running on Build server\./)
+})
+
 test('togle run starts a task in the running Togle, which follows the agent’s own settings for what it asks', async () => {
   const running = await togle()
   try {

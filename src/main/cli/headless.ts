@@ -76,6 +76,12 @@ const changing = (error: unknown) =>
   error instanceof Error && error.message === 'Togle is starting or stopping. Try again in a moment.'
 const logPath = path.join(data, 'host.log')
 
+async function checkIncomingHost(host: HostStatus): Promise<HostStatus> {
+  // Older installers ask the incoming CLI for status before handing off the running host.
+  if (host.version !== version) await checkHostIsolation()
+  return host
+}
+
 async function launch() {
   await checkHostIsolation()
   process.umask(0o077)
@@ -285,8 +291,8 @@ async function main([command, ...args]: string[]) {
   if (command === 'setup' && !args.length) return setup(true)
   if (command === '--version' && !args.length) return say(version)
   if (command === 'check-isolation' && !args.length) return checkHostIsolation()
-  if (command === 'start' && !args.length) return status(await runningHost())
-  if (command === 'status' && !args.length) return status(await request<HostStatus>('host-status'))
+  if (command === 'start' && !args.length) return status(await checkIncomingHost(await runningHost()))
+  if (command === 'status' && !args.length) return status(await checkIncomingHost(await request<HostStatus>('host-status')))
   if (command === 'update' && (!args.length || (args.length === 1 && ['--check', '--when-idle'].includes(args[0])))) {
     const mode = args[0] === '--check' ? 'check' : args[0] === '--when-idle' ? 'when-idle' : 'now'
     const update = await request<HostUpdateStatus>('host-updates', { mode }, 60_000)
