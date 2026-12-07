@@ -296,19 +296,36 @@ function lastSummary(raw: string): string {
   }
 }
 
-/** Which session it was, where it worked, and how its first prompt was given. */
+const SDK_ENTRYPOINT = /^sdk(?:-[\w-]+)?$/
+const SESSION_FILE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+
+/** Which session it was, where it worked, and how its own first prompt was given. */
 function claudeStart(lines: string[], file: string) {
-  const start = { id: path.basename(file, '.jsonl'), cwd: undefined as string | undefined, first: '', entrypoint: '' }
+  const name = path.basename(file).replace(/\.jsonl$/i, '')
+  const named = SESSION_FILE_ID.test(name)
+  const start = { id: name, cwd: undefined as string | undefined, first: '', entrypoint: '', sidechain: false, interactive: false }
   for (const line of lines) {
     const r = parse(line)
     if (!r) continue
-    if (!start.cwd && str(r.cwd)) start.cwd = str(r.cwd)
-    if (str(r.sessionId)) start.id = str(r.sessionId)
-    if (!start.first && said(r)) {
-      start.first = theirWords(textOf((r.message as Json).content))
-      start.entrypoint = str(r.entrypoint)
+    const session = str(r.sessionId)
+    // A fork can carry prompts from the original conversation in its own file.
+    if (named && session && session !== name) continue
+    if (session) start.id = session
+    if (r.isSidechain === true) {
+      start.sidechain = true
+      continue
     }
-    if (start.cwd && start.first) break
+    if (!start.cwd && str(r.cwd)) start.cwd = str(r.cwd)
+    const entrypoint = str(r.entrypoint)
+    if (!start.first && !start.entrypoint && SDK_ENTRYPOINT.test(entrypoint)) start.entrypoint = entrypoint
+    if (said(r)) {
+      if (!start.first) {
+        start.first = theirWords(textOf((r.message as Json).content))
+        start.entrypoint = entrypoint || start.entrypoint
+      }
+      if (entrypoint && !SDK_ENTRYPOINT.test(entrypoint)) start.interactive = true
+    }
+    if (start.cwd && start.first && (!SDK_ENTRYPOINT.test(start.entrypoint) || start.interactive)) break
   }
   return start
 }
@@ -324,13 +341,15 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Sessi
   let start = claudeStart(head.lines, file)
   // Its first request longer than the head read (a picture pasted into it): read further, line by line.
   if (!start.first && size > HEAD_BYTES) start = claudeStart(await startLines(file, START_BYTES, LONGEST_LINE), file)
+  // A helper can be listed as a live session even when its file has only sidechain messages.
+  const automated = SDK_ENTRYPOINT.test(start.entrypoint) || (start.sidechain && !start.first)
+  if (automated && !start.interactive && !tail.lines.some(line => {
+    const row = parse(line)
+    const entrypoint = str(row?.entrypoint)
+    return row?.sessionId === start.id && !!entrypoint && !SDK_ENTRYPOINT.test(entrypoint) && said(row)
+  })) return { id: start.id, nonInteractive: true }
   // A session where nothing was asked yet (opened and closed) is not listed.
   if (!start.first) return null
-  // Print-mode runs save a transcript and can appear as interactive in the live registry. A later terminal reply makes it a conversation.
-  if (start.entrypoint === 'sdk-cli' && !tail.lines.some(line => {
-    const row = parse(line)
-    return row?.entrypoint === 'cli' && row.sessionId === start.id && said(row)
-  })) return { id: start.id, nonInteractive: true }
   // Its title as it is now: one they gave it (/rename), wherever it was written (Claude Code goes on writing its own
   // titles after it), else the one Claude Code wrote, else what was asked first.
   const title = oneLine(withoutSecrets((lastField(tail.raw, 'customTitle') || lastField(head.raw, 'customTitle') || titleIn(tail.raw) || titleIn(head.raw) || start.first).slice(0, 2000)), TITLE_CHARS)
