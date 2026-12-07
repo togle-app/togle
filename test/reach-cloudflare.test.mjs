@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
-import { Book, CourierLink, Reach, issuePass, issueRelayPass, lock, makeIdentity, pairKey, unlock } from './.build/togle.mjs'
+import { Book, CourierLink, DeviceChannel, Reach, issuePass, issueRelayPass, lock, makeIdentity, pairKey, publicKeys, unlock } from './.build/togle.mjs'
+import { Reach as PhoneReach } from './.build/phone-reach.mjs'
 
 const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const access = 'fixture-account-token'
@@ -544,6 +545,107 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
   }
 }
 
+// Observe the test endpoints before encryption so the relay can hold specific opaque packets.
+function observeCourierNotes(t, legacyKey) {
+  const notes = new Map()
+  const seal = DeviceChannel.prototype.seal
+  t.mock.method(DeviceChannel.prototype, 'seal', function (plaintext) {
+    const box = seal.call(this, plaintext)
+    notes.set(box.box, JSON.parse(plaintext.toString('utf8')))
+    return box
+  })
+  return box => notes.get(box.box) ?? unlock(legacyKey, box)
+}
+
+test('desktop, Linux and Android agree on fresh session keys and can still connect to an older host', async t => {
+  const manager = makeIdentity(), hostId = makeIdentity(), phoneId = makeIdentity(), oldId = makeIdentity()
+  const book = Book.start(manager, 'Managing computer')
+  const add = (identity, role, name) => {
+    const pass = issuePass(manager, { ...publicKeys(identity), role, name })
+    assert.ok(book.add(pass))
+    return pass
+  }
+  const hostPass = add(hostId, 'server', 'Linux host')
+  const phonePass = add(phoneId, 'phone', 'Phone')
+  const oldPass = add(oldId, 'server', 'Older Linux host')
+  const readNote = observeCourierNotes(t, pairKey(manager, hostId))
+  let missedAnswer = false
+  let missedConfirm = false
+  const relay = await fastCourier(Date.now, (box, forward, reply) => {
+    if (!missedConfirm && [manager.device, hostId.device].includes(box.from) &&
+        [manager.device, hostId.device].includes(box.to)) {
+      const note = readNote(box)
+      if (!missedAnswer && note.kind === 'noise-answer') { missedAnswer = true; reply(); return }
+      if (note.kind === 'noise-confirm') { missedConfirm = true; reply(); return }
+    }
+    forward()
+    reply()
+  })
+  relay.allowServer()
+  const auth = { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+  const sharingKey = 'fixture-sharing-key'
+  function options(identity, pass) {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    store.values.set('reach-book', { standing: 'member', account: pass.role === 'server' ? null : account, sharingKey, book: book.for(pass),
+      ...(pass.device !== manager.device ? { relayPass: issueRelayPass(manager, account, pass) } : {}) })
+    if (pass.role === 'server') store.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+    return { store, courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name,
+      ...(pass.role === 'server' ? { hostedBeta: true } : { account: auth }), delays: [20, 40] }
+  }
+  const sample = { key: 'codex:encrypted', id: 'encrypted', runner: 'codex', agent: 'Codex', title: 'Encrypted task',
+    folder: os.tmpdir(), state: 'working', mine: true, updatedAt: Date.now(), commandsRunning: false, pending: [], line: 'Working' }
+  const desktopOptions = { ...options(manager, book.get(manager.device)), hostedBeta: true }
+  let desktop = new Reach(desktopOptions)
+  const host = new Reach({ ...options(hostId, hostPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
+    tasks: { list: async () => [{ ...sample }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
+  const phone = new PhoneReach(options(phoneId, phonePass))
+  const oldHost = new Reach({ ...options(oldId, oldPass), deviceSessions: false,
+    tasks: { list: async () => [{ ...sample, title: 'Legacy task' }] } })
+  t.after(async () => { desktop.stop(); host.stop(); oldHost.stop(); await phone.stop(); await relay.close() })
+  await Promise.all([desktop.start(), host.start(), phone.start(), oldHost.start()])
+
+  const channel = (client, identity) => client.deviceSessions.channel(identity.device)?.id
+  const shared = (client, identity) => client.remoteTasks().find(row => row.device === identity.device)?.tasks[0]?.title
+  await until(() => missedAnswer && missedConfirm && channel(desktop, hostId) && channel(host, manager),
+    'session retry after a lost answer and confirmation')
+  await until(() => channel(phone, hostId) && channel(host, phoneId), 'the Android and host session')
+  await until(() => shared(desktop, hostId) === sample.title && shared(phone, hostId) === sample.title &&
+    shared(desktop, oldId) === 'Legacy task', 'secure and legacy-compatible task reports')
+  assert.equal(channel(desktop, hostId), channel(host, manager))
+  assert.equal(channel(phone, hostId), channel(host, phoneId))
+  assert.equal(channel(desktop, oldId), undefined)
+  assert.equal(desktop.deviceSessions.legacy(oldId.device), true)
+  assert.ok(desktop.options.store.values.get('reach-session-peers').peers.includes(hostId.device))
+  await until(() => desktop.taskDelivery.canConfirmReports(hostId.device) && host.taskDelivery.canConfirmReports(manager.device),
+    'both peers to negotiate task delivery when a session record replaces the lost confirmation')
+
+  const first = channel(desktop, hostId)
+  const firstPhone = channel(phone, hostId)
+  assert.ok(relay.deliveries.some(box => box.from === hostId.device && box.to === phoneId.device && box.box.startsWith(firstPhone)))
+  const socket = relay.members.get(hostId.device)
+  socket.terminate()
+  await until(() => {
+    const fresh = channel(desktop, hostId), freshPhone = channel(phone, hostId)
+    return fresh && fresh !== first && freshPhone && freshPhone !== firstPhone &&
+      channel(host, manager) === fresh && channel(host, phoneId) === freshPhone
+  }, 'fresh keys after the host reconnects')
+
+  sample.title = 'After reconnect'
+  sample.updatedAt = Date.now()
+  host.tasksChanged()
+  await until(() => shared(desktop, hostId) === sample.title && shared(phone, hostId) === sample.title,
+    'live reports under the replacement keys')
+  const restarted = channel(desktop, hostId)
+  desktop.stop()
+  desktop = new Reach(desktopOptions)
+  await desktop.start()
+  assert.equal(desktop.deviceSessions.required(hostId.device), true, 'the known peer still requires Noise after a restart')
+  await until(() => channel(desktop, hostId) && channel(desktop, hostId) !== restarted &&
+    channel(host, manager) === channel(desktop, hostId), 'fresh keys after the desktop restarts')
+  assert.deepEqual(relay.errors, [])
+})
+
 test('stopping aborts timed Cloudflare admission before a socket can open', async () => {
   const pending = Promise.withResolvers()
   let signal
@@ -738,10 +840,10 @@ test('renewed passes reach a phone while another device’s relay reply is held'
   assert.ok(book.add(phonePass))
 
   let replyToLaptop
-  const laptopKey = pairKey(manager, laptopPass)
+  const readLaptopNote = observeCourierNotes(t, pairKey(manager, laptopPass))
   const fast = await fastCourier(now, (box, forward, reply) => {
     forward()
-    if (offset && box.from === manager.device && box.to === laptop.device && unlock(laptopKey, box).kind === 'book') {
+    if (offset && box.from === manager.device && box.to === laptop.device && readLaptopNote(box).kind === 'book') {
       replyToLaptop = reply
     } else reply()
   })
@@ -961,9 +1063,10 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
   const desktop = new Reach({
-    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore, hostedBeta: true,
+    courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: 'computer', name: () => 'Managing PC', store: desktopStore, hostedBeta: true,
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
+  // Exercise pre-Noise readers with different generations of task resume support.
   let resumeEnabled = false
   let resumeChangesEnabled = true
   const send = desktop.send.bind(desktop)
@@ -991,7 +1094,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   hostStore.values.set('reach-identity', hostIdentity)
   hostStore.values.set('reach-book', { standing: 'member', book: book.for(hostPass), relayPass: issueRelayPass(manager, account, hostPass), sharingKey })
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: task.folder, actOnThis: true })
-  const hostOptions = { courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
+  const hostOptions = { courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
     tasks: { list: async () => [{ ...task }, quiet] } }
   let host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
@@ -1202,23 +1305,24 @@ test('live task changes combine edits after a receipt and recover when an update
   const book = Book.start(manager, 'Managing PC')
   const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
   assert.ok(book.add(pass))
-  const key = pairKey(manager, pass)
+  const readNote = observeCourierNotes(t, pairKey(manager, pass))
   let watching = false
   let heldReceipt
   let dropNextUpdate = false
-  let droppedNonce
+  let dropped
   let droppedAttempts = 0
   const updates = new Map()
   const requests = []
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
-    const note = unlock(key, box)
+    const note = readNote(box)
     if (watching && box.from === server.device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
-      updates.set(box.nonce, note)
+      const id = note.delivery ? `${note.delivery.stream}:${note.delivery.sequence}` : note.at
+      updates.set(id, note)
       if (dropNextUpdate) {
-        droppedNonce = box.nonce
+        dropped = id
         dropNextUpdate = false
       }
-      if (box.nonce === droppedNonce) {
+      if (id === dropped) {
         droppedAttempts++
         reply()
         return
@@ -1281,7 +1385,7 @@ test('live task changes combine edits after a receipt and recover when an update
   await until(() => !host.taskPeers.get(manager.device)?.sending, 'the combined update to be confirmed')
   dropNextUpdate = true
   change('Lost on the way to the reader')
-  await until(() => droppedNonce, 'the relay to accept an update without forwarding it')
+  await until(() => dropped, 'the relay to accept an update without forwarding it')
   change('Latest after the lost update')
   await until(() => view().tasks[0].title === task.title && host.taskPeers.get(manager.device)?.sent?.confirmed,
     'the latest list to become current when the receipt never comes')
@@ -1298,21 +1402,21 @@ test('live task changes combine edits after a receipt and recover when an update
   assert.deepEqual(fast.errors, [])
 })
 
-test('Cloudflare replays a live task update the relay accepted before the reader reconnected', async t => {
+test('Cloudflare resends a live update with fresh encryption after the reader reconnects', async t => {
   const manager = makeIdentity()
   const server = makeIdentity()
   const book = Book.start(manager, 'Managing PC')
   const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
   assert.ok(book.add(pass))
-  const key = pairKey(manager, pass)
+  const readNote = observeCourierNotes(t, pairKey(manager, pass))
   let dropUpdate = false
   let missed, replay, receipt
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
-    const note = unlock(key, box)
+    const note = readNote(box)
     const socket = fast.members.get(manager.device)
     if (dropUpdate && box.from === server.device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
       missed ??= { box, socket, delivery: note.delivery }
-      if (box.nonce === missed.box.nonce) {
+      if (note.delivery && note.delivery.stream === missed.delivery?.stream && note.delivery.sequence === missed.delivery.sequence) {
         reply()
         if (socket === missed.socket) return
         replay = box
@@ -1356,7 +1460,8 @@ test('Cloudflare replays a live task update the relay accepted before the reader
   missed.socket.terminate()
 
   await until(() => replay && receipt && view()?.tasks[0]?.title === task.title && view().online, 'the encrypted packet to be replayed and acknowledged')
-  assert.deepEqual(replay, missed.box)
+  assert.notEqual(replay.box, missed.box.box, 'the original ciphertext cannot be reused after reconnecting')
+  assert.equal(replay.box.slice(0, 16), host.deviceSessions.channel(manager.device).id)
   assert.deepEqual(receipt, missed.delivery)
   assert.deepEqual(fast.errors, [])
 })
@@ -1368,11 +1473,11 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
   const { device, sign, agree } = server
   const pass = issuePass(manager, { device, sign, agree, name: 'Linux host', role: 'server' })
   assert.ok(book.add(pass))
-  const key = pairKey(manager, pass)
+  const readNote = observeCourierNotes(t, pairKey(manager, pass))
   const attempts = []
   let heldReceipt
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
-    const note = unlock(key, box)
+    const note = readNote(box)
     if (box.from === manager.device && note.kind === 'act' && note.act.what === 'send-message') attempts.push(note.act)
     if (box.from === device && note.kind === 'acted' && note.delivery === 'sent' && !heldReceipt) {
       heldReceipt = note
@@ -1423,7 +1528,7 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   const book = Book.start(manager, 'Managing PC')
   const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
   assert.ok(book.add(pass))
-  const key = pairKey(manager, pass)
+  const readNote = observeCourierNotes(t, pairKey(manager, pass))
   const requests = []
   const updates = []
   const received = []
@@ -1434,7 +1539,7 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   let heldRead
   const reading = Promise.withResolvers()
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
-    const note = unlock(key, box)
+    const note = readNote(box)
     if (note.kind === 'follow-chat') { requests.push(note); replayOpen = forward }
     if (note.kind === 'chat-update') updates.push(note)
     if (note.kind === 'phone-read') legacyReads.push(note)

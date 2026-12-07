@@ -15,6 +15,7 @@ import { betaBuild } from '../release-channel'
 import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
 import { OUTBOX_FILE } from '@shared/reply-outbox'
+import { DEVICE_SESSION_PEERS_FILE } from '@shared/device-sessions'
 import { START_RECEIPTS_FILE } from './start-receipts'
 
 export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
@@ -34,7 +35,7 @@ const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.
 const store: ReachStore = {
   read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`,
     name === DEVICE_ACCESS_FILES.chat || name === DEVICE_ACCESS_FILES.control || name === 'reach-phone-receipts' ||
-    name === OUTBOX_FILE || name === START_RECEIPTS_FILE) : null),
+    name === OUTBOX_FILE || name === START_RECEIPTS_FILE || name === DEVICE_SESSION_PEERS_FILE) : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
     await writeSecret(`${name}.bin`, value)

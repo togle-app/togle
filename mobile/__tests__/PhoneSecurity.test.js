@@ -55,7 +55,7 @@ const task = {
 
 function pairedPhone(options = {}, hostId = 'host') {
   const { Reach } = jest.requireActual('../device-core/reach');
-  const phone = new Reach({ kind: 'phone', cloudflareOnly: true, ...options });
+  const phone = new Reach({ kind: 'phone', cloudflareOnly: true, deviceSessions: false, ...options });
   const host = { device: hostId, name: 'Shared host', role: 'server' };
   const self = { device: 'phone', name: 'Phone', role: 'phone' };
   const book = { v: 1, members: [host, self], removed: [] };

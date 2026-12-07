@@ -4,6 +4,7 @@ import path from 'node:path'
 
 const here = import.meta.dirname
 const shared = path.resolve(here, '../src/shared')
+const phone = path.resolve(here, '../mobile/device-core')
 
 export default [
   {
@@ -12,6 +13,18 @@ export default [
     platform: 'node',
     external: ['jszip', 'unpdf', 'mammoth', 'koffi', 'node-pty', '@anthropic-ai/sdk', '@anthropic-ai/claude-agent-sdk', 'zod', 'ws'],
     resolve: { alias: { '@shared': shared, electron: path.join(here, 'electron.mjs') } }
+  },
+  {
+    input: path.join(phone, 'reach.ts'),
+    output: { file: path.join(here, '.build/phone-reach.mjs'), format: 'esm' },
+    platform: 'node',
+    external: ['ws'],
+    resolve: { alias: {
+      '@shared': shared,
+      'node:crypto': path.join(phone, 'native-crypto.mjs'),
+      './connection-events.mjs': path.join(here, 'phone-connection-events.mjs')
+    } },
+    transform: { inject: { Buffer: [path.join(phone, 'bytes.mjs'), 'Bytes'] } }
   },
   {
     input: path.resolve(here, '../src/main/cli/headless.ts'),

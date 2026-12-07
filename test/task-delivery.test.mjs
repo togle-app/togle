@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { TaskDelivery } from './.build/togle.mjs'
 
-test('task delivery negotiates per peer and replays the same packet after reconnect until acknowledged', async t => {
+test('task delivery negotiates per peer and reuses a legacy packet after reconnect until acknowledged', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const delivery = new TaskDelivery()
   const sent = []
@@ -10,7 +10,7 @@ test('task delivery negotiates per peer and replays the same packet after reconn
   t.after(() => { delivery.clear(); relay.resolve() })
 
   const transmit = async box => { sent.push(box); return relay.promise }
-  const seal = stamp => ({ box: 'sealed message', stamp })
+  const seal = (stamp, previous) => previous ?? { box: 'sealed message', stamp }
   await delivery.send('older reader', seal, async box => { sent.push(box) }, () => true)
   assert.equal(sent[0].stamp, undefined)
 

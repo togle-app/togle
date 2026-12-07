@@ -103,14 +103,16 @@ export class TaskDelivery {
     for (const device of this.peers.keys()) if (removed(device)) this.forget(device)
   }
 
-  send(device: string, seal: (delivery?: DeliveryStamp) => Box, transmit: (box: Box) => Promise<void>, allowed: () => boolean,
+  /** On retries the sender may reuse the first box or seal the same delivery stamp with its current keys. */
+  send(device: string, seal: (delivery?: DeliveryStamp, previous?: Box) => Box, transmit: (box: Box) => Promise<void>, allowed: () => boolean,
     { replay, report }: TaskDeliveryOptions = { replay: true }): Promise<void> {
     const peer = this.peers.get(device)
     if (!peer?.enabled || (!replay && !report) || peer.pending.size >= PENDING_PER_PEER || this.pending >= PENDING_TOTAL)
       return transmit(seal())
     const stream = peer.stream ??= randomBytes(12).toString('base64url')
     const sequence = ++peer.sequence
-    const box = seal({ stream, sequence })
+    const stamp = { stream, sequence }
+    const box = seal(stamp)
     if (box.box.length >= MAX_FRAME_BYTES) return transmit(box)
     const expiresAt = Date.now() + KEEP_MS
     let settle!: () => void
@@ -123,7 +125,8 @@ export class TaskDelivery {
       if (!peer.enabled || !peer.pending.has(sequence)) return
       if (Date.now() >= expiresAt || !allowed()) return this.remove(peer, sequence)
       clearTimeout(retry)
-      void transmit(box).catch(() => undefined)
+      // Keep the delivery receipt id, but seal under the current session after a reconnect.
+      try { void transmit(seal(stamp, box)).catch(() => undefined) } catch { /* resume when the peer is ready */ }
     }
     const retry = replay ? setTimeout(resend, RETRY_MS) : undefined
     const expire = setTimeout(() => this.remove(peer, sequence), replay ? KEEP_MS : TASK_REPORT_WAIT_MS)
