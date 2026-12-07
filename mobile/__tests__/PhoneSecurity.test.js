@@ -72,6 +72,27 @@ function pairedPhone(options = {}, hostId = 'host') {
   return { phone, host: host.device, receive, link };
 }
 
+test('the phone acknowledges a replayed task report without applying it twice after reconnect', async () => {
+  const { phone, host, receive, link } = pairedPhone();
+  const delivery = { stream: 's'.repeat(16), sequence: 2 };
+  const report = { kind: 'tasks', at: 2, tasks: [task], delivery };
+  const accepted = jest.spyOn(phone, 'acceptTaskReport');
+  try {
+    await receive(report);
+    link.emit('online', host, false);
+    link.emit('online', host, true);
+    await receive(report);
+    const acks = phone.send.mock.calls.filter(([, note]) => note.kind === 'task-delivery-ack');
+    expect(acks).toEqual([
+      [host, { kind: 'task-delivery-ack', delivery }],
+      [host, { kind: 'task-delivery-ack', delivery }],
+    ]);
+    expect(accepted).toHaveBeenCalledTimes(1);
+  } finally {
+    await phone.stop();
+  }
+});
+
 test('a held relay reply does not delay sending the device book to other peers', async () => {
   const { phone, host } = pairedPhone();
   const laptop = { device: 'laptop', role: 'computer' };

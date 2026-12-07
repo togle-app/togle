@@ -133,6 +133,7 @@ export { decodeSessionReport, fillRecentReport } from '../src/shared/phone-repor
 export { CourierError, CourierLink } from '../src/main/reach/link'
 export { codeFromDeviceLink, deviceLinkStep } from '../src/main/reach/device-link'
 export { Reach, openReachNote } from '../src/main/reach/reach'
+export { TaskDelivery } from '../src/shared/task-delivery'
 export { AttachmentInbox, fileDigest } from '../src/main/reach/attachments'
 export { TerminalHost } from '../src/main/reach/terminal'
 export { OUTBOX_FILE, RemoteReplyRefused, ReplyOutbox } from '../src/shared/reply-outbox'

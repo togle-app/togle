@@ -1192,6 +1192,69 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   assert.deepEqual(fast.errors, [])
 })
 
+test('Cloudflare replays a live task update the relay accepted before the reader reconnected', async t => {
+  const manager = makeIdentity()
+  const server = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
+  assert.ok(book.add(pass))
+  const key = pairKey(manager, pass)
+  let dropUpdate = false
+  let missed, replay, receipt
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
+    const note = unlock(key, box)
+    const socket = fast.members.get(manager.device)
+    if (dropUpdate && box.from === server.device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
+      missed ??= { box, socket, delivery: note.delivery }
+      if (box.nonce === missed.box.nonce) {
+        reply()
+        if (socket === missed.socket) return
+        replay = box
+        forward()
+        return
+      }
+    }
+    if (box.from === manager.device && note.kind === 'task-delivery-ack' && note.delivery.sequence === missed?.delivery?.sequence)
+      receipt = note.delivery
+    forward()
+    reply()
+  })
+  const desktopStore = memoryStore()
+  desktopStore.values.set('reach-identity', manager)
+  desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const hostStore = memoryStore()
+  const sharingKey = 'fixture-sharing-key'
+  hostStore.values.set('reach-identity', server)
+  hostStore.values.set('reach-book', { standing: 'member', book: book.for(pass), relayPass: issueRelayPass(manager, account, pass), sharingKey })
+  hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+  const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Working', folder: os.tmpdir(),
+    state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
+  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
+    hostedBeta: true, tasks: { list: async () => [{ ...task }] } })
+  t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
+  fast.allowServer()
+  await host.start()
+  await until(() => fast.members.has(server.device), 'the host to connect')
+  await desktop.start()
+  const view = () => desktop.remoteTasks().find(item => item.device === server.device)
+  await until(() => view()?.online && !host.taskPeers.get(manager.device)?.sending, 'the first task list to settle')
+  dropUpdate = true
+  task.title = 'Changed before reconnect'
+  task.updatedAt = Date.now()
+  host.tasksChanged()
+  await until(() => missed, 'the relay to accept and drop the update')
+  assert.ok(missed.delivery, 'the live update is sequenced')
+  assert.equal(view().tasks[0].title, 'Working')
+  missed.socket.terminate()
+
+  await until(() => replay && receipt && view()?.tasks[0]?.title === task.title && view().online, 'the encrypted packet to be replayed and acknowledged')
+  assert.deepEqual(replay, missed.box)
+  assert.deepEqual(receipt, missed.delivery)
+  assert.deepEqual(fast.errors, [])
+})
+
 test('a Cloudflare task refresh confirms a delivered reply without sending its text again', async t => {
   const manager = makeIdentity()
   const server = makeIdentity()
