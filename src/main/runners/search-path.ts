@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import type { WrapRunnerCommand } from './types'
 
 /** The folders of a PATH value, with the %NAMES% in it filled in; a folder whose name is not set is left out. */
 export function pathFolders(value: string, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -122,12 +123,14 @@ let shellAsked = 0
 let shellFolders: string[] = []
 
 /** The folders the person's terminal would have that this process may not. */
-async function terminalFolders(): Promise<string[]> {
+async function terminalFolders(wrapCommand?: WrapRunnerCommand): Promise<string[]> {
   if (process.platform === 'win32') return [...pathFolders(savedPath(true)), ...pathFolders(savedPath(false))]
   if (Date.now() - shellAsked >= SHELL_EVERY_MS) {
     shellAsked = Date.now()
     const shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
-    const printed = await outputOf(shell, ['-ilc', 'printf "__TOGLE_PATH__%s__TOGLE_PATH__" "$PATH"'], 5_000, (output) => shellPath(output).length > 0)
+    const words = [shell, '-ilc', 'printf "__TOGLE_PATH__%s__TOGLE_PATH__" "$PATH"']
+    const [program, ...args] = wrapCommand?.(words) ?? words
+    const printed = await outputOf(program, args, 5_000, (output) => shellPath(output).length > 0)
     shellFolders = shellPath(printed)
   }
   const usual = [path.join(os.homedir(), '.local', 'bin'), ...(process.platform === 'darwin' ? ['/opt/homebrew/bin'] : []), '/usr/local/bin'].filter((dir) => existsSync(dir))
@@ -141,14 +144,14 @@ let looking: Promise<boolean> | null = null
  * Adds to this process's PATH the folders the person's terminal would have, at most every 30 seconds. True when it
  * added any, so a look for an agent that was not found is worth making again.
  */
-export function widenSearchPath(): Promise<boolean> {
+export function widenSearchPath(wrapCommand?: WrapRunnerCommand): Promise<boolean> {
   if (looking) return looking
   if (Date.now() - looked < REGISTRY_EVERY_MS) return Promise.resolve(false)
   looking = (async () => {
     try {
       const separator = process.platform === 'win32' ? ';' : ':'
       const now = (process.env.PATH ?? '').split(separator).filter(Boolean)
-      const merged = mergedPath(now, await terminalFolders())
+      const merged = mergedPath(now, await terminalFolders(wrapCommand))
       if (merged.length === now.length) return false
       process.env.PATH = merged.join(separator)
       return true

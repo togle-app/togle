@@ -10,6 +10,7 @@ import type { HostUpdateStatus } from '@shared/updates'
 import { askChannel, ChannelUnavailable } from '../channel/client'
 import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
 import { runCli } from './togle'
+import { checkHostIsolation } from '../headless/isolation'
 
 const data = path.resolve(process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host'))
 const environment = { ...process.env, TOGLE_DATA: data }
@@ -76,6 +77,7 @@ const changing = (error: unknown) =>
 const logPath = path.join(data, 'host.log')
 
 async function launch() {
+  await checkHostIsolation()
   process.umask(0o077)
   await mkdir(data, { mode: 0o700, recursive: true })
   const profile = await lstat(data)
@@ -282,6 +284,7 @@ async function main([command, ...args]: string[]) {
   if (!command) return setup()
   if (command === 'setup' && !args.length) return setup(true)
   if (command === '--version' && !args.length) return say(version)
+  if (command === 'check-isolation' && !args.length) return checkHostIsolation()
   if (command === 'start' && !args.length) return status(await runningHost())
   if (command === 'status' && !args.length) return status(await request<HostStatus>('host-status'))
   if (command === 'update' && (!args.length || (args.length === 1 && ['--check', '--when-idle'].includes(args[0])))) {

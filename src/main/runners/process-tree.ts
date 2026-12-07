@@ -22,7 +22,7 @@ export async function listProcesses(): Promise<Proc[]> {
     const rows = JSON.parse(out.trim() || '[]') as { p: number; pp: number; c: string | null }[] | { p: number; pp: number; c: string | null }
     return (Array.isArray(rows) ? rows : [rows]).map((row) => ({ pid: row.p, ppid: row.pp, command: row.c ?? '' }))
   }
-  const out = await run('ps', ['-A', '-o', 'pid=,ppid=,args='])
+  const out = await run(process.platform === 'linux' ? '/bin/ps' : 'ps', ['-A', '-o', 'pid=,ppid=,args='])
   const procs: Proc[] = []
   for (const line of out.split('\n')) {
     const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line)

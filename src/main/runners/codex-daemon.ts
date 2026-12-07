@@ -80,9 +80,12 @@ export async function startDaemon(command: string[], env?: NodeJS.ProcessEnv): P
 }
 
 /** The process that is Codex's shared server, when one runs here: what the commands of a thread are started below. */
-export async function daemonPid(): Promise<number | null> {
+export async function daemonPid(ownsProcess?: (pid: number) => Promise<boolean>): Promise<number | null> {
   const found = (await listProcesses()).filter((proc) => /\bapp-server\b/.test(proc.command) && /--managed-daemon\b/.test(proc.command) && /--listen\b/.test(proc.command))
   // The one the others are not below: a server does not start another.
-  const top = found.find((proc) => !found.some((other) => other.pid === proc.ppid))
-  return top?.pid ?? null
+  const candidates = found.filter(proc => !found.some(other => other.pid === proc.ppid))
+  for (const { pid } of candidates) {
+    if (!ownsProcess || await ownsProcess(pid)) return pid
+  }
+  return null
 }

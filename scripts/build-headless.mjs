@@ -26,6 +26,7 @@ try {
     input: {
       host: path.join(root, 'src/main/headless/entry.ts'),
       cli: path.join(root, 'src/main/cli/headless.ts'),
+      isolation: path.join(root, 'src/main/headless/isolation.ts'),
     },
     platform: 'node',
     external: ['node-pty', 'koffi'],

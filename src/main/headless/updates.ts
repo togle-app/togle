@@ -26,9 +26,11 @@ export async function managedHost(bundle: string): Promise<boolean> {
 type Launch = (version: string, ticket: string, mode: HostUpdateMode) => ChildProcess
 
 export function launchHostInstaller(bundle: string, folder: string): Launch {
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: '/usr/bin:/bin' }
+  for (const name of ['ENV', 'BASH_ENV', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'NODE_OPTIONS', 'NODE_PATH'] as const) delete env[name]
   return (version, ticket, mode) => spawn('/bin/sh', [path.join(bundle, 'install-host.sh'), '--managed-update'], {
     cwd: folder, detached: true, stdio: ['ignore', 'inherit', 'inherit'],
-    env: { ...process.env, TOGLE_DATA: folder, TOGLE_INSTALL_PLATFORM: '', TOGLE_INSTALL_DRY_RUN: '0',
+    env: { ...env, TOGLE_DATA: folder, TOGLE_INSTALL_PLATFORM: '', TOGLE_INSTALL_DRY_RUN: '0',
       TOGLE_INSTALL_RELEASES: `https://api.github.com/repos/togle-app/togle/releases/tags/v${version}`,
       TOGLE_HOST_UPDATE_TICKET: ticket, TOGLE_HOST_UPDATE_MODE: mode }
   })

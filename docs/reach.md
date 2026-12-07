@@ -23,6 +23,8 @@ On a Beta release that includes a signed Linux host archive, the existing Linux 
 
 The installer starts Togle and opens setup in the terminal. On your managing computer, sign in and open **Settings → Devices → Add a device → Show invitation**. Copy the invitation, paste it at the server's terminal prompt, then approve the server in Devices. In the server terminal, choose the project folder and confirm remote control. It starts selected for new setups. Each paired device can see sessions in the chosen folder. Remote control applies to Togle-managed sessions. Run `~/.local/bin/togle-beta setup` to resume setup or change the folder and remote control. The host reconnects with its own device keys and keeps its agent records in its private profile.
 
+Run the Linux host as a regular user with your distribution’s `bubblewrap` package and user namespaces available. Togle starts agent processes in a separate Linux user and mount namespace. The sandbox keeps the host profile and its device keys private while allowing project access, saved conversations, provider credentials, and received attachments. An upgrade uses the existing device identity. The installer checks the sandbox before restarting the host. Existing conversations can be reopened as protected sessions.
+
 ```sh
 ~/.local/bin/togle-beta status
 ~/.local/bin/togle-beta pair

@@ -268,6 +268,9 @@ if [ "$mode" = host ]; then
   tar -xzf "$work/$name" -C "$stage" --no-same-owner
   host="$stage/togle/togle-beta"
   [ -x "$host" ] && [ -x "$stage/togle/node" ] || die 'The signed Togle Beta host is missing its launcher or runtime.'
+  if [ -f "$stage/togle/isolation.mjs" ]; then
+    "$host" check-isolation || die 'The Linux agent sandbox is unavailable. Togle did not stop the existing host.'
+  fi
   setup_command=''
   previous_host=''
   if host_status=$("$host" status 2>/dev/null) && [ -n "$host_status" ]; then

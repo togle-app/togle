@@ -11,10 +11,12 @@ import { hostedCloudflareRelay } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend, claudeHandoffOffer } from '../runners/claude'
 import { CodexBackend } from '../runners/codex'
+import { daemonPid } from '../runners/codex-daemon'
 import { HermesBackend } from '../runners/hermes'
 import { RunnerHub } from '../runners/hub'
 import { widenSearchPath } from '../runners/search-path'
 import { hostStorage, hostTaskGroups, hostTaskRecords } from './storage'
+import { checkHostIsolation, isolatedAgents } from './isolation'
 import { HostUpdates, launchHostInstaller, managedHost } from './updates'
 import { logReachTiming } from '../reach/timing'
 
@@ -91,6 +93,8 @@ async function serve(shutdown: AbortController): Promise<void> {
   if (!path.isAbsolute(dataFolder)) throw new Error('Togle needs an absolute path for its data folder.')
   const courier = relay()
   const storage = await hostStorage(dataFolder)
+  const { wrapCommand, ownsProcess, claudeJobs } = await isolatedAgents(dataFolder, import.meta.dirname)
+  await checkHostIsolation(wrapCommand)
   if (signal.aborted) return
   const stopped = pendingStop(signal)
   let hub: RunnerHub | undefined
@@ -332,13 +336,14 @@ async function serve(shutdown: AbortController): Promise<void> {
     const hostHub = hub = new RunnerHub({
       ...taskRecords,
       backends: [
-        new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex') }),
-        new ClaudeBackend({ told, keep: path.join(keep, 'claude') }),
-        new HermesBackend({ told, keep: path.join(keep, 'hermes') })
+        new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex'), wrapCommand,
+          serverPid: () => daemonPid(ownsProcess) }),
+        new ClaudeBackend({ told, keep: path.join(keep, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs }),
+        new HermesBackend({ told, keep: path.join(keep, 'hermes'), wrapCommand })
       ],
       changed: () => reach?.tasksChanged(),
       limitsChanged: () => undefined,
-      widenPath: widenSearchPath
+      widenPath: () => widenSearchPath(wrapCommand)
     })
     const host: Reach = reach = new Reach({
       courier,

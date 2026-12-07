@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -41,10 +41,10 @@ test('the installer bundled with an older host checks the exact requested signed
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => server.close(resolve)))
 
-  const install = (tag, args = []) => run('sh', [installer, ...args], {
+  const install = (tag, args = [], dryRun = '1') => run('sh', [installer, ...args], {
     timeout: 10_000,
     env: {
-      ...process.env, HOME: folder, TOGLE_INSTALL_PLATFORM: 'linux-x64', TOGLE_INSTALL_DRY_RUN: '1',
+      ...process.env, HOME: folder, TOGLE_INSTALL_PLATFORM: 'linux-x64', TOGLE_INSTALL_DRY_RUN: dryRun,
       TOGLE_INSTALL_RELEASES: 'http://127.0.0.1:' + server.address().port + '/tags/' + tag
     }
   })
@@ -53,4 +53,20 @@ test('the installer bundled with an older host checks the exact requested signed
   assert.match(stdout, /Checked, not installed: Togle-0\.1\.0-beta\.23/)
   await assert.rejects(install('v0.1.0-beta.24', ['--managed-update']), { stderr: /Expected Togle v0\.1\.0-beta\.24/ })
   await assert.rejects(install(requested, ['--headless']), { stderr: /Expected Togle v0\.1\.0-beta\.22/ })
+
+  const payload = path.join(folder, 'togle')
+  await mkdir(payload)
+  await Promise.all([
+    writeFile(path.join(payload, 'isolation.mjs'), ''),
+    writeFile(path.join(payload, 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o755 }),
+    writeFile(path.join(payload, 'togle-beta'), '#!/bin/sh\n[ "$1" = check-isolation ] || exit 0\nexit 1\n', { mode: 0o755 })
+  ])
+  const packed = path.join(folder, name)
+  await run('tar', ['-czf', packed, '-C', folder, 'togle'])
+  const bytes = assets[name] = await readFile(packed)
+  assets['togle-update.json'] = encodeUpdateManifest(requested, {
+    [name]: { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
+  })
+  assets['togle-update.json.sig'] = sign(key, assets['togle-update.json'])
+  await assert.rejects(install(requested, ['--managed-update'], '0'), { stderr: /The Linux agent sandbox is unavailable\. Togle did not stop the existing host\./ })
 })

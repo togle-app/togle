@@ -32,11 +32,11 @@ async function readObject(file: string): Promise<Record<string, unknown> | null>
 }
 
 /** Hide the old job record once its original conversation is available on its own. */
-export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>): Promise<AgentRow[]> {
+export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>, jobs = path.join(home, 'jobs')): Promise<AgentRow[]> {
   const running = new Set(rows.filter(row => row.pid).map(row => row.sessionId))
   const aliases = (await Promise.all(rows.map(async row => {
     if (row.pid || row.state !== 'stopped' || !row.sessionId || !isJob(row) || saved.has(row.sessionId) || running.has(row.sessionId)) return
-    const job = await readObject(path.join(home, 'jobs', row.id, 'state.json'))
+    const job = await readObject(path.join(jobs, row.id, 'state.json'))
     const resumed = text(job?.resumeSessionId)
     if (job?.state === 'stopped' && job.interactiveLineage === true && job.sessionId === row.sessionId &&
       resumed && resumed !== row.sessionId && (running.has(resumed) || saved.has(resumed))) return { row, session: row.sessionId }
@@ -74,13 +74,13 @@ export const monitorsOf = (state: Record<string, unknown> | null): BackgroundShe
  * and there is no turn for Stop to end. A row is left as it was when the files cannot be read (another version of Claude Code, or
  * none of its files at hand).
  */
-export async function withShells(home: string, rows: AgentRow[]): Promise<AgentRow[]> {
+export async function withShells(home: string, rows: AgentRow[], jobs = path.join(home, 'jobs')): Promise<AgentRow[]> {
   return Promise.all(
     rows.map(async (row) => {
       if (typeof row.pid !== 'number') return row
       try {
         const registry = row.status === 'busy' ? await readObject(path.join(home, 'sessions', `${row.pid}.json`)) : null
-        const job = isJob(row) ? await readObject(path.join(home, 'jobs', row.id, 'state.json')) : null
+        const job = isJob(row) ? await readObject(path.join(jobs, row.id, 'state.json')) : null
         const shells = shellsOf(job)
         const monitors = monitorsOf(job)
         // Told busy; idle with a shell by the program's record (without it, by the job's: its tempo is idle and a shell runs). A monitor that

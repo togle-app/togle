@@ -36,11 +36,12 @@ import { keepJson } from './keep'
 import { endCommandsMatching, unwrapShell } from './process-tree'
 import { type Answer, TaskBase } from './task-base'
 import { cleanWords, loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
-import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide } from './types'
+import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide, WrapRunnerCommand } from './types'
 
 export interface CodexOptions {
   /** What starts Codex, before the word `app-server`. Found on this computer when left out. */
   command?: string[]
+  wrapCommand?: WrapRunnerCommand
   env?: NodeJS.ProcessEnv
   /** Togle's version, told to Codex. */
   version?: string
@@ -85,10 +86,13 @@ const firstLine = async (file: string, name: string): Promise<string | null> => 
 const exists = (file: string): Promise<boolean> => fs.access(file).then(() => true, () => false)
 
 /** The program that starts Codex, or null when it is not on this computer. `TOGLE_CODEX_PATH` names it by hand. */
-export async function findCodex(): Promise<string | null> {
+export async function findCodex(wrapCommand?: WrapRunnerCommand): Promise<string | null> {
   const forced = process.env.TOGLE_CODEX_PATH
   if (forced && (await exists(forced))) return forced
-  if (process.platform !== 'win32') return firstLine('which', 'codex')
+  if (process.platform !== 'win32') {
+    const [program, ...args] = wrapCommand?.(['which', 'codex']) ?? ['which', 'codex']
+    return (await run(program, args).catch(() => '')).split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null
+  }
   // npm puts a codex.cmd shim by the real program, and the real program is what Node can start.
   const shim = await firstLine('where', 'codex.cmd')
   const native = NATIVE[`${process.platform}-${process.arch}`]
@@ -723,18 +727,20 @@ export class CodexBackend implements Backend {
   }
 
   async detect(): Promise<Detected> {
-    const command = this.options.command?.[0] ?? (await findCodex())
+    const command = this.options.command?.[0] ?? (await findCodex(this.options.wrapCommand))
     if (!command) return { installed: false }
-    const version = (await run(command, [...(this.options.command?.slice(1) ?? []), '--version']).catch(() => '')).trim()
+    const words = [command, ...(this.options.command?.slice(1) ?? []), '--version']
+    const [program, ...args] = this.options.wrapCommand?.(words) ?? words
+    const version = (await run(program, args).catch(() => '')).trim()
     return { installed: true, command, ...(version ? { version } : {}) }
   }
 
   private context(): Promise<ServerContext> {
     this.resolved ??= (async (): Promise<ServerContext> => {
-      const command = this.options.command ?? [await findCodex()].filter((found): found is string => !!found)
+      const command = this.options.command ?? [await findCodex(this.options.wrapCommand)].filter((found): found is string => !!found)
       if (!command.length) throw new Error('Codex is not installed on this computer.')
       return {
-        command,
+        command: this.options.wrapCommand?.(command) ?? command,
         env: this.options.env ?? process.env,
         told: this.options.told,
         serverPid: this.options.serverPid ?? daemonPid,
@@ -765,6 +771,7 @@ export class CodexBackend implements Backend {
       const context = await this.context()
       const state = start ? await startDaemon(context.command, context.env) : await daemonState(context.command, context.env)
       if (!state.running) throw new Error('Codex’s shared server is not running.')
+      if (this.options.wrapCommand && !await context.serverPid()) throw new Error('Codex’s shared server is outside Togle’s Linux agent sandbox.')
       const server = new CodexServer(context, true, () => {
         if (this.shared === attempt) this.shared = null
         if (this.joined === server) this.joined = null

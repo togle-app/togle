@@ -33,6 +33,11 @@ export default [
     resolve: { alias: { '@shared': shared } }
   },
   {
+    input: path.resolve(here, '../src/main/headless/isolation.ts'),
+    output: { file: path.join(here, '.build/headless-isolation.mjs'), format: 'esm' },
+    platform: 'node'
+  },
+  {
     input: path.resolve(here, '../src/renderer/src/audio/capture.ts'),
     output: { file: path.join(here, '.build/capture.mjs'), format: 'esm' },
     platform: 'node',

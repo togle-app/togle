@@ -1,0 +1,115 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import type { WrapRunnerCommand } from '../runners/types'
+
+const bubblewrap = '/usr/bin/bwrap'
+const execute = promisify(execFile)
+// Provider registries contain host PIDs. A separate user namespace prevents access to the host's process roots and file descriptors.
+const namespace = ['--unshare-user', '--unshare-ipc', '--cap-drop', 'ALL']
+const hostProcesses = ['--ro-bind', '/proc', '/proc']
+
+export interface AgentIsolation {
+  wrapCommand: WrapRunnerCommand
+  ownsProcess(pid: number): Promise<boolean>
+  claudeJobs: string
+}
+
+function systemBubblewrap(): Promise<void> {
+  return fs.lstat(bubblewrap).then(info => {
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022)) throw new Error('Togle needs the system Bubblewrap executable at /usr/bin/bwrap.')
+  }, () => { throw new Error('Install your Linux distribution’s bubblewrap package to run Togle agents.') })
+}
+
+export async function checkHostIsolation(wrap?: WrapRunnerCommand): Promise<void> {
+  if (process.platform !== 'linux' || !process.getuid?.()) throw new Error('Run the Togle host as a regular Linux user to isolate its agents.')
+  await systemBubblewrap()
+  try {
+    const [program, ...args] = wrap?.(['/bin/true']) ?? [bubblewrap, ...namespace, '--ro-bind', '/', '/', ...hostProcesses, '--dev', '/dev', '--', '/bin/true']
+    await execute(program, args, { cwd: '/', timeout: 5_000 })
+  } catch {
+    throw new Error('Togle could not open a Linux sandbox. Enable user namespaces for your system Bubblewrap package.')
+  }
+}
+
+function within(parent: string, child: string): boolean {
+  return parent === child || child.startsWith(parent + path.sep)
+}
+
+async function privateDirectory(directory: string): Promise<string> {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  const info = await fs.lstat(directory)
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
+    throw new Error('Togle needs a private agent folder owned by the host user.')
+  }
+  return directory
+}
+
+/** Reveal agent state and received attachments inside the sandbox while masking the host profile. */
+export async function isolatedAgents(profile: string, bundle: string): Promise<AgentIsolation> {
+  await systemBubblewrap()
+  const [data, runtime, home] = await Promise.all([fs.realpath(profile), fs.realpath(bundle), fs.realpath(os.homedir())])
+  if (within(data, home) || within(data, runtime)) throw new Error('Togle needs a dedicated private folder for its host profile.')
+  const agents = await privateDirectory(path.join(data, 'agents'))
+  const state = await privateDirectory(path.join(agents, 'linux'))
+  const temporary = await privateDirectory(path.join(state, 'tmp'))
+  const agentRuntime = await privateDirectory(path.join(state, 'runtime'))
+  const attachments = await privateDirectory(path.join(data, 'received-attachments'))
+  const providerHome = async (folder: string): Promise<string> => {
+    const resolved = await fs.realpath(folder).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return path.resolve(folder)
+    })
+    if (within(data, resolved) || within(resolved, data)) throw new Error('Togle needs a host folder separate from the agent settings.')
+    return resolved
+  }
+  const [codexHome, claudeHome] = await Promise.all([
+    providerHome(process.env.CODEX_HOME || path.join(home, '.codex')),
+    providerHome(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'))
+  ])
+  // Keep the user's provider credentials and saved sessions. Give managed Codex a different daemon socket and runtime files.
+  const control = await privateDirectory(path.join(state, 'codex-control'))
+  const daemon = await privateDirectory(path.join(state, 'codex-daemon'))
+  const sockets = await privateDirectory(path.join(state, 'codex-sockets'))
+  const claudeJobs = await privateDirectory(path.join(state, 'claude-jobs'))
+  const configuredDataHome = process.env.XDG_DATA_HOME
+  const dataHome = configuredDataHome && path.isAbsolute(configuredDataHome) ? configuredDataHome : path.join(home, '.local/share')
+  const installRoot = await fs.realpath(path.join(dataHome, 'togle-beta')).catch(() => null)
+  const managed = installRoot && within(installRoot, runtime)
+  const protectedBundle = managed ? installRoot : runtime
+  const launcherFolder = path.join(home, '.local/bin')
+  const launcher = managed ? ['--ro-bind-try', launcherFolder, launcherFolder] : []
+  const [profileInfo, agentsInfo, hostNamespace] = await Promise.all([fs.stat(data), fs.stat(agents), fs.stat('/proc/self/ns/user')])
+  const uid = process.getuid?.()
+  const sandboxTemp = `/tmp/togle-agent-${createHash('sha256').update(data).digest('hex').slice(0, 16)}`
+  const sandboxRuntime = `/run/user/${uid}`
+  const resolver = await fs.realpath('/etc/resolv.conf').catch(() => null)
+  const dns = resolver?.startsWith('/run/') ? ['--ro-bind', resolver, resolver] : []
+
+  const args = [...namespace, '--bind', '/', '/', ...hostProcesses, '--dev', '/dev', '--tmpfs', '/run',
+    '--bind', agentRuntime, sandboxRuntime, ...dns,
+    '--ro-bind', protectedBundle, protectedBundle, ...launcher, '--tmpfs', data, '--ro-bind', agents, agents, '--ro-bind', attachments, attachments,
+    '--bind', temporary, sandboxTemp, '--bind', sockets, `/tmp/codex-daemon-${uid}`,
+    '--bind', control, path.join(codexHome, 'app-server-control'), '--bind', daemon, path.join(codexHome, 'app-server-daemon'),
+    '--bind', claudeJobs, path.join(claudeHome, 'jobs'),
+    '--setenv', 'XDG_RUNTIME_DIR', sandboxRuntime, '--setenv', 'TMPDIR', sandboxTemp, '--setenv', 'CODEX_HOME', codexHome,
+    '--setenv', 'CLAUDE_CONFIG_DIR', claudeHome]
+  for (const name of ['TOGLE_DATA', 'TOGLE_HEADLESS_RELAY', 'TOGLE_HOST_UPDATE_TICKET', 'TOGLE_HOST_UPDATE_MODE',
+    'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK']) args.push('--unsetenv', name)
+  return {
+    wrapCommand: command => [bubblewrap, ...args, '--', ...command],
+    claudeJobs,
+    async ownsProcess(pid): Promise<boolean> {
+      if (!Number.isSafeInteger(pid) || pid < 2) return false
+      try {
+        const proc = `/proc/${pid}`
+        const [view, shared, user] = await Promise.all([fs.stat(proc + '/root' + data), fs.stat(proc + '/root' + agents), fs.stat(proc + '/ns/user')])
+        return user.ino !== hostNamespace.ino && (view.dev !== profileInfo.dev || view.ino !== profileInfo.ino) &&
+          shared.dev === agentsInfo.dev && shared.ino === agentsInfo.ino
+      } catch { return false }
+    }
+  }
+}

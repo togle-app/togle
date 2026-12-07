@@ -41,11 +41,12 @@ import { detailOf, diffOf, isFileKey } from './step-detail'
 import { keepJson } from './keep'
 import { TaskBase } from './task-base'
 import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type TerminalChunk } from './terminal'
-import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide } from './types'
+import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide, WrapRunnerCommand } from './types'
 
 export interface HermesOptions {
   /** What starts Hermes, before its words. Found on this computer when left out. */
   command?: string[]
+  wrapCommand?: WrapRunnerCommand
   env?: NodeJS.ProcessEnv
   /** Where what its screens print goes, for the window. Required: a screen whose words are not told shows only what it had printed when it was opened. */
   told: (chunk: TerminalChunk) => void
@@ -67,10 +68,12 @@ export interface HermesOptions {
 }
 
 /** The program that starts Hermes, or null when it is not on this computer. `TOGLE_HERMES_PATH` names it by hand. */
-export async function findHermes(): Promise<string | null> {
+export async function findHermes(wrapCommand?: WrapRunnerCommand): Promise<string | null> {
   const forced = process.env.TOGLE_HERMES_PATH
   if (forced && (await exists(forced))) return forced
-  const found = await lines(process.platform === 'win32' ? 'where' : 'which', ['hermes'])
+  const words = [process.platform === 'win32' ? 'where' : 'which', 'hermes']
+  const [program, ...args] = wrapCommand?.(words) ?? words
+  const found = await lines(program, args)
   if (process.platform !== 'win32') return found[0] ?? null
   // The .cmd beside it is a shim that Node cannot start without a shell.
   return found.find((file) => /\.exe$/i.test(file)) ?? null
@@ -700,10 +703,10 @@ export class HermesBackend implements Backend {
   }
 
   private async command(): Promise<string[]> {
-    if (this.options.command?.length) return this.options.command
-    const found = await findHermes()
+    if (this.options.command?.length) return this.options.wrapCommand?.(this.options.command) ?? this.options.command
+    const found = await findHermes(this.options.wrapCommand)
     if (!found) throw new Error('Hermes is not installed on this computer.')
-    return [found]
+    return this.options.wrapCommand?.([found]) ?? [found]
   }
 
   private exportSession(id: string, command: string[]): Promise<unknown | null> {
@@ -734,9 +737,11 @@ export class HermesBackend implements Backend {
   }
 
   async detect(): Promise<Detected> {
-    const command = this.options.command?.length ? this.options.command : [await findHermes()].filter((found): found is string => !!found)
+    const command = this.options.command?.length ? this.options.command : [await findHermes(this.options.wrapCommand)].filter((found): found is string => !!found)
     if (!command.length) return { installed: false }
-    const version = (await lines(command[0], [...command.slice(1), '--version']))[0]
+    const words = [...command, '--version']
+    const [program, ...args] = this.options.wrapCommand?.(words) ?? words
+    const version = (await lines(program, args))[0]
     return { installed: true, command: command[0], ...(version ? { version } : {}) }
   }
 

@@ -31,7 +31,7 @@ import { claudeUsageFiles, TranscriptUsage } from './transcript-usage'
 import { listProcesses } from './process-tree'
 import { detailOf, diffOf, isFileKey } from './step-detail'
 import { loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
-import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle } from './types'
+import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle, WrapRunnerCommand } from './types'
 
 /** A session Claude Code kept on this computer. */
 export interface StoredSession {
@@ -46,6 +46,9 @@ export interface StoredSession {
 export interface ClaudeOptions {
   /** What starts Claude Code, before its flags. Found on this computer when left out. */
   command?: string[]
+  wrapCommand?: WrapRunnerCommand
+  ownsProcess?: (pid: number) => Promise<boolean>
+  jobsFolder?: string
   env?: NodeJS.ProcessEnv
   /** The sessions it lists: `claude agents --json --all` when left out. */
   live?: () => Promise<AgentRow[]>
@@ -131,10 +134,12 @@ export function claudeHandoffOffer(info: TaskInfo): SessionHandoff | undefined {
 }
 
 /** The program that starts Claude Code, or null when it is not on this computer. `TOGLE_CLAUDE_PATH` names it by hand. */
-export async function findClaude(): Promise<string | null> {
+export async function findClaude(wrapCommand?: WrapRunnerCommand): Promise<string | null> {
   const forced = process.env.TOGLE_CLAUDE_PATH
   if (forced && (await exists(forced))) return forced
-  const found = (await exec(process.platform === 'win32' ? 'where' : 'which', ['claude'], {})).out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const words = [process.platform === 'win32' ? 'where' : 'which', 'claude']
+  const [program, ...args] = wrapCommand?.(words) ?? words
+  const found = (await exec(program, args, {})).out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   if (process.platform !== 'win32') return found[0] ?? null
   const exe = found.find((file) => /\.exe$/i.test(file))
   if (exe) return exe
@@ -210,10 +215,10 @@ export class ClaudeBackend implements Backend {
   }
 
   private async command(): Promise<string[]> {
-    if (this.options.command?.length) return this.options.command
-    const found = await findClaude()
+    if (this.options.command?.length) return this.options.wrapCommand?.(this.options.command) ?? this.options.command
+    const found = await findClaude(this.options.wrapCommand)
     if (!found) throw new Error('Claude Code is not installed on this computer.')
-    return [found]
+    return this.options.wrapCommand?.([found]) ?? [found]
   }
 
   private context(): Promise<JobContext> {
@@ -290,9 +295,11 @@ export class ClaudeBackend implements Backend {
   }
 
   async detect(): Promise<Detected> {
-    const command = this.options.command?.length ? this.options.command : [await findClaude()].filter((found): found is string => !!found)
+    const command = this.options.command?.length ? this.options.command : [await findClaude(this.options.wrapCommand)].filter((found): found is string => !!found)
     if (!command.length) return { installed: false }
-    const version = firstLine((await exec(command[0], [...command.slice(1), '--version'], { env: claudeEnv(this.options.env ?? process.env) })).out)
+    const words = [...command, '--version']
+    const [program, ...args] = this.options.wrapCommand?.(words) ?? words
+    const version = firstLine((await exec(program, args, { env: claudeEnv(this.options.env ?? process.env) })).out)
     return { installed: true, command: command[0], ...(version ? { version } : {}) }
   }
 
@@ -324,7 +331,12 @@ export class ClaudeBackend implements Backend {
           const out = await exec(command[0], [...command.slice(1), 'agents', '--json', '--all'], { env: claudeEnv(this.options.env ?? process.env) })
           if (!out.ok) throw new Error(firstLine(out.text) || 'Claude Code did not list its sessions.')
           // What the list calls busy while only a command in the background runs is told apart by the program's own record (claude-registry.ts).
-          rows = await withShells(claudeConfigDir(this.options.env ?? process.env), list(JSON.parse(out.out) as unknown).map(rec).map(rowOf))
+          rows = await withShells(claudeConfigDir(this.options.env ?? process.env), list(JSON.parse(out.out) as unknown).map(rec).map(rowOf), this.options.jobsFolder)
+        }
+        const owns = this.options.ownsProcess
+        if (owns) {
+          const available = await Promise.all(rows.map(row => isJob(row) && row.pid ? owns(row.pid) : true))
+          rows = rows.filter((_row, index) => available[index])
         }
         this.rowsAt = { at: Date.now(), rows }
         return rows
@@ -343,7 +355,7 @@ export class ClaudeBackend implements Backend {
       ? { saved: await this.options.stored().catch(() => []), nonInteractive: undefined }
       : await claudeSessionListing(100, reportedIds).catch(() => ({ saved: [], nonInteractive: undefined }))
     const savedIds = new Set([...saved.map(session => session.id), ...(nonInteractive ?? [])])
-    const current = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, savedIds)
+    const current = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, savedIds, this.options.jobsFolder)
     const rows = current.filter(row => !row.sessionId || !nonInteractive?.has(row.sessionId))
     const found = new Map<string, TaskInfo>()
     for (const session of saved) found.set(session.id, { id: session.id, runner: 'claude', title: session.title, ...(session.asked ? { asked: session.asked } : {}), folder: session.cwd ?? '', state: 'idle', updatedAt: session.updatedAt })
@@ -699,7 +711,8 @@ export class ClaudeBackend implements Backend {
     for (const known of [...this.known.values()]) {
       const row = rows.filter(isJob).find((candidate) => candidate.id === known.job)
       if (!row) {
-        await this.dismiss(known)
+        // A job from before the sandbox may still be using its original hook settings.
+        if (!this.options.ownsProcess) await this.dismiss(known)
         continue
       }
       if (row.pid) adopt(this.take(context, row))

@@ -3,6 +3,8 @@
 import type { BackgroundShell, Decision, ModelInfo, PendingRequest, RunnerKind, SignInChoice, StepDetail, TaskEvent, TaskHistory, TaskInfo, TaskOffers, TaskState } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
 
+export type WrapRunnerCommand = (command: string[]) => string[]
+
 export interface StartOptions {
   /** The folder the task works in. */
   folder: string
