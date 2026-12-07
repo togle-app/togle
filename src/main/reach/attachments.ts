@@ -36,6 +36,10 @@ export async function readAttachmentPicture(file: string, profile: string, older
 
 type UploadFile = { offer: FileOffer; bytes: Buffer; written: number; received?: Uint8Array }
 type Upload = { files: UploadFile[]; expires: number; task: string; revision: number; chunkSize: number; transfer?: string; saved?: boolean }
+export interface StagedAttachments {
+  publish(): Promise<{ paths: string[]; firstSave: boolean }>
+  discard(): Promise<void>
+}
 const TRANSFER_MS = 10 * 60_000
 const STAGING_KEEP_MS = 24 * 3600_000
 
@@ -127,7 +131,7 @@ export class AttachmentInbox {
     upload.expires = now + TRANSFER_MS
   }
 
-  async save(profile: string, device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): Promise<{ paths: string[]; firstSave: boolean }> {
+  async stage(profile: string, device: string, id: string, task: string, revision: number, offers: FileOffer[], now: number): Promise<StagedAttachments> {
     const upload = this.find(device, id, task, revision, now)
     if (offers.length !== upload.files.length || upload.files.some(({ offer, bytes, written }, index) => {
       const expected = offers[index]
@@ -136,13 +140,32 @@ export class AttachmentInbox {
     })) throw new Error('The files did not reach the device intact. Try again.')
     const received = receivedFolder(profile)
     const root = path.join(received, device, id)
-    const wroteFile = await this.publish(received, root, upload.files)
-    const paths = upload.files.map(({ offer }, index) => path.join(root, String(index + 1), offer.name))
-    // Retrying a request can reuse the same files on disk, even after a restart.
-    const firstSave = wroteFile && !upload.saved
-    if (firstSave) upload.saved = true
-    if (this.uploads.get(`${device}:${id}`) === upload) this.uploads.delete(`${device}:${id}`)
-    return { paths, firstSave }
+    await makeFolder(received)
+    await makeFolder(path.dirname(root))
+    const temporary = await exists(root) ? undefined : await this.stageFiles(received, upload.files)
+    let finished = false
+    const clear = async () => { if (temporary) await this.discardStaging(temporary) }
+    const discard = async () => {
+      if (finished) return
+      finished = true
+      await clear()
+    }
+    return {
+      discard,
+      publish: async () => {
+        if (finished) throw new Error('The attachment transfer expired. Try again.')
+        finished = true
+        try {
+          const wroteFile = await this.publish(root, temporary, upload.files)
+          // Retrying a request can reuse files already handed to a conversation, even after a restart.
+          const firstSave = wroteFile && !upload.saved
+          if (firstSave) upload.saved = true
+          if (this.uploads.get(`${device}:${id}`) === upload) this.uploads.delete(`${device}:${id}`)
+          const paths = upload.files.map(({ offer }, index) => path.join(root, String(index + 1), offer.name))
+          return { paths, firstSave }
+        } finally { await clear() }
+      }
+    }
   }
 
   async prune(profile: string | undefined, now: number): Promise<void> {
@@ -161,31 +184,36 @@ export class AttachmentInbox {
     }
   }
 
-  private async publish(received: string, root: string, files: UploadFile[]): Promise<boolean> {
-    await makeFolder(received)
-    await makeFolder(path.dirname(root))
-    // A retry can reuse files from this version or an earlier one that wrote them directly.
-    if (await exists(root)) return writeFiles(root, files)
+  private async stageFiles(received: string, files: UploadFile[]): Promise<string> {
     const incoming = path.join(received, '.incoming')
     await makeFolder(incoming)
     const temporary = path.join(incoming, `upload-${randomBytes(12).toString('hex')}`)
     await fs.mkdir(temporary, { mode: 0o700 })
     this.staging.add(temporary)
-    let published = false
     try {
       await writeFiles(temporary, files)
+      return temporary
+    } catch (error) {
+      await this.discardStaging(temporary)
+      throw error
+    }
+  }
+
+  private async discardStaging(temporary: string): Promise<void> {
+    await removeStaging(temporary).catch(() => undefined)
+    this.staging.delete(temporary)
+  }
+
+  private async publish(root: string, temporary: string | undefined, files: UploadFile[]): Promise<boolean> {
+    if (temporary) {
       try {
         await fs.rename(temporary, root)
-        published = true
         return true
       } catch (error) {
         if (!await exists(root)) throw error
-        return await writeFiles(root, files)
       }
-    } finally {
-      if (!published) await removeStaging(temporary).catch(() => undefined)
-      this.staging.delete(temporary)
     }
+    return writeFiles(root, files)
   }
 
   private expire(now: number): void {

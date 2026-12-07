@@ -35,7 +35,8 @@ test('a failed attachment batch leaves no partial files in the received folder',
     }
     return write(file, ...args)
   })
-  const failed = assert.rejects(inbox.save(profile, device, id, task, 0, offers, now), /Fixture write failed/)
+  const stage = () => inbox.stage(profile, device, id, task, 0, offers, now)
+  const failed = assert.rejects(stage(), /Fixture write failed/)
   try {
     await secondWrite.promise
     await assert.rejects(fs.stat(published), { code: 'ENOENT' })
@@ -50,13 +51,40 @@ test('a failed attachment batch leaves no partial files in the received folder',
     await failed
   }
   assert.deepEqual(await fs.readdir(incoming), [])
-  const save = () => inbox.save(profile, device, id, task, 0, offers, now)
+  const save = async () => (await stage()).publish()
   const [saved, repeated] = await Promise.all([save(), save()])
   assert.notEqual(saved.firstSave, repeated.firstSave, 'simultaneous retries record one completed upload')
   assert.deepEqual(saved.paths, offers.map((offer, index) => path.join(published, String(index + 1), offer.name)))
   assert.deepEqual(repeated.paths, saved.paths)
   assert.deepEqual(await Promise.all(saved.paths.map(file => fs.readFile(file))), buffers)
   assert.deepEqual(await fs.readdir(incoming), [])
+})
+
+test('a completed upload can be discarded before its paths reach a session', async t => {
+  const profile = await makeProfile(t)
+  const inbox = new AttachmentInbox()
+  const now = Date.now()
+  const bytes = Buffer.from('completed upload')
+  const offers = [{ name: 'file.txt', size: bytes.length, digest: fileDigest(bytes) }]
+  const received = path.join(profile, 'received-attachments')
+  const incoming = path.join(received, '.incoming')
+  const published = path.join(received, device, id)
+  inbox.begin(device, id, task, 0, offers, now)
+  inbox.chunk(device, id, task, 0, 0, 0, bytes, now)
+  const staged = await inbox.stage(profile, device, id, task, 0, offers, now)
+  await assert.rejects(fs.stat(published), { code: 'ENOENT' })
+  const [ready] = await fs.readdir(incoming)
+  assert.deepEqual(await fs.readFile(path.join(incoming, ready, '1', 'file.txt')), bytes)
+  await staged.discard()
+  await assert.rejects(staged.publish(), /attachment transfer expired/)
+  assert.deepEqual(await fs.readdir(incoming), [])
+  await assert.rejects(fs.stat(published), { code: 'ENOENT' })
+
+  const retry = await inbox.stage(profile, device, id, task, 0, offers, now)
+  const { paths } = await retry.publish()
+  await retry.discard()
+  await inbox.prune(profile, now + 2 * 86_400_000)
+  assert.deepEqual(await fs.readFile(paths[0]), bytes)
 })
 
 test('attachment cleanup only removes old Togle staging folders', async t => {

@@ -41,7 +41,7 @@ import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, request
 import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
-import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
+import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource, type StagedAttachments } from './attachments'
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from '@shared/reply-outbox'
 import { isReplyReceiptChecks, replyReceiptDigest, type ReplyReceiptCheck, type ReplyReceiptMatch } from '@shared/reply-receipts'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
@@ -1924,6 +1924,7 @@ export class Reach extends EventEmitter<{
         return { key: stored.task }
       }
       let enteredRunner = false
+      let batch: StagedAttachments | undefined
       try {
         const offer = await this.startOffer(pass.device)
         if (!offer?.agents.some(agent => agent.runner === act.runner)) throw new Error('That agent is unavailable on the host.')
@@ -1936,8 +1937,11 @@ export class Reach extends EventEmitter<{
           this.groupAccess(pass, root, act.token)
           if (resolveSharedFolder(root, ref, this.shareSubfolders) !== folder) throw new Error('The project folder changed on the host.')
         }
-        const paths = profile && act.attachments
-          ? await this.saveAttachments(profile, pass, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, 'a new task') : []
+        if (profile && act.attachments) {
+          batch = await this.attachmentInbox.stage(profile, pass.device, act.id, `start:${act.token}`, this.sharingRevision, act.attachments, this.now)
+        }
+        checkAccess()
+        const paths = batch ? await this.publishAttachments(batch, pass, 'a new task') : []
         checkAccess()
         enteredRunner = true
         let view: TaskView
@@ -1961,7 +1965,7 @@ export class Reach extends EventEmitter<{
           if (!receipt.review) this.remoteStarts.delete(key)
         }
         throw error
-      }
+      } finally { await batch?.discard() }
     }
     const receipt: RunningStart = { request, until: saved.until, task: startTask() }
     this.remoteStarts.set(key, receipt)
@@ -3234,10 +3238,8 @@ export class Reach extends EventEmitter<{
       ...(largeChunks ? { largeChunks: true } : {}) }
   }
 
-  private async saveAttachments(
-    profile: string, pass: Pass, id: string, slot: string, revision: number, offers: FileOffer[], purpose: 'Chat' | 'Terminal' | 'a new task'
-  ): Promise<string[]> {
-    const { paths, firstSave } = await this.attachmentInbox.save(profile, pass.device, id, slot, revision, offers, this.now)
+  private async publishAttachments(batch: StagedAttachments, pass: Pass, purpose: 'Chat' | 'Terminal' | 'a new task'): Promise<string[]> {
+    const { paths, firstSave } = await batch.publish()
     if (firstSave) {
       const files = paths.length === 1 ? 'file' : 'files'
       this.recordActivity(pass, `Uploaded ${paths.length} ${files} for ${purpose}`)
@@ -3270,28 +3272,40 @@ export class Reach extends EventEmitter<{
     const revision = this.sharingRevision
     let repeated = false
     const dispatch = async (): Promise<PhoneDelivery> => {
-      const paths = profile && act.attachments
-        ? await this.saveAttachments(profile, pass, act.id, act.task, revision, act.attachments, 'Chat') : []
-      const prior = await this.phoneReceipt(key, request, created + PHONE_RETRY_MS)
-      if (prior) {
-        repeated = true
-        return prior
+      const until = created + PHONE_RETRY_MS
+      const batch = profile && act.attachments
+        ? await this.attachmentInbox.stage(profile, pass.device, act.id, act.task, revision, act.attachments, this.now) : undefined
+      const checkAccess = () => {
+        if (!this.deviceAllowed('control', pass.device)) throw new Error(VIEW_ONLY)
+        if (!this.deviceAllowed('chat', pass.device)) throw new Error(CHAT_REPLIES_OFF)
+        if (revision !== this.sharingRevision || this.legacyBinding || this.accountPaused() || !this.actOnThis ||
+            !this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role)) throw new Error('Remote access to this task is unavailable.')
       }
-      const accessError = !this.deviceAllowed('control', pass.device) ? VIEW_ONLY : !this.deviceAllowed('chat', pass.device) ? CHAT_REPLIES_OFF : undefined
-      if (accessError) {
-        await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, 'rejected')
-        throw new Error(accessError)
-      }
-      // A device or folder can lose authorization while its reservation is being written.
-      if (revision !== this.sharingRevision || this.legacyBinding || this.accountPaused() || !this.actOnThis || !this.phoneChatOn() || !this.connectedDevice(pass.device, pass.role))
-        throw new Error('Remote access to this task is unavailable.')
-      const words = withFilePaths(act.text.replace(/\r\n?/g, '\n'), paths)
-      const delivery = await this.options.tasks!.phoneMessage!(act.task, words, act.quote).catch(async error => {
-        if (error instanceof PhoneMessageNotDispatched) await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, 'rejected')
-        throw error
-      })
-      await this.phoneReceipt(key, request, created + PHONE_RETRY_MS, delivery)
-      return delivery
+      try {
+        const prior = await this.phoneReceipt(key, request, until)
+        if (prior) {
+          repeated = true
+          return prior
+        }
+        let paths: string[] = []
+        try {
+          checkAccess()
+          if (batch) {
+            paths = await this.publishAttachments(batch, pass, 'Chat')
+            checkAccess()
+          }
+        } catch (error) {
+          await this.phoneReceipt(key, request, until, 'rejected')
+          throw error
+        }
+        const words = withFilePaths(act.text.replace(/\r\n?/g, '\n'), paths)
+        const delivery = await this.options.tasks!.phoneMessage!(act.task, words, act.quote).catch(async error => {
+          if (error instanceof PhoneMessageNotDispatched) await this.phoneReceipt(key, request, until, 'rejected')
+          throw error
+        })
+        await this.phoneReceipt(key, request, until, delivery)
+        return delivery
+      } finally { await batch?.discard() }
     }
     const delivery = dispatch()
     this.phoneSends.set(key, { request, delivery })
@@ -3438,8 +3452,12 @@ export class Reach extends EventEmitter<{
         }
         if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision || (scope === undefined && !this.deviceAllowed('chat', pass.device))) return fail()
         if (act.what === 'attachment-terminal') {
-          const paths = await this.saveAttachments(profile, pass, act.id, slot, revision, act.files, 'Terminal')
-          return revision === this.sharingRevision && this.canHostTerminal(pass.device) ? answer(true, undefined, { paths }) : fail()
+          const batch = await this.attachmentInbox.stage(profile, pass.device, act.id, slot, revision, act.files, this.now)
+          try {
+            if (revision !== this.sharingRevision || !this.canHostTerminal(pass.device)) return fail()
+            const paths = await this.publishAttachments(batch, pass, 'Terminal')
+            return revision === this.sharingRevision && this.canHostTerminal(pass.device) ? answer(true, undefined, { paths }) : fail()
+          } finally { await batch.discard() }
         }
         const largeChunks = act.transfer !== undefined && act.binary === true && act.largeChunks === true
         this.attachmentInbox.begin(pass.device, act.id, slot, revision, act.files, this.now, act.transfer, largeChunks)
