@@ -1,4 +1,5 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
+import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
@@ -33,6 +34,7 @@ export type Device = {
   online: boolean;
   canAct: boolean;
   phoneReports?: boolean;
+  chatFollow?: true;
   /** The device is online, but has not supplied this connection's first task list. */
   tasksPending?: boolean;
   tasks: Task[];
@@ -77,6 +79,7 @@ export type PhoneClient = {
   refreshSessions?(scheduled?: boolean): void;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
+  followChat?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
   canQueueReply?(device: string, task: string): boolean;
   queueReply?(device: string, task: string, message: PhoneReply): Promise<void>;
   cancelQueuedReply?(device: string, id: string): Promise<void>;

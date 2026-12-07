@@ -180,7 +180,7 @@ export function Workspace({
   const canReply = connected && !!host?.canAct;
   // A page joins the read its press started. Overlapping reads depend on the host's report queue support.
   const loadReport = useMemo<LoadReport>(
-    () =>
+    () => Object.assign(
       shareReads(
         async (device, query) => {
           const current = client.current;
@@ -193,6 +193,8 @@ export function Workspace({
         },
         device => client.current?.queuesReports?.(device) === true,
       ),
+      { follow: (...args: Parameters<NonNullable<LoadReport['follow']>>) => client.current?.followChat?.(...args) },
+    ),
     [kept],
   );
 
@@ -485,7 +487,7 @@ export function Workspace({
   // Start an uncached conversation when its row is pressed or the user opens it from To-do.
   const peek = useCallback(
     (device: Device, next: Task) => {
-      if (!device.online || device.phoneReports !== true ||
+      if (!device.online || device.phoneReports !== true || (device.chatFollow && client.current?.followChat) ||
         (!next.mine && !(device.role === 'server' && next.canRead === true))) return;
       const place = reportKey(device.device, next.key);
       if (kept.has(place) || prefetches.has(place)) return;

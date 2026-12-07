@@ -33,12 +33,42 @@ export function pruneSharedConversations(devices: DeviceTasks[]): void {
   for (const key of readings.keys()) if (!shared.has(key)) readings.delete(key)
 }
 
-function readConversation(device: string, task: string, revision: number, maxAge: number): Promise<PhoneSessionReport> {
-  const key = readingKey(device, task)
+function readingFor(key: string): Reading {
   const reading = readings.get(key) ?? {}
   readings.delete(key)
   readings.set(key, reading)
   while (readings.size > 24) readings.delete(readings.keys().next().value!)
+  return reading
+}
+
+function applyConversation(reading: Reading, report: PhoneSessionReport, revision: number, receivedAt?: number): PhoneSessionReport {
+  const previous = reading.report
+  reading.timing = !previous && receivedAt !== undefined ? { receivedAt, rendererAt: reachTime() } : undefined
+  // A short live log may be available while the agent's saved record is being reopened or written.
+  const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
+    ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
+  const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
+  const keepRows = previous && (keepRecorded || shouldKeepCachedChatRows(report, previous))
+  if (!keepRows || report.livePreview) reading.recent = report.history?.cursor ? report : undefined
+  reading.report = keepRows
+    ? { ...report, usage, history: previous.history, activity: previous.activity }
+    : { ...report, usage }
+  if (!keepRows && reading.expanded && previous && sameHistory(previous.history, report.history)) {
+    const first = report.activity[0]
+    const overlap = first?.id === undefined ? -1 : previous.activity.findIndex(entry =>
+      entry.id === first.id && entry.kind === first.kind && entry.at === first.at)
+    if (overlap >= 0) reading.report = { ...reading.report, activity: [...previous.activity.slice(0, overlap), ...report.activity],
+      history: { ...report.history!, earlier: previous.history!.earlier } }
+    else reading.expanded = false
+  } else if (!sameHistory(previous?.history, reading.report.history)) reading.expanded = false
+  reading.revision = revision
+  reading.readAt = Date.now()
+  return reading.report
+}
+
+function readConversation(device: string, task: string, revision: number, maxAge: number): Promise<PhoneSessionReport> {
+  const key = readingKey(device, task)
+  const reading = readingFor(key)
   if (reading.pending) return reading.pending
   if (reading.report && reading.revision === revision && Date.now() - (reading.readAt ?? 0) < maxAge)
     return Promise.resolve(reading.report)
@@ -46,32 +76,11 @@ function readConversation(device: string, task: string, revision: number, maxAge
   const cached = recent?.history
   const since = cached?.cursor ? { session: cached.session, recorded: cached.recorded, entries: cached.cursor, token: cached.token,
     usageToken: requestChatUsageToken(recent?.usage) } : null
+  const previous = reading.report
   reading.pending = window.togle.reachSession(device, task, undefined, since).then(({ report: reply, receivedAt }) => {
-    const timing = receivedAt === undefined ? undefined : { receivedAt, rendererAt: reachTime() }
     if (readings.get(key) !== reading) throw new Error('The conversation is unavailable.')
-    const report = fillRecentReport(reply, recent)
-    const previous = reading.report
-    reading.timing = previous ? undefined : timing
-    // A short live log may be available while the agent's saved record is being reopened or written.
-    const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
-      ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
-    const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
-    const keepRows = previous && (keepRecorded || shouldKeepCachedChatRows(report, previous))
-    if (!keepRows || report.livePreview) reading.recent = report.history?.cursor ? report : undefined
-    reading.report = keepRows
-      ? { ...report, usage, history: previous.history, activity: previous.activity }
-      : { ...report, usage }
-    if (!keepRows && reading.expanded && previous && sameHistory(previous.history, report.history)) {
-      const first = report.activity[0]
-      const overlap = first?.id === undefined ? -1 : previous.activity.findIndex(entry =>
-        entry.id === first.id && entry.kind === first.kind && entry.at === first.at)
-      if (overlap >= 0) reading.report = { ...reading.report, activity: [...previous.activity.slice(0, overlap), ...report.activity],
-        history: { ...report.history!, earlier: previous.history!.earlier } }
-      else reading.expanded = false
-    } else if (!sameHistory(previous?.history, reading.report.history)) reading.expanded = false
-    reading.revision = revision
-    reading.readAt = Date.now()
-    return reading.report
+    if (reading.report && reading.report !== previous) return reading.report
+    return applyConversation(reading, fillRecentReport(reply, recent), revision, receivedAt)
   }).finally(() => { reading.pending = undefined })
   return reading.pending
 }
@@ -85,23 +94,32 @@ async function readEarlier(device: string, task: string): Promise<void> {
   if (!reading || readings.get(key) !== reading || !current || !history?.earlier) return
   const before = history.earlier
   reading.pending = window.togle.reachSession(device, task, { session: history.session, recorded: history.recorded, before }).then(({ report: page }) => {
-    if (readings.get(key) !== reading || !sameHistory(history, page.history) || page.history?.before !== before)
+    const latest = reading.report
+    if (readings.get(key) !== reading || !latest?.history || !sameHistory(history, latest.history) ||
+      !sameHistory(history, page.history) || page.history?.before !== before)
       throw new Error('Earlier messages are unavailable.')
+    // A live update may have moved the recent page while the earlier page was loading.
+    const first = latest.activity[0]
+    const overlap = latest === current ? 0 : first ? current.activity.findIndex(entry => entry.kind === first.kind &&
+      entry.at === first.at && (first.id === undefined ? entry.text === first.text : entry.id === first.id)) : -1
+    const keep = overlap < 0 ? current.activity : current.activity.slice(0, overlap)
     reading.expanded = true
     reading.timing = undefined
-    return reading.report = { ...current, activity: [...page.activity, ...current.activity], history: { ...history, earlier: page.history.earlier } }
+    return reading.report = { ...latest, activity: [...page.activity, ...keep, ...latest.activity],
+      history: { ...latest.history, earlier: page.history.earlier } }
   }).finally(() => { reading.pending = undefined })
   await reading.pending
 }
 
 export function warmSharedConversation(device: DeviceTasks, task: RemoteTask): void {
-  if (document.hidden || !device.online || !sharesConversation(device, task)) return
+  if (document.hidden || !device.online || device.chatFollow || !sharesConversation(device, task)) return
   if ([...readings.values()].filter(reading => reading.pending).length >= 3) return
   void readConversation(device.device, task.key, task.updatedAt, 30_000).catch(() => undefined)
 }
 
 /** Render the last reading first. Refresh it while this session is open or its summary changes. */
-export function useSharedConversation(device: string, task: RemoteTask, shared: boolean, online: boolean, visible: boolean, confirmedReply?: string) {
+export function useSharedConversation(device: string, task: RemoteTask, shared: boolean, online: boolean, visible: boolean,
+  confirmedReply?: string, live = false) {
   const { key: taskKey, updatedAt: revision } = task
   const key = readingKey(device, taskKey)
   const priority = JSON.stringify([task.state, task.pending.map(item => item.id)])
@@ -118,10 +136,13 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
     setFailure(undefined)
     if (!shared || !online || !visible) return
     let active = true
+    let following: string | undefined
+    let follower: Reading | undefined
+    let liveFailed = false
     let pending = false
     let refreshAgain: 'requested' | 'after-failure' | undefined
     const refresh = async (maxAge = 0, scheduled = false) => {
-      if (!active || document.hidden) return
+      if (!active || document.hidden || following) return
       if (pending) {
         refreshAgain = scheduled ? refreshAgain ?? 'after-failure' : 'requested'
         return
@@ -146,20 +167,58 @@ export function useSharedConversation(device: string, task: RemoteTask, shared: 
       }
     }
     const reads = coalesceChatReads(() => { void refresh() })
-    const read = () => reads.request()
-    request.current = reads.request
+    request.current = coalesce => { if (!following) reads.request(coalesce) }
     const timer = startRefreshTimer(() => { void refresh(0, true) }, 60_000)
+    function stopFollowing() {
+      const token = following
+      following = undefined
+      follower = undefined
+      if (token) void window.togle.reachUnfollowChat(token).catch(() => undefined)
+    }
+    function fallback(token: string) {
+      if (!active || following !== token) return
+      stopFollowing()
+      liveFailed = true
+      reads.request()
+    }
+    const stopUpdates = live ? window.togle.onReachChatUpdate(({ token, event }) => {
+      if (!active || document.hidden || token !== following) return
+      if (!('report' in event) || !follower || readings.get(key) !== follower) return fallback(token)
+      applyConversation(follower, event.report, latest.current.revision, event.receivedAt)
+      timer.reset()
+      draw(value => value + 1)
+      setFailure(undefined)
+    }) : undefined
+    function startFollowing(): boolean {
+      if (!live || liveFailed || document.hidden) return false
+      if (following) return true
+      const token = following = crypto.randomUUID()
+      follower = readingFor(key)
+      void window.togle.reachFollowChat(token, device, taskKey, follower.recent).then(accept => {
+        if (!accept) fallback(token)
+        else if (following !== token) void window.togle.reachUnfollowChat(token).catch(() => undefined)
+      }, () => fallback(token))
+      return true
+    }
+    const visibility = () => {
+      if (document.hidden) {
+        stopFollowing()
+        reads.cancel()
+      } else if (!startFollowing()) reads.request()
+    }
     previous.current = latest.current
-    void refresh(latest.current.confirmedReply ? 0 : 1_000)
-    document.addEventListener('visibilitychange', read)
+    if (!startFollowing()) void refresh(latest.current.confirmedReply ? 0 : 1_000)
+    document.addEventListener('visibilitychange', visibility)
     return () => {
       active = false
+      stopFollowing()
+      stopUpdates?.()
       request.current = undefined
       reads.cancel()
       timer.stop()
-      document.removeEventListener('visibilitychange', read)
+      document.removeEventListener('visibilitychange', visibility)
     }
-  }, [device, taskKey, key, shared, online, visible])
+  }, [device, taskKey, key, shared, online, visible, live])
   useEffect(() => {
     const before = previous.current
     previous.current = { key, revision, priority, confirmedReply }

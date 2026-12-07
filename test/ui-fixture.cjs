@@ -473,6 +473,7 @@ module.exports = function install(fixture) {
     ] }, { device: 'mac', name: 'MacBook', role: 'computer', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:color', title: 'Set the chart color', agent: 'Codex', folder: 'website', state: 'waiting', line: 'Asks: Which color should I use?', pending: [{ id: 'live-color', kind: 'question', question: 'Which color should I use?', choices: ['Blue', 'Green'] }], mine: true, commandsRunning: false, updatedAt: Date.now() }
     ] }, { device: 'travel', name: 'Travel laptop', role: 'computer', online: false, at: 0, tasks: [] }]
+    if (fixture.liveRemoteChat) remote[0].chatFollow = true
     if (fixture.remoteAssignment) {
       remote[0].start = { token: 'b'.repeat(43), folder: 'shared-project', browseFolders: true, agents: [{ runner: 'hermes', name: 'Hermes' }] }
       if (fixture.remoteFolderSetup) Object.assign(remote[0].start, {
@@ -716,6 +717,7 @@ module.exports = function install(fixture) {
       await new Promise(resolve => setTimeout(resolve, 100))
       return { report, receivedAt: performance.timeOrigin + performance.now() - 15 }
     }
+    api.reachFollowChat = async (...args) => { record('reachFollowChat', args); return true }
     api.reachConversationTiming = async timing => { record('reachConversationTiming', [timing]) }
     api.reachAct = async (device, act) => {
       record('reachAct', [device, act])
@@ -1081,6 +1083,7 @@ module.exports = function install(fixture) {
     setReachLink: link => setReachLink(link),
     confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
+    pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     holdTerminalResponse: op => holdTerminalResponse(op),
     releaseTerminalResponse: error => releaseTerminalResponse(error),

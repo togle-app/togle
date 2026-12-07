@@ -4706,6 +4706,34 @@ async function checkRemoteEarlierHistory(T, agent) {
   ui.window.destroy()
 }
 
+async function checkLiveRemoteChat(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveRemoteChat: true })
+  const thread = 'document.querySelector(".task-log")'
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachFollowChat')")
+    const [token, device, task] = (await ui.calls('reachFollowChat'))[0].args
+    assert.deepEqual([device, task], ['srv', 'hermes:report'])
+    const report = { kind: 'session', task, activity: [{ id: 1, at: Date.now(), kind: 'agent', text: 'Report delivered live' }],
+      usage: { readings: [], limits: [] }, history: { session: 's'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] } }
+    await ui.evaluate(`window.togleUITest.pushRemoteChat(${JSON.stringify(token)}, ${JSON.stringify(report)})`)
+    await ui.wait(`${thread}?.textContent.includes('Report delivered live')`)
+    await ui.evaluate("window.togleUITest.setRemoteTask('hermes:report', { updatedAt: Date.now() + 10000, title: 'Updated nightly report' })")
+    await ui.wait("document.querySelector('.task-title h2')?.textContent === 'Updated nightly report'")
+    assert.deepEqual(await ui.calls('reachSession'), [])
+    await ui.click('.task-status .view-switch button', 'Terminal')
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachUnfollowChat')")
+    assert.deepEqual((await ui.calls('reachUnfollowChat'))[0].args, [token])
+    await ui.click('.task-status .view-switch button', 'Chat')
+    await ui.wait("window.togleUITest.calls().filter(call => call.name === 'reachFollowChat').length === 2")
+    assert.deepEqual((await ui.calls('reachFollowChat'))[1].args[3].history.cursor, report.history.cursor)
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteChatPreviewIntent(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, reachTiming: true })
   const row = title => `([...document.querySelectorAll('.task-row')].find(row => row.querySelector('strong').textContent === ${JSON.stringify(title)}))`
@@ -5443,6 +5471,7 @@ app.whenReady().then(async () => {
     await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
+    await go(checkLiveRemoteChat)
     await go(checkRemoteChatPreviewIntent)
     await go(checkRemoteChatBatchesUpdates)
     await go(checkRemoteBackgroundWork)

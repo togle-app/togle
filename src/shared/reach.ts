@@ -156,6 +156,8 @@ export interface DeviceTasks {
   phoneReports?: boolean
   /** The host can refresh the phone's recent Chat page by cursor. */
   phoneChatChanges?: true
+  /** The host can send updates for an open Chat between reads. */
+  chatFollow?: true
   /** An opted-in host shares recent conversations with paired computers. */
   desktopReports?: boolean
   attachments?: boolean

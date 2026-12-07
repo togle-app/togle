@@ -60,6 +60,8 @@ export type PhoneSessionReport<CursorEntry extends string | number = string> = {
   history?: { session: string; recorded: boolean; earlier?: string; before?: string; cursor?: CursorEntry[]; delta?: true; token?: string }
 }
 
+export type ChatFollowEvent = { report: PhoneSessionReport; receivedAt?: number } | { error?: 'request-time' }
+
 export type PhoneUsageReport = {
   kind: 'usage'
   agents: { runner: string; name: string; usage: PhoneUsage }[]

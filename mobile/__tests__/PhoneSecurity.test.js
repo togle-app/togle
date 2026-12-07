@@ -526,6 +526,38 @@ test('a phone resumes current task lists and applies authenticated changes after
   }
 });
 
+test('a phone follows compact Chat updates once and releases the feed when it closes', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const first = { kind: 'agent', text: 'Already read' };
+  const second = { kind: 'agent', text: 'Pushed from the host' };
+  const history = { session: 's'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] };
+  const cached = { kind: 'session', task: task.key, activity: [first], usage: { readings: [], limits: [] }, history };
+  const update = jest.fn();
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
+    expect(phone.followChat(host, task.key, cached, update)).toBeUndefined();
+    await receive({ kind: 'tasks', at: 11, tasks: [task], phoneReports: true, phoneChatChanges: true, chatFollow: true });
+    const close = phone.followChat(host, task.key, cached, update);
+    const [, request] = phone.send.mock.lastCall;
+    expect(request).toMatchObject({ kind: 'follow-chat', query: { task: task.key, since: { entries: history.cursor } } });
+    const pushed = { kind: 'chat-update', id: request.id, sequence: 1, report: { ...cached, activity: [second],
+      history: { ...history, cursor: [0, 'b'.repeat(43)], delta: true } } };
+    await receive(pushed);
+    await receive(pushed);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.lastCall[0].report.activity).toEqual([first, second]);
+    expect(phone.send.mock.calls.filter(([, note]) => note.kind === 'chat-receipt')).toHaveLength(2);
+
+    close();
+    expect(phone.send.mock.lastCall.slice(0, 2)).toEqual([host, { kind: 'unfollow-chat', id: request.id }]);
+    await receive({ ...pushed, sequence: 2 });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(phone.send.mock.calls.some(([, note]) => note.kind === 'phone-read')).toBe(false);
+  } finally {
+    await phone.stop();
+  }
+});
+
 test('phone Chat refreshes with a short cursor and restores the unchanged rows', async () => {
   const { phone, host, receive } = pairedPhone();
   const query = { kind: 'session', task: task.key, view: 'chat' };

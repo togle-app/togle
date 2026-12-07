@@ -37,6 +37,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
         const canAct = online && state.connection === 'on' && mayAnswer(report)
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
         return { ...device, online, canAct, phoneReports,
+          ...(phoneReports && report?.chatFollow === true ? { chatFollow: true } : {}),
           ...(online && state.connection === 'on' && !report ? { tasksPending: true } : {}),
           tasks: online && state.connection === 'on' ? report?.tasks ?? [] : [] }
       }) : []
@@ -69,6 +70,9 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       await ready
       if (closed) throw new Error('The device connection is closed.')
       return phone.readPhoneReport(device, query, recent)
+    },
+    followChat(device, task, recent, update) {
+      if (!closed) return phone.followChat(device, task, recent, update)
     },
     canQueueReply(device, task) { return !closed && phone.canQueueReply(device, task) },
     async queueReply(device, task, message) {

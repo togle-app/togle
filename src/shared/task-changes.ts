@@ -7,7 +7,7 @@ import { isTaskList, isTaskStatusChange, RECEIVED_TASK_LIMIT, taskKey, taskRepor
 // A recent order sorts the existing tasks by their updated timestamps.
 export type TaskChanges = { changed: RemoteTask[]; status?: TaskStatusChange[]; order?: string[] | 'recent' }
 export type TaskChangeOptions = { status?: boolean; recentOrder?: boolean }
-export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true; taskResume?: true }
+export type TaskSyncFeatures = { taskChanges?: true; taskStatusChanges?: true; taskRecentOrder?: true; taskResume?: true; chatFollow?: true }
 export type TaskResume = { base: number; nonce: string }
 export type TaskResumeRequest = TaskResume & { changes?: true; snapshotToken?: string }
 export type TaskReport = Omit<DeviceTasks, 'device' | 'name' | 'role' | 'online' | 'at'>
@@ -16,7 +16,7 @@ export type TaskListRequest = { kind: 'want'; at: number; greeting?: true; base?
 export type TaskListCurrent = { kind: 'tasks-current'; at: number; resume: TaskResume } & ReplyReceipts
 export type TaskListDelta = { kind: 'task-changes'; base: number; at: number; resume?: TaskResume } & TaskChanges & ReplyReceipts
 export type TaskListReport = { kind: 'tasks'; at: number } & TaskReport & ReplyReceipts
-export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, taskResume: true } as const
+export const TASK_SYNC_FEATURES = { taskChanges: true, taskStatusChanges: true, taskRecentOrder: true, taskResume: true, chatFollow: true } as const
 // Give the first list and its relay acknowledgments the same window before recovery.
 export const TASK_REPORT_WAIT_MS = 2_000
 export const TASK_REPORT_RETRY_MS = 5_000

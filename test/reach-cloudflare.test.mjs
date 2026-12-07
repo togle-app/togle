@@ -1417,6 +1417,112 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
   assert.deepEqual(fast.errors, [])
 })
 
+test('an open remote Chat follows only new rows and resumes its cursor after a socket drop', async t => {
+  const manager = makeIdentity()
+  const server = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
+  assert.ok(book.add(pass))
+  const key = pairKey(manager, pass)
+  const requests = []
+  const updates = []
+  const received = []
+  const legacyReads = []
+  let holdFirst = true
+  let release
+  let replayOpen
+  let heldRead
+  const reading = Promise.withResolvers()
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
+    const note = unlock(key, box)
+    if (note.kind === 'follow-chat') { requests.push(note); replayOpen = forward }
+    if (note.kind === 'chat-update') updates.push(note)
+    if (note.kind === 'phone-read') legacyReads.push(note)
+    if (note.kind === 'chat-receipt' && holdFirst) {
+      release = forward
+      reply()
+      return
+    }
+    forward()
+    reply()
+  })
+  const desktopStore = memoryStore()
+  desktopStore.values.set('reach-identity', manager)
+  desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  desktop.on('chatUpdate', (token, event) => { if (event.report) received.push({ token, report: event.report }) })
+  const hostStore = memoryStore()
+  const sharingKey = 'fixture-sharing-key'
+  hostStore.values.set('reach-identity', server)
+  hostStore.values.set('reach-book', { standing: 'member', book: book.for(pass), relayPass: issueRelayPass(manager, account, pass), sharingKey })
+  hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir() })
+  const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Review', folder: os.tmpdir(),
+    state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
+  const log = [{ kind: 'agent', id: 1, at: Date.now(), text: 'First message' }]
+  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
+    hostedBeta: true, desktopActivity: true, tasks: { list: async () => [{ ...task }], phone: {
+      detail: async () => {
+        if (heldRead) { reading.resolve(); await heldRead.promise }
+        return { task: { ...task }, log: [...log] }
+      }, history: async () => null, model: async () => null,
+      usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => []
+    } } })
+  t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
+  fast.allowServer()
+  await host.start()
+  await until(() => fast.members.has(server.device), 'the host to connect')
+  await desktop.start()
+  const view = () => desktop.remoteTasks().find(item => item.device === server.device)
+  await until(() => view()?.online && view().chatFollow, 'live Chat support in the host report')
+
+  assert.equal(desktop.followChat('first-view', server.device, task.key), true)
+  await until(() => received.length === 1 && release, 'the first report with its reader receipt held')
+  const add = text => {
+    log.push({ kind: 'agent', id: log.length + 1, at: Date.now(), text })
+    task.updatedAt++
+    host.tasksChanged()
+  }
+  add('Second message')
+  await wait(100)
+  assert.deepEqual(updates.map(note => note.sequence), [1])
+  holdFirst = false
+  release()
+  await until(() => received.at(-1)?.report.activity.length === 2, 'the host to send the next row without a read request')
+  assert.deepEqual(updates.at(-1).report.activity.map(row => row.text), ['Second message'])
+  const cached = received.at(-1).report
+
+  const socket = fast.members.get(manager.device)
+  socket.terminate()
+  await until(() => !host.online.has(manager.device), 'the viewer to disconnect')
+  add('Message during disconnect')
+  await until(() => fast.members.get(manager.device) !== socket && view()?.online, 'the reader to return with a current task report')
+  assert.equal(desktop.followChat('second-view', server.device, task.key, cached), true)
+  await until(() => received.at(-1)?.token === 'second-view', 'the reconnected reader to receive its missing row')
+  assert.deepEqual(requests.at(-1).query.since.entries, cached.history.cursor)
+  assert.deepEqual(updates.at(-1).report.activity.map(row => row.text), ['Message during disconnect'])
+  assert.equal(received.at(-1).report.activity.length, 3)
+  assert.deepEqual(legacyReads, [])
+
+  desktop.unfollowChat('second-view')
+  await until(() => !host.chatHost.viewers.has(manager.device), 'the host to release the closed conversation')
+  const count = updates.length
+  replayOpen()
+  add('Message after close')
+  await wait(100)
+  assert.equal(updates.length, count)
+
+  heldRead = Promise.withResolvers()
+  t.after(() => heldRead.resolve())
+  assert.equal(desktop.followChat('revoked-view', server.device, task.key), true)
+  await reading.promise
+  await host.setSharedFolder(null)
+  heldRead.resolve()
+  await until(() => !view()?.tasks.some(row => row.key === task.key), 'the host to withdraw the conversation')
+  assert.equal(updates.length, count, 'revoking sharing with a read in progress cannot publish the conversation')
+  assert.deepEqual(fast.errors, [])
+})
+
 test('the paired PC and headless client admit, send updates through Cloudflare, and resume after a socket drop', async t => {
   const legacy = await fakeCourier({ tokens: new Map([[access, account]]) })
   const fast = await fastCourier()

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
+import { shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
 import type { Device } from './device-client';
-import type { PhoneQuery, PhoneReport, PhoneUsage } from './phone-report';
+import type { PhoneQuery, PhoneReport, PhoneSessionReport, PhoneUsage } from './phone-report';
 import { isAppVisible, refreshWhileVisible } from './refresh';
 import { ReportReadCanceled } from './report-reads';
 import { useTheme } from './ui';
@@ -10,6 +11,7 @@ import { useTheme } from './ui';
 export type LoadReport = {
   (device: string, query: PhoneQuery): Promise<PhoneReport>;
   cancelWaiting?(device: string, query: PhoneQuery): void;
+  follow?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
 };
 
 /**
@@ -75,6 +77,7 @@ export function usePhoneReportState(
     (session !== undefined && !host.tasks.some(task =>
       task.key === session && (task.mine || (host.role === 'server' && task.canRead === true)))));
   const share = confirmed && !revoked;
+  const live = host.chatFollow === true && session !== undefined;
   const device = host.device;
   useEffect(() => {
     if (!revoked) return;
@@ -90,10 +93,14 @@ export function usePhoneReportState(
       ? { kind: 'session', task: session, view: 'chat' }
       : { kind: 'usage' };
     let viewing = true;
+    let unwatch: (() => void) | undefined;
+    let watching = 0;
+    let liveFailed = false;
+    let fallback: ReturnType<typeof refreshWhileVisible> | undefined;
     let pending = false;
     let reread: 'requested' | 'after-failure' | undefined;
     const refresh = (scheduled = false) => {
-      if (!viewing || !isAppVisible()) return;
+      if (!viewing || !isAppVisible() || unwatch) return;
       if (pending) {
         reread = scheduled ? reread ?? 'after-failure' : 'requested';
         return;
@@ -103,16 +110,16 @@ export function usePhoneReportState(
       const requestedRevision = latest.current.revision;
       load(device, query)
         .then(value => {
-          if (!viewing) return;
+          if (!viewing || unwatch) return;
           if (kept) keepReport(kept, keptKey, value, requestedRevision);
           if (value.kind === 'session' && value.livePreview) reread = 'requested';
           else if (reread === 'after-failure') reread = undefined;
-          fallback.reset();
+          fallback?.reset();
           setReport(value);
           setFailure(undefined);
         })
         .catch(error => {
-          if (!viewing || error instanceof ReportReadCanceled) return;
+          if (!viewing || unwatch || error instanceof ReportReadCanceled) return;
           setFailure(requestTimeMessage(error) ? 'request-time' : 'unavailable');
         })
         .finally(() => {
@@ -121,7 +128,37 @@ export function usePhoneReportState(
         });
     };
     const reads = coalesceChatReads(refresh);
-    refreshRef.current = reads.request;
+    refreshRef.current = coalesce => { if (!unwatch) reads.request(coalesce); };
+    function stopFollowing() {
+      watching++;
+      unwatch?.();
+      unwatch = undefined;
+    }
+    function startFollowing(): boolean {
+      if (!live || !session || !load.follow || liveFailed) return false;
+      if (unwatch) return true;
+      const attempt = ++watching;
+      const recent = kept?.get(keptKey)?.report;
+      const stop = load.follow(device, session, recent?.kind === 'session' ? recent : undefined, event => {
+        if (!viewing || !isAppVisible() || watching !== attempt) return;
+        if (!('report' in event)) {
+          liveFailed = true;
+          stopFollowing();
+          reads.request();
+          return;
+        }
+        const cached = kept?.get(keptKey)?.report;
+        const value = cached?.kind === 'session' && shouldKeepCachedChatRows(event.report, cached)
+          ? { ...event.report, activity: cached.activity, history: cached.history } : event.report;
+        if (kept) keepReport(kept, keptKey, value, latest.current.revision);
+        fallback?.reset();
+        setReport(value);
+        setFailure(undefined);
+      });
+      if (watching !== attempt) { stop?.(); return false; }
+      unwatch = stop;
+      return !!stop;
+    }
     const cached = kept?.get(keptKey);
     const lastRead = cached?.lastRead;
     const age = lastRead ? Date.now() - lastRead.at : Infinity;
@@ -133,18 +170,18 @@ export function usePhoneReportState(
       setFailure(undefined);
     }
     // Reconcile a quiet conversation after a minute, or account limits after three.
-    const fallback = refreshWhileVisible(scheduled => {
+    fallback = refreshWhileVisible(scheduled => {
       if (scheduled) refresh(true);
-      else reads.request();
-    }, session ? 60_000 : 180_000, !reuse || (cached.report.kind === 'session' && cached.report.livePreview === true));
+      else if (!startFollowing()) reads.request();
+    }, session ? 60_000 : 180_000, live || !reuse || (cached.report.kind === 'session' && cached.report.livePreview === true), stopFollowing);
     return () => {
       viewing = false;
       refreshRef.current = undefined;
       reads.cancel();
-      fallback.stop();
+      fallback?.stop();
       load.cancelWaiting?.(device, query);
     };
-  }, [active, device, load, session, share, kept, keptKey]);
+  }, [active, device, load, session, share, kept, keptKey, live]);
   useEffect(() => {
     const before = previous.current;
     previous.current = { revision, immediateRevision, confirmedReply };

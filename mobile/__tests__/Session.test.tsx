@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import Renderer from 'react-test-renderer';
+import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
 import type { Device, Request, Task } from '../src/device-client';
@@ -54,6 +55,35 @@ test('a remote setup problem names the host and keeps the original request in Ch
       'Run hermes model on Build server to connect a model provider, then send your request again.',
       'Write the report',
     ]));
+  } finally {
+    await Renderer.act(async () => tree.unmount());
+  }
+});
+
+test('an open Android Chat displays pushed rows and releases its feed when hidden', async () => {
+  const task: Task = { key: 'active', title: 'Review', agent: 'Codex', state: 'working', folder: 'work', line: '', mine: true, pending: [] };
+  const host: Device = { device: 'desktop', name: 'Work PC', role: 'computer', online: true, canAct: true,
+    phoneReports: true, chatFollow: true, tasks: [task] };
+  const stop = jest.fn();
+  let publish!: (event: ChatFollowEvent) => void;
+  const loadReport = Object.assign(jest.fn(), {
+    follow: jest.fn((_device, _task, _recent, update: (event: ChatFollowEvent) => void) => { publish = update; return stop; }),
+  });
+  const render = (active: boolean, revision: number) => <Session host={host} task={{ ...task, updatedAt: revision }} title={task.title}
+    agent={task.agent} request={undefined} answers={[]} active={active} canReply={false} loadReport={loadReport}
+    onBack={jest.fn()} onReply={jest.fn()} />;
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => { tree = Renderer.create(render(true, 1)); });
+  try {
+    const pushed: PhoneSessionReport = { kind: 'session', task: task.key,
+      activity: [{ kind: 'agent', text: 'Delivered live' }], usage: { readings: [], limits: [] } };
+    await Renderer.act(async () => publish({ report: pushed }));
+    await Renderer.act(async () => tree.update(render(true, 2)));
+    expect(tree.root.findAllByType(Text).map(node => node.props.children).flat(Infinity)).toContain('Delivered live');
+    expect(loadReport).not.toHaveBeenCalled();
+    expect(loadReport.follow).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => tree.update(render(false, 3)));
+    expect(stop).toHaveBeenCalledTimes(1);
   } finally {
     await Renderer.act(async () => tree.unmount());
   }

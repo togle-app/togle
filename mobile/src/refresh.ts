@@ -7,7 +7,7 @@ export function isAppVisible(): boolean {
 }
 
 /** Pause polling while the OS backgrounds the app, and reconcile immediately when it resumes. */
-export function refreshWhileVisible(refresh: (scheduled?: true) => void, interval: number, initial = true) {
+export function refreshWhileVisible(refresh: (scheduled?: true) => void, interval: number, initial = true, hidden?: () => void) {
   let timer: ReturnType<typeof startRefreshTimer> | undefined;
   function resume(readNow: boolean) {
     if (timer) return;
@@ -17,6 +17,7 @@ export function refreshWhileVisible(refresh: (scheduled?: true) => void, interva
   function pause() {
     timer?.stop();
     timer = undefined;
+    hidden?.();
   }
   if (isAppVisible()) resume(initial);
   const listener = AppState.addEventListener('change', state => {

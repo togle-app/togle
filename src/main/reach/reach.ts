@@ -15,7 +15,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
-import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
+import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
@@ -28,6 +28,8 @@ import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmiss
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { chatCursorToken } from '@shared/chat-cursor-token'
+import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
+import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
@@ -124,6 +126,7 @@ type Note =
   | TaskDeliveryNote
   | TaskDeliveryAck
   | TaskListRequest
+  | ChatFollowNote
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
@@ -151,6 +154,7 @@ type TaskReportBase = { at: number; revision: number; metadata: string; tasks: R
 type TaskPublication = TaskReportBase & { snapshot: string; confirmed?: true; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
   changeOptions?: TaskChangeOptions
+  chatFollow?: true
   canResume?: true
   waitingForResume?: ReturnType<typeof setTimeout>
   awaitingReport?: { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }
@@ -266,7 +270,9 @@ async function tasksWithinFolder(workspace: string, tasks: TaskView[]): Promise<
   return tasks.filter((_, index) => included[index])
 }
 
-export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; terminalOutput: [string, RemoteTerminalFrame] }> {
+export class Reach extends EventEmitter<{
+  changed: []; acted: [ActedHere]; terminalOutput: [string, RemoteTerminalFrame]; chatUpdate: [string, ChatFollowEvent]
+}> {
   private readonly options: ReachOptions
   private identity?: Identity
   private book?: Book
@@ -323,6 +329,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private lastWakeTaskCheckAt?: number
   private readonly reporting = new Map<string, ReportQueue>()
   private readonly chatCursors = new Map<string, ChatCursor>()
+  private readonly chatHost = new ChatHost((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS))
+  private readonly chatFollower = new ChatFollower((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS), () => this.now)
   private readonly attachmentInbox = new AttachmentInbox()
   private readonly sharedPictures = new Map<string, SharedPicture>()
   private readonly pictureBytes = new Map<string, Promise<PictureData | null>>()
@@ -485,6 +493,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   stop(): void {
     this.outbox.stop()
     this.taskDelivery.clear()
+    this.chatFollower.close()
+    this.chatHost.clear()
     this.chatCursors.clear()
     this.groupRequest?.abort()
     this.endCloudflareInvitation()
@@ -556,6 +566,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
         ...(shared?.phoneReports ? { phoneReports: true } : {}),
         ...(shared?.phoneChatChanges ? { phoneChatChanges: true } : {}),
+        ...(shared?.chatFollow ? { chatFollow: true } : {}),
         ...(shared?.desktopReports ? { desktopReports: true } : {}),
         ...(shared?.attachments ? { attachments: true } : {}),
         ...(shared?.fileActions ? { fileActions: true } : {}),
@@ -1189,6 +1200,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   /** Share the first change right away and combine changes that arrive between snapshots. */
   tasksChanged(): void {
     this.shareTasks(true)
+    this.chatHost.changed()
   }
 
   /** Sends an action to the device that owns the task and waits for its receipt. */
@@ -1496,6 +1508,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return shared?.desktopReports === true && shared.tasks.some(item => item.key === task && (item.mine || (role === 'server' && item.canRead === true)))
   }
 
+  followChat(token: string, device: string, task: string, recent?: unknown): boolean {
+    const allowed = () => !!this.options.cloudflareOnly && !this.accountPaused() && !this.legacyBinding &&
+      this.remote.get(device)?.chatFollow === true && this.canReadSession(device, task)
+    const decode = (value: unknown, since?: ChatCursor | null) => decodeSessionReport(value, task, since)
+    return this.chatFollower.open({ token, device, task, desktop: true, allowed, decode,
+      update: event => this.emit('chatUpdate', token, event) }, decode(recent))
+  }
+
+  unfollowChat(token: string): void {
+    this.chatFollower.close(token)
+  }
+
   async readAgentUsage(device: string): Promise<PhoneUsageReport> {
     if (!this.canReadAgentUsage(device)) throw new Error('This host isn’t sharing agent usage with you.')
     const n = randomBytes(12).toString('base64url')
@@ -1549,6 +1573,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   }
 
   private checkRemoteRequests(): void {
+    this.chatHost.check()
+    this.chatFollower.check()
     for (const [n, { pass, startToken }] of this.asked) {
       if (!this.connectedDevice(pass.device, pass.role)) {
         this.takeActionReply(n)?.reject(new RemoteActionUnconfirmed(pass.name))
@@ -2425,6 +2451,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ? this.groupList(recentTasks(list, this.now), root).map(row => row.group) : undefined
     const agentUsage = desktopReports && this.desktopUsageFor(pass)
     const settings = { ...(reports ? { phoneReports: true, phoneChatChanges: true as const, canAct: choices } : phone ? {} : { canAct }),
+      ...(this.options.cloudflareOnly && peer.chatFollow && (reports || desktopReports) ? { chatFollow: true as const } : {}),
       ...(agentUsage ? { agentUsage: true } : {}),
       ...(desktopReports && this.options.attachmentFolder ? { attachments: true } : {}),
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
@@ -2677,6 +2704,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
+          ...(note.chatFollow === true ? { chatFollow: true } : {}),
           ...(this.options.kind === 'computer' && note.desktopReports === true ? { desktopReports: true } : {}),
           ...(this.options.kind === 'computer' && note.attachments === true ? { attachments: true } : {}),
           ...(this.options.kind === 'computer' && note.fileActions === true ? { fileActions: true } : {}),
@@ -2751,8 +2779,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const member = book.trusted(pass.device, this.now)
         if (this.options.cloudflareOnly && member && this.online.has(pass.device))
           this.taskDelivery.advertise(pass.device, note.taskDelivery === 2, note.taskReportAck === true)
-        if (pass.role !== 'server' && this.options.tasks && member)
-          this.taskPeer(pass.device).changeOptions = taskChangeOptions(note)
+        if (pass.role !== 'server' && this.options.tasks && member) {
+          const peer = this.taskPeer(pass.device)
+          peer.changeOptions = taskChangeOptions(note)
+          peer.chatFollow = note.chatFollow === true ? true : undefined
+        }
         const me = book.trusted(this.identity.device, this.now)
         const incoming = (this.options.cloudflareOnly || (this.options.cloudflareRelay && this.options.kind === 'server')) &&
           me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
@@ -2786,6 +2817,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         if (pass.role === 'server' || !this.options.tasks) return
         const peer = this.taskPeer(pass.device)
         peer.changeOptions = taskChangeOptions(note)
+        peer.chatFollow = note.chatFollow === true ? true : undefined
         peer.canResume = this.options.cloudflareOnly && note.taskResume === true ? true : undefined
         clearTimeout(peer.waitingForResume)
         peer.waitingForResume = undefined
@@ -2812,6 +2844,19 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       case 'phone-read':
         await this.reportTo(pass, note)
+        return
+      case 'follow-chat':
+        this.watchChat(pass, note)
+        return
+      case 'unfollow-chat':
+        if (isChatFollowId(note.id)) this.chatHost.close(pass.device, note.id)
+        return
+      case 'chat-receipt':
+        this.chatHost.receipt(pass.device, note.id, note.sequence)
+        return
+      case 'chat-update':
+      case 'chat-ended':
+        this.chatFollower.receive(pass.device, note, receivedAt)
         return
       case 'phone-report': {
         const expired = note.error === 'request-time'
@@ -2841,6 +2886,25 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         return
       }
     }
+  }
+
+  private watchChat(pass: Pass, { id, at, query }: Extract<ChatFollowNote, { kind: 'follow-chat' }>): void {
+    if (!this.options.cloudflareOnly || pass.role === 'server' || !isChatFollowId(id) || !isPhoneQuery(query) ||
+      query.kind !== 'session' || query.view !== 'chat' || query.older || query.since === undefined || query.cursorToken !== true) return
+    const revision = this.sharingRevision
+    const welcome = this.link?.welcome
+    const book = this.book
+    const owner = this.managingDesktop()
+    const { chat, control } = this.deviceAccess
+    const allowed = () => this.book === book && this.link?.welcome === welcome && !this.accountPaused() && !this.legacyBinding &&
+      revision === this.sharingRevision && this.deviceAccess.chat === chat && this.deviceAccess.control === control &&
+      this.managingDesktop() === owner && this.canShareReports(pass.role) && this.connectedDevice(pass.device, pass.role)
+    const fresh = requestIsFresh(at, this.now, ACT_FRESH_MS)
+    if (!fresh || !allowed()) {
+      void this.send(pass.device, { kind: 'chat-ended', id, ...(!fresh ? { error: 'request-time' as const } : {}) }).catch(() => undefined)
+      return
+    }
+    this.chatHost.open(pass.device, id, query, allowed, (read, current) => this.readScopedReport(pass, read, revision, current))
   }
 
   private async reportTo(pass: Pass, { n, at, query }: Extract<Note, { kind: 'phone-read' }>): Promise<void> {
@@ -2875,19 +2939,23 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     }
   }
 
-  private async replyToReport(request: QueuedReport, retry = true): Promise<void> {
+  private async replyToReport(request: QueuedReport): Promise<void> {
     const { pass, n, query, revision, expires } = request
     const desktopUsage = this.desktopUsageFor(pass)
     const connected = () => !this.legacyBinding && !this.accountPaused() && this.connectedDevice(pass.device, pass.role)
     const allowed = () => connected() && revision === this.sharingRevision && this.canShareReports(pass.role) &&
       (!desktopUsage || this.desktopUsageFor(pass)) && this.now < expires
-    const answer = async (report?: PhoneReport): Promise<void> => {
-      if (connected()) await this.send(pass.device, { kind: 'phone-report', n, report: allowed() ? report : undefined })
-    }
-    if (!allowed() || (pass.role === 'computer' && query.kind === 'usage' && !desktopUsage)) return answer()
+    const result = await this.readScopedReport(pass, query, revision, allowed)
+    if (connected()) await this.send(pass.device, { kind: 'phone-report', n, report: allowed() ? result?.report : undefined })
+  }
+
+  private async readScopedReport(pass: Pass, query: PhoneQuery, revision: number, allowed: () => boolean,
+    retry = true): ReturnType<typeof phoneReport> {
+    const desktopUsage = this.desktopUsageFor(pass)
+    if (!allowed() || (pass.role === 'computer' && query.kind === 'usage' && !desktopUsage)) return
     const includeTerminalHistory = this.shareTerminalHistory && query.kind === 'session'
     const local = await this.localTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
-    if (!allowed()) return answer()
+    if (!allowed()) return
     const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
     const shareQueue = () => pass.role === 'phone' && this.options.phoneMessages === true &&
       this.deviceAllowed('control', pass.device) && this.deviceAllowed('chat', pass.device)
@@ -2905,8 +2973,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         includeTerminalHistory, pass.role === 'computer', installed, picture)
     } catch (error) {
       if (retry && error instanceof ReportSessionChanged && query.kind === 'session' && !query.older && allowed())
-        return this.replyToReport(request, false)
-      return answer()
+        return this.readScopedReport(pass, query, revision, allowed, false)
+      return
     }
     const report = result?.report
     if (query.kind === 'session' && result?.cursor && allowed()) {
@@ -2915,7 +2983,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       this.chatCursors.set(key, result.cursor)
       while (this.chatCursors.size > CHAT_CURSOR_LIMIT) this.chatCursors.delete(this.chatCursors.keys().next().value!)
     }
-    await answer(includeQueue && report?.kind === 'session' && !shareQueue() ? { ...report, queue: undefined } : report)
+    if (includeQueue && report?.kind === 'session' && !shareQueue()) return { ...result, report: { ...report, queue: undefined } }
+    return result
   }
 
   private offerPicture(device: string, task: string, revision: number, source: PictureSource): string {
@@ -3303,6 +3372,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
   private letGo(): void {
     this.stopCloudflare()
     this.taskDelivery.clear()
+    this.chatFollower.close()
+    this.chatHost.clear()
     this.relayPass = undefined
     this.standing = 'removed'
     this.terminalPeers.clear()

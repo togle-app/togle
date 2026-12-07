@@ -117,6 +117,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   reach.on('changed', () => deps.send('reach:changed', null))
   reach.on('terminalOutput', (device, frame) => deps.send('reach:terminal-output', { device, frame }))
+  reach.on('chatUpdate', (token, event) => deps.send('reach:chat-update', { token, event }))
   reach.on('acted', (record) => deps.acted?.(record.what, record.name))
   void account?.load().then(() => reach.start()).catch((error: Error) => console.warn('[reach]', error.message))
   if (!account) void reach.start().catch((error: Error) => console.warn('[reach]', error.message))
@@ -134,6 +135,9 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       logReachTiming && older === undefined ? at => { receivedAt = at } : undefined, since)
     return { report, ...(receivedAt !== undefined ? { receivedAt } : {}) }
   })
+  handle('reach:follow-chat', (token, device, task, recent) =>
+    reach.followChat(text(token, 'The Chat view', 40), text(device, 'The device', 40), text(task, 'The task'), recent))
+  handle('reach:unfollow-chat', token => reach.unfollowChat(text(token, 'The Chat view', 40)))
   handle('reach:conversation-timing', value => {
     if (!logReachTiming || !value || typeof value !== 'object') return
     const { receivedToRendererMs, rendererToCommitMs, commitToFrameMs } = value as ConversationTiming

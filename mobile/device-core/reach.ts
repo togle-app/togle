@@ -15,8 +15,9 @@ import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachSta
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
+import { ChatFollower, type ChatFollowNote } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
-import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
+import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -89,6 +90,7 @@ type Note =
   | ({ kind: 'book'; book: BookData; relayPass?: unknown } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
+  | ChatFollowNote
   | TaskListRequest
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
   | { kind: 'acted'; n: string; ok: boolean; message?: string; delivery?: PhoneDelivery; at: number }
@@ -118,6 +120,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
   private readonly taskDelivery = new TaskDelivery()
+  private readonly chatFollower = new ChatFollower((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS), () => this.now)
   /** Local receipt times for reports confirmed on the current connection. */
   private readonly receivedReports = new Map<string, number>()
   private readonly awaitingTaskReports = new Map<string, { resume?: TaskResume; timer: ReturnType<typeof setTimeout> }>()
@@ -199,6 +202,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   stop(): Promise<void> {
     this.stopped = true
+    this.chatFollower.close()
     const savedReplies = this.outbox.stop()
     this.bookVersion++
     this.codeWanted = false
@@ -259,7 +263,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         device, name: pass.name, role: pass.role, online: this.online.has(device),
         tasks: shared?.tasks ?? [], at: shared?.at ?? 0,
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
-        ...(shared?.phoneReports ? { phoneReports: true } : {})
+        ...(shared?.phoneReports ? { phoneReports: true } : {}),
+        ...(shared?.chatFollow ? { chatFollow: true } : {}),
       })
     }
     return list.sort((a, b) => a.name.localeCompare(b.name))
@@ -720,6 +725,15 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     })
   }
 
+  followChat(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined {
+    const query = { kind: 'session', task, view: 'chat' } as const
+    const token = randomBytes(12).toString('base64url')
+    const allowed = () => !this.stopped && !!this.options.cloudflareOnly && this.remote.get(device)?.chatFollow === true && this.canReadPhoneReport(device, query)
+    const decode = (value: unknown, since: ChatCursor | null) =>
+      isPhoneReport(value, query, since) && value.kind === 'session' ? value : undefined
+    if (this.chatFollower.open({ token, device, task, allowed, decode, update }, recent)) return () => this.chatFollower.close(token)
+  }
+
   private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
     const role = this.book?.trusted(device, this.now)?.role
     if (this.options.kind !== 'phone' || this.standing !== 'member' || this.link?.state !== 'member' ||
@@ -744,6 +758,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private checkPhoneRequests(): void {
+    this.chatFollower.check()
     for (const [n, read] of this.phoneReads) {
       if (!this.canReadPhoneReport(read.device, read.query)) this.finishPhoneRead(n)
     }
@@ -1163,7 +1178,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           ...(snapshot.deltaBase && taskReportTime(note.at) ? { deltaBase: true } : {}),
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
-          ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {})
+          ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
+          ...(note.phoneReports === true && note.chatFollow === true ? { chatFollow: true } : {}),
         }, note.replyReceipts)
         return
       }
@@ -1269,6 +1285,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         if (note.ok) waiter.resolve(note.delivery); else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
+      case 'chat-update':
+      case 'chat-ended':
+        this.chatFollower.receive(pass.device, note)
+        return
       case 'phone-report': {
         const read = this.phoneReads.get(note.n)
         if (!read || read.device !== pass.device) return

@@ -296,6 +296,9 @@ export interface TogleApi {
   /** Recent conversation shared by an opted-in computer. */
   reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor,
     since?: import('./phone-report').ChatCursor | null): Promise<import('./reach-timing').SessionReadResult>
+  reachFollowChat(token: string, device: string, task: string, recent?: import('./phone-report').PhoneSessionReport): Promise<boolean>
+  reachUnfollowChat(token: string): Promise<void>
+  onReachChatUpdate(cb: (update: { token: string; event: import('./phone-report').ChatFollowEvent }) => void): Unsubscribe
   reachConversationTiming(timing: import('./reach-timing').ConversationTiming): Promise<void>
   reachPicture(device: string, task: string, picture: string): Promise<string | null>
   reachTerminalFiles(device: string, task: string, files: import('./remote-attachments').FileInput[]): Promise<string[]>
