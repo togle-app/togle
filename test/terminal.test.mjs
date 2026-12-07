@@ -36,7 +36,7 @@ const hubWith = (rest) => {
 }
 const seen = async (hub, key) => (await hub.list()).find((task) => task.key === key)
 
-async function watchTerminal(t, send) {
+async function watchTerminal(t, send, outputReceipts = false) {
   const host = new T.TerminalHost()
   t.after(() => host.close())
   let printed = '', changed
@@ -48,9 +48,9 @@ async function watchTerminal(t, send) {
       onOutput: listener => { changed = listener; return () => { changed = undefined } },
       write() {}, resize() {}, close() {}
     }
-  }))
+  }), undefined, undefined, outputReceipts)
   host.watch('desktop', lease, 0, send)
-  return { lease, print: text => { printed += text; changed?.() } }
+  return { host, lease, print: text => { printed += text; changed?.() } }
 }
 
 test('busy remote terminal output is paced as the relay acknowledges it', async t => {
@@ -72,6 +72,79 @@ test('busy remote terminal output is paced as the relay acknowledges it', async 
   assert.ok(sent.length > 3)
   assert.ok(sent.every(({ at }, index) => index === 0 || at - sent[index - 1].at >= 50), 'the host spaces out successive frames')
   assert.ok(sent.map(({ frame }) => frame.data).join('') === first + burst, 'all the output arrives in order')
+})
+
+test('remote terminal output waits for applied receipts while keys continue and a large backlog is collapsed', async t => {
+  const host = new T.TerminalHost()
+  const snapshotAccepted = Promise.withResolvers()
+  t.after(() => { host.close(); snapshotAccepted.resolve() })
+  const device = 'desktop'
+  let text = '', changed
+  const keys = [], sent = []
+  const opened = await host.open(device, async () => ({
+    allowed: () => true,
+    terminal: {
+      active: () => true, read: () => ({ text, end: text.length }),
+      onOutput: listener => { changed = listener; return () => { changed = undefined } },
+      write(input) { keys.push(input) }, resize() {}, close() {}
+    }
+  }), undefined, undefined, true)
+  const { lease } = opened
+  host.watch(device, lease, opened.next, async frame => {
+    sent.push(frame)
+    if (frame.reset) await snapshotAccepted.promise
+  })
+  const print = more => { text += more; changed() }
+  const modes = '\x1b[?1049h\x1b[?2004h'
+  print(modes + 'Build started\r\n')
+  print('Loading modules\r\n')
+  await until(() => sent.length === 2, 'two small output frames')
+
+  const current = '\x1b[2J\x1b[HFinished\r\n'
+  print('Compiling another module\r\n'.repeat(2400) + current)
+  const input = await host.sync(device, { op: 'sync', lease, sequence: 1, from: 0, input: 's' })
+  assert.deepEqual(keys, ['s'])
+  assert.equal(input.data, '')
+  await new Promise(resolve => setTimeout(resolve, 180))
+  assert.equal(sent.length, 2, 'relay acceptance does not fill the slow viewer with more output')
+  assert.equal(opened.outputReceipts, true)
+
+  host.receipt('another desktop', lease, sent[1].next)
+  host.receipt(device, lease, text.length)
+  assert.equal(sent.length, 2, 'a different device and an unsent cursor cannot release the window')
+  host.receipt(device, lease, sent[1].next)
+  await until(() => sent.length === 3, 'a replacement for the backlog')
+  const snapshot = sent[2]
+  assert.equal(snapshot.reset, true)
+  assert.equal(snapshot.data, modes + current)
+  assert.equal(snapshot.next, text.length)
+
+  host.receipt(device, lease, snapshot.next)
+  print('New output\r\n')
+  await until(() => sent.length === 4, 'live output while the snapshot relay reply is held')
+  assert.equal(sent[3].data, 'New output\r\n')
+})
+
+test('a terminal keep waits for queued writes and recovers missing output from the applied cursor', async t => {
+  const sent = []
+  const { host, lease, print } = await watchTerminal(t, async frame => { sent.push(frame) }, true)
+  print('First\r\n')
+  print('Second\r\n')
+  await until(() => sent.length === 2, 'two output frames')
+  await new Promise(resolve => setTimeout(resolve, 1050))
+
+  host.keep('desktop', lease, 0, true)
+  assert.equal(sent.length, 2, 'a keep cannot resend output while the renderer holds it')
+  host.keep('desktop', lease, 0)
+  await until(() => sent.length === 3, 'the missing output to be retried')
+  assert.equal(sent[2].data, 'First\r\nSecond\r\n')
+
+  host.keep('desktop', lease, sent[2].next)
+  print('Third\r\n')
+  await until(() => sent.length === 4, 'the keep to acknowledge the applied output')
+  host.keep('desktop', lease, 0)
+  assert.equal(sent.length, 4, 'a late keep cannot rewind the confirmed position')
+  assert.equal(sent[3].data, 'Third\r\n')
 })
 
 test('rate-limited terminal output resumes on the same lease', async t => {

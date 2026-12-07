@@ -16,6 +16,7 @@ const api = window.togle
 
 /** How long the note about a kept command stays, in milliseconds, unless it is put away. */
 const NOTE_MS = 15_000
+const OUTPUT_RECEIPT_DELAY_MS = 60
 
 /** The kinds of picture a paste can hold that go into a screen as a file (a screenshot is a PNG; a bitmap is kept as one). */
 const PICTURE = /^image\/(png|jpeg|gif|webp|bmp)$/
@@ -164,6 +165,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     term.loadAddon(new WebLinksAddon(openLink))
     term.open(element)
     let end = -1
+    let appliedEnd = -1
     const early: { at: number; data: string }[] = []
     const write = (at: number, data: string): void => {
       if (at + data.length <= end) return
@@ -186,12 +188,15 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     let dimensions: { cols: number; rows: number } | undefined
     let lastSize: typeof dimensions
     let pollTimer: ReturnType<typeof setTimeout> | undefined
+    let receiptTimer: ReturnType<typeof setTimeout> | undefined
     let failed = false
     let reading = false
     let sending = 0
     let inputWindow = 1
     let independentRead = false
     let streaming = false
+    let outputReceipts = false
+    let queuedOutput = 0
     let watchOnSync = false
     let watching = false
     let hostEnd = 0
@@ -240,6 +245,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       end = saved.end
       replaying = true
       drawing = draw(saved.data).then(() => {
+        appliedEnd = saved.end
         replaying = false
         if (alive) { restorePlace(); setDrawn(true) }
       })
@@ -268,6 +274,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           await draw(data)
           replaying = false
         }
+        appliedEnd = frame.next
         if (!alive) return
         if (key && saveable && sharedScreens.has(key)) {
           if (savedData.length + data.length <= 1_048_576) {
@@ -295,6 +302,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       lease = undefined
       keys = ''
       clearTimeout(pollTimer)
+      clearTimeout(receiptTimer)
+      receiptTimer = undefined
       term.options.disableStdin = true
     }
     const disconnect = (error: unknown): void => {
@@ -326,12 +335,14 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           lease = frame.lease
           independentRead = frame.read === true
           streaming = frame.streaming === true
+          outputReceipts = streaming && frame.outputReceipts === true
           watchOnSync = streaming && frame.watchOnSync === true
           if (independentRead && frame.pipelined) inputWindow = TERMINAL_INPUT_WINDOW
           stream = frame.stream
         }
         if (request.op === 'keep' || request.op === 'read') canResume = true
-        if (request.op !== 'keep' && request.op !== 'watch') await renderFrame(frame, opening, attempt)
+        const inputOnly = outputReceipts && request.op === 'sync' && !frame.data && !frame.reset
+        if (!inputOnly && request.op !== 'keep' && request.op !== 'watch') await renderFrame(frame, opening, attempt)
       } catch (error) {
         if (!current(attempt)) return
         // Reading or subscribing again is safe. A write could already have reached the agent.
@@ -349,7 +360,9 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         if (!lease || !current(attempt) || watching) return
         if (!independentRead) { flushKeys(true); return }
         reading = true
-        const request: RemoteTerminalRequest = streaming ? { op: 'keep', lease, from: end } : { op: 'read', lease, from: end }
+        const request: RemoteTerminalRequest = streaming
+          ? { op: 'keep', lease, from: outputReceipts ? appliedEnd : end, ...(outputReceipts && queuedOutput ? { queued: true } : {}) }
+          : { op: 'read', lease, from: end }
         void exchange(request, attempt).finally(() => {
           if (!current(attempt)) return
           reading = false
@@ -361,7 +374,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       const attempt = generation
       if (!lease || watching || !current(attempt) || failed) return
       watching = true
-      await exchange({ op: 'watch', lease, from: end }, attempt)
+      await exchange({ op: 'watch', lease, from: outputReceipts ? appliedEnd : end }, attempt)
       if (current(attempt)) {
         watching = false
         scheduleRead()
@@ -371,6 +384,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       const attempt = generation
       const startWatch = watchOnSync && sequence === 0
       if (!lease || !current(attempt) || failed || sending >= inputWindow ||
+        (outputReceipts && opening) ||
         (!keys && (sending > 0 || (!force && !dimensions && !startWatch)))) return
       if (!independentRead) clearTimeout(pollTimer)
       const pending = keys
@@ -383,7 +397,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       dimensions = undefined
       if (startWatch) watching = true
       sending++
-      void exchange({ op: 'sync', lease, sequence: ++sequence, from: end, ...(input ? { input } : {}), ...(size ? { size } : {}),
+      void exchange({ op: 'sync', lease, sequence: ++sequence, from: outputReceipts ? appliedEnd : end,
+        ...(input ? { input } : {}), ...(size ? { size } : {}),
         ...(startWatch ? { watch: true } : {}) }, attempt).finally(() => {
         if (!current(attempt)) return
         if (startWatch) watching = false
@@ -395,7 +410,18 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     const stopOutput = remoteDevice ? api.onReachTerminalOutput(({ device, frame }) => {
       const attempt = generation
       if (device === remoteDevice && lease && frame.lease === lease && current(attempt)) {
-        void renderFrame(frame, false, attempt).catch(error => { if (current(attempt)) disconnect(error) })
+        const confirmsOutput = outputReceipts
+        if (confirmsOutput) queuedOutput++
+        void renderFrame(frame, false, attempt).then(() => {
+          if (!confirmsOutput || !current(attempt) || receiptTimer !== undefined) return
+          receiptTimer = setTimeout(() => {
+            receiptTimer = undefined
+            if (lease && appliedEnd >= 0 && current(attempt))
+              void api.reachTerminal(device, { op: 'receipt', lease, from: appliedEnd }).catch(() => undefined)
+          }, OUTPUT_RECEIPT_DELAY_MS)
+        }).catch(error => { if (current(attempt)) disconnect(error) }).finally(() => {
+          if (confirmsOutput && attempt === generation) queuedOutput--
+        })
       }
     }) : () => undefined
     const openRemote = (): void => {
@@ -408,6 +434,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       reading = false
       watching = false
       streaming = false
+      outputReceipts = false
+      queuedOutput = 0
       watchOnSync = false
       independentRead = false
       inputWindow = 1
@@ -422,8 +450,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       void drawing.then(async () => {
         if (!current(attempt)) return
         const cursor = stream && end >= 0 ? { stream, from: end } : undefined
-        const request: RemoteTerminalRequest = folderReview ? { op: 'open', review: taskKey }
-          : { op: 'open', task: taskKey, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}) }
+        const request: RemoteTerminalRequest = folderReview ? { op: 'open', review: taskKey, outputReceipts: true }
+          : { op: 'open', task: taskKey, outputReceipts: true, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}) }
         canResume = !resume
         resume = undefined
         await exchange(request, attempt)

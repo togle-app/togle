@@ -626,10 +626,12 @@ module.exports = function install(fixture) {
         if (fixture.remoteFolderSetup && request.review) output = 'Trust this folder? Press y to approve.'
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}),
+          ...(fixture.terminalOutputReceipts && request.outputReceipts ? { outputReceipts: true } : {}),
           ...(fixture.terminalWatchOnSync ? { watchOnSync: true } : {}), data: output.slice(from ?? 0),
           next: output.length, end: output.length, ...(from === undefined ? { reset: true } : {}) }
       }
       if (request.op === 'close') { streamFrom = undefined; return }
+      if (request.op === 'receipt') return
       if (request.op === 'watch' || (fixture.terminalWatchOnSync && request.op === 'sync' && request.watch)) {
         streamFrom = request.from
         output += '\r\nOutput sent by the VPS' + (fixture.terminalLink ? '\r\nhttps://example.test/checks' : '')

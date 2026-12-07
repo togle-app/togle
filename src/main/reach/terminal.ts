@@ -6,6 +6,8 @@ import { CourierError } from './link'
 // Leave relay capacity for keystrokes, keepalives and other device traffic during a burst of output.
 const TERMINAL_OUTPUT_INTERVAL_MS = 60
 const TERMINAL_OUTPUT_BACKOFF_MS = 1_000
+const TERMINAL_OUTPUT_WINDOW = 2
+const TERMINAL_BACKLOG_LIMIT = 4 * TERMINAL_CHUNK
 
 export interface HostedTerminal {
   firstReader?: boolean
@@ -26,10 +28,13 @@ type PendingSync = {
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
 }
+type PendingOutput = { next: number; sentAt: number; settle(): void }
+type OutputReceipts = { applied: number; pending: PendingOutput[] }
 type Output = {
   from: number
   sending: boolean
   awaitingKeep: boolean
+  receipts?: OutputReceipts
   timer?: ReturnType<typeof setTimeout>
   send(frame: RemoteTerminalFrame): Promise<void>
   off(): void
@@ -41,6 +46,7 @@ type Lease = {
   sequence: number
   expires: number
   pending: Map<number, PendingSync>
+  outputReceipts: boolean
   output?: Output
   timer?: ReturnType<typeof setTimeout>
 }
@@ -64,7 +70,8 @@ export class TerminalHost {
   private expired?: { device: string; id: string; until: number }
   private nextOutputAt = 0
 
-  async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string): Promise<RemoteTerminalFrame> {
+  async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string,
+    outputReceipts = false): Promise<RemoteTerminalFrame> {
     this.check()
     // An automatic reopen may only replace a recently expired lease. It must never take over an active terminal.
     if (resume !== undefined && (this.held || !this.canResume(device, resume)))
@@ -72,7 +79,7 @@ export class TerminalHost {
     if (this.held?.device === device && this.held.access) this.close()
     if (this.held) throw new Error('A desktop is already using this host’s terminal.')
     this.expired = undefined
-    const lease: Lease = { device, id: randomBytes(16).toString('base64url'), sequence: 0, expires: 0, pending: new Map() }
+    const lease: Lease = { device, id: randomBytes(16).toString('base64url'), sequence: 0, expires: 0, pending: new Map(), outputReceipts }
     this.held = lease
     this.refresh(lease, 20_000)
     try {
@@ -86,8 +93,8 @@ export class TerminalHost {
       const from = cursor && cursor.stream === stream ? cursor.from : undefined
       const returning = from !== undefined || access.terminal.firstReader === false
       return {
-        ...this.frame(lease, from, returning), read: true, pipelined: true,
-        ...(access.terminal.onOutput ? { streaming: true, watchOnSync: true } : {}),
+        ...this.frame(lease, from, returning ? TERMINAL_CHUNK : undefined), read: true, pipelined: true,
+        ...(access.terminal.onOutput ? { streaming: true, watchOnSync: true, ...(outputReceipts ? { outputReceipts: true } : {}) } : {}),
         ...(stream ? { stream } : {})
       }
     } catch (error) {
@@ -114,9 +121,11 @@ export class TerminalHost {
     const lease = this.leaseOf(device, id)
     const terminal = lease.access.terminal
     if (!terminal.onOutput) throw new Error('Live terminal output is unavailable.')
+    if (lease.output?.receipts && from < lease.output.receipts.applied) return { lease: id, next: from, end: from, data: '' }
     this.stopOutput(lease.output)
     const output: Output = {
       from, sending: false, awaitingKeep: false, send,
+      ...(lease.outputReceipts ? { receipts: { applied: from, pending: [] } } : {}),
       off: terminal.onOutput(() => { void this.push(lease, output) })
     }
     lease.output = output
@@ -125,13 +134,24 @@ export class TerminalHost {
     return { lease: id, next: from, end: from, data: '' }
   }
 
-  keep(device: string, id: string, from: number): RemoteTerminalFrame {
+  keep(device: string, id: string, from: number, queued = false): RemoteTerminalFrame {
     const lease = this.leaseOf(device, id)
     const output = lease.output
     if (!output) throw new Error('Live terminal output ended on the host.')
     this.refresh(lease)
-    // Resume at the last position the viewer drew, including after a lost acknowledgment.
-    if (!output.sending && (output.awaitingKeep || from < output.from)) {
+    const receipts = output.receipts
+    if (receipts) {
+      this.confirmOutput(output, from)
+      const oldest = receipts.pending[0]
+      // A keep can repair missing output or a lost receipt. Let a viewer with queued writes finish applying them.
+      if (!queued && from === receipts.applied && oldest &&
+          (output.awaitingKeep || performance.now() - oldest.sentAt >= TERMINAL_OUTPUT_BACKOFF_MS)) {
+        output.from = from
+        output.awaitingKeep = false
+        for (const pending of receipts.pending.splice(0)) pending.settle()
+      }
+      void this.push(lease, output)
+    } else if (!output.sending && (output.awaitingKeep || from < output.from)) {
       output.from = from
       output.awaitingKeep = false
       void this.push(lease, output)
@@ -139,8 +159,30 @@ export class TerminalHost {
     return { lease: id, next: from, end: from, data: '' }
   }
 
+  receipt(device: string, id: string, from: number): void {
+    this.check()
+    const lease = this.held
+    const output = lease?.output
+    if (!lease || lease.device !== device || lease.id !== id || !output || !this.confirmOutput(output, from)) return
+    this.refresh(lease)
+    void this.push(lease, output)
+  }
+
+  private confirmOutput(output: Output, from: number): boolean {
+    const receipts = output.receipts
+    if (!receipts) return false
+    const index = receipts.pending.findIndex(packet => packet.next === from)
+    if (index < 0) return false
+    receipts.applied = from
+    for (const packet of receipts.pending.splice(0, index + 1)) packet.settle()
+    if (!receipts.pending.length) output.awaitingKeep = false
+    return true
+  }
+
   private async push(lease: Lease, output: Output): Promise<void> {
     if (output.sending || output.awaitingKeep || output.timer || this.held !== lease || lease.output !== output) return
+    const receipts = output.receipts
+    if (receipts && receipts.pending.length >= TERMINAL_OUTPUT_WINDOW) return
     this.check()
     if (this.held !== lease) return
     const delay = Math.ceil(this.nextOutputAt - performance.now())
@@ -154,7 +196,7 @@ export class TerminalHost {
     }
     let frame: RemoteTerminalFrame
     try {
-      frame = this.frame(lease, output.from)
+      frame = this.frame(lease, output.from, receipts ? TERMINAL_BACKLOG_LIMIT : undefined)
     } catch {
       if (this.held === lease && lease.output === output) this.close()
       return
@@ -162,16 +204,32 @@ export class TerminalHost {
     if (!frame.data && !frame.reset) return
     output.sending = true
     this.nextOutputAt = performance.now() + TERMINAL_OUTPUT_INTERVAL_MS
-    try {
-      await output.send(frame)
+    const from = output.from
+    const applied = receipts && new Promise<void>(resolve => {
+      receipts.pending.push({ next: frame.next, sentAt: performance.now(), settle: resolve })
       output.from = frame.next
+    })
+    try {
+      const sent = output.send(frame)
+      if (applied) await Promise.race([sent, applied])
+      else {
+        await sent
+        output.from = frame.next
+      }
     } catch (error) {
-      if (error instanceof CourierError && error.fromRelay && error.code === 'too-many') {
-        // The relay rejected the frame before forwarding it. Retry from the same offset after its rate window resets.
-        this.nextOutputAt = Math.max(this.nextOutputAt, performance.now() + TERMINAL_OUTPUT_BACKOFF_MS)
-      } else {
-        output.awaitingKeep = true
-        return
+      if (this.held !== lease || lease.output !== output) return
+      if (!receipts || receipts.pending.at(-1)?.next === frame.next) {
+        if (error instanceof CourierError && error.fromRelay && error.code === 'too-many') {
+          // The relay rejected the frame before forwarding it. Retry from the same offset after its rate window resets.
+          this.nextOutputAt = Math.max(this.nextOutputAt, performance.now() + TERMINAL_OUTPUT_BACKOFF_MS)
+          if (receipts) {
+            receipts.pending.pop()?.settle()
+            output.from = from
+          }
+        } else {
+          output.awaitingKeep = true
+          return
+        }
       }
     } finally {
       output.sending = false
@@ -182,6 +240,7 @@ export class TerminalHost {
   private stopOutput(output?: Output): void {
     if (!output) return
     clearTimeout(output.timer)
+    for (const packet of output.receipts?.pending.splice(0) ?? []) packet.settle()
     output.off()
   }
 
@@ -278,11 +337,11 @@ export class TerminalHost {
     lease.timer.unref?.()
   }
 
-  private frame(lease: Lease, from: number | undefined, returning = false): RemoteTerminalFrame {
+  private frame(lease: Lease, from: number | undefined, backlogLimit?: number): RemoteTerminalFrame {
     const { text, end, start = Math.max(0, end - text.length) } = lease.access!.terminal.read()
     const reset = from === undefined || from < start || from > end
     const at = reset ? start : from
-    if (returning && end - at > TERMINAL_CHUNK) {
+    if (backlogLimit !== undefined && end - at > backlogLimit) {
       return { lease: lease.id, data: recentTerminalData(text), next: end, end, reset: true }
     }
     const prefix = Math.max(0, text.length - (end - start))

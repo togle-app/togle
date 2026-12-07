@@ -1,10 +1,11 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
 export type RemoteTerminalRequest =
-  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string }
-  | { op: 'open'; review: string; cursor?: never; resume?: never }
+  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string; outputReceipts?: true }
+  | { op: 'open'; review: string; cursor?: never; resume?: never; outputReceipts?: true }
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
-  | { op: 'keep'; lease: string; from: number }
+  | { op: 'keep'; lease: string; from: number; queued?: true }
+  | { op: 'receipt'; lease: string; from: number }
   | { op: 'sync'; lease: string; sequence: number; from: number; input?: string; size?: { cols: number; rows: number }; watch?: true }
   | { op: 'close'; lease: string }
 
@@ -23,6 +24,8 @@ export interface RemoteTerminalFrame {
   streaming?: true
   /** The first sync can start live output together with the initial resize. */
   watchOnSync?: true
+  /** Limit live output until the viewer confirms that it has applied it. */
+  outputReceipts?: true
   stream?: string
 }
 
@@ -44,6 +47,7 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   if (!value || typeof value !== 'object') return false
   const given = value as Record<string, unknown>
   if (given.op === 'open') {
+    if (given.outputReceipts !== undefined && given.outputReceipts !== true) return false
     if ('review' in given) return typeof given.review === 'string' && /^[a-f0-9]{24}$/.test(given.review) &&
       given.task === undefined && given.cursor === undefined && given.resume === undefined
     const cursor = given.cursor as Partial<TerminalCursor> | null | undefined
@@ -53,7 +57,8 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   }
   if (!terminalId(given.lease)) return false
   if (given.op === 'close') return true
-  if (given.op === 'read' || given.op === 'watch' || given.op === 'keep') return counter(given.from)
+  if (given.op === 'keep') return counter(given.from) && (given.queued === undefined || given.queued === true)
+  if (given.op === 'read' || given.op === 'watch' || given.op === 'receipt') return counter(given.from)
   if (given.op !== 'sync' || !counter(given.sequence) || !counter(given.from) ||
     (given.watch !== undefined && given.watch !== true) ||
     (given.input !== undefined && (typeof given.input !== 'string' || given.input.length > TERMINAL_INPUT))) return false
@@ -69,5 +74,6 @@ export function terminalFrame(value: unknown): value is RemoteTerminalFrame {
     (frame.reset === undefined || frame.reset === true) && (frame.reply === undefined || frame.reply === true) &&
     (frame.read === undefined || frame.read === true) && (frame.pipelined === undefined || frame.pipelined === true) &&
     (frame.streaming === undefined || frame.streaming === true) && (frame.watchOnSync === undefined || frame.watchOnSync === true) &&
+    (frame.outputReceipts === undefined || frame.outputReceipts === true) &&
     (frame.stream === undefined || terminalId(frame.stream))
 }

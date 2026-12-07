@@ -1214,8 +1214,9 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await assert.rejects(owner.remoteTerminal(id, { op: 'read', lease: recovered.lease, from: recovered.next }), /has not allowed/)
   assert.deepEqual(writes, ['hello\r', 'second', 'third'])
   live = true
-  const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key })
+  const held = await desktop.remoteTerminal(id, { op: 'open', task: task.key, outputReceipts: true })
   assert.equal(held.watchOnSync, true)
+  assert.equal(held.outputReceipts, true)
   const viewer = courier.online.get(desktop.state().me.device)
   const forward = viewer.send
   let reply
@@ -1234,11 +1235,17 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   try {
     await until(() => reply, 'the relay to hold the first sync reply')
     assert.deepEqual(sizes.at(-1), [88, 28])
+    const print = words => { output += words; end += words.length; notifyOutput() }
     const printed = 'Live while the reply is held\r\n'
-    output += printed
-    end += printed.length
-    notifyOutput()
+    print(printed)
     await until(() => frames.some(frame => frame.lease === held.lease && frame.data === printed), 'live output before the sync reply')
+    print('Second frame\r\n')
+    await until(() => frames.length === 2, 'the second live frame')
+    print('More output\r\n')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(frames.length, 2)
+    await desktop.remoteTerminal(id, { op: 'receipt', lease: held.lease, from: frames[1].next })
+    await until(() => frames[2]?.data === 'More output\r\n', 'the encrypted viewer receipt to resume output')
   } finally {
     viewer.send = forward
     desktop.off('terminalOutput', pushed)

@@ -1013,7 +1013,7 @@ async function checkRemoteFolderSetup(T, agent) {
   await ui.wait("document.querySelector('.taskbox-review-title')?.textContent === 'Review folder trust for vsms on build-server'")
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].review)")
   const first = (await ui.calls('assignRemoteTask'))[0].args[0]
-  assert.deepEqual((await ui.calls('reachTerminal')).find(call => call.args[1].review).args, ['srv', { op: 'open', review: first.id }])
+  assert.deepEqual((await ui.calls('reachTerminal')).find(call => call.args[1].review).args, ['srv', { op: 'open', review: first.id, outputReceipts: true }])
   assert.equal(first.folder, 'Reports/vsms')
   assert.deepEqual(await ui.calls('closeTaskBox'), [])
   await ui.evaluate("window.togleUITest.emit('onTaskBoxHidden')")
@@ -1546,7 +1546,7 @@ async function checkReach(T, agent) {
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('heard: next')")
   await ui.wait("document.querySelector('.terminal-view')?.textContent.includes('heard: hello')")
   const terminalCalls = (await ui.calls('reachTerminal')).map(call => call.args)
-  assert.deepEqual(terminalCalls[0], ['srv', { op: 'open', task: 'hermes:report' }])
+  assert.deepEqual(terminalCalls[0], ['srv', { op: 'open', task: 'hermes:report', outputReceipts: true }])
   assert.ok(terminalCalls.some(([, req]) => req.size?.cols > 10 && req.size?.rows > 3))
   assert.ok(terminalCalls.some(([, req]) => req.input === 'hello'), 'typing reached the host while the read was waiting')
   assert.ok(terminalCalls.some(([, req]) => req.input === 'next'), 'typing continued during an unacknowledged key batch')
@@ -4563,12 +4563,39 @@ async function checkPushTerminal(T, agent) {
   const requests = (await ui.calls('reachTerminal')).map(call => call.args[1])
   assert.equal(requests.filter(request => request.op === 'watch').length, 0)
   assert.equal(requests.filter(request => request.op === 'read').length, 0)
+  assert.equal(requests.filter(request => request.op === 'receipt').length, 0, 'older hosts stream without receipts')
   const [firstSync] = requests.filter(request => request.op === 'sync')
   assert.equal(firstSync.watch, true)
   assert.ok(firstSync.size, 'the first window size travels with the subscription')
   assert.equal(requests.filter(request => request.watch).length, 1)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
+}
+
+async function checkTerminalOutputReceipts(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true, terminalOutputReceipts: true })
+  const calls = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
+  const terminal = "document.querySelector('.terminal-view')"
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.evaluate("window.togleUITest.holdTerminalResponse('receipt')")
+    await ui.click('.view-switch button', 'Terminal')
+    await ui.wait(`${terminal}?.textContent.includes('Output sent by the VPS') && ${calls}.some(request => request.op === 'receipt')`)
+    const receipt = (await ui.evaluate(calls)).find(request => request.op === 'receipt')
+    assert.equal(receipt.from, 'Hermes remote ready> \r\nOutput sent by the VPS'.length)
+    await ui.evaluate(`${terminal}.querySelector('.xterm-helper-textarea').dispatchEvent(new InputEvent('input', { data: 'typing with a held receipt', inputType: 'insertText', bubbles: true }))`)
+    await ui.wait(`${terminal}?.textContent.includes('heard: typing with a held receipt')`)
+    await ui.wait(`${calls}.filter(request => request.op === 'receipt').length === 2`)
+    const confirmed = (await ui.evaluate(calls)).filter(request => request.op === 'receipt')
+    assert.equal(confirmed[1].from, receipt.from + '\r\nheard: typing with a held receipt'.length)
+    await ui.evaluate('window.togleUITest.releaseTerminalResponse()')
+    await ui.click('.view-switch button', 'Chat')
+    await ui.wait(`${calls}.some(request => request.op === 'close')`)
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
 }
 
 async function checkRemoteViewSwitchKeepsTheScreen(T, agent) {
@@ -5468,6 +5495,7 @@ app.whenReady().then(async () => {
     await go(checkSessionArchive)
     await go(checkRemoteTerminalClipboardAndLinks)
     await go(checkPushTerminal)
+    await go(checkTerminalOutputReceipts)
     await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)

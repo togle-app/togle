@@ -1612,6 +1612,10 @@ export class Reach extends EventEmitter<{
     }
     const id = randomBytes(16).toString('base64url')
     const note: Note = { kind: 'terminal-request', id, request, at: this.now }
+    if (request.op === 'receipt') {
+      if (this.terminalStreams.get(device) === request.lease) await this.send(device, note, 2_000)
+      return
+    }
     if (request.op === 'close') {
       if (this.terminalStreams.get(device) === request.lease) this.terminalStreams.delete(device)
       for (const [pendingId, read] of this.terminalReads)
@@ -1825,6 +1829,10 @@ export class Reach extends EventEmitter<{
       if (fresh) this.terminalHost.release(pass.device, request.lease)
       return
     }
+    if (request.op === 'receipt') {
+      if (fresh && this.canHostTerminal(pass.device)) this.terminalHost.receipt(pass.device, request.lease, request.from)
+      return
+    }
     const respond = (data: { frame?: RemoteTerminalFrame; error?: string }) =>
       this.send(pass.device, { kind: 'terminal-response', id, ...data }).catch(() => undefined)
     try {
@@ -1838,7 +1846,7 @@ export class Reach extends EventEmitter<{
       if (request.op === 'watch' || request.op === 'keep') {
         const frame = request.op === 'watch'
           ? this.terminalHost.watch(pass.device, request.lease, request.from, sendOutput)
-          : this.terminalHost.keep(pass.device, request.lease, request.from)
+          : this.terminalHost.keep(pass.device, request.lease, request.from, request.queued === true)
         await respond({ frame })
         return
       }
@@ -1886,7 +1894,7 @@ export class Reach extends EventEmitter<{
         }
         if (!sameConnection() || !allowed()) throw new Error('Terminal access ended on the host.')
         return { terminal: await this.options.tasks!.terminal!(task.key, task.folder), allowed }
-      }, request.cursor, request.resume)
+      }, request.cursor, request.resume, request.outputReceipts === true)
       if (!canOpen()) {
         this.terminalHost.release(pass.device, frame.lease)
         throw new Error('Terminal access ended on the host.')
