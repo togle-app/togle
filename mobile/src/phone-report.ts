@@ -1,8 +1,8 @@
-import { isSessionHistory, validChatUsageToken, validLivePreview, type ChatCursor, type ChatUsage, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
+import { isSessionHistory, validChatUsageToken, validLivePreview, type ChatCursor, type ChatUsage, type HistoryCursor, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type PhoneQuery =
-  | { kind: 'session'; task: string; view?: 'chat' }
+  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor }
   | { kind: 'usage' };
 
 export type PhoneActivity = {
@@ -112,6 +112,11 @@ export function isPhoneReport(
       )
     );
   }
+  const history = value.history;
+  if (query.older) {
+    if (!record(history) || history.session !== query.older.session || history.recorded !== query.older.recorded ||
+      history.before !== query.older.before || history.earlier === query.older.before) return false;
+  } else if (record(history) && history.before !== undefined) return false;
   return (
     value.task === query.task &&
     (value.model === undefined || text(value.model, 140)) &&
@@ -121,8 +126,8 @@ export function isPhoneReport(
     validLivePreview(value, since) &&
     Array.isArray(value.activity) &&
     value.activity.length <= 24 &&
-    (value.history === undefined || (query.view === 'chat' &&
-      isSessionHistory(value.history, value.activity.length, since))) &&
+    (history === undefined || (query.view === 'chat' &&
+      isSessionHistory(history, value.activity.length, since))) &&
     value.activity.every(
       entry =>
         record(entry) &&

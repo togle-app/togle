@@ -6,6 +6,8 @@ Togle’s React Native app for following paired devices. Sign in with your Togle
 
 Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. With activity sharing enabled on an online host, a session shows its recent conversation, work summaries, model and measured usage. With provider-wide usage enabled on the host, Agent usage shows the host's readings for each agent and expandable account limits, with reset countdowns where reported.
 
+When the host has an older page of the shared conversation, **Show earlier** loads it at the top of Chat. New messages keep arriving while you read.
+
 The build uses Togle’s encrypted device connection. The phone can answer a listed Codex question, send a chat message, manage queued messages and stop an eligible session when the test computer allows those actions. One check shows that the host received the message. Two show that it reached the agent.
 
 The mobile client is open source under the repository’s [MIT license](../LICENSE). The hosted device relay requires a Togle account enabled for remote access. Your managing computer must approve the phone before it can see sessions or take actions. Hosted access is a Togle Pro feature and is currently available to approved beta testers.

@@ -395,7 +395,7 @@ export function Session({
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
-  const { report, status, clockProblem, retry } = usePhoneReportState(
+  const { report, status, clockProblem, retry, loadEarlier, readingEarlier, earlierProblem } = usePhoneReportState(
     host,
     active && !!task,
     loadReport,
@@ -523,6 +523,14 @@ export function Session({
     followsLatest.current = true;
     setAway(false);
     scroll.current?.scrollToEnd({ animated: !still });
+  }
+
+  function showEarlier() {
+    if (!loadEarlier || readingEarlier) return;
+    followsLatest.current = false;
+    lastOffset.current = previousScroll.current?.y ?? lastOffset.current ?? 0;
+    setAway(true);
+    loadEarlier();
   }
 
   /** Hands an action to the computer after the ones pressed before it, and reads the conversation again after. */
@@ -724,6 +732,15 @@ export function Session({
               style={[styles.thread, { paddingHorizontal: side }]}
               testID="session-conversation"
             >
+              {details?.history?.earlier ? (
+                <>
+                  <Button title={readingEarlier ? 'Reading earlier messages…' : 'Show earlier'}
+                    link disabled={!loadEarlier || readingEarlier} testID="chat-show-earlier" onPress={showEarlier} />
+                  {earlierProblem ? (
+                    <Text style={s.secondary} accessibilityLiveRegion="polite">{earlierProblem}</Text>
+                  ) : null}
+                </>
+              ) : null}
               {!activity.length && !!task?.line && (
                 <Text selectable style={s.message}>
                   {task.line}

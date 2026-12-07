@@ -185,7 +185,7 @@ export function Workspace({
         async (device, query) => {
           const current = client.current;
           if (!current) throw new Error('The device connection is closed.');
-          const recent = query.kind === 'session' && query.view === 'chat'
+          const recent = query.kind === 'session' && query.view === 'chat' && !query.older
             ? kept.get(reportKey(device, query.task))?.report : undefined;
           return recent?.kind === 'session' && recent.history?.cursor
             ? current.readReport(device, query, recent)

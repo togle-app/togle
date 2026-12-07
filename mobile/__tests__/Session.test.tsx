@@ -12,7 +12,8 @@ import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
 import type { Device, Request, Task } from '../src/device-client';
-import type { PhoneSessionReport } from '../src/phone-report';
+import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
+import { reportKey, type KeptReports } from '../src/ReportUsage';
 import { Session } from '../src/Session';
 
 test('a remote setup problem names the host and keeps the original request in Chat', async () => {
@@ -86,6 +87,66 @@ test('an open Android Chat displays pushed rows and releases its feed when hidde
     expect(stop).toHaveBeenCalledTimes(1);
   } finally {
     await Renderer.act(async () => tree.unmount());
+  }
+});
+
+test('Android Chat loads earlier pages on demand while live messages keep arriving', async () => {
+  const task: Task = { key: 'review', title: 'Review', agent: 'Codex', state: 'working', folder: 'work', line: '', mine: true, pending: [] };
+  const host: Device = { device: 'desktop', name: 'Work PC', role: 'computer', online: true, canAct: true,
+    phoneReports: true, chatFollow: true, tasks: [task] };
+  const session = 's'.repeat(43);
+  const before = 'b'.repeat(43);
+  const oldest = 'a'.repeat(43);
+  const row = (id: number) => ({ kind: 'agent' as const, id, text: `Message ${id}` });
+  const report = (ids: number[], history: NonNullable<PhoneSessionReport['history']>): PhoneSessionReport => ({
+    kind: 'session', task: task.key, usage: { readings: [], limits: [] }, activity: ids.map(row), history,
+  });
+  let publish!: (event: ChatFollowEvent) => void;
+  let finish!: (value: PhoneSessionReport) => void;
+  const kept: KeptReports = new Map();
+  const loadReport = Object.assign(jest.fn((_device: string, _query: PhoneQuery) => new Promise<PhoneSessionReport>(resolve => { finish = resolve; })), {
+    follow: jest.fn((_device, _task, _recent, update: (event: ChatFollowEvent) => void) => { publish = update; return jest.fn(); }),
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  const renderedMessages = () => tree.root.findAllByType(Text).flatMap(node => [node.props.children].flat(Infinity))
+    .filter(text => typeof text === 'string' && /^Message \d+$/.test(text));
+  const button = () => tree.root.findAllByProps({ testID: 'chat-show-earlier' })[0];
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(<Session host={host} task={task} title={task.title} agent={task.agent} request={undefined}
+        answers={[]} active canReply={false} loadReport={loadReport} kept={kept} onBack={jest.fn()} onReply={jest.fn()} />);
+    });
+    const recent = report([3, 4], { session, recorded: true, earlier: before, cursor: ['c'.repeat(43), 'd'.repeat(43)] });
+    await Renderer.act(async () => publish({ report: recent }));
+    expect(renderedMessages()).toEqual(['Message 3', 'Message 4']);
+    expect(loadReport).not.toHaveBeenCalled();
+
+    await Renderer.act(async () => {
+      button().props.onPress();
+      button().props.onPress();
+    });
+    expect(button().props.disabled).toBe(true);
+    expect(loadReport).toHaveBeenCalledTimes(1);
+    expect(loadReport).toHaveBeenCalledWith(host.device, { kind: 'session', view: 'chat', task: task.key,
+      older: { session, recorded: true, before } });
+
+    const updated = report([4, 5], { session, recorded: true, earlier: 'c'.repeat(43), cursor: ['d'.repeat(43), 'e'.repeat(43)] });
+    await Renderer.act(async () => publish({ report: updated }));
+    await Renderer.act(async () => finish(report([2], { session, recorded: true, before, earlier: oldest })));
+    expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5']);
+    expect(kept.get(reportKey(host.device, task.key))?.report).toBe(updated);
+
+    const latest = report([5, 6], { session, recorded: true, earlier: 'd'.repeat(43), cursor: ['e'.repeat(43), 'f'.repeat(43)] });
+    await Renderer.act(async () => publish({ report: latest }));
+    expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5', 'Message 6']);
+    await Renderer.act(async () => button().props.onPress());
+    expect(loadReport).toHaveBeenLastCalledWith(host.device, { kind: 'session', view: 'chat', task: task.key,
+      older: { session, recorded: true, before: oldest } });
+    await Renderer.act(async () => finish(report([1], { session, recorded: true, before: oldest })));
+    expect(renderedMessages()).toEqual(['Message 1', 'Message 2', 'Message 3', 'Message 4', 'Message 5', 'Message 6']);
+    expect(button()).toBeUndefined();
+  } finally {
+    await Renderer.act(async () => tree?.unmount());
   }
 });
 

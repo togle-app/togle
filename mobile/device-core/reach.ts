@@ -703,12 +703,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   async readPhoneReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
-    const previous = query.kind === 'session' && recent?.task === query.task ? recent : undefined
+    const previous = query.kind === 'session' && !query.older && recent?.task === query.task ? recent : undefined
     const history = previous?.history
     const cursor = history?.cursor && { session: history.session, recorded: history.recorded, entries: history.cursor,
       compact: true as const, token: history.token, usageToken: requestChatUsageToken(previous?.usage) }
     const base = isChatCursor(cursor) && cursor.entries.length === previous?.activity.length ? cursor : null
-    const canRefresh = query.kind === 'session' && query.view === 'chat' && this.remote.get(device)?.phoneChatChanges
+    const canRefresh = query.kind === 'session' && query.view === 'chat' && !query.older && this.remote.get(device)?.phoneChatChanges
     const since = canRefresh ? base : undefined
     const token = since?.token && chatCursorToken(since) === since.token ? since.token : undefined
     const queue = canRefresh && previous?.queue?.messages.length ? previous.queue : undefined

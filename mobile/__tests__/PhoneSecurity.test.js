@@ -665,6 +665,32 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
   }
 });
 
+test('a phone requests an earlier page without a live cursor and checks the reply boundary', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const session = 's'.repeat(43);
+  const older = { session, recorded: true, before: 'b'.repeat(43) };
+  const query = { kind: 'session', task: task.key, view: 'chat', older };
+  const recent = { kind: 'session', task: task.key, activity: [{ kind: 'agent', text: 'Recent message' }],
+    usage: { readings: [], limits: [] }, history: { session, recorded: true, cursor: ['a'.repeat(43)] } };
+  const page = { ...recent, activity: [{ kind: 'agent', text: 'Earlier message' }], history: older };
+  try {
+    await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
+    const requested = phone.readPhoneReport(host, query, recent);
+    const request = phone.send.mock.lastCall[1];
+    expect(request.query).toEqual(query);
+    await receive({ kind: 'phone-report', n: request.n, report: page });
+    await expect(requested).resolves.toEqual(page);
+
+    const mismatched = phone.readPhoneReport(host, query, recent);
+    const rejected = expect(mismatched).rejects.toThrow('That report is unavailable.');
+    await receive({ kind: 'phone-report', n: phone.send.mock.lastCall[1].n,
+      report: { ...page, history: { ...older, before: 'x'.repeat(43) } } });
+    await rejected;
+  } finally {
+    await phone.stop();
+  }
+});
+
 test('phone Chat reuses large usage reports only with the requested token and session', async () => {
   const { phone, host, receive } = pairedPhone();
   const query = { kind: 'session', task: task.key, view: 'chat' };

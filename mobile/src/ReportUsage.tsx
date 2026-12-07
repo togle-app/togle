@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
-import { shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
+import { sameHistory, shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport, PhoneUsage } from './phone-report';
 import { isAppVisible, refreshWhileVisible } from './refresh';
@@ -17,15 +17,37 @@ export type LoadReport = {
 /**
  * Reports kept in memory so a place can open with what was read last. The workspace removes reports a computer stops sharing.
  */
-export type KeptReports = Map<string, {
+type KeptReport = {
   report: PhoneReport;
+  expanded?: PhoneSessionReport;
   lastRead?: { revision: string; at: number };
-}>;
+};
+export type KeptReports = Map<string, KeptReport>;
 const KEPT_MOST = 12;
 const CHAT_REOPEN_FRESH_MS = 1_000;
 
 export const reportKey = (device: string, session?: string) =>
   JSON.stringify([device, session ?? '']);
+
+const visibleReport = (entry?: KeptReport) => entry?.expanded ?? entry?.report;
+
+/** Keep rows that have moved off the recent page while the reader has older messages open. */
+function rowsBefore(previous: PhoneSessionReport, recent: PhoneSessionReport) {
+  if (!sameHistory(previous.history, recent.history)) return;
+  const first = recent.activity[0];
+  if (!first) return;
+  const overlap = previous.activity.findIndex(entry => entry.kind === first.kind && entry.at === first.at &&
+    (first.id === undefined ? entry.text === first.text : entry.id === first.id));
+  if (overlap !== -1) return previous.activity.slice(0, overlap);
+}
+
+function keepEarlier(report: PhoneReport, previous?: PhoneSessionReport): PhoneSessionReport | undefined {
+  if (!previous || report.kind !== 'session' || !report.history) return;
+  const prefix = rowsBefore(previous, report);
+  if (!prefix) return;
+  return { ...report, activity: [...prefix, ...report.activity],
+    history: { ...report.history, earlier: previous.history?.earlier } };
+}
 
 export function keepReport(
   kept: KeptReports,
@@ -36,14 +58,17 @@ export function keepReport(
   // The preview and the open conversation can both receive the same reply.
   const cached = kept.get(key);
   kept.delete(key);
-  kept.set(key, cached?.report === report ? cached : {
+  const entry = cached?.report === report ? cached : {
     report,
+    expanded: keepEarlier(report, cached?.expanded),
     lastRead: revision === undefined ? undefined : { revision, at: Date.now() },
-  });
+  };
+  kept.set(key, entry);
   for (const oldest of kept.keys()) {
     if (kept.size <= KEPT_MOST) break;
     kept.delete(oldest);
   }
+  return entry.expanded ?? entry.report;
 }
 
 /** Where the reading of a report stands: the computer shares none, it is on its way, it is here, or it could not be read. */
@@ -60,14 +85,18 @@ export function usePhoneReportState(
   load: LoadReport,
   session?: string,
   revision?: string,
-  kept?: KeptReports,
+  sharedReports?: KeptReports,
   immediateRevision?: string,
   confirmedReply?: string,
 ) {
   const keptKey = reportKey(host.device, session);
-  const [report, setReport] = useState(() => kept?.get(keptKey)?.report);
+  const [localReports] = useState<KeptReports>(() => new Map());
+  const kept = sharedReports ?? localReports;
+  const [report, setReport] = useState(() => visibleReport(kept.get(keptKey)));
   const [failure, setFailure] = useState<'unavailable' | 'request-time'>();
+  const [earlierState, setEarlierState] = useState<'loading' | 'unavailable' | 'request-time'>();
   const refreshRef = useRef<((coalesce?: boolean) => void) | undefined>(undefined);
+  const earlierRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const summary = { revision, immediateRevision, confirmedReply };
   const latest = useRef(summary);
   latest.current = summary;
@@ -81,7 +110,7 @@ export function usePhoneReportState(
   const device = host.device;
   useEffect(() => {
     if (!revoked) return;
-    kept?.delete(keptKey);
+    kept.delete(keptKey);
     setReport(undefined);
     setFailure(undefined);
   }, [revoked, kept, keptKey]);
@@ -89,6 +118,7 @@ export function usePhoneReportState(
     if (!share || !active) return;
 
     previous.current = latest.current;
+    setEarlierState(undefined);
     const query: PhoneQuery = session
       ? { kind: 'session', task: session, view: 'chat' }
       : { kind: 'usage' };
@@ -98,6 +128,7 @@ export function usePhoneReportState(
     let liveFailed = false;
     let fallback: ReturnType<typeof refreshWhileVisible> | undefined;
     let pending = false;
+    let earlierQuery: PhoneQuery | undefined;
     let reread: 'requested' | 'after-failure' | undefined;
     const refresh = (scheduled = false) => {
       if (!viewing || !isAppVisible() || unwatch) return;
@@ -111,11 +142,10 @@ export function usePhoneReportState(
       load(device, query)
         .then(value => {
           if (!viewing || unwatch) return;
-          if (kept) keepReport(kept, keptKey, value, requestedRevision);
           if (value.kind === 'session' && value.livePreview) reread = 'requested';
           else if (reread === 'after-failure') reread = undefined;
           fallback?.reset();
-          setReport(value);
+          setReport(keepReport(kept, keptKey, value, requestedRevision));
           setFailure(undefined);
         })
         .catch(error => {
@@ -126,6 +156,38 @@ export function usePhoneReportState(
           pending = false;
           if (reread) refresh();
         });
+    };
+    earlierRef.current = async () => {
+      if (!viewing || !session || earlierQuery || !isAppVisible()) return;
+      const initial = visibleReport(kept.get(keptKey));
+      if (initial?.kind !== 'session' || !initial.history?.earlier) return;
+      const { session: conversation, recorded, earlier: before } = initial.history;
+      const older = { session: conversation, recorded, before };
+      earlierQuery = { kind: 'session', task: session, view: 'chat', older };
+      setEarlierState('loading');
+      try {
+        const page = await load(device, earlierQuery);
+        if (!viewing) return;
+        setEarlierState(undefined);
+        if (!isAppVisible()) return;
+        const cached = kept.get(keptKey);
+        const current = visibleReport(cached);
+        if (!cached || current?.kind !== 'session' || !current.history || page.kind !== 'session' ||
+          page.task !== session || !sameHistory(initial.history, page.history) || page.history?.before !== before ||
+          page.history.earlier === before) throw new Error('Earlier messages are unavailable.');
+        const prefix = rowsBefore(initial, current);
+        if (!prefix) throw new Error('The conversation changed while reading earlier messages.');
+        const expanded = { ...current, activity: [...page.activity, ...prefix, ...current.activity],
+          history: { ...current.history, earlier: page.history.earlier } };
+        // The recent page and its cursor remain the base for compact live replies.
+        kept.set(keptKey, { ...cached, expanded });
+        setReport(expanded);
+      } catch (error) {
+        if (viewing) setEarlierState(error instanceof ReportReadCanceled ? undefined :
+          requestTimeMessage(error) ? 'request-time' : 'unavailable');
+      } finally {
+        earlierQuery = undefined;
+      }
     };
     const reads = coalesceChatReads(refresh);
     refreshRef.current = coalesce => { if (!unwatch) reads.request(coalesce); };
@@ -138,7 +200,7 @@ export function usePhoneReportState(
       if (!live || !session || !load.follow || liveFailed) return false;
       if (unwatch) return true;
       const attempt = ++watching;
-      const recent = kept?.get(keptKey)?.report;
+      const recent = kept.get(keptKey)?.report;
       const stop = load.follow(device, session, recent?.kind === 'session' ? recent : undefined, event => {
         if (!viewing || !isAppVisible() || watching !== attempt) return;
         if (!('report' in event)) {
@@ -147,26 +209,24 @@ export function usePhoneReportState(
           reads.request();
           return;
         }
-        const cached = kept?.get(keptKey)?.report;
+        const cached = kept.get(keptKey)?.report;
         const value = cached?.kind === 'session' && shouldKeepCachedChatRows(event.report, cached)
           ? { ...event.report, activity: cached.activity, history: cached.history } : event.report;
-        if (kept) keepReport(kept, keptKey, value, latest.current.revision);
         fallback?.reset();
-        setReport(value);
+        setReport(keepReport(kept, keptKey, value, latest.current.revision));
         setFailure(undefined);
       });
       if (watching !== attempt) { stop?.(); return false; }
       unwatch = stop;
       return !!stop;
     }
-    const cached = kept?.get(keptKey);
+    const cached = kept.get(keptKey);
     const lastRead = cached?.lastRead;
     const age = lastRead ? Date.now() - lastRead.at : Infinity;
-    const reuse = query.kind === 'session' && !previous.current.confirmedReply && kept && cached &&
+    const reuse = query.kind === 'session' && !previous.current.confirmedReply && sharedReports && cached &&
       lastRead?.revision === previous.current.revision && age >= 0 && age < CHAT_REOPEN_FRESH_MS;
     if (reuse) {
-      keepReport(kept, keptKey, cached.report);
-      setReport(cached.report);
+      setReport(keepReport(kept, keptKey, cached.report));
       setFailure(undefined);
     }
     // Reconcile a quiet conversation after a minute, or account limits after three.
@@ -177,11 +237,13 @@ export function usePhoneReportState(
     return () => {
       viewing = false;
       refreshRef.current = undefined;
+      earlierRef.current = undefined;
       reads.cancel();
       fallback?.stop();
       load.cancelWaiting?.(device, query);
+      if (earlierQuery) load.cancelWaiting?.(device, earlierQuery);
     };
-  }, [active, device, load, session, share, kept, keptKey, live]);
+  }, [active, device, load, session, share, kept, keptKey, live, sharedReports]);
   useEffect(() => {
     const before = previous.current;
     previous.current = { revision, immediateRevision, confirmedReply };
@@ -202,6 +264,10 @@ export function usePhoneReportState(
     status,
     clockProblem: share && failure === 'request-time' ? REQUEST_TIME_ERROR : undefined,
     retry: () => refreshRef.current?.(),
+    loadEarlier: share && active && session ? () => earlierRef.current?.() : undefined,
+    readingEarlier: share && earlierState === 'loading',
+    earlierProblem: share && (earlierState === 'request-time' ? REQUEST_TIME_ERROR :
+      earlierState === 'unavailable' ? 'Could not load earlier messages.' : undefined),
   };
 }
 

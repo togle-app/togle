@@ -2105,6 +2105,30 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.equal(earlier.activity.at(-1).text.length, 800)
   assert.equal(earlier.activity.at(-1).id, undefined)
 
+  const originalLength = log.length
+  const usageReadsBeforePaging = meter.length
+  log.push(...Array.from({ length: 48 }, (_, index) => ({ id: index + 10, at, kind: 'agent', text: `Message ${index + 1}` })))
+  try {
+    const latestPage = await read('latest-page', { ...recentQuery, cursorToken: true })
+    assert.equal(latestPage.activity.length, 24)
+    assert.equal(latestPage.activity[0].text, 'Message 25')
+    const older = { session: latestPage.history.session, recorded: latestPage.history.recorded, before: latestPage.history.earlier }
+    assert.match(older.before, /^[\w-]{43}$/)
+    const olderQuery = { kind: 'session', view: 'chat', task: task.key, older }
+    const olderPage = await read('earlier-page', olderQuery)
+    assert.deepEqual(olderPage.activity.map(row => row.text), Array.from({ length: 24 }, (_, index) => `Message ${index + 1}`))
+    assert.equal(olderPage.history.before, older.before)
+    assert.match(olderPage.history.earlier, /^[\w-]{43}$/)
+    assert.equal(olderPage.history.cursor, undefined)
+    assert.equal(olderPage.queue, undefined)
+    const oldest = await read('oldest-page', { ...olderQuery, older: { ...older, before: olderPage.history.earlier } })
+    assert.equal(oldest.activity[0].text, 'Check the release')
+    assert.equal(oldest.history.earlier, undefined)
+    assert.equal(await read('outside-history', { ...olderQuery, task: outside.key }), undefined)
+    assert.equal(await read('wrong-history', { ...olderQuery, older: { ...older, session: 'z'.repeat(43) } }), undefined)
+    assert.equal(meter.length, usageReadsBeforePaging + 1, 'older pages do not fetch usage again')
+  } finally { log.length = originalLength }
+
   const hermesChat = await read('hermes-chat', { kind: 'session', task: hermes.key, view: 'chat' })
   assert.deepEqual(hermesChat.activity, [
     { ...hermesPrompt, id: 101, delivery: 'delivered' },

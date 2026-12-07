@@ -62,6 +62,25 @@ test('a page that opens joins the read its press started', async () => {
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+test('a recent Chat read and an earlier page for the same session have distinct replies', async () => {
+  const { reads, read } = connection();
+  const load = shareReads(read, () => true);
+  const recent = session('a');
+  const older: PhoneQuery = { kind: 'session', task: 'a', view: 'chat',
+    older: { session: 's'.repeat(43), recorded: true, before: 'b'.repeat(43) } };
+  const latestReply = load('pc', recent);
+  const pageReply = load('pc', older);
+  expect(load('pc', older)).toBe(pageReply);
+  expect(reads.map(item => item.query)).toEqual([recent, older]);
+
+  const page = report('a');
+  reads[1].answer(page);
+  await expect(pageReply).resolves.toBe(page);
+  const latest = report('a');
+  reads[0].answer(latest);
+  await expect(latestReply).resolves.toBe(latest);
+});
+
 test('different conversations on one computer are asked one after the other, with a moment between', async () => {
   const { reads, read, load } = connection();
   const first = load('pc', session('a'));

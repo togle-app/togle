@@ -27,8 +27,8 @@ type ReadLine = {
 const lineOf = (device: string, query: PhoneQuery) => `${device}\n${query.kind}`;
 const questionOf = (device: string, query: PhoneQuery) =>
   query.kind === 'session'
-    ? `${device}\nsession\n${query.task}\n${query.view ?? ''}`
-    : `${device}\nusage`;
+    ? JSON.stringify([device, query.kind, query.task, query.view, query.older?.session, query.older?.recorded, query.older?.before])
+    : JSON.stringify([device, query.kind]);
 
 const pause = (ms: number) =>
   new Promise<void>(resolve => setTimeout(resolve, ms));

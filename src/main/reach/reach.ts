@@ -2921,7 +2921,6 @@ export class Reach extends EventEmitter<{
     if (!this.canShareReports(pass.role) || !this.connectedDevice(pass.device, pass.role) || !isPhoneQuery(query) ||
       typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at)) return
     if (pass.role === 'computer' && (query.kind === 'usage' ? !this.desktopUsageFor(pass) : query.view !== 'chat')) return
-    if (query.kind === 'session' && query.older && pass.role !== 'computer') return
     const key = `${pass.device}:${query.kind}`
     const queue: ReportQueue = this.reporting.get(key) ?? { reads: [], active: new Set() }
     if (queue.reads.some(read => read.n === n)) return

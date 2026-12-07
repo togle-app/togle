@@ -209,7 +209,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const sessionId = detail.task.sessionId ?? detail.task.id
   const session = createHash('sha256').update(sessionId).digest('base64url')
   const older = query.older
-  if (older && (!desktop || older.session !== session)) return
+  if (older && older.session !== session) return
   const saved = (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
     ? source.history(task.key, !!older, sessionId).catch(error => {
       if (error instanceof ReportSessionChanged) throw error
@@ -242,7 +242,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const delta = updates.length < page.entries.length
   const replyCursor = delta && since?.compact && cursor && known ? cursor.map(entry => known.get(entry) ?? entry) : cursor
   const name = text(modelLine(model), 140)
-  const pending = task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
+  const pending = !older && task.mine && includeQueue && query.view === 'chat' ? source.queue?.(task.key) : undefined
   const queue = pending && {
     revision: pending.revision,
     canSend: pending.canSend,
@@ -256,8 +256,8 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
     usage: compactChatUsage(measured, session, query.usageToken), ...(name ? { model: name } : {}),
     ...(livePreview ? { livePreview: true } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),
-    ...(desktop || replyCursor ? { history: { session, recorded,
-      ...(desktop && !livePreview && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
+    ...(desktop || replyCursor || older ? { history: { session, recorded,
+      ...(!livePreview && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: query.queueToken && phoneQueueToken(queue) === query.queueToken ? 'unchanged' : queue } : {}) }
   return { report, cursor: cached }
