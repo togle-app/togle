@@ -968,6 +968,10 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   let resumeChangesEnabled = true
   const send = desktop.send.bind(desktop)
   desktop.send = (device, note, timeout) => {
+    if (note.kind === 'book') {
+      const { taskDelivery: _delivery, taskReportAck: _ack, ...legacy } = note
+      return send(device, legacy, timeout)
+    }
     if (note.kind !== 'want') return send(device, note, timeout)
     if (!resumeEnabled) {
       const { taskResume: _capability, resume: _request, ...legacy } = note
@@ -1189,6 +1193,108 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
     releaseRoster?.()
     finish()
   }
+  assert.deepEqual(fast.errors, [])
+})
+
+test('live task changes combine edits after a receipt and recover when an update is lost', async t => {
+  const manager = makeIdentity()
+  const server = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const pass = issuePass(manager, { device: server.device, sign: server.sign, agree: server.agree, name: 'Linux host', role: 'server' })
+  assert.ok(book.add(pass))
+  const key = pairKey(manager, pass)
+  let watching = false
+  let heldReceipt
+  let dropNextUpdate = false
+  let droppedNonce
+  let droppedAttempts = 0
+  const updates = new Map()
+  const requests = []
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
+    const note = unlock(key, box)
+    if (watching && box.from === server.device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
+      updates.set(box.nonce, note)
+      if (dropNextUpdate) {
+        droppedNonce = box.nonce
+        dropNextUpdate = false
+      }
+      if (box.nonce === droppedNonce) {
+        droppedAttempts++
+        reply()
+        return
+      }
+    }
+    if (watching && box.from === manager.device && note.kind === 'want') requests.push(note)
+    if (watching && !heldReceipt && note.kind === 'task-delivery-ack' && box.from === manager.device) {
+      heldReceipt = { note, forward }
+      reply()
+      return
+    }
+    forward()
+    reply()
+  })
+  const desktopStore = memoryStore()
+  desktopStore.values.set('reach-identity', manager)
+  desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const hostStore = memoryStore()
+  const sharingKey = 'fixture-sharing-key'
+  hostStore.values.set('reach-identity', server)
+  hostStore.values.set('reach-book', { standing: 'member', book: book.for(pass), relayPass: issueRelayPass(manager, account, pass), sharingKey })
+  hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+  const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Working', folder: os.tmpdir(),
+    state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
+  const quiet = { ...task, key: 'codex:quiet', id: 'quiet', title: 'Unchanged task', updatedAt: task.updatedAt - 1 }
+  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
+    hostedBeta: true, tasks: { list: async () => [{ ...task }, quiet] } })
+  t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
+  fast.allowServer()
+  await host.start()
+  await until(() => fast.members.has(server.device), 'the host to connect')
+  await desktop.start()
+  const view = () => desktop.remoteTasks().find(item => item.device === server.device)
+  await until(() => view()?.online && !host.taskPeers.get(manager.device)?.sending, 'the first task list to settle')
+  const change = title => {
+    task.title = title
+    task.updatedAt++
+    host.tasksChanged()
+  }
+  watching = true
+  change('First change')
+  await until(() => heldReceipt && view().tasks[0].title === task.title, 'the reader to accept the first update while its receipt is held')
+  const [first] = updates.values()
+  change('Intermediate change')
+  change('Latest change')
+  await until(() => host.taskPeers.get(manager.device)?.updatePending || updates.size > 1, 'the host to process the newer edits')
+  assert.equal(updates.size, 1, 'relay acceptance must not release another publication')
+  assert.equal(heldReceipt.note.appliedAt, first.at)
+  heldReceipt.forward()
+
+  await until(() => view().tasks[0].title === task.title, 'the combined update to reach the reader')
+  const [, combined] = updates.values()
+  assert.equal(updates.size, 2)
+  assert.equal(combined.kind, 'task-changes')
+  assert.equal(combined.base, first.at)
+  assert.deepEqual(combined.status, [{ key: task.key, title: 'Latest change', updatedAt: task.updatedAt }])
+
+  await until(() => !host.taskPeers.get(manager.device)?.sending, 'the combined update to be confirmed')
+  dropNextUpdate = true
+  change('Lost on the way to the reader')
+  await until(() => droppedNonce, 'the relay to accept an update without forwarding it')
+  change('Latest after the lost update')
+  await until(() => view().tasks[0].title === task.title && host.taskPeers.get(manager.device)?.sent?.confirmed,
+    'the latest list to become current when the receipt never comes')
+  const recovered = [...updates.values()].at(-1)
+  assert.equal(updates.size, 4, 'the host sends one replacement after losing the update')
+  assert.equal(recovered.kind, 'tasks')
+  assert.equal(recovered.at, view().at)
+  assert.deepEqual(requests, [])
+
+  const attemptsBeforeReconnect = droppedAttempts
+  fast.members.get(manager.device).terminate()
+  await until(() => view()?.online && view().at > recovered.at, 'the reader to resume the replacement list')
+  assert.equal(droppedAttempts, attemptsBeforeReconnect, 'a confirmed replacement stops replaying the older packet')
   assert.deepEqual(fast.errors, [])
 })
 

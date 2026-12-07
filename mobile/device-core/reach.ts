@@ -25,11 +25,13 @@ import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
 import {
   applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
-  taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListCurrent, type TaskListRequest,
+  taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListRequest,
   type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
-import { isTaskDeliveryNote, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryNote } from '../../src/shared/task-delivery'
+import {
+  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryFeatures, type TaskDeliveryNote
+} from '../../src/shared/task-delivery'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
 import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
@@ -84,10 +86,9 @@ type PhoneRead = {
 
 /** What passes between two devices, inside a locked box. */
 type Note =
-  | ({ kind: 'book'; book: BookData; relayPass?: unknown; taskDelivery?: 2 } & TaskSyncFeatures)
+  | ({ kind: 'book'; book: BookData; relayPass?: unknown } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
-  | TaskListCurrent
   | TaskListRequest
   | { kind: 'act'; act: RemoteAct; n: string; at: number }
   | { kind: 'acted'; n: string; ok: boolean; message?: string; delivery?: PhoneDelivery; at: number }
@@ -1051,7 +1052,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private bookNote(pass: Pass): Extract<Note, { kind: 'book' }> {
     return {
       kind: 'book', book: this.book!.for(pass), ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}),
-      ...(this.options.cloudflareOnly ? { taskDelivery: 2 as const } : {})
+      ...(this.options.cloudflareOnly ? TASK_DELIVERY_FEATURES : {}),
     }
   }
 
@@ -1147,61 +1148,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
-  private async received(box: Box): Promise<void> {
-    if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
-    const link = this.link
-    const welcome = link?.welcome
-    const book = this.book
-    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
-    const trusted = book.trusted(box.from, this.now)
-    const pass = trusted ?? book.ownerPass(box.from)
-    if (!pass) return
-    let note: Note
-    try { note = unlock<Note>(this.keyFor(pass), box) } catch { return }
-    if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
-    if (note.kind === 'task-delivery-ack') {
-      if (this.options.cloudflareOnly) this.taskDelivery.confirm(pass.device, note.delivery)
-      return
-    }
-    if (this.options.cloudflareOnly && isTaskDeliveryNote(note) && note.delivery !== undefined) {
-      const receipt = this.taskDelivery.receive(pass.device, note.delivery)
-      if (!receipt) return
-      void this.send(pass.device, { kind: 'task-delivery-ack', delivery: receipt.delivery }).catch(() => undefined)
-      if (!receipt.first) return
-    }
+  private receiveTaskReport(pass: Pass, note: TaskDeliveryNote): void {
     switch (note.kind) {
-      case 'book': {
-        const newlyTrusted: string[] = []
-        const changed = book.merge(note.book, this.now, newlyTrusted)
-        if (book.wasRemoved(this.identity.device)) return this.letGo()
-        if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
-        if (this.options.cloudflareOnly && this.online.has(pass.device) && book.trusted(pass.device, this.now))
-          this.taskDelivery.advertise(pass.device, note.taskDelivery === 2)
-        if (changed) for (const device of this.remote.keys()) {
-          if (!book.wasRemoved(device)) continue
-          this.remote.delete(device)
-          this.receivedReports.delete(device)
-          this.clearAwaitingTaskReport(device)
-        }
-        if (changed) for (const device of new Set([...this.outbox.list(), ...this.outbox.confirmations()].map(reply => reply.device))) {
-          if (book.wasRemoved(device)) void this.outbox.discard(device).catch(() => undefined)
-        }
-        const me = book.trusted(this.identity.device, this.now)
-        const incoming = this.options.cloudflareOnly && me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
-        const credential = incoming?.account === this.options.account?.who()?.user ? incoming : undefined
-        if (!changed && !credential) return
-        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
-        this.checkPhoneRequests()
-        await this.saveBook(undefined, credential ?? this.relayPass)
-        if (credential) this.relayPass = credential
-        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome) {
-          for (const device of onlineAdditions) {
-            if (this.online.has(device) && !this.receivedReports.has(device)) void this.greet(device)
-          }
-        }
-        this.emit('changed')
-        return
-      }
       case 'tasks': {
         if (pass.role === 'phone' || !Array.isArray(note.tasks) || !Number.isFinite(note.at) || note.at < 0) return
         const previous = this.receivedReports.has(pass.device) ? this.remote.get(pass.device) : undefined
@@ -1243,6 +1191,69 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at }, note.replyReceipts)
+        return
+      }
+    }
+  }
+
+  private async received(box: Box): Promise<void> {
+    if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
+    const link = this.link
+    const welcome = link?.welcome
+    const book = this.book
+    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
+    const trusted = book.trusted(box.from, this.now)
+    const pass = trusted ?? book.ownerPass(box.from)
+    if (!pass) return
+    let note: Note
+    try { note = unlock<Note>(this.keyFor(pass), box) } catch { return }
+    if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
+    if (note.kind === 'task-delivery-ack') {
+      if (this.options.cloudflareOnly) this.taskDelivery.confirm(pass.device, note.delivery)
+      return
+    }
+    if (isTaskDeliveryNote(note)) {
+      if (!this.options.cloudflareOnly || note.delivery === undefined) return this.receiveTaskReport(pass, note)
+      const receipt = this.taskDelivery.receive(pass.device, note.delivery)
+      if (!receipt) return
+      if (receipt.first) this.receiveTaskReport(pass, note)
+      const report = this.remote.get(pass.device)
+      const current = this.receivedReports.has(pass.device) && report?.deltaBase && report.at === note.at
+      void this.send(pass.device, { kind: 'task-delivery-ack', delivery: receipt.delivery, ...(current ? { appliedAt: note.at } : {}) })
+        .catch(() => undefined)
+      return
+    }
+    switch (note.kind) {
+      case 'book': {
+        const newlyTrusted: string[] = []
+        const changed = book.merge(note.book, this.now, newlyTrusted)
+        if (book.wasRemoved(this.identity.device)) return this.letGo()
+        if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
+        if (this.options.cloudflareOnly && this.online.has(pass.device) && book.trusted(pass.device, this.now))
+          this.taskDelivery.advertise(pass.device, note.taskDelivery === 2)
+        if (changed) for (const device of this.remote.keys()) {
+          if (!book.wasRemoved(device)) continue
+          this.remote.delete(device)
+          this.receivedReports.delete(device)
+          this.clearAwaitingTaskReport(device)
+        }
+        if (changed) for (const device of new Set([...this.outbox.list(), ...this.outbox.confirmations()].map(reply => reply.device))) {
+          if (book.wasRemoved(device)) void this.outbox.discard(device).catch(() => undefined)
+        }
+        const me = book.trusted(this.identity.device, this.now)
+        const incoming = this.options.cloudflareOnly && me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+        const credential = incoming?.account === this.options.account?.who()?.user ? incoming : undefined
+        if (!changed && !credential) return
+        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
+        this.checkPhoneRequests()
+        await this.saveBook(undefined, credential ?? this.relayPass)
+        if (credential) this.relayPass = credential
+        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome) {
+          for (const device of onlineAdditions) {
+            if (this.online.has(device) && !this.receivedReports.has(device)) void this.greet(device)
+          }
+        }
+        this.emit('changed')
         return
       }
       case 'want':

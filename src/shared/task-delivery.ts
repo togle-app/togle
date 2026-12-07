@@ -1,13 +1,16 @@
 import { randomBytes } from 'node:crypto'
 import { MAX_FRAME_BYTES, type Box } from './courier-protocol'
-import type { TaskListDelta, TaskListReport } from './task-changes'
+import { TASK_REPORT_WAIT_MS, type TaskListCurrent, type TaskListDelta, type TaskListReport } from './task-changes'
 
 export type DeliveryStamp = { stream: string; sequence: number }
-export type TaskDeliveryNote = (TaskListReport | TaskListDelta) & { delivery?: DeliveryStamp }
-export type TaskDeliveryAck = { kind: 'task-delivery-ack'; delivery: DeliveryStamp }
+export type TaskDeliveryNote = (TaskListReport | TaskListDelta | TaskListCurrent) & { delivery?: DeliveryStamp }
+export type TaskDeliveryAck = { kind: 'task-delivery-ack'; delivery: DeliveryStamp; appliedAt?: number }
+export type TaskDeliveryFeatures = { taskDelivery?: 2; taskReportAck?: true }
+export const TASK_DELIVERY_FEATURES = { taskDelivery: 2, taskReportAck: true } as const
+export type TaskDeliveryOptions = { replay: boolean; report?: { at: number; confirm: () => void } }
 
 export function isTaskDeliveryNote(note: { kind: string }): note is TaskDeliveryNote {
-  return note.kind === 'tasks' || note.kind === 'task-changes'
+  return note.kind === 'tasks' || note.kind === 'task-changes' || note.kind === 'tasks-current'
 }
 
 function readStamp(value: unknown): DeliveryStamp | undefined {
@@ -25,14 +28,16 @@ const RECEIVED_WINDOW = 128
 const RECEIVED_STREAMS = 4
 
 type Pending = {
-  resend: () => void
-  confirm: () => void
-  retry: ReturnType<typeof setTimeout>
+  resend?: () => void
+  confirm: (applied: boolean) => void
+  reportAt?: number
+  retry?: ReturnType<typeof setTimeout>
   expire: ReturnType<typeof setTimeout>
 }
 type Received = { latest: number; sequences: number[] }
 type Peer = {
   enabled?: true
+  confirmsReports?: true
   stream?: string
   sequence: number
   pending: Map<number, Pending>
@@ -53,18 +58,24 @@ export class TaskDelivery {
     return peer
   }
 
-  advertise(device: string, capable: boolean): void {
+  advertise(device: string, capable: boolean, confirmsReports = false): void {
     if (!capable) {
       const peer = this.peers.get(device)
       if (!peer) return
       peer.enabled = undefined
+      peer.confirmsReports = undefined
       for (const sequence of peer.pending.keys()) this.remove(peer, sequence)
       return
     }
     const peer = this.peer(device)
+    peer.confirmsReports = confirmsReports ? true : undefined
     if (peer.enabled) return
     peer.enabled = true
-    for (const note of peer.pending.values()) note.resend()
+    for (const note of peer.pending.values()) note.resend?.()
+  }
+
+  canConfirmReports(device: string): boolean {
+    return this.peers.get(device)?.confirmsReports === true
   }
 
   /** Wait for an authenticated capability advertisement on the new connection. */
@@ -92,40 +103,53 @@ export class TaskDelivery {
     for (const device of this.peers.keys()) if (removed(device)) this.forget(device)
   }
 
-  send(device: string, seal: (delivery?: DeliveryStamp) => Box, transmit: (box: Box) => Promise<void>, allowed: () => boolean): Promise<void> {
+  send(device: string, seal: (delivery?: DeliveryStamp) => Box, transmit: (box: Box) => Promise<void>, allowed: () => boolean,
+    { replay, report }: TaskDeliveryOptions = { replay: true }): Promise<void> {
     const peer = this.peers.get(device)
-    if (!peer?.enabled || peer.pending.size >= PENDING_PER_PEER || this.pending >= PENDING_TOTAL)
+    if (!peer?.enabled || (!replay && !report) || peer.pending.size >= PENDING_PER_PEER || this.pending >= PENDING_TOTAL)
       return transmit(seal())
     const stream = peer.stream ??= randomBytes(12).toString('base64url')
     const sequence = ++peer.sequence
     const box = seal({ stream, sequence })
     if (box.box.length >= MAX_FRAME_BYTES) return transmit(box)
     const expiresAt = Date.now() + KEEP_MS
-    let confirm!: () => void
-    const confirmed = new Promise<void>(resolve => { confirm = resolve })
+    let settle!: () => void
+    const receipt = new Promise<void>(resolve => { settle = resolve })
+    const confirm = (applied: boolean) => {
+      if (applied) report?.confirm()
+      settle()
+    }
     const resend = () => {
       if (!peer.enabled || !peer.pending.has(sequence)) return
       if (Date.now() >= expiresAt || !allowed()) return this.remove(peer, sequence)
       clearTimeout(retry)
       void transmit(box).catch(() => undefined)
     }
-    const retry = setTimeout(resend, RETRY_MS)
-    const expire = setTimeout(() => this.remove(peer, sequence), KEEP_MS)
-    retry.unref?.()
+    const retry = replay ? setTimeout(resend, RETRY_MS) : undefined
+    const expire = setTimeout(() => this.remove(peer, sequence), replay ? KEEP_MS : TASK_REPORT_WAIT_MS)
+    // A live packet can be replayed after reconnecting, even after the sender stops waiting for its receipt.
+    const wait = report && replay ? setTimeout(settle, TASK_REPORT_WAIT_MS) : undefined
+    retry?.unref?.()
     expire.unref?.()
+    wait?.unref?.()
     this.pending++
-    peer.pending.set(sequence, { resend, confirm, retry, expire })
-    return Promise.race([transmit(box), confirmed])
+    peer.pending.set(sequence, { resend: replay ? resend : undefined, confirm, reportAt: report?.at, retry, expire })
+    const sent = transmit(box)
+    return Promise.race([report ? sent.then(() => receipt) : sent, receipt]).finally(() => clearTimeout(wait))
   }
 
-  confirm(device: string, value: unknown): void {
+  confirm(device: string, value: unknown, appliedAt?: unknown): void {
     const stamp = readStamp(value)
     const peer = this.peers.get(device)
     if (!stamp || peer?.stream !== stamp.stream) return
     const pending = peer.pending.get(stamp.sequence)
     if (!pending) return
-    this.remove(peer, stamp.sequence)
-    pending.confirm()
+    const applied = pending.reportAt !== undefined && pending.reportAt === appliedAt
+    this.remove(peer, stamp.sequence, applied)
+    // Once a newer report is current, older publications cannot help the reader catch up.
+    if (applied) for (const sequence of peer.pending.keys()) {
+      if (sequence < stamp.sequence) this.remove(peer, sequence)
+    }
   }
 
   receive(device: string, value: unknown): { delivery: DeliveryStamp; first: boolean } | undefined {
@@ -146,12 +170,13 @@ export class TaskDelivery {
     return { delivery: stamp, first }
   }
 
-  private remove(peer: Peer, sequence: number): void {
+  private remove(peer: Peer, sequence: number, applied = false): void {
     const pending = peer.pending.get(sequence)
     if (!pending) return
     clearTimeout(pending.retry)
     clearTimeout(pending.expire)
     peer.pending.delete(sequence)
     this.pending--
+    pending.confirm(applied)
   }
 }

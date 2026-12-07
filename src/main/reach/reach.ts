@@ -48,7 +48,10 @@ import {
   type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
 } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
-import { isTaskDeliveryNote, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryNote } from '@shared/task-delivery'
+import {
+  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryFeatures,
+  type TaskDeliveryNote, type TaskDeliveryOptions
+} from '@shared/task-delivery'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
@@ -117,10 +120,9 @@ type CheckStart = { what: 'check-start'; id: string; token: string }
 type AttachmentData = string | Buffer
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
 type Note =
-  | ({ kind: 'book'; book: BookData; relayPass?: RelayPass; taskDelivery?: 2 } & TaskSyncFeatures)
+  | ({ kind: 'book'; book: BookData; relayPass?: RelayPass } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
-  | TaskListCurrent
   | TaskListRequest
   | { kind: 'act'; act: DeviceAction; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
@@ -146,7 +148,7 @@ type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
 type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string }
 type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
-type TaskPublication = TaskReportBase & { snapshot: string; resumeReply?: TaskListCurrent | TaskListDelta }
+type TaskPublication = TaskReportBase & { snapshot: string; confirmed?: true; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
   changeOptions?: TaskChangeOptions
   canResume?: true
@@ -2218,11 +2220,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const relayPass = (this.options.cloudflareOnly || (this.options.cloudflareRelay && member.role === 'server')) && this.identity && this.boundAccount &&
       this.book?.manages(this.identity.device) ? issueRelayPass(this.identity, this.boundAccount, member) : undefined
     return { kind: 'book', book: this.book!.for(member), ...(relayPass ? { relayPass } : {}),
-      ...(this.options.cloudflareOnly ? { taskDelivery: 2 as const } : {}),
+      ...(this.options.cloudflareOnly ? TASK_DELIVERY_FEATURES : {}),
       ...(this.options.kind === 'computer' && member.role !== 'phone' ? TASK_SYNC_FEATURES : {}) }
   }
 
-  private async send(device: string, note: Note, timeout?: number, replayTaskUpdate = false): Promise<void> {
+  private async send(device: string, note: Note, timeout?: number, taskDelivery?: TaskDeliveryOptions): Promise<void> {
     const book = this.book
     const identity = this.identity
     const pass = book?.trusted(device, this.now)
@@ -2232,7 +2234,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const key = this.keyFor(pass)
     const keep = note.kind === 'book'
     const transmit = (box: Box) => this.sendBox(device, box, keep, timeout)
-    if (replayTaskUpdate && this.options.cloudflareOnly && isTaskDeliveryNote(note)) {
+    if (taskDelivery && this.options.cloudflareOnly && isTaskDeliveryNote(note)) {
       const revision = this.sharingRevision
       const owner = this.managingDesktop()
       const { chat, control } = this.deviceAccess
@@ -2240,7 +2242,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         this.standing === 'member' && !this.accountPaused() && !this.legacyBinding && this.online.has(device) &&
         this.deviceAccess.chat === chat && this.deviceAccess.control === control && this.managingDesktop() === owner &&
         book?.trusted(device, this.now)?.role === pass.role
-      return this.taskDelivery.send(device, delivery => lockReachNote(key, identity.device, device, delivery ? { ...note, delivery } : note), transmit, allowed)
+      return this.taskDelivery.send(device, delivery => lockReachNote(key, identity.device, device, delivery ? { ...note, delivery } : note),
+        transmit, allowed, taskDelivery)
     }
     return transmit(lockReachNote(key, identity.device, device, note))
   }
@@ -2427,22 +2430,31 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
     const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
-    const unconfirmed = peer.unconfirmed
-    // A reader can confirm it received the report even if the relay's acknowledgment was lost.
-    if (unconfirmed?.revision === revision && unconfirmed.at === (resume?.base ?? deltaFrom)) {
-      peer.sent = unconfirmed
+    const requestedBase = resume?.base ?? deltaFrom
+    // A request that names a report proves the reader has that version, even if its receipt was lost.
+    if (peer.unconfirmed?.revision === revision && peer.unconfirmed.at === requestedBase) {
+      peer.sent = peer.unconfirmed
       peer.unconfirmed = undefined
       this.retainedTaskReports.delete(pass.device)
     }
-    const previous = peer.sent?.revision === revision ? peer.sent : undefined
+    const sent = peer.sent?.revision === revision ? peer.sent : undefined
+    if (sent && sent.at === requestedBase) sent.confirmed = true
+    const confirmsReports = this.options.cloudflareOnly && this.taskDelivery.canConfirmReports(pass.device)
+    // A missing receipt leaves the reader's current version unknown. Send a full list if it has not named a base.
+    const previous = confirmsReports && (updated || deltaFrom === true) && !sent?.confirmed ? undefined : sent
     const previousReply = previous?.resumeReply
     const timeout = this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined
-    // Requests already have their own retries. Only live updates need a replay buffer.
-    const sendReport = (note: TaskListReport | TaskListCurrent | TaskListDelta) =>
-      this.send(pass.device, receipts?.length ? { ...note, replyReceipts: receipts } : note, timeout, !!updated)
+    // Requested reports still use the reader's existing retry. Their receipts can also establish a change base.
+    const sendReport = (note: TaskDeliveryNote, publication?: TaskPublication) => {
+      const applied = confirmsReports && publication ? {
+        at: publication.at, confirm: () => { publication.confirmed = true }
+      } : undefined
+      return this.send(pass.device, receipts?.length ? { ...note, replyReceipts: receipts } : note, timeout,
+        updated || applied ? { replay: !!updated, report: applied } : undefined)
+    }
     // A retry of the same greeting keeps the report's version in case both replies arrive.
     if (resume && previousReply && previous?.snapshot === snapshot && matchesTaskResume(previousReply.resume, resume, resume.base) &&
-        (previousReply.kind === 'tasks-current' || resume.changes === true)) return sendReport(previousReply)
+        (previousReply.kind === 'tasks-current' || resume.changes === true)) return sendReport(previousReply, previous)
     // A matching base confirms the peer already has this snapshot.
     if (!resume && !receipts?.length && previous?.snapshot === snapshot && (updated || deltaFrom === previous.at)) return
     const { tasks: published, ...publishedSettings } = report
@@ -2469,7 +2481,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     const publication = { at, revision, snapshot, metadata, tasks: published, resumeReply }
     peer.sent = undefined
     peer.unconfirmed = publication
-    await sendReport(note)
+    await sendReport(note, publication)
     if (current()) {
       peer.sent = publication
       peer.unconfirmed = undefined
@@ -2651,69 +2663,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
     return renewal.saving
   }
 
-  private async received(box: Box, receivedAt?: number): Promise<void> {
-    if (this.accountPaused() || this.legacyBinding) return
-    if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
-    const link = this.link
-    const welcome = link?.welcome
-    const book = this.book
-    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
-    const trusted = book.trusted(box.from, this.now)
-    const pass = trusted ?? book.ownerPass(box.from)
-    if (!pass) return
-    let note: Note
-    try { note = openReachNote(this.keyFor(pass), box) } catch { return }
-    if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
-    if (note.kind === 'task-delivery-ack') {
-      if (this.options.cloudflareOnly) this.taskDelivery.confirm(pass.device, note.delivery)
-      return
-    }
-    if (this.options.cloudflareOnly && isTaskDeliveryNote(note) && note.delivery !== undefined) {
-      const received = this.taskDelivery.receive(pass.device, note.delivery)
-      if (!received) return
-      void this.send(pass.device, { kind: 'task-delivery-ack', delivery: received.delivery }).catch(() => undefined)
-      if (!received.first) return
-    }
+  private receiveTaskReport(pass: Pass, note: TaskDeliveryNote): void {
     switch (note.kind) {
-      case 'book': {
-        const newlyTrusted: string[] = []
-        const changed = book.merge(note.book, this.now, newlyTrusted)
-        if (book.wasRemoved(this.identity.device)) return this.letGo()
-        if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
-        const member = book.trusted(pass.device, this.now)
-        if (this.options.cloudflareOnly && member && this.online.has(pass.device))
-          this.taskDelivery.advertise(pass.device, note.taskDelivery === 2)
-        if (pass.role !== 'server' && this.options.tasks && member)
-          this.taskPeer(pass.device).changeOptions = taskChangeOptions(note)
-        const me = book.trusted(this.identity.device, this.now)
-        const incoming = (this.options.cloudflareOnly || (this.options.cloudflareRelay && this.options.kind === 'server')) &&
-          me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
-        const current = me && acceptRelayPass(this.relayPass, pass, me, this.now)
-        if (!changed && (!incoming || incoming.pass === current?.pass)) return
-        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
-        const previousRelayPass = this.relayPass
-        if (incoming) this.relayPass = incoming
-        this.checkRemoteRequests()
-        if ([...this.terminalPeers].some(device => this.book?.wasRemoved(device))) {
-          await this.saveSharingSettings({}).catch(() => undefined)
-        }
-        await this.pruneDeviceAccess()
-        try { await this.saveBook() }
-        catch (error) {
-          if (incoming && this.relayPass === incoming) this.relayPass = previousRelayPass
-          throw error
-        }
-        this.connectCloudflare()
-        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome && !this.accountPaused()) {
-          for (const device of onlineAdditions) {
-            if (!this.online.has(device)) continue
-            this.outbox.wake(device)
-            void this.greet(device)
-          }
-        }
-        this.emit('changed')
-        return
-      }
       case 'tasks': {
         if (this.options.kind === 'server' || pass.role === 'phone' || !taskReportTime(note.at)) return
         const previous = this.remote.get(pass.device)
@@ -2759,6 +2710,76 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere]; termi
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
           this.acceptTaskReport({ ...cached, name: pass.name, role: pass.role, online: true, at: note.at }, note.replyReceipts)
+        return
+      }
+    }
+  }
+
+  private async received(box: Box, receivedAt?: number): Promise<void> {
+    if (this.accountPaused() || this.legacyBinding) return
+    if (!this.identity || box.to !== this.identity.device || this.standing !== 'member') return
+    const link = this.link
+    const welcome = link?.welcome
+    const book = this.book
+    if (!book || link?.state !== 'member' || welcome?.connection !== 'on') return
+    const trusted = book.trusted(box.from, this.now)
+    const pass = trusted ?? book.ownerPass(box.from)
+    if (!pass) return
+    let note: Note
+    try { note = openReachNote(this.keyFor(pass), box) } catch { return }
+    if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
+    if (note.kind === 'task-delivery-ack') {
+      if (this.options.cloudflareOnly) this.taskDelivery.confirm(pass.device, note.delivery, note.appliedAt)
+      return
+    }
+    if (isTaskDeliveryNote(note)) {
+      if (!this.options.cloudflareOnly || note.delivery === undefined) return this.receiveTaskReport(pass, note)
+      const received = this.taskDelivery.receive(pass.device, note.delivery)
+      if (!received) return
+      if (received.first) this.receiveTaskReport(pass, note)
+      const current = this.receivedReports.has(pass.device) && this.remote.get(pass.device)?.at === note.at
+      void this.send(pass.device, { kind: 'task-delivery-ack', delivery: received.delivery, ...(current ? { appliedAt: note.at } : {}) })
+        .catch(() => undefined)
+      return
+    }
+    switch (note.kind) {
+      case 'book': {
+        const newlyTrusted: string[] = []
+        const changed = book.merge(note.book, this.now, newlyTrusted)
+        if (book.wasRemoved(this.identity.device)) return this.letGo()
+        if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
+        const member = book.trusted(pass.device, this.now)
+        if (this.options.cloudflareOnly && member && this.online.has(pass.device))
+          this.taskDelivery.advertise(pass.device, note.taskDelivery === 2, note.taskReportAck === true)
+        if (pass.role !== 'server' && this.options.tasks && member)
+          this.taskPeer(pass.device).changeOptions = taskChangeOptions(note)
+        const me = book.trusted(this.identity.device, this.now)
+        const incoming = (this.options.cloudflareOnly || (this.options.cloudflareRelay && this.options.kind === 'server')) &&
+          me && book.manages(pass.device) ? acceptRelayPass(note.relayPass, pass, me, this.now) : undefined
+        const current = me && acceptRelayPass(this.relayPass, pass, me, this.now)
+        if (!changed && (!incoming || incoming.pass === current?.pass)) return
+        const onlineAdditions = newlyTrusted.filter(device => device !== this.identity?.device && this.online.has(device))
+        const previousRelayPass = this.relayPass
+        if (incoming) this.relayPass = incoming
+        this.checkRemoteRequests()
+        if ([...this.terminalPeers].some(device => this.book?.wasRemoved(device))) {
+          await this.saveSharingSettings({}).catch(() => undefined)
+        }
+        await this.pruneDeviceAccess()
+        try { await this.saveBook() }
+        catch (error) {
+          if (incoming && this.relayPass === incoming) this.relayPass = previousRelayPass
+          throw error
+        }
+        this.connectCloudflare()
+        if (this.book === book && this.link === link && link.state === 'member' && link.welcome === welcome && !this.accountPaused()) {
+          for (const device of onlineAdditions) {
+            if (!this.online.has(device)) continue
+            this.outbox.wake(device)
+            void this.greet(device)
+          }
+        }
+        this.emit('changed')
         return
       }
       case 'want': {

@@ -72,20 +72,25 @@ function pairedPhone(options = {}, hostId = 'host') {
   return { phone, host: host.device, receive, link };
 }
 
-test('the phone acknowledges a replayed task report without applying it twice after reconnect', async () => {
+test('the phone confirms only task reports that are current and usable as a change base', async () => {
   const { phone, host, receive, link } = pairedPhone();
   const delivery = { stream: 's'.repeat(16), sequence: 2 };
-  const report = { kind: 'tasks', at: 2, tasks: [task], delivery };
+  const report = { kind: 'tasks', at: 2, tasks: [{ ...task, updatedAt: 1, commandsRunning: false }], delivery };
+  const missing = { ...delivery, sequence: 3 };
   const accepted = jest.spyOn(phone, 'acceptTaskReport');
   try {
+    await receive(report);
     await receive(report);
     link.emit('online', host, false);
     link.emit('online', host, true);
     await receive(report);
+    await receive({ kind: 'task-changes', at: 4, base: 3, changed: [], order: 'recent', delivery: missing });
     const acks = phone.send.mock.calls.filter(([, note]) => note.kind === 'task-delivery-ack');
     expect(acks).toEqual([
+      [host, { kind: 'task-delivery-ack', delivery, appliedAt: 2 }],
+      [host, { kind: 'task-delivery-ack', delivery, appliedAt: 2 }],
       [host, { kind: 'task-delivery-ack', delivery }],
-      [host, { kind: 'task-delivery-ack', delivery }],
+      [host, { kind: 'task-delivery-ack', delivery: missing }],
     ]);
     expect(accepted).toHaveBeenCalledTimes(1);
   } finally {
