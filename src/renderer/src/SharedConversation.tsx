@@ -317,7 +317,7 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
   const [away, setAway] = useState(false)
   const [earlierState, setEarlierState] = useState<'reading' | 'failed' | 'request-time'>()
   const earlierInFlight = useRef(false)
-  const priorPosition = useRef<{ top: number; height: number; entries: LogEntry[] } | undefined>(undefined)
+  const priorPosition = useRef<{ top: number; height: number; scrollable: boolean; entries: LogEntry[] } | undefined>(undefined)
   const prompts = useMemo(() => promptsOf(entries), [entries])
   const spot = useQuoteSpot(thread, !!onQuote)
   const hasDock = !!dock
@@ -334,23 +334,27 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
     const box = log.current
     if (!box) return
     const prior = priorPosition.current
-    if (prior && prior.entries !== entries) {
+    if (prior) {
+      if (earlierState === 'reading') return
       priorPosition.current = undefined
-      box.scrollTop = prior.top + box.scrollHeight - prior.height
-      const reading = readings.get(key)
-      if (reading) reading.scroll = { top: box.scrollTop, latest: false }
-      return
+      if (prior.entries !== entries) {
+        box.scrollTop = prior.scrollable ? prior.top + box.scrollHeight - prior.height : 0
+        const reading = readings.get(key)
+        if (reading) reading.scroll = { top: box.scrollTop, latest: false }
+        return
+      }
     }
     const place = readings.get(key)?.scroll
     box.scrollTop = place?.latest === false ? place.top : box.scrollHeight
-  }, [entries, key, dockHeight, state, active])
+  }, [entries, key, dockHeight, state, active, earlierState])
   const showEarlier = async (): Promise<void> => {
     const box = log.current
     if (!box || !onEarlier || earlierInFlight.current) return
     earlierInFlight.current = true
     setEarlierState('reading')
     try {
-      priorPosition.current = { top: box.scrollTop, height: box.scrollHeight, entries }
+      const height = box.scrollHeight
+      priorPosition.current = { top: box.scrollTop, height, scrollable: height > box.clientHeight + 1, entries }
       await onEarlier()
       setEarlierState(undefined)
     } catch (error) {
@@ -374,7 +378,8 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
         {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
           {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
         </p>}
-        <Thread entries={entries} confirmedEntries={confirmedEntries} taskKey={taskKey} state={state} active={active} sending={sending} remote readPicture={readPicture} />
+        <Thread entries={entries} confirmedEntries={confirmedEntries} taskKey={taskKey} state={state} active={active} sending={sending}
+          remote readPicture={readPicture} showEarlier={readings.get(key)?.expanded} />
       </div>
       {spot && onQuote && <QuoteFloat spot={spot} onQuote={() => onQuote(spot.text)} />}
       {rail && <ThreadRail prompts={prompts} log={log} onLeaveEnd={() => {

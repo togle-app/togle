@@ -641,9 +641,11 @@ function sentenceOf(rows: readonly LogEntry[], live: boolean, brief = false): Cl
  * they do. While it is the work going on, the line says what it does now and `ticker` (the newest row) shows under it, so that
  * the conversation does not grow with every step.
  */
-function Fold({ keep, clauses, label, live = false, ticker, fresh, children }: { keep: string; clauses: Clause[]; label?: string; live?: boolean; ticker?: ReactNode; fresh?: boolean; children: ReactNode }): ReactNode {
+function Fold({ keep, clauses, label, live = false, ticker, fresh, initiallyOpen = false, children }: {
+  keep: string; clauses: Clause[]; label?: string; live?: boolean; ticker?: ReactNode; fresh?: boolean; initiallyOpen?: boolean; children: ReactNode
+}): ReactNode {
   // Opened or closed as the person left it, when they come back to the task (`keep` says which fold of which task).
-  const [open, setOpen] = useKeptState(`open:fold:${keep}`, false)
+  const [open, setOpen] = useKeptState(`open:fold:${keep}`, initiallyOpen)
   return (
     <div className={`task-steps${open ? ' open' : ''}${fresh ? ' fresh' : ''}`}>
       <button type="button" className="fold-line" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
@@ -1035,7 +1037,7 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
  * what was there when the task opened does not move.)
  */
 export function Thread({ entries, confirmedEntries, state, active = true, taskKey, known = null,
-  stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture }: {
+  stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, showEarlier = false }: {
   entries: LogEntry[]
   confirmedEntries: readonly LogEntry[]
   state: TaskState
@@ -1046,6 +1048,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
   sending?: ReadonlyMap<number, Sending>
   remote?: boolean
   readPicture?: PictureReader
+  showEarlier?: boolean
 }) {
   const now = Date.now()
   const inTurn = state === 'working' || state === 'waiting'
@@ -1112,8 +1115,11 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
       const parts = partsOf(turn.rest)
       const early = parts.slice(0, Math.max(0, parts.length - PARTS_SHOWN))
       if (early.length) {
+        // A page requested by the reader can start partway through a long turn.
+        const reveal = showEarlier && index === 0
         inside.push(
-          <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}`} label="Earlier in this turn" clauses={sentenceOf(early.flatMap((part) => part.run ?? []), false)}>
+          <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}${reveal ? ':shown' : ''}`} initiallyOpen={reveal}
+            label="Earlier in this turn" clauses={sentenceOf(early.flatMap((part) => part.run ?? []), false)}>
             <PartsView parts={early} taskKey={taskKey} live={false} isNew={() => false} remote={remote} />
           </Fold>
         )

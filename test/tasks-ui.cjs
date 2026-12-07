@@ -4738,6 +4738,54 @@ async function checkRemoteEarlierHistory(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteEarlierInLongTurn(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteHistory: true, liveRemoteChat: true, remoteSingleTurn: true })
+  const thread = 'document.querySelector(".task-log")'
+  const earlier = '.task-earlier-turns'
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Write the nightly report')
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachFollowChat')")
+    const [token, , task] = (await ui.calls('reachFollowChat'))[0].args
+    const sendRecent = async first => {
+      const activity = Array.from({ length: 24 }, (_, index) => ({ id: first + index,
+        at: 1_790_000_000_000 + first + index, kind: 'agent', text: `Saved message ${first + index}` }))
+      const report = { kind: 'session', task, activity, usage: { readings: [], limits: [] },
+        history: { session: 's'.repeat(43), recorded: true, earlier: 'a'.repeat(43) } }
+      await ui.evaluate(`window.togleUITest.pushRemoteChat(${JSON.stringify(token)}, ${JSON.stringify(report)})`)
+    }
+    await sendRecent(49)
+    await ui.wait(`${thread}?.innerText.includes('Saved message 72') && ${thread}.innerText.includes('Earlier in this turn')`)
+    assert.equal(await ui.evaluate(`${thread}.scrollHeight === ${thread}.clientHeight`), true, 'the folded conversation fits in its pane')
+    assert.equal(await ui.evaluate(`${thread}.innerText.includes('Saved message 49')`), false, 'ordinary live output stays folded at first')
+    await ui.click(earlier, 'Show earlier')
+    await ui.wait(`document.querySelector('${earlier}')?.disabled`)
+    await sendRecent(50)
+    await ui.wait(`${thread}?.innerText.includes('Saved message 73')`)
+    await ui.evaluate('window.togleUITest.releaseEarlierHistory()')
+    await ui.wait(`${thread}?.innerText.includes('Saved message 25')`)
+    const loaded = await ui.evaluate(`(() => {
+      const box = ${thread}
+      const rows = [...box.querySelectorAll('.task-agent')]
+      const first = rows.find(row => row.textContent === 'Saved message 25').getBoundingClientRect()
+      const viewport = box.getBoundingClientRect()
+      return { count: rows.filter(row => row.textContent === 'Saved message 49').length,
+        visible: first.top >= viewport.top && first.bottom <= viewport.bottom }
+    })()`)
+    assert.deepEqual(loaded, { count: 1, visible: true }, 'the older page is visible and the live update keeps the overlapping message once')
+    await ui.click('.fold-line', 'Earlier in this turn')
+    assert.equal(await ui.evaluate(`${thread}.innerText.includes('Saved message 25')`), false, 'the reader can fold the older part again')
+    await ui.click(earlier, 'Show earlier')
+    await ui.wait(`document.querySelector('${earlier}')?.disabled`)
+    await ui.evaluate('window.togleUITest.releaseEarlierHistory()')
+    await ui.wait(`!document.querySelector('${earlier}') && [...${thread}.querySelectorAll('.task-agent')].some(row => row.textContent === 'Saved message 1')`)
+    assert.equal(await ui.evaluate(`${thread}.scrollTop`), 0, 'loading another page reveals the start of the turn')
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkLiveRemoteChat(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveRemoteChat: true })
   const thread = 'document.querySelector(".task-log")'
@@ -5524,6 +5572,7 @@ app.whenReady().then(async () => {
     await go(checkRemoteViewSwitchKeepsTheScreen)
     await go(checkTerminalRecoversFromDelayedReplies)
     await go(checkRemoteEarlierHistory)
+    await go(checkRemoteEarlierInLongTurn)
     await go(checkLiveRemoteChat)
     await go(checkRemoteChatPreviewIntent)
     await go(checkRemoteChatBatchesUpdates)

@@ -22,6 +22,7 @@ module.exports = function install(fixture) {
   let confirmQueuedReply = () => {}
   let setRemoteTask = () => {}
   let releaseRemoteReply = () => {}
+  let releaseEarlierHistory = () => {}
   let holdTerminalResponse = () => {}
   let releaseTerminalResponse = () => {}
   let finishFolderCreation = () => {}
@@ -691,7 +692,8 @@ module.exports = function install(fixture) {
         const revised = !older && task.line === 'Revised message 72'
         const first = older?.before === 'b'.repeat(43) ? 1 : older ? 25 : revised ? 50 : 49
         const activity = Array.from({ length: 24 }, (_, index) => ({ id: first + index, at: 1_790_000_000_000 + first + index,
-          kind: (first + index) % 2 ? 'you' : 'agent', text: revised && first + index === 72 ? task.line : `Saved message ${first + index}` }))
+          kind: fixture.remoteSingleTurn || (first + index) % 2 === 0 ? 'agent' : 'you',
+          text: revised && first + index === 72 ? task.line : `Saved message ${first + index}` }))
         const cursor = since !== undefined ? activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined
         const updates = since ? activity.filter((_entry, index) => !since.entries.includes(cursor[index])) : activity
         const token = cursor && createHash('sha256').update(JSON.stringify([session, true, cursor])).digest('base64url')
@@ -722,6 +724,7 @@ module.exports = function install(fixture) {
     }
     api.reachSession = async (...args) => {
       const report = await readSession(...args)
+      if (fixture.remoteSingleTurn && args[2]) await new Promise(resolve => { releaseEarlierHistory = resolve })
       if (!fixture.reachTiming || args[2]) return { report }
       await new Promise(resolve => setTimeout(resolve, 100))
       return { report, receivedAt: performance.timeOrigin + performance.now() - 15 }
@@ -1094,6 +1097,7 @@ module.exports = function install(fixture) {
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
+    releaseEarlierHistory: () => releaseEarlierHistory(),
     holdTerminalResponse: op => holdTerminalResponse(op),
     releaseTerminalResponse: error => releaseTerminalResponse(error),
     finishFolderCreation: () => finishFolderCreation(),
