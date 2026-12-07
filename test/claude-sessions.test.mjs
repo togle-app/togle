@@ -11,7 +11,7 @@ const dir = workDir('claude-sessions')
 const claudeHome = path.join(dir, '.claude')
 process.env.CLAUDE_CONFIG_DIR = claudeHome
 
-const { claudeHomes, claudeSessions, withoutSecrets } = await import('./.build/togle.mjs')
+const { ClaudeBackend, claudeHomes, claudeSessions, withoutSecrets } = await import('./.build/togle.mjs')
 
 const write = (file, records, at) => {
   mkdirSync(path.dirname(file), { recursive: true })
@@ -68,6 +68,35 @@ test('a command they ran with words after it is what they asked; a first request
   const [newest, next] = await claudeSessions()
   assert.equal(newest.title, 'The login button overlaps the logo on mobile, see the screenshot.')
   assert.equal(next.title, '/fix-issue SSO login fails for Okta users')
+})
+
+test('Claude print-mode runs stay out of both the saved and live Agents lists', async () => {
+  const project = path.join(claudeHome, 'projects', 'review')
+  const [manual, resumed, running, completed] = [7, 8, 9, 'a'].map(id)
+  const prompt = 'Review only. Check the changes.'
+  const save = (session, rows, day) => write(path.join(project, `${session}.jsonl`), rows, `2026-10-${day}T12:00:00.000Z`)
+  save(manual, [said(manual, prompt, { entrypoint: 'cli' })], 26)
+  save(resumed, [said(resumed, prompt, { entrypoint: 'sdk-cli' }), said(resumed, 'Continue this review.', { entrypoint: 'cli' })], 27)
+  save(running, [said(running, prompt, { entrypoint: 'sdk-cli' })], 28)
+  save(completed, [said(completed, prompt, { entrypoint: 'sdk-cli' }), replied(completed, 'The checks passed.')], 29)
+
+  const backend = new ClaudeBackend({
+    told: () => undefined,
+    live: async () => [
+      { sessionId: running, kind: 'interactive', status: 'busy', pid: 42 },
+      { sessionId: manual, kind: 'interactive', status: 'busy', pid: 43 }
+    ]
+  })
+  try {
+    const recent = await claudeSessions(2)
+    assert.deepEqual(recent.map(session => session.id), [resumed, manual])
+    const tasks = await backend.list()
+    assert.deepEqual(tasks.slice(0, 2).map(task => task.id), [resumed, manual])
+    assert.equal(tasks.find(task => task.id === manual)?.state, 'working')
+    assert.ok(!tasks.some(task => task.id === running || task.id === completed))
+  } finally {
+    await backend.close()
+  }
 })
 
 test('keys, tokens and passwords come out; numbers and words that look like them stay', () => {

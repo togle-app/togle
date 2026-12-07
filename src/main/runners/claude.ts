@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
 import type { SessionHandoff } from '@shared/reach'
-import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessions, claudeStep, claudeWrittenAt } from './claude-sessions'
+import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessionListing, claudeStep, claudeWrittenAt } from './claude-sessions'
 import { HookServer, type HookTarget } from './claude-hooks'
 import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
 import { claudeConfigDir, withoutStoppedAliases, withShells } from './claude-registry'
@@ -144,10 +144,6 @@ export async function findClaude(): Promise<string | null> {
     if (await exists(native)) return native
   }
   return null
-}
-
-async function storedSessions(): Promise<StoredSession[]> {
-  return (await claudeSessions(100)).map((session) => ({ id: session.id, title: session.title, ...(session.asked ? { asked: session.asked } : {}), cwd: session.cwd ?? '', updatedAt: session.updatedAt }))
 }
 
 /** A task Togle ran and that goes on without it: what is needed to hear it and to open it again. */
@@ -342,10 +338,15 @@ export class ClaudeBackend implements Backend {
   async list(): Promise<TaskInfo[]> {
     await this.ready()
     const reported = await this.rows(1_500).catch(() => [] as AgentRow[])
-    const stored = await (this.options.stored ?? storedSessions)().catch(() => [] as StoredSession[])
-    const rows = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, new Set(stored.map(session => session.id)))
+    const reportedIds = new Set(reported.flatMap(row => row.sessionId ? [row.sessionId] : []))
+    const { saved, nonInteractive } = this.options.stored
+      ? { saved: await this.options.stored().catch(() => []), nonInteractive: undefined }
+      : await claudeSessionListing(100, reportedIds).catch(() => ({ saved: [], nonInteractive: undefined }))
+    const savedIds = new Set([...saved.map(session => session.id), ...(nonInteractive ?? [])])
+    const current = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, savedIds)
+    const rows = current.filter(row => !row.sessionId || !nonInteractive?.has(row.sessionId))
     const found = new Map<string, TaskInfo>()
-    for (const session of stored) found.set(session.id, { id: session.id, runner: 'claude', title: session.title, ...(session.asked ? { asked: session.asked } : {}), folder: session.cwd, state: 'idle', updatedAt: session.updatedAt })
+    for (const session of saved) found.set(session.id, { id: session.id, runner: 'claude', title: session.title, ...(session.asked ? { asked: session.asked } : {}), folder: session.cwd ?? '', state: 'idle', updatedAt: session.updatedAt })
     // One session can be listed twice: as a background session that was stopped, and as the program in a terminal that has
     // it open now. The program that runs is the one to take over, and the background session is the one that opens after.
     for (const row of [...rows.filter(isJob), ...rows.filter((candidate) => !isJob(candidate))]) {

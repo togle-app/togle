@@ -21,6 +21,8 @@ export interface ClaudeSession {
   updatedAt: number
 }
 
+type SessionEntry = ClaudeSession | { id: string; nonInteractive: true }
+
 // The newest sessions looked at.
 const SCANNED = 200
 // Read from each end of a session file: its start (the folder, what was asked first) and its end (its title as it is now).
@@ -294,21 +296,24 @@ function lastSummary(raw: string): string {
   }
 }
 
-/** What a session's first lines say: which session, where it worked, what was asked first. */
-function claudeStart(lines: string[], file: string): { id: string; cwd?: string; first: string } {
-  const start = { id: path.basename(file, '.jsonl'), cwd: undefined as string | undefined, first: '' }
+/** Which session it was, where it worked, and how its first prompt was given. */
+function claudeStart(lines: string[], file: string) {
+  const start = { id: path.basename(file, '.jsonl'), cwd: undefined as string | undefined, first: '', entrypoint: '' }
   for (const line of lines) {
     const r = parse(line)
     if (!r) continue
     if (!start.cwd && str(r.cwd)) start.cwd = str(r.cwd)
     if (str(r.sessionId)) start.id = str(r.sessionId)
-    if (!start.first && said(r)) start.first = theirWords(textOf((r.message as Json).content))
+    if (!start.first && said(r)) {
+      start.first = theirWords(textOf((r.message as Json).content))
+      start.entrypoint = str(r.entrypoint)
+    }
     if (start.cwd && start.first) break
   }
   return start
 }
 
-async function entryOf(file: string, size: number, mtime: number): Promise<ClaudeSession | null> {
+async function entryOf(file: string, size: number, mtime: number): Promise<SessionEntry | null> {
   const head = await readEnd(file, size, 'head', HEAD_BYTES)
   let tail = head
   for (const bytes of TAIL_BYTES) {
@@ -321,6 +326,11 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Claud
   if (!start.first && size > HEAD_BYTES) start = claudeStart(await startLines(file, START_BYTES, LONGEST_LINE), file)
   // A session where nothing was asked yet (opened and closed) is not listed.
   if (!start.first) return null
+  // Print-mode runs save a transcript and can appear as interactive in the live registry. A later terminal reply makes it a conversation.
+  if (start.entrypoint === 'sdk-cli' && !tail.lines.some(line => {
+    const row = parse(line)
+    return row?.entrypoint === 'cli' && row.sessionId === start.id && said(row)
+  })) return { id: start.id, nonInteractive: true }
   // Its title as it is now: one they gave it (/rename), wherever it was written (Claude Code goes on writing its own
   // titles after it), else the one Claude Code wrote, else what was asked first.
   const title = oneLine(withoutSecrets((lastField(tail.raw, 'customTitle') || lastField(head.raw, 'customTitle') || titleIn(tail.raw) || titleIn(head.raw) || start.first).slice(0, 2000)), TITLE_CHARS)
@@ -329,7 +339,7 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Claud
 }
 
 // List entries by file, as long as the file is the same: a list asked for again reads only what changed.
-const entries = new Map<string, { stamp: string; entry: ClaudeSession | null }>()
+const entries = new Map<string, { stamp: string; entry: SessionEntry | null }>()
 
 async function filesIn(dir: string, depth: number, match: RegExp): Promise<string[]> {
   const items = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
@@ -1076,10 +1086,10 @@ export async function claudeStep(id: string, more: string): Promise<string | nul
 }
 
 /**
- * Claude Code's sessions on this PC, newest first (the newest `limit`). One session in two folders (a copy of ~/.claude
- * kept beside it) is listed once: the copy written in last.
+ * The newest `limit` saved conversations and the print-mode sessions to omit from live rows.
+ * When a session has more than one transcript, use the most recently written copy.
  */
-export async function claudeSessions(limit = 100): Promise<ClaudeSession[]> {
+export async function claudeSessionListing(limit = 100, reported?: ReadonlySet<string>) {
   const files: string[] = []
   for (const home of await claudeHomes()) files.push(...(await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)))
   const stated = (
@@ -1094,7 +1104,12 @@ export async function claudeSessions(limit = 100): Promise<ClaudeSession[]> {
     .sort((a, b) => b.mtime - a.mtime)
   const found: ClaudeSession[] = []
   const seen = new Set<string>()
-  for (const c of stated.slice(0, SCANNED)) {
+  const nonInteractive = new Set<string>()
+  for (const [index, c] of stated.entries()) {
+    const recent = index < SCANNED && found.length < limit
+    if (!recent && !reported?.size) break
+    // Classify live rows even when their transcripts fall outside the saved list.
+    if (!recent && !reported?.has(path.basename(c.file).replace(/\.jsonl$/i, ''))) continue
     const stamp = `${c.size}:${Math.round(c.mtime)}`
     let entry = entries.get(c.file)?.stamp === stamp ? entries.get(c.file)!.entry : undefined
     if (entry === undefined) {
@@ -1103,8 +1118,12 @@ export async function claudeSessions(limit = 100): Promise<ClaudeSession[]> {
     }
     if (!entry || seen.has(entry.id)) continue
     seen.add(entry.id)
-    found.push(entry)
-    if (found.length >= limit) break
+    if ('nonInteractive' in entry) nonInteractive.add(entry.id)
+    else if (recent) found.push(entry)
   }
-  return found
+  return { saved: found, nonInteractive }
+}
+
+export async function claudeSessions(limit = 100): Promise<ClaudeSession[]> {
+  return (await claudeSessionListing(limit)).saved
 }
