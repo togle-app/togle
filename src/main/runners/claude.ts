@@ -201,6 +201,7 @@ export class ClaudeBackend implements Backend {
   private adopt?: (task: TaskHandle) => void
   private rowsAt: { at: number; rows: AgentRow[] } | null = null
   private asking: Promise<AgentRow[]> | null = null
+  private readonly usageSessionId = randomUUID()
   private timer: NodeJS.Timeout | null = null
   private soon: NodeJS.Timeout | null = null
   private closed = false
@@ -266,7 +267,7 @@ export class ClaudeBackend implements Backend {
     // This read-only control request never starts a model turn.
     const output = await new Promise<string>((resolve, reject) => {
       const child = execFile(file, [...args, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-        '--no-session-persistence', '--strict-mcp-config', '--tools', '', '--settings', '{"disableAllHooks":true}'],
+        '--session-id', this.usageSessionId, '--no-session-persistence', '--strict-mcp-config', '--tools', '', '--settings', '{"disableAllHooks":true}'],
         { cwd: os.tmpdir(), env: claudeEnv(this.options.env ?? process.env), windowsHide: true, timeout: 20_000, maxBuffer: 2 * 1024 * 1024 },
         (err, stdout) => err ? reject(err) : resolve(stdout))
       child.stdin?.on('error', () => undefined)
@@ -333,6 +334,8 @@ export class ClaudeBackend implements Backend {
           // What the list calls busy while only a command in the background runs is told apart by the program's own record (claude-registry.ts).
           rows = await withShells(claudeConfigDir(this.options.env ?? process.env), list(JSON.parse(out.out) as unknown).map(rec).map(rowOf), this.options.jobsFolder)
         }
+        // Claude Code registers the usage process while it runs, even with session persistence off.
+        rows = rows.filter(row => row.sessionId !== this.usageSessionId)
         const owns = this.options.ownsProcess
         if (owns) {
           const available = await Promise.all(rows.map(row => isJob(row) && row.pid ? owns(row.pid) : true))

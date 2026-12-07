@@ -5,7 +5,7 @@ import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { hermesMeters } from './.build/togle.mjs'
 import path from 'node:path'
-import { claudePlan, codexPlan, codexThreadCost, codexThreadTokens, formatAgentMoney, HermesBackend, hermesPlan, hermesHistoryUsage, hermesSessionUsage, phoneReport, resetCountdown, RunnerHub, SessionCosts, TranscriptUsage } from './.build/togle.mjs'
+import { ClaudeBackend, claudePlan, codexPlan, codexThreadCost, codexThreadTokens, formatAgentMoney, HermesBackend, hermesPlan, hermesHistoryUsage, hermesSessionUsage, phoneReport, resetCountdown, RunnerHub, SessionCosts, TranscriptUsage } from './.build/togle.mjs'
 
 test('a first Chat read can show live rows while saved history is held', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 })
@@ -124,6 +124,43 @@ test('subscription meters use the reported duration, usage and reset, including 
   assert.deepEqual(claudePlan({ rate_limits: { five_hour: { utilization: 0 }, seven_day: { utilization: null } } }), [])
   assert.deepEqual(hermesPlan({ provider: 'openai-codex', windows: [{ label: 'Session', used_percent: 50 }, { label: 'Weekly', used_percent: 11 }] }),
     [{ label: 'weekly', usedPercent: 11 }])
+})
+
+test('Claude usage checks stay out of Agents even when Claude lists them as live sessions', async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'togle-claude-usage-'))
+  const sessionFile = path.join(home, 'usage-session')
+  const cli = `
+    const args = process.argv.slice(1)
+    if (args[0] === 'auth') {
+      console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
+    } else {
+      const id = args.includes('--session-id') ? args[args.indexOf('--session-id') + 1] : 'unmarked-usage-session'
+      require('node:fs').writeFileSync(process.env.TEST_CLAUDE_USAGE_SESSION, id)
+      process.stdin.once('data', input => {
+        const request = JSON.parse(input)
+        if (request.request.subtype !== 'get_usage') process.exit(1)
+        console.log(JSON.stringify({ type: 'control_response', response: { request_id: request.request_id, subtype: 'success',
+          response: { rate_limits: { seven_day: { utilization: 24 } } } } }))
+      })
+    }
+  `
+  const row = { kind: 'interactive', status: 'idle', cwd: os.tmpdir(), pid: 42 }
+  const backend = new ClaudeBackend({
+    command: [process.execPath, '-e', cli, '--'],
+    env: { ...process.env, CLAUDE_CONFIG_DIR: home, TEST_CLAUDE_USAGE_SESSION: sessionFile },
+    told() {}, stored: async () => [],
+    live: async () => [
+      { ...row, sessionId: await fs.readFile(sessionFile, 'utf8'), name: 'temp-8a' },
+      { ...row, sessionId: 'real-session', name: 'temp-7b', pid: 43 }
+    ]
+  })
+  t.after(async () => {
+    await backend.close()
+    await fs.rm(sessionFile, { force: true })
+    await fs.rmdir(home)
+  })
+  assert.deepEqual(await backend.limits(), [{ label: 'weekly', usedPercent: 24 }])
+  assert.deepEqual((await backend.list()).map(task => task.title), ['temp-7b'])
 })
 
 test('Hermes separates a ChatGPT subscription and Kimi API calls within one session and across its history', () => {
