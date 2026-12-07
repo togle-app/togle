@@ -12,8 +12,9 @@ import { TASK_WORDS, type RunnerKind, type TaskInfo } from '@shared/runner'
 import { commandWords, exists, forCmd, whereIs } from './acp'
 import { endTree } from './process-tree'
 import { TaskBase } from './task-base'
-import { safeCut, TerminalModes } from './terminal-modes'
-import type { Backend, Detected, StartOptions, TaskHandle, TerminalSide } from './types'
+import { safeCut, TerminalModes, unfinishedTerminalSequence } from './terminal-modes'
+import { TerminalScreen } from './terminal-screen'
+import type { Backend, Detected, StartOptions, TaskHandle, TerminalSide, TerminalSnapshot } from './types'
 
 /** Part of what a terminal printed, as the window is sent it: `at` is where it starts among all the terminal printed. */
 export interface TerminalChunk {
@@ -247,6 +248,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
   private readonly modesBefore = new TerminalModes()
   // The modes the program has set now (all it printed is read for them): whether it asked that a paste is marked as one.
   private readonly modesNow = new TerminalModes()
+  private readonly screenBuffer: TerminalScreen
   /**
    * Whether a long reply from Chat is pasted into this screen (see `replyKeys`). Only for a program whose way with a paste was measured: Claude Code's
    * screen. Another program gets the reply typed, as before.
@@ -285,6 +287,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     this.title = title
     this.folder = folder
     this.words = words
+    this.screenBuffer = new TerminalScreen(term.cols || 120, term.rows || 32)
     term.onData((data) => this.printedMore(data))
     term.onExit(({ exitCode, signal }) => this.exited(exitCode, signal))
     this.setBase('working')
@@ -306,6 +309,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
 
   private printedMore(data: string): void {
     this.lastPrinted = Date.now()
+    this.screenBuffer.write(data)
     this.modesNow.feed(data)
     const all = this.output + data
     if (all.length > KEEP) {
@@ -339,6 +343,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     if (this.ended) return
     this.ended = true
     this.flush()
+    this.screenBuffer.close()
     release(this.term)
     this.gone()
     // Let go (or its agent removed): stopped.
@@ -373,6 +378,13 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     return { text: (gone ? this.modesBefore.restore() : '') + this.output, end: this.printed, start: this.printed - this.output.length }
   }
 
+  async snapshot(): Promise<TerminalSnapshot | undefined> {
+    const end = this.printed
+    const continuation = this.modesNow.mouseEncoding() + unfinishedTerminalSequence(this.output)
+    const text = await this.screenBuffer.read()
+    return text === undefined ? undefined : { text: text + continuation, end }
+  }
+
   write(data: string): void {
     if (!this.ended) this.term.write(data)
   }
@@ -381,6 +393,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     if (this.ended) return
     try {
       this.term.resize(cols, rows)
+      this.screenBuffer.resize(cols, rows)
     } catch {
       // It ended as it was resized.
     }

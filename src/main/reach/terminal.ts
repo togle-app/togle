@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
+import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_SCREEN_BYTES, TERMINAL_SCREEN_CHUNK, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
 import { safeCut, TerminalModes } from '../runners/terminal-modes'
+import type { TerminalSnapshot } from '../runners/types'
 import { CourierError } from './link'
 
 // Leave relay capacity for keystrokes, keepalives and other device traffic during a burst of output.
@@ -14,6 +16,7 @@ export interface HostedTerminal {
   stream?: string
   active(): boolean
   read(): { text: string; end: number; start?: number }
+  snapshot?(): Promise<TerminalSnapshot | undefined>
   onOutput?(listener: () => void): () => void
   write(text: string): void
   resize(cols: number, rows: number): void
@@ -47,6 +50,7 @@ type Lease = {
   expires: number
   pending: Map<number, PendingSync>
   outputReceipts: boolean
+  screenCompression: boolean
   output?: Output
   timer?: ReturnType<typeof setTimeout>
 }
@@ -64,6 +68,15 @@ function recentTerminalData(text: string): string {
   return modes.restore() + text.slice(cut)
 }
 
+export function expandTerminalFrame(frame: RemoteTerminalFrame): RemoteTerminalFrame | undefined {
+  if (!frame.compressed) return frame
+  try {
+    const data = inflateRawSync(Buffer.from(frame.data, 'base64'), { maxOutputLength: TERMINAL_SCREEN_BYTES }).toString('utf8')
+    const { compressed: _compressed, ...view } = frame
+    return { ...view, data }
+  } catch { return undefined }
+}
+
 /** One remote desktop holds the keyboard on a host. Output is paged from the same buffer as the local terminal. */
 export class TerminalHost {
   private held?: Lease
@@ -71,7 +84,7 @@ export class TerminalHost {
   private nextOutputAt = 0
 
   async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string,
-    outputReceipts = false): Promise<RemoteTerminalFrame> {
+    outputReceipts = false, screenCompression = false): Promise<RemoteTerminalFrame> {
     this.check()
     // An automatic reopen may only replace a recently expired lease. It must never take over an active terminal.
     if (resume !== undefined && (this.held || !this.canResume(device, resume)))
@@ -79,7 +92,8 @@ export class TerminalHost {
     if (this.held?.device === device && this.held.access) this.close()
     if (this.held) throw new Error('A desktop is already using this host’s terminal.')
     this.expired = undefined
-    const lease: Lease = { device, id: randomBytes(16).toString('base64url'), sequence: 0, expires: 0, pending: new Map(), outputReceipts }
+    const lease: Lease = { device, id: randomBytes(16).toString('base64url'), sequence: 0, expires: 0, pending: new Map(),
+      outputReceipts, screenCompression }
     this.held = lease
     this.refresh(lease, 20_000)
     try {
@@ -92,8 +106,10 @@ export class TerminalHost {
       const stream = access.terminal.stream
       const from = cursor && cursor.stream === stream ? cursor.from : undefined
       const returning = from !== undefined || access.terminal.firstReader === false
+      const frame = await this.resumeFrame(lease, from, returning ? TERMINAL_CHUNK : undefined)
+      this.leaseOf(device, lease.id)
       return {
-        ...this.frame(lease, from, returning ? TERMINAL_CHUNK : undefined), read: true, pipelined: true,
+        ...frame, read: true, pipelined: true,
         ...(access.terminal.onOutput ? { streaming: true, watchOnSync: true, ...(outputReceipts ? { outputReceipts: true } : {}) } : {}),
         ...(access.sized ? { sized: true } : {}),
         ...(stream ? { stream } : {})
@@ -195,17 +211,23 @@ export class TerminalHost {
       output.timer.unref?.()
       return
     }
+    output.sending = true
+    const from = output.from
     let frame: RemoteTerminalFrame
     try {
-      frame = this.frame(lease, output.from, receipts ? TERMINAL_BACKLOG_LIMIT : undefined)
+      const prepared = this.resumeFrame(lease, from, receipts ? TERMINAL_BACKLOG_LIMIT : undefined)
+      frame = prepared instanceof Promise ? await prepared : prepared
     } catch {
+      output.sending = false
       if (this.held === lease && lease.output === output) this.close()
       return
     }
-    if (!frame.data && !frame.reset) return
-    output.sending = true
+    if (this.held !== lease || lease.output !== output || output.from !== from || (!frame.data && !frame.reset)) {
+      output.sending = false
+      if (output.from !== from) void this.push(lease, output)
+      return
+    }
     this.nextOutputAt = performance.now() + TERMINAL_OUTPUT_INTERVAL_MS
-    const from = output.from
     const applied = receipts && new Promise<void>(resolve => {
       receipts.pending.push({ next: frame.next, sentAt: performance.now(), settle: resolve })
       output.from = frame.next
@@ -338,8 +360,29 @@ export class TerminalHost {
     lease.timer.unref?.()
   }
 
-  private frame(lease: Lease, from: number | undefined, backlogLimit?: number): RemoteTerminalFrame {
-    const { text, end, start = Math.max(0, end - text.length) } = lease.access!.terminal.read()
+  private resumeFrame(lease: Lease, from: number | undefined, limit?: number): RemoteTerminalFrame | Promise<RemoteTerminalFrame> {
+    const terminal = lease.access!.terminal
+    const printed = terminal.read()
+    const start = printed.start ?? Math.max(0, printed.end - printed.text.length)
+    const reset = from === undefined || from < start || from > printed.end
+    const tooFar = limit !== undefined && printed.end - (reset ? start : from) > limit
+    if (!terminal.snapshot || (!tooFar && (!reset || start === 0))) return this.frame(lease, from, limit, printed)
+    return terminal.snapshot().then(snapshot => {
+      this.leaseOf(lease.device, lease.id)
+      if (snapshot && snapshot.end >= printed.end) {
+        const screen = { lease: lease.id, next: snapshot.end, end: snapshot.end, reset: true } as const
+        if (snapshot.text.length <= TERMINAL_CHUNK) return { ...screen, data: snapshot.text }
+        if (lease.screenCompression && Buffer.byteLength(snapshot.text) <= TERMINAL_SCREEN_BYTES) {
+          const data = deflateRawSync(snapshot.text, { level: 3 }).toString('base64')
+          if (data.length <= TERMINAL_SCREEN_CHUNK) return { ...screen, data, compressed: true }
+        }
+      }
+      return this.frame(lease, from, limit)
+    })
+  }
+
+  private frame(lease: Lease, from: number | undefined, backlogLimit?: number, printed = lease.access!.terminal.read()): RemoteTerminalFrame {
+    const { text, end, start = Math.max(0, end - text.length) } = printed
     const reset = from === undefined || from < start || from > end
     const at = reset ? start : from
     if (backlogLimit !== undefined && end - at > backlogLimit) {

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import headless from '@xterm/headless'
 const T = await import('./.build/togle.mjs')
 
 // An agent without ACP, run in a real pseudo-terminal (node-pty) by the hub: the stand-in in fake-terminal-agent.mjs.
@@ -221,6 +222,56 @@ test('reopening a remote terminal jumps over a large backlog and follows live ou
   const withoutCursor = await open()
   assert.equal(withoutCursor.data, modes + plainTail)
   assert.equal(withoutCursor.next, withoutCursor.end)
+})
+
+test('a remote terminal restores rows that a busy agent has not redrawn', async t => {
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  const pty = {
+    pid: 1, cols: 120, rows: 32, onData(listen) { this.print = listen },
+    onExit(listen) { this.finish = listen }, write() {}, resize() {}, kill() {}
+  }
+  const task = new T.TerminalTask('term-fake', 'partial-screen', 'Partial screen', scratch(), 'Fake', pty, undefined, () => {}, () => {})
+  t.after(() => pty.finish({ exitCode: 0 }))
+  const open = cursor => host.open('desktop', async () => ({
+    allowed: () => true,
+    terminal: {
+      active: () => true, stream: 't'.repeat(22), firstReader: !cursor,
+      read: () => task.read(), snapshot: () => task.snapshot?.(),
+      onOutput: listener => task.onOutput(listener), write() {}, resize() {}, close() {}
+    }
+  }), cursor)
+  pty.print('\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[HReview summary\r\nWork to keep on screen\x1b[31;1HReady')
+  const first = await open()
+  host.release('desktop', first.lease)
+  pty.print('\x1b[31;1H\x1b[2KShell is still working'.repeat(18_000))
+  pty.print('\x1b[31;1H\x1b[2KChecks complete\x1b[31;1H\x1b[38;5;')
+  assert.ok(task.read().start > first.next, 'the terminal already discarded its original drawing commands')
+
+  const restored = await open({ stream: first.stream, from: first.next })
+  assert.equal(restored.reset, true)
+  assert.equal(restored.next, task.read().end)
+  assert.match(restored.data, /Review summary/)
+  assert.match(restored.data, /Work to keep on screen/)
+  assert.match(restored.data, /Checks complete/)
+  assert.doesNotMatch(restored.data, /Shell is still working/)
+  assert.match(restored.data, /\x1b\[\?2004h/)
+  assert.ok(restored.data.length < 1000, 'reopening sends one current screen')
+
+  const screen = new headless.Terminal({ cols: pty.cols, rows: pty.rows, allowProposedApi: true })
+  t.after(() => screen.dispose())
+  const draw = data => new Promise(resolve => screen.write(data, resolve))
+  await draw(restored.data)
+  assert.equal(screen.buffer.active.getLine(0).translateToString(true), 'Review summary')
+  assert.equal(screen.buffer.active.getLine(1).translateToString(true), 'Work to keep on screen')
+  assert.equal(screen.buffer.active.getLine(30).translateToString(true), 'Checks complete')
+
+  pty.print('45m\x1b[2KNew output')
+  const live = host.read('desktop', { op: 'read', lease: restored.lease, from: restored.next })
+  assert.equal(live.data, '45m\x1b[2KNew output')
+  await draw(live.data)
+  assert.equal(screen.buffer.active.getLine(30).translateToString(true), 'New output')
+  assert.equal(screen.buffer.active.getLine(30).getCell(0).getFgColor(), 45, 'a split escape sequence still applies to live output')
 })
 
 test('a failed terminal output delivery is retried on the same lease', async t => {

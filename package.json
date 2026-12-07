@@ -84,7 +84,9 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.2.0",
     "@noble/curves": "2.4.0",
+    "@xterm/addon-serialize": "0.14.0",
     "@xterm/addon-web-links": "0.12.0",
+    "@xterm/headless": "6.0.0",
     "entities": "9.0.0",
     "jszip": "^3.10.2",
     "koffi": "^3.3.3",

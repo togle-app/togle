@@ -49,7 +49,17 @@ export class TerminalModes {
     const rest = [...this.on.keys()].filter((mode) => !OTHER_SCREEN.includes(mode))
     return (other ? '\x1b[?1049h' : '') + rest.map((mode) => `\x1b[?${mode}h`).join('')
   }
+
+  /** Mouse protocol extensions are separate from the tracking mode a rendered screen records. */
+  mouseEncoding(): string {
+    return [...this.on.keys()].filter(mode => mode === 1005 || mode === 1006 || mode === 1015 || mode === 1016)
+      .map(mode => '\x1b[?' + mode + 'h').join('')
+  }
 }
+
+/** A pending control string must be started again before the next bytes arrive after a screen reset. */
+export const unfinishedTerminalSequence = (text: string): string =>
+  /\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*(?:\x1b)?|[ -/]*)$/.exec(text)?.[0] ?? ''
 
 /**
  * Where to cut `text` to keep its end, when `cut` characters of its start are to go: not in the middle of a sequence (the part kept

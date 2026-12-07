@@ -1,7 +1,7 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
 export type RemoteTerminalRequest =
-  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string; size?: TerminalSize; outputReceipts?: true }
-  | { op: 'open'; review: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true }
+  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string; size?: TerminalSize; outputReceipts?: true; screenCompression?: true }
+  | { op: 'open'; review: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true; screenCompression?: true }
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
   | { op: 'keep'; lease: string; from: number; queued?: true }
@@ -15,6 +15,8 @@ export interface RemoteTerminalFrame {
   next: number
   end: number
   reset?: true
+  /** A full screen encoded as base64 deflate data. Live PTY output stays uncompressed. */
+  compressed?: true
   reply?: true
   /** Opens an independent output read while keyboard input is in flight. */
   read?: true
@@ -36,6 +38,8 @@ export type TerminalSize = { cols: number; rows: number }
 
 // Also leave space for JSON escaping and the relay's encrypted envelope.
 export const TERMINAL_CHUNK = 12_000
+export const TERMINAL_SCREEN_CHUNK = 4 * TERMINAL_CHUNK
+export const TERMINAL_SCREEN_BYTES = 384 * 1024
 export const TERMINAL_INPUT = 12_000
 export const TERMINAL_INPUT_WINDOW = 6
 // Leave room for a keep reply and its retry, even when nearly the full request timeout passes twice.
@@ -54,7 +58,8 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   if (!value || typeof value !== 'object') return false
   const given = value as Record<string, unknown>
   if (given.op === 'open') {
-    if (given.outputReceipts !== undefined && given.outputReceipts !== true) return false
+    if ((given.outputReceipts !== undefined && given.outputReceipts !== true) ||
+        (given.screenCompression !== undefined && given.screenCompression !== true)) return false
     if ('review' in given) return typeof given.review === 'string' && /^[a-f0-9]{24}$/.test(given.review) &&
       given.task === undefined && given.cursor === undefined && given.resume === undefined && given.size === undefined
     const cursor = given.cursor as Partial<TerminalCursor> | null | undefined
@@ -75,8 +80,10 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
 export function terminalFrame(value: unknown): value is RemoteTerminalFrame {
   if (!value || typeof value !== 'object') return false
   const frame = value as Partial<RemoteTerminalFrame>
-  return terminalId(frame.lease) && typeof frame.data === 'string' && frame.data.length <= TERMINAL_CHUNK + 256 &&
+  const dataLimit = frame.compressed === true ? TERMINAL_SCREEN_CHUNK : TERMINAL_CHUNK + 256
+  return terminalId(frame.lease) && typeof frame.data === 'string' && frame.data.length <= dataLimit &&
     counter(frame.next) && counter(frame.end) && frame.end >= frame.next &&
+    (frame.compressed === undefined || (frame.compressed === true && frame.reset === true && frame.next === frame.end && frame.reply === undefined)) &&
     (frame.reset === undefined || frame.reset === true) && (frame.reply === undefined || frame.reply === true) &&
     (frame.read === undefined || frame.read === true) && (frame.pipelined === undefined || frame.pipelined === true) &&
     (frame.streaming === undefined || frame.streaming === true) && (frame.watchOnSync === undefined || frame.watchOnSync === true) &&

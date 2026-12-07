@@ -60,6 +60,7 @@ try {
   const nodeLicense = process.env.TOGLE_NODE_LICENSE || path.resolve(path.dirname(process.execPath), '../LICENSE')
   await fs.copyFile(nodeLicense, path.join(staged, 'Node-LICENSE'))
   await fs.copyFile(path.join(root, 'LICENSE'), path.join(staged, 'LICENSE'))
+  await fs.copyFile(path.join(root, 'resources/licenses/xterm.txt'), path.join(staged, 'xterm-LICENSE'))
   for (const name of ['@noble/curves', '@noble/hashes', 'ws', 'entities', 'marked']) {
     const license = path.join(root, 'node_modules', name, 'LICENSE')
     try {

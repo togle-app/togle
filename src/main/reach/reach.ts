@@ -37,7 +37,7 @@ import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, rec
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
-import { TerminalHost, type HostedTerminal } from './terminal'
+import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource } from './attachments'
@@ -1651,7 +1651,8 @@ export class Reach extends EventEmitter<{
       }
     }
     const id = randomBytes(16).toString('base64url')
-    const note: Note = { kind: 'terminal-request', id, request, at: this.now }
+    const outgoing: RemoteTerminalRequest = request.op === 'open' ? { ...request, screenCompression: true } : request
+    const note: Note = { kind: 'terminal-request', id, request: outgoing, at: this.now }
     if (request.op === 'receipt') {
       if (this.terminalStreams.get(device) === request.lease) await this.send(device, note, 2_000)
       return
@@ -1679,7 +1680,8 @@ export class Reach extends EventEmitter<{
     if (!pending) return
     this.terminalReads.delete(id)
     clearTimeout(pending.timer)
-    if (terminalFrame(frame) && this.terminalLink(pending.device)) pending.resolve(frame)
+    const output = terminalFrame(frame) && this.terminalLink(pending.device) ? expandTerminalFrame(frame) : undefined
+    if (output) pending.resolve(output)
     else pending.reject(new Error(error || TERMINAL_DISCONNECTED))
   }
 
@@ -1935,7 +1937,7 @@ export class Reach extends EventEmitter<{
         if (!sameConnection() || !allowed()) throw new Error('Terminal access ended on the host.')
         const terminal = await this.options.tasks!.terminal!(task.key, task.folder, request.size)
         return { terminal, allowed, sized: request.size !== undefined }
-      }, request.cursor, request.resume, request.outputReceipts === true)
+      }, request.cursor, request.resume, request.outputReceipts === true, request.screenCompression === true)
       if (!canOpen()) {
         this.terminalHost.release(pass.device, frame.lease)
         throw new Error('Terminal access ended on the host.')
@@ -2933,10 +2935,13 @@ export class Reach extends EventEmitter<{
         if (typeof note.id === 'string' && this.terminalReads.get(note.id)?.device === pass.device)
           this.finishTerminalRead(note.id, note.frame, typeof note.error === 'string' ? note.error.slice(0, 240) : undefined)
         return
-      case 'terminal-output':
-        if (this.terminalLink(pass.device) && terminalFrame(note.frame) && this.terminalStreams.get(pass.device) === note.frame.lease)
-          this.emit('terminalOutput', pass.device, note.frame)
+      case 'terminal-output': {
+        if (this.terminalLink(pass.device) && terminalFrame(note.frame) && this.terminalStreams.get(pass.device) === note.frame.lease) {
+          const output = expandTerminalFrame(note.frame)
+          if (output) this.emit('terminalOutput', pass.device, output)
+        }
         return
+      }
       case 'acted': {
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.pass.device !== pass.device) return

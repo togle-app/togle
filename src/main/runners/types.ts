@@ -38,10 +38,13 @@ export interface Detected {
   version?: string
 }
 
+export type TerminalSnapshot = { text: string; end: number }
+
 /** A task that runs in a terminal of Togle's own: what it printed, and what the person types into it. */
 export interface TerminalSide {
   /** What it printed so far (the last part, when it printed a lot), and where that ends among all it ever printed. */
   read(): { text: string; end: number; start?: number }
+  snapshot?(): Promise<TerminalSnapshot | undefined>
   onOutput?(listener: () => void): () => void
   /** What the person types, as their keys send it. */
   write(data: string): void

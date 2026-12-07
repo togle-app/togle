@@ -1107,6 +1107,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   let end = output.length
   let start = 0
   let live = false
+  let painted
   let notifyOutput
   let opened = 0
   const writes = []
@@ -1121,6 +1122,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
       stream: 's'.repeat(22),
       active: () => active,
       read: () => ({ text: output, start, end }),
+      snapshot: async () => painted,
       ...(live ? { onOutput: listener => { notifyOutput = listener; return () => { notifyOutput = undefined } } } : {}),
       write: input => { writes.push(input); output += 'echo'; end += 4 },
       resize: (cols, rows) => sizes.push([cols, rows]),
@@ -1261,10 +1263,12 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const viewer = courier.online.get(desktop.state().me.device)
   const forward = viewer.send
   let reply
+  let packedScreen
   viewer.send = frame => {
-    if (frame.t === 'box' && frame.box.from === id && unlock(desktop.keyFor(desktop.book.get(id)), frame.box).kind === 'terminal-response' && !reply) {
-      reply = frame
-      return
+    if (frame.t === 'box' && frame.box.from === id) {
+      const note = unlock(desktop.keyFor(desktop.book.get(id)), frame.box)
+      if (note.kind === 'terminal-response' && !reply) { reply = frame; return }
+      if (note.kind === 'terminal-output' && note.frame.compressed) packedScreen = note.frame.data
     }
     forward(frame)
   }
@@ -1287,6 +1291,16 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
     assert.equal(frames.length, 2)
     await desktop.remoteTerminal(id, { op: 'receipt', lease: held.lease, from: frames[1].next })
     await until(() => frames[2]?.data === 'More output\r\n', 'the encrypted viewer receipt to resume output')
+
+    const backlog = 'An agent repaints the last row\r\n'.repeat(1700)
+    const screen = '\x1b[H' + '\x1b[31mCurrent\x1b[0m output\r\n'.repeat(640)
+    painted = { text: screen, end: end + backlog.length }
+    print(backlog)
+    await until(() => frames[3]?.reset, 'the current screen to replace the backlog')
+    assert.ok(packedScreen?.length < 1000)
+    assert.equal(frames[3].data, screen, 'the desktop receives the restored screen as ordinary terminal output')
+    assert.equal(frames[3].next, end)
+    assert.equal(frames[3].compressed, undefined)
   } finally {
     viewer.send = forward
     desktop.off('terminalOutput', pushed)

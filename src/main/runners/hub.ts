@@ -464,6 +464,7 @@ export class RunnerHub {
     return {
       active: () => !this.disposed && task.terminal === terminal && task.state !== 'stopped' && task.state !== 'failed',
       read: () => terminal.read(),
+      ...(terminal.snapshot ? { snapshot: () => terminal.snapshot!() } : {}),
       ...(terminal.onOutput ? { onOutput: listener => terminal.onOutput!(listener) } : {}),
       write: data => terminal.write(data),
       resize: (cols, rows) => terminal.resize(cols, rows),
@@ -979,6 +980,7 @@ export class RunnerHub {
         stream,
         active,
         read: () => current().read(),
+        ...(terminal.snapshot ? { snapshot: () => current().snapshot!() } : {}),
         ...(terminal.onOutput ? { onOutput: (listener: () => void) => current().onOutput!(listener) } : {}),
         write: data => current().write(data),
         resize: (cols, rows) => current().resize(cols, rows),
