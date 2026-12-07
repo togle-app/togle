@@ -30,6 +30,7 @@
     "open": "node scripts/open-app.cjs",
     "pack": "node scripts/build.cjs package --dir",
     "dist": "node scripts/build.cjs package",
+    "dist:release": "node scripts/build.cjs release",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "rolldown -c test/rolldown.config.mjs && node --test --test-timeout=120000 test/*.test.mjs",
     "test:macos": "node scripts/test-macos.cjs",

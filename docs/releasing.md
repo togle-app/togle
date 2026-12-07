@@ -62,12 +62,12 @@ installed command is `togle-beta`. Stable builds use the regular Togle identity 
 
 ```powershell
 $env:TOGLE_RELEASE_CHANNEL = 'beta'
-npm run dist -- --win --x64 --config.directories.output=dist-beta
+npm run dist:release -- --win --x64 --config.directories.output=dist-beta
 Remove-Item Env:TOGLE_RELEASE_CHANNEL
 ```
 
 ```sh
-TOGLE_RELEASE_CHANNEL=beta npm run dist -- --linux AppImage --x64 --config.directories.output=dist-beta
+TOGLE_RELEASE_CHANNEL=beta npm run dist:release -- --linux AppImage --x64 --config.directories.output=dist-beta
 ```
 
 The public asset names still follow `Togle.Setup.<version>.exe` and `Togle-<version>.AppImage`. Installing from the
@@ -77,7 +77,7 @@ used the regular install identity and keep that behavior when their install scri
 
 ## Each release
 
-1. Build from the commit at the release tag. Use `npm run dist -- --linux AppImage --x64` on an x64 Linux system. Follow the [macOS distribution steps](macos.md#distribution) for Apple silicon and Intel ZIPs.
+1. Build from the commit at the release tag. Use `npm run dist:release -- --linux AppImage --x64` on an x64 Linux system. The release command keeps the installers, update metadata and build manifest in the output folder and removes its temporary packaging files on success or failure. Follow the [macOS distribution steps](macos.md#distribution) for Apple silicon and Intel ZIPs.
 2. On the computer that holds the key, sign every file the release offers:
 
    ```sh

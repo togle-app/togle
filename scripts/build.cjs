@@ -34,22 +34,8 @@ function build() {
   console.log('Built ' + manifest.id + ' from clean output.')
 }
 
-async function main() {
-  const [mode = 'build', ...args] = process.argv.slice(2)
-  if (mode === 'clean') {
-    if (args.includes('--all')) { T.assertNotRunning(path.join(T.ROOT, 'dist')); T.cleanDirectory(path.join(T.ROOT, 'dist')) }
-    T.cleanDirectory(path.join(T.ROOT, 'out'))
-    return
-  }
-  if (mode !== 'build' && mode !== 'package') throw new Error('Unknown build command: ' + mode)
-  let output
-  if (mode === 'package') {
-    output = outputDirectory(args)
-    T.assertNotRunning(output)
-    T.cleanDirectory(output); T.markOutput(output)
-  }
+function packageApp(args, output) {
   build()
-  if (mode !== 'package') return
   const options = []
   for (let i = 0; i < args.length; i++) {
     if (/^(?:--config|-c)\.directories\.output(?:=|$)/.test(args[i])) { if (!args[i].includes('=')) i++; continue }
@@ -88,6 +74,26 @@ async function main() {
   if (!resourceDirs.length) throw new Error('Packaging produced no unpacked app to verify.')
   for (const resources of resourceDirs) T.verifyPackage(resources, T.ROOT, JSON.parse(fs.readFileSync(path.join(resources, 'build-target.json'), 'utf8')))
   fs.copyFileSync(path.join(T.ROOT, 'out', T.MANIFEST), path.join(output, T.MANIFEST))
+}
+
+async function main() {
+  const [mode = 'build', ...args] = process.argv.slice(2)
+  if (mode === 'clean') {
+    if (args.includes('--all')) { T.assertNotRunning(path.join(T.ROOT, 'dist')); T.cleanDirectory(path.join(T.ROOT, 'dist')) }
+    T.cleanDirectory(path.join(T.ROOT, 'out'))
+    return
+  }
+  if (mode === 'build') return build()
+  if (mode !== 'package' && mode !== 'release') throw new Error('Unknown build command: ' + mode)
+  const output = outputDirectory(args)
+  if (mode === 'release') {
+    T.packageRelease(output, staging => packageApp(args, staging))
+  } else {
+    T.assertNotRunning(output)
+    T.cleanDirectory(output)
+    T.markOutput(output)
+    packageApp(args, output)
+  }
   console.log('Verified package output: ' + output)
 }
 

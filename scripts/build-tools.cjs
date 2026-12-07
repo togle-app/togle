@@ -125,6 +125,35 @@ function markOutput(directory, root = ROOT) {
   fs.writeFileSync(path.join(directory, OWNER), JSON.stringify({ appId: APP_ID, project: fs.realpathSync(root) }, null, 2) + '\n')
 }
 
+/** Keep the verified installers and clear the temporary packaging files after each release build. */
+function packageRelease(output, makePackage, root = ROOT) {
+  const directory = path.resolve(output)
+  const parent = fs.realpathSync(path.dirname(directory))
+  assertNotRunning(directory)
+  const staging = fs.mkdtempSync(path.join(parent, '.togle-package-'))
+  try {
+    markOutput(staging, root)
+    makePackage(staging)
+    const artifacts = fs.readdirSync(staging, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name !== OWNER && entry.name !== 'builder-debug.yml')
+      .map(entry => entry.name)
+    if (!artifacts.some(name => name !== MANIFEST && !/\.(?:blockmap|ya?ml)$/i.test(name))) {
+      throw new Error('Release packaging did not produce an installer.')
+    }
+    assertNotRunning(directory)
+    cleanDirectory(directory, root)
+    markOutput(directory, root)
+    try {
+      for (const name of artifacts) fs.renameSync(path.join(staging, name), path.join(directory, name))
+    } catch (error) {
+      cleanDirectory(directory, root)
+      throw error
+    }
+  } finally {
+    cleanDirectory(staging, root)
+  }
+}
+
 function verifyPackage(resources, root = ROOT, target = { platform: process.platform, arch: process.arch }) {
   const { extractFile, listPackage, statFile } = require('@electron/asar')
   const manifest = checkBuild(root), archive = path.join(resources, 'app.asar')
@@ -146,4 +175,4 @@ function verifyPackage(resources, root = ROOT, target = { platform: process.plat
   return manifest
 }
 
-module.exports = { ROOT, MANIFEST, APP_ID, files, digest, sourceHash, writeManifest, checkBuild, runningApps, assertNotRunning, cleanDirectory, markOutput, verifyPackage }
+module.exports = { ROOT, MANIFEST, APP_ID, files, digest, sourceHash, writeManifest, checkBuild, runningApps, assertNotRunning, cleanDirectory, markOutput, packageRelease, verifyPackage }

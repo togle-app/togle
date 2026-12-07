@@ -69,6 +69,34 @@ test('a custom output can be cleaned only after this checkout has marked ownersh
   assert.equal(fs.existsSync(output), false)
 })
 
+test('release packaging replaces prior artifacts and cleans its staging even when verification fails', t => {
+  const { root, write } = fixture(t)
+  const destination = path.join(root, 'release')
+  write('release/previous.exe', 'previous installer')
+  T.markOutput(destination, root)
+  let staging
+  const packageApp = directory => {
+    staging = directory
+    fs.mkdirSync(path.join(directory, 'win-unpacked'))
+    fs.writeFileSync(path.join(directory, 'win-unpacked', 'Togle.exe'), 'unpacked app')
+    fs.writeFileSync(path.join(directory, 'builder-debug.yml'), 'build diagnostics')
+    fs.writeFileSync(path.join(directory, 'build-info.json'), 'verified source')
+    fs.writeFileSync(path.join(directory, 'Togle.Setup.0.1.0.exe'), 'new installer')
+    fs.writeFileSync(path.join(directory, 'latest.yml'), 'update metadata')
+  }
+  assert.throws(() => T.packageRelease(destination, directory => {
+    packageApp(directory)
+    throw new Error('Package verification failed.')
+  }, root), /Package verification failed/)
+  assert.equal(fs.existsSync(staging), false, 'a failed build leaves no temporary app')
+  assert.equal(fs.readFileSync(path.join(destination, 'previous.exe'), 'utf8'), 'previous installer')
+
+  T.packageRelease(destination, packageApp, root)
+  assert.equal(fs.existsSync(staging), false, 'a successful build leaves no temporary app')
+  assert.deepEqual(fs.readdirSync(destination).sort(), ['.togle-output.json', 'Togle.Setup.0.1.0.exe', 'build-info.json', 'latest.yml'])
+  assert.equal(fs.readFileSync(path.join(destination, 'Togle.Setup.0.1.0.exe'), 'utf8'), 'new installer')
+})
+
 test('provenance rejects source/resource edits, altered chunks and added stale files', t => {
   const { root, write } = fixture(t), manifest = T.writeManifest(root)
   assert.equal(T.checkBuild(root).id, manifest.id)
