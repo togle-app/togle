@@ -13,6 +13,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
+import type { DeviceNote } from '@shared/device-note'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
@@ -50,11 +51,11 @@ import {
   applyTaskChanges, isTaskReportToken, isTaskResume, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS,
   TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES, taskChangeOptions, taskChanges, taskReportToken, taskResumeRequest, validTaskChanges,
   waitForTaskReport, type TaskChangeOptions, type TaskListCurrent, type TaskListDelta, type TaskListReport, type TaskListRequest,
-  type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
+  type TaskResume, type TaskResumeRequest
 } from '@shared/task-changes'
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
 import {
-  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryFeatures,
+  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery,
   type TaskDeliveryNote, type TaskDeliveryOptions
 } from '@shared/task-delivery'
 
@@ -127,20 +128,7 @@ type CheckStart = { what: 'check-start'; id: string; token: string }
 type UpdateHost = { what: 'update-host'; version: string; mode: HostUpdateMode }
 type AttachmentData = string | Buffer
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | UpdateHost | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
-type Note =
-  | ({ kind: 'book'; book: BookData; relayPass?: RelayPass; noise?: 1 } & TaskSyncFeatures & TaskDeliveryFeatures)
-  | TaskDeliveryNote
-  | TaskDeliveryAck
-  | TaskListRequest
-  | ChatFollowNote
-  | { kind: 'host-update'; status: HostUpdateStatus; at: number }
-  | { kind: 'act'; act: DeviceAction; n: string; at: number }
-  | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & ActResult)
-  | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
-  | { kind: 'terminal-request'; id: string; at: number; request: RemoteTerminalRequest }
-  | { kind: 'terminal-response'; id: string; frame?: RemoteTerminalFrame; error?: string }
-  | { kind: 'terminal-output'; frame: RemoteTerminalFrame }
+type Note = DeviceNote<BookData, DeviceAction, ActResult>
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000

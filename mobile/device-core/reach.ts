@@ -11,14 +11,15 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
+import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
 import { DeviceSessions, isSessionNote } from '../../src/shared/device-sessions'
-import { ChatFollower, type ChatFollowNote } from '../../src/shared/chat-follow'
+import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
-import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent, type PhoneQuery as WirePhoneQuery, type PhoneReport as WirePhoneReport } from '../../src/shared/phone-report'
+import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent, type PhoneQuery as WirePhoneQuery } from '../../src/shared/phone-report'
 import { issuePass, lock, makeIdentity, normalCode, pairKey, signedBy, signWith, unlock, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -28,11 +29,11 @@ import { readTaskSnapshot } from './task-summaries'
 import {
   applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
   taskResumeRequest, validTaskChanges, waitForTaskReport, type TaskListRequest,
-  type TaskResume, type TaskResumeRequest, type TaskSyncFeatures
+  type TaskResume, type TaskResumeRequest
 } from '../../src/shared/task-changes'
 import { taskReportTime } from '../../src/shared/task-summaries'
 import {
-  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery, type TaskDeliveryAck, type TaskDeliveryFeatures, type TaskDeliveryNote
+  isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery, type TaskDeliveryNote
 } from '../../src/shared/task-delivery'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
@@ -88,16 +89,7 @@ type PhoneRead = {
 }
 
 /** What passes between two devices, inside a locked box. */
-type Note =
-  | ({ kind: 'book'; book: BookData; relayPass?: unknown; noise?: 1 } & TaskSyncFeatures & TaskDeliveryFeatures)
-  | TaskDeliveryNote
-  | TaskDeliveryAck
-  | ChatFollowNote
-  | TaskListRequest
-  | { kind: 'act'; act: RemoteAct; n: string; at: number }
-  | { kind: 'acted'; n: string; ok: boolean; message?: string; delivery?: PhoneDelivery; at: number }
-  | { kind: 'phone-read'; n: string; at: number; query: WirePhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: WirePhoneReport; error?: 'request-time' }
+type Note = DeviceNote<BookData, RemoteAct, { delivery?: PhoneDelivery }>
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
