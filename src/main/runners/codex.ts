@@ -21,6 +21,7 @@ import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo, TaskState } from '@shared/runner'
+import type { TerminalSize } from '@shared/remote-terminal'
 import { askedLine } from './claude-sessions'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './usage'
@@ -258,7 +259,7 @@ class CodexTask extends TaskBase implements ScreenSide {
     return this.thread
   }
 
-  async show(): Promise<void> {
+  async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
     if (this.screenTask) return
     if (!THREAD_ID.test(this.thread)) throw new Error('That is not a thread Codex knows.')
     const pty = await loadPty()
@@ -266,13 +267,14 @@ class CodexTask extends TaskBase implements ScreenSide {
       this.closed = 'Togle cannot open a terminal on this computer.'
       throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
     }
+    checkAccess?.()
     this.closed = undefined
     const { command, env, told } = this.server.context
     const task: CodexScreen = new CodexScreen(
       this.thread,
       this.title,
       this.folder,
-      openTerminal(pty, command[0], [...command.slice(1), '--remote', 'unix://', 'resume', this.thread], this.folder || process.cwd(), screenEnv(env)),
+      openTerminal(pty, command[0], [...command.slice(1), '--remote', 'unix://', 'resume', this.thread], this.folder || process.cwd(), screenEnv(env), size),
       told,
       () => this.screenEnded(task),
       `${this.thread.slice(0, 8)}-${++this.screens}`

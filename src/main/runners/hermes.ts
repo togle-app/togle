@@ -29,6 +29,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { LogEntry, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
+import type { TerminalSize } from '@shared/remote-terminal'
 import { exists, lines } from './acp'
 import { askedLine } from './claude-sessions'
 import { hermesEntries, hermesModel } from './hermes-history'
@@ -345,7 +346,7 @@ class HermesTask extends TaskBase implements ScreenSide {
     return this.job
   }
 
-  async show(checkAccess?: () => void): Promise<void> {
+  async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
     if (this.screenTask) return
     const pty = await loadPty()
     if (!pty) {
@@ -371,7 +372,7 @@ class HermesTask extends TaskBase implements ScreenSide {
       this.id ?? this.job,
       this.title,
       this.folder,
-      openTerminal(pty, program, args, this.folder || os.homedir(), screenEnv(this.context.env)),
+      openTerminal(pty, program, args, this.folder || os.homedir(), screenEnv(this.context.env), size),
       this.context.told,
       () => this.screenEnded(task),
       `${(this.id ?? 'h').slice(-8)}-${++this.screens}`,

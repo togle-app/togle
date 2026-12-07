@@ -29,6 +29,8 @@ export interface RemoteRequest {
   id: string
   kind: 'command' | 'edit' | 'question'
   command?: string
+  /** The connector tool's name. If approval is offered, command also includes the exact arguments. */
+  connector?: string
   files?: string[]
   /** Where the command runs or the change applies, when offered for remote approval. */
   folder?: string

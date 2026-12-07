@@ -100,6 +100,8 @@ export class HookServer {
     const content = {
       hooks: { PermissionRequest: [{ hooks: [{ type: 'http', url: at, timeout: WAIT_SECONDS }] }] },
       worktree: SAME_FOLDER,
+      showTurnDuration: false,
+      spinnerTipsEnabled: false,
       ...(asks ? { permissions: { ask: ASKING } } : {})
     }
     await fs.writeFile(settings, JSON.stringify(content), { mode: 0o600 })

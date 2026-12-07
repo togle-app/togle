@@ -1,6 +1,7 @@
 // What the rest of the app can do with a coding agent, whichever agent it is. One backend per agent implements it:
 // see its tasks, start one, answer what it waits for, stop it, and pick it up again later.
 import type { BackgroundShell, Decision, ModelInfo, PendingRequest, RunnerKind, SignInChoice, StepDetail, TaskEvent, TaskHistory, TaskInfo, TaskOffers, TaskState } from '@shared/runner'
+import type { TerminalSize } from '@shared/remote-terminal'
 
 export interface StartOptions {
   /** The folder the task works in. */
@@ -70,7 +71,7 @@ export interface ScreenSide {
   /** Why the screen is closed, when it closed by itself: opened in another window, or could not open. */
   readonly closed: string | undefined
   /** Opens the screen here. A screen open in another window is closed by it, as the agent has one at a time. */
-  show(): Promise<void>
+  show(checkAccess?: () => void, size?: TerminalSize): Promise<void>
   /** Closes the screen here. The task goes on. */
   hide(): Promise<void>
   /** The line that opens the screen in the person's own terminal. */

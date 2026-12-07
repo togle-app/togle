@@ -20,7 +20,7 @@ export interface HostedTerminal {
   close(): void
 }
 
-type TerminalAccess = { terminal: HostedTerminal; allowed(): boolean }
+type TerminalAccess = { terminal: HostedTerminal; allowed(): boolean; sized?: boolean }
 type Sync = Extract<RemoteTerminalRequest, { op: 'sync' }>
 type PendingSync = {
   request: Sync
@@ -95,6 +95,7 @@ export class TerminalHost {
       return {
         ...this.frame(lease, from, returning ? TERMINAL_CHUNK : undefined), read: true, pipelined: true,
         ...(access.terminal.onOutput ? { streaming: true, watchOnSync: true, ...(outputReceipts ? { outputReceipts: true } : {}) } : {}),
+        ...(access.sized ? { sized: true } : {}),
         ...(stream ? { stream } : {})
       }
     } catch (error) {

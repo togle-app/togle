@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { AGENT_INSTALLS, changedFiles, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { AGENT_INSTALLS, changedFiles, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
@@ -2413,6 +2413,15 @@ function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[
 }
 
 /** A shared task, its current request, and the actions the host offers. */
+function connectorTitle(tool: string): string {
+  const parts = CONNECTOR_TOOL_NAME.exec(tool)
+  if (!parts) return tool
+  const server = parts[1].replace(/^claude_ai_/, '').replace(/[_-]+/g, ' ').trim()
+  const action = parts[2].replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim()
+  if (!server || !action) return tool
+  return `${server} · ${action.charAt(0).toUpperCase()}${action.slice(1)}`
+}
+
 function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, confirmation, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; confirmation?: RemoteReplyConfirmation; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
@@ -2676,18 +2685,24 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       {task.pending.map(request => {
         const approval = request.kind !== 'question' ? request.approval : undefined
         if (approval && answered?.request === request.id && answered.approval === approval) return null
+        const connector = request.kind === 'command' ? request.connector : undefined
         const choices = request.kind === 'question' && Array.isArray(request.choices)
           && request.choices.length <= 10 && request.choices.every(label => typeof label === 'string' && label.trim() && label.length <= 200)
           ? request.choices : []
         const openInTerminal = canUseTerminal && !choices.length && !approval
         const canRefuse = here && request.kind !== 'question'
         return (
-          <section key={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
-            <h3>
-              {request.kind === 'question' ? 'Asks' : request.kind === 'edit' ? 'Wants to change' : 'Wants to run'}
+          <section key={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={connector ? 'Connector approval' : request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
+            <h3 title={connector}>
+              {connector ? connectorTitle(connector) : request.kind === 'question' ? 'Asks' : request.kind === 'edit' ? 'Wants to change' : 'Wants to run'}
               {request.danger && <span className="task-danger">Dangerous</span>}
             </h3>
-            {request.kind === 'command' && <pre className="task-command">{request.command}</pre>}
+            {request.kind === 'command' && (connector ? (approval && (
+              <details className="task-request-arguments" open>
+                <summary>Arguments</summary>
+                <pre className="task-command" tabIndex={0}>{request.command?.slice(connector.length + 1)}</pre>
+              </details>
+            )) : <pre className="task-command">{request.command}</pre>)}
             {request.kind === 'edit' && <ul className="task-files">{(request.files ?? []).map(file => <li key={file}>{file}</li>)}</ul>}
             {request.folder && <p className="hint task-request-folder">{request.folder}</p>}
             {request.kind === 'question' && <p>{request.question}</p>}

@@ -122,6 +122,7 @@ else if (command === 'agents') {
   }
   for (let waited = 0; waited < 8000 && !(rec = read(job))?.port; waited += 50) await sleep(50)
   if (!rec?.port) { console.error('The session did not start.'); process.exit(1) }
+  if (process.env.FAKE_ATTACH_SIZE) out(`Attached at ${process.stdout.columns}x${process.stdout.rows}`)
   const socket = net.connect(rec.port, '127.0.0.1')
   socket.on('data', (data) => process.stdout.write(data))
   socket.on('close', () => process.exit(0))

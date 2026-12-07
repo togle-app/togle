@@ -328,7 +328,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         answer: (key, id, decision) => hostHub.answer(key, id, decision),
         approve: (key, id, matches) => hostHub.approveFromDevice(key, id, matches),
         setYolo: (key, enabled, version, allowed) => hostHub.setYolo(key, enabled, version, allowed),
-        terminal: (key, folder) => hostHub.acquireRemoteTerminal(key, folder),
+        terminal: (key, folder, size) => hostHub.acquireRemoteTerminal(key, folder, size),
         replyChoice: (key, id, choice) => hostHub.replyChoice(key, id, choice),
         stop: key => hostHub.stop(key),
         endCommands: key => hostHub.endCommands(key),

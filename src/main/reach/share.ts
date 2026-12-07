@@ -93,6 +93,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
       id: request.id,
       kind: request.kind,
       ...(request.command !== undefined ? { command: shownCommand(request.connector ?? request.command) } : {}),
+      ...(reviewable(request.connector, 256) ? { connector: request.connector } : {}),
       ...(request.files?.length ? { files: request.files.slice(0, 20).map((file) => hideSecrets(path.basename(file))) } : {}),
       ...(request.questions?.length && !request.questions.some(question => question.secret) ? { question: clip(hideSecrets(request.questions.map((question) => question.text).join('\n')), 1000) } : {}),
       ...(request.danger ? { danger: hideSecrets(request.danger) } : {}),

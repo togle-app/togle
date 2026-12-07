@@ -277,6 +277,8 @@ test('the hook server answers a task that Claude Code asks about, and only that 
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/hook\/[0-9a-f]{32}\/[0-9a-f]{16}\/permission$/)
     assert.equal(config.hooks.PermissionRequest[0].hooks[0].type, 'http')
     assert.deepEqual(Object.keys(config.hooks), ['PermissionRequest'], 'only the permission hook: Claude Code prints an error under every turn for one whose address is dead')
+    assert.equal(config.showTurnDuration, false)
+    assert.equal(config.spinnerTipsEnabled, false)
     assert.deepEqual(config.permissions.ask, ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'], 'with asks, every command and edit stops for the person')
     assert.deepEqual(config.worktree, { bgIsolation: 'none' }, 'the task changes files in its own folder: left alone, Claude Code refuses a background session every change there until it has moved into a copy of the project')
     const post = (to, body = {}, method = 'POST') => fetch(to, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? JSON.stringify(body) : undefined })
@@ -1438,6 +1440,25 @@ test('quitting Togle leaves the session running, and a new Togle takes it up and
   }
 })
 
+test('a remote Claude screen starts at the viewer size before producing output', { timeout: 40_000 }, async () => {
+  const folder = scratch()
+  const { backend } = claude({ env: { FAKE_ATTACH_SIZE: '1' } })
+  const hub = new T.RunnerHub({ backends: [backend], changed() {} })
+  try {
+    const task = await hub.start({ runner: 'claude', folder, title: 'Remote screen', prompt: 'Show a test output.' })
+    await hub.close(task.key)
+    const terminal = await hub.acquireRemoteTerminal(task.key, folder, { cols: 91, rows: 27 })
+    try {
+      const drawn = await until(() => strip(terminal.read().text).match(/Attached at [^\r\n]+/)?.[0], 'the initial screen size')
+      assert.equal(drawn, 'Attached at 91x27')
+    } finally {
+      terminal.close()
+    }
+  } finally {
+    await hub.dispose()
+  }
+})
+
 test('opening a known Claude job restores YOLO approval even when startup restoration was missed', { timeout: 40_000 }, async () => {
   const folder = scratch()
   const { backend: first, home, keep } = claude()
@@ -1465,18 +1486,23 @@ test('opening a known Claude job restores YOLO approval even when startup restor
     const decision = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
     task.answer(task.pending[0].id, 'allow-once')
     assert.deepEqual(await pending, decision)
-    const connector = 'mcp__example-search__listResources'
-    const argumentsToReview = { command: 'list', options: { filter: 'project  name', tags: ['recent'] } }
-    const connectorPending = approval(connector, argumentsToReview)
-    await until(() => task.pending.length === 1, 'a pending connector approval')
-    const connectorReview = shareRequest()
-    const connectorPreview = shareRequest(false)
-    task.answer(task.pending[0].id, 'allow-once')
-    assert.deepEqual(await connectorPending, decision)
-    assert.equal(connectorReview.command, `${connector}\n${JSON.stringify(argumentsToReview)}`, 'Chat can show the tool and every argument')
-    assert.match(connectorReview.approval, /^[\w-]{43}$/, 'Chat can approve the connector request with Terminal access')
-    assert.equal(connectorPreview.command, connector)
-    assert.equal(connectorPreview.approval, undefined)
+    const connector = 'mcp__claude_ai_Atlassian__addCommentToJiraIssue'
+    const argumentsToReview = { cloudId: 'example.test', issueIdOrKey: 'DEMO-17', contentFormat: 'markdown',
+      commentBody: 'The test build passed.\n\nPlease review the changes before merging.' }
+    const connectorDecision = updatedInput => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput } } })
+    for (const [tool, input] of [[connector, argumentsToReview], ['mcp__example-search__listResources', { command: 'list', options: { filter: 'project  name' } }]]) {
+      const connectorPending = approval(tool, input)
+      await until(() => task.pending.length === 1, 'a pending connector approval')
+      const connectorReview = shareRequest()
+      const connectorPreview = shareRequest(false)
+      task.answer(task.pending[0].id, 'allow-once')
+      assert.deepEqual(await connectorPending, connectorDecision(input))
+      assert.equal(connectorReview.connector, tool)
+      assert.equal(connectorReview.command, `${tool}\n${JSON.stringify(input)}`, 'Chat can show the tool and every argument')
+      assert.match(connectorReview.approval, /^[\w-]{43}$/, 'Chat can approve the connector request with Terminal access')
+      assert.equal(connectorPreview.command, tool)
+      assert.equal(connectorPreview.approval, undefined)
+    }
     for (const args of [{ options: { apiKey: 'example credential' } }, { filter: 'x'.repeat(8_000) }]) {
       const privateRequest = approval(connector, args)
       await until(() => task.pending.length === 1, 'a connector request that cannot be reviewed remotely')
@@ -1490,13 +1516,13 @@ test('opening a known Claude job restores YOLO approval even when startup restor
     await until(() => task.pending.length === 1, 'a connector request to be waiting when YOLO is enabled')
     let allowed = true
     task.setYolo(() => allowed)
-    assert.deepEqual(await beforeYolo, decision)
+    assert.deepEqual(await beforeYolo, connectorDecision({}))
     const exposed = []
     const stopWatching = task.on(event => { if (event.type === 'request') exposed.push(task.pending.map(request => request.kind)) })
     assert.deepEqual(await approval('Monitor', monitor), decision)
     assert.deepEqual(await approval('PowerShell', { command: 'Write-Output ready' }), decision)
     assert.deepEqual(await approval('Edit', { file_path: path.join(folder, 'fixture.txt') }), decision)
-    assert.deepEqual(await approval(connector, {}), decision)
+    assert.deepEqual(await approval(connector, argumentsToReview), connectorDecision(argumentsToReview))
     assert.ok(exposed.length >= 4 && exposed.every(requests => requests.length === 0), 'automatic approvals are logged without appearing as pending')
     stopWatching()
     const watch = approval('Monitor', { url: 'wss://example.test/events', description: 'Watch the event stream' })

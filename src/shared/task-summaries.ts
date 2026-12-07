@@ -1,4 +1,5 @@
 import type { RemoteRequest, RemoteTask } from './reach'
+import { CONNECTOR_TOOL_NAME } from './runner'
 
 export const RECEIVED_TASK_LIMIT = 60
 
@@ -33,9 +34,11 @@ export function isTaskStatusChange(value: unknown): value is TaskStatusChange {
 
 function request(value: unknown): value is RemoteRequest {
   if (!record(value) || !taskKey(value.id)) return false
-  const { kind, files, choices } = value
+  const { kind, files, choices, connector, command } = value
   return (kind === 'command' || kind === 'edit' || kind === 'question') &&
-    [value.command, value.folder, value.question, value.danger].every(field => field === undefined || text(field)) &&
+    [command, value.folder, value.question, value.danger].every(field => field === undefined || text(field)) &&
+    (connector === undefined || (kind === 'command' && text(connector) && connector.length <= 256 && CONNECTOR_TOOL_NAME.test(connector) &&
+      (value.approval === undefined || (text(command) && command.startsWith(`${connector}\n`))))) &&
     (files === undefined || (Array.isArray(files) && files.length <= 20 && files.every(text))) &&
     (choices === undefined || (kind === 'question' && Array.isArray(choices) && choices.length > 0 && choices.length <= 10 &&
       choices.every(choice => text(choice) && choice.length <= 200 && !!choice.trim()))) &&

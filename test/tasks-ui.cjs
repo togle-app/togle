@@ -4566,14 +4566,16 @@ async function checkPushTerminal(T, agent) {
   assert.equal(requests.filter(request => request.op === 'receipt').length, 0, 'older hosts stream without receipts')
   const [firstSync] = requests.filter(request => request.op === 'sync')
   assert.equal(firstSync.watch, true)
-  assert.ok(firstSync.size, 'the first window size travels with the subscription')
+  const [opened] = requests.filter(request => request.op === 'open')
+  assert.ok(opened.size, 'the open includes the viewer size')
+  assert.deepEqual(firstSync.size, opened.size, 'an older host still receives its resize')
   assert.equal(requests.filter(request => request.watch).length, 1)
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 }
 
 async function checkTerminalOutputReceipts(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true, terminalOutputReceipts: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true, terminalOutputReceipts: true, terminalSized: true })
   const calls = "window.togleUITest.calls().filter(call => call.name === 'reachTerminal').map(call => call.args[1])"
   const terminal = "document.querySelector('.terminal-view')"
   try {
@@ -4582,7 +4584,10 @@ async function checkTerminalOutputReceipts(T, agent) {
     await ui.evaluate("window.togleUITest.holdTerminalResponse('receipt')")
     await ui.click('.view-switch button', 'Terminal')
     await ui.wait(`${terminal}?.textContent.includes('Output sent by the VPS') && ${calls}.some(request => request.op === 'receipt')`)
-    const receipt = (await ui.evaluate(calls)).find(request => request.op === 'receipt')
+    const requests = await ui.evaluate(calls)
+    const receipt = requests.find(request => request.op === 'receipt')
+    assert.ok(requests.find(request => request.op === 'open').size)
+    assert.equal(requests.find(request => request.op === 'sync' && request.watch).size, undefined, 'the initial size was already applied')
     assert.equal(receipt.from, 'Hermes remote ready> \r\nOutput sent by the VPS'.length)
     await ui.evaluate(`${terminal}.querySelector('.xterm-helper-textarea').dispatchEvent(new InputEvent('input', { data: 'typing with a held receipt', inputType: 'insertText', bubbles: true }))`)
     await ui.wait(`${terminal}?.textContent.includes('heard: typing with a held receipt')`)
@@ -5038,6 +5043,25 @@ async function checkRemoteApproval(T, agent) {
   ui.window.destroy()
 }
 
+async function checkRemoteConnectorApproval(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, remoteApproval: true, remoteConnector: true })
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Post a test comment')
+    assert.deepEqual(await texts(ui, '.task-request h3'), ['Atlassian · Add Comment To Jira Issue'])
+    assert.deepEqual(await texts(ui, '.task-request .task-command'), [JSON.stringify({
+      issueIdOrKey: 'DEMO-17', commentBody: 'The test build passed.\nPlease review the changes.'
+    })])
+    assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'])
+    await ui.click('.task-request button', 'Allow once')
+    await ui.wait("!document.querySelector('.task-request') && document.querySelector('.remote-answer')?.textContent === 'Approval sent to build-server.'")
+    assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['srv', { what: 'allow-once', task: 'claude:comment', request: 'r1', token: 'a'.repeat(43) }]])
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkRemoteYoloTerminal(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, remoteTerminalWait: true })
   await ui.click('.workspace-nav button', 'Agents')
@@ -5486,6 +5510,7 @@ app.whenReady().then(async () => {
     await go(checkReach)
     await go(checkAgentSetup)
     await go(checkRemoteApproval)
+    await go(checkRemoteConnectorApproval)
     await go(checkRemoteYoloTerminal)
     await go(checkRemoteAttachments)
     await go(checkYoloAndReconnect)

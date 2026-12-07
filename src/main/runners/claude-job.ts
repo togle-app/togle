@@ -24,6 +24,7 @@
 import type { IPty } from 'node-pty'
 import type { BackgroundShell, TaskState } from '@shared/runner'
 import { filePathsForTerminal } from '@shared/pasted-pictures'
+import type { TerminalSize } from '@shared/remote-terminal'
 import type { HookTarget, HookVerdict } from './claude-hooks'
 import { requestOf, verdictOf } from './claude-requests'
 import { rec, text } from './jsonrpc'
@@ -473,7 +474,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
 
   // ---- The screen ----
 
-  async show(checkAccess?: () => void): Promise<void> {
+  async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
     if (this.screenTask || this.over) return
     // Opening a session that is stopped brings it back, and a conversation goes on in one program at a time: with a terminal
     // that has it open, it would split in two.
@@ -496,7 +497,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       this.id ?? this.job,
       this.title,
       this.folder,
-      openTerminal(pty, this.context.command[0], [...this.context.command.slice(1), 'attach', this.job], this.folder, screenEnv(this.context.env)),
+      openTerminal(pty, this.context.command[0], [...this.context.command.slice(1), 'attach', this.job], this.folder, screenEnv(this.context.env), size),
       this.context.told,
       () => this.screenEnded(task),
       `${this.job}-${++this.screens}`

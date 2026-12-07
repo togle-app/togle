@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import type { AgentSetupIssue } from '@shared/runner'
 import { hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
+import type { TerminalSize } from '@shared/remote-terminal'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
 import { PhoneMessageNotDispatched, queueRevision, ReportSessionChanged } from '../reach/phone-report'
 import type { HostedTerminal } from '../reach/terminal'
@@ -945,7 +946,7 @@ export class RunnerHub {
     this.terminalOf(key).resize(cols, rows)
   }
 
-  async acquireRemoteTerminal(key: string, folder: string): Promise<HostedTerminal> {
+  async acquireRemoteTerminal(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal> {
     const owned = this.mine(key)
     const { handle } = owned
     if (handle.folder !== folder || this.disposed || this.terminalLeases.has(key)) throw new Error('This terminal is unavailable.')
@@ -953,11 +954,13 @@ export class RunnerHub {
     this.terminalLeases.set(key, lease)
     const close = () => { if (this.terminalLeases.get(key) === lease) this.terminalLeases.delete(key) }
     try {
-      if (!handle.terminal && handle.state !== 'stopped' && (handle.state !== 'failed' || owned.setup === 'model-provider'))
-        await handle.screen?.show()
+      const opened = !!handle.terminal
+      if (!opened && handle.state !== 'stopped' && (handle.state !== 'failed' || owned.setup === 'model-provider'))
+        await handle.screen?.show(undefined, size)
       const terminal = handle.terminal
       if (!terminal || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned || handle.folder !== folder)
         throw new Error('This agent has no open terminal.')
+      if (opened && size) terminal.resize(size.cols, size.rows)
       const knownStream = this.terminalReaders.get(terminal)
       const stream = knownStream ?? randomBytes(16).toString('base64url')
       this.terminalReaders.set(terminal, stream)

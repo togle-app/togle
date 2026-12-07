@@ -508,6 +508,12 @@ module.exports = function install(fixture) {
       }
     }
     if (fixture.remoteApproval) Object.assign(remote[0].tasks[0].pending[0], { approval: 'a'.repeat(43), folder: '/work/infra' })
+    if (fixture.remoteConnector) {
+      const connector = 'mcp__claude_ai_Atlassian__addCommentToJiraIssue'
+      const input = { issueIdOrKey: 'DEMO-17', commentBody: 'The test build passed.\nPlease review the changes.' }
+      Object.assign(remote[0].tasks[0], { key: 'claude:comment', title: 'Post a test comment', agent: 'Claude Code' })
+      Object.assign(remote[0].tasks[0].pending[0], { connector, command: `${connector}\n${JSON.stringify(input)}`, danger: undefined })
+    }
     if (fixture.agentSetup) Object.assign(remote[0].tasks[1], { state: 'failed', setup: 'model-provider', line: 'Hermes needs a model provider.' })
     if (fixture.yolo) remote[0].tasks[1].yolo = { enabled: false, token: 'y'.repeat(43) }
     if (fixture.remoteTerminalWait) {
@@ -627,6 +633,7 @@ module.exports = function install(fixture) {
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}),
           ...(fixture.terminalOutputReceipts && request.outputReceipts ? { outputReceipts: true } : {}),
+          ...(fixture.terminalSized && request.size ? { sized: true } : {}),
           ...(fixture.terminalWatchOnSync ? { watchOnSync: true } : {}), data: output.slice(from ?? 0),
           next: output.length, end: output.length, ...(from === undefined ? { reset: true } : {}) }
       }

@@ -639,6 +639,8 @@ export interface TaskNotice {
   others: number
 }
 
+export const CONNECTOR_TOOL_NAME = /^mcp__([\w.-]+?)__([\w.-]+)$/
+
 /** What a waiting task asks. */
 export interface PendingRequest {
   id: string

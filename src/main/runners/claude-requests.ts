@@ -1,6 +1,6 @@
 // What Claude Code asks, as Togle shows it, and what Togle answers it with. A task (claude-job.ts) hears each request
 // through the hook (claude-hooks.ts).
-import type { AgentQuestion, PendingRequest } from '@shared/runner'
+import { CONNECTOR_TOOL_NAME, type AgentQuestion, type PendingRequest } from '@shared/runner'
 import type { HookVerdict } from './claude-hooks'
 import { list, rec, text } from './jsonrpc'
 import type { Answer } from './task-base'
@@ -14,7 +14,6 @@ export const PLAN_REVISE = 'Keep planning'
 // What a tool is, for the person reading a request.
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
-const CONNECTOR_TOOL = /^mcp__[\w.-]+__[\w.-]+$/
 const summary = (tool: string, input: Record<string, unknown>): string => {
   if (typeof input.command === 'string') return input.command
   if (typeof input.url === 'string') return `${tool} ${input.url}`
@@ -79,7 +78,7 @@ export function requestOf(id: string, event: Record<string, unknown>, fallbackFo
     const file = text(input.file_path) || text(input.notebook_path)
     return { request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways }, canReviewRemotely: true }
   }
-  const connector = input === event.tool_input && CONNECTOR_TOOL.test(tool)
+  const connector = input === event.tool_input && CONNECTOR_TOOL_NAME.test(tool)
   // Approval must cover the tool and every argument, even if one argument happens to be named "command".
   const command = connector ? `${tool}\n${JSON.stringify(input)}` : summary(tool, input)
   const always = alwaysRule(tool, command, folder, event)
@@ -109,9 +108,14 @@ export function verdictOf(answer: Answer, request: PendingRequest, rule: Record<
     // Every question of the tool gets the words: one at a time is what a person usually asks.
     return { verdict: { behavior: 'allow', updatedInput: { ...input, answers: Object.fromEntries((request.questions ?? []).map((q) => [q.text, answer.text])) } } }
   }
-  // Always: Claude Code saves the very rule it suggested, where it said it would, and asks no more for what it matches.
-  if (answer.kind === 'decision' && answer.decision === 'allow-always' && rule) return { verdict: { behavior: 'allow', updatedPermissions: [rule] } }
-  if (answer.kind === 'decision' && answer.decision !== 'refuse') return { verdict: { behavior: 'allow' } }
+  if (answer.kind === 'decision' && answer.decision !== 'refuse') {
+    return { verdict: {
+      behavior: 'allow',
+      // Use the same input that was approved, including arguments omitted from a preview.
+      ...(request.connector ? { updatedInput: input } : {}),
+      ...(answer.decision === 'allow-always' && rule ? { updatedPermissions: [rule] } : {})
+    } }
+  }
   if (answer.kind === 'cancelled') return { verdict: { behavior: 'deny', message: 'The task was stopped.' } }
   return { verdict: { behavior: 'deny', message: 'The person refused this in Togle.' }, ...(request.command ? { refused: request.command } : {}) }
 }

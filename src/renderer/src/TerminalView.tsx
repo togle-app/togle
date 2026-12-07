@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { caughtOnEnter, CLEAR_LINE, isLeftArrow, leftLeaves, LEFT_NOTE, noteFor, promptIsEmpty, TypedLine } from '@shared/screen-guard'
-import { TERMINAL_DISCONNECTED, TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
+import { TERMINAL_DISCONNECTED, TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import type { DeviceTasks } from '@shared/reach'
 import { showClipboardContent } from '@shared/pasted-pictures'
 import { externalUrl } from '@shared/links'
@@ -185,7 +185,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     let sequence = 0
     let replayUntil: number | undefined
     let keys = ''
-    let dimensions: { cols: number; rows: number } | undefined
+    let dimensions: TerminalSize | undefined
     let lastSize: typeof dimensions
     let pollTimer: ReturnType<typeof setTimeout> | undefined
     let receiptTimer: ReturnType<typeof setTimeout> | undefined
@@ -337,6 +337,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
           streaming = frame.streaming === true
           outputReceipts = streaming && frame.outputReceipts === true
           watchOnSync = streaming && frame.watchOnSync === true
+          if (frame.sized && request.size === dimensions) dimensions = undefined
           if (independentRead && frame.pipelined) inputWindow = TERMINAL_INPUT_WINDOW
           stream = frame.stream
         }
@@ -451,7 +452,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         if (!current(attempt)) return
         const cursor = stream && end >= 0 ? { stream, from: end } : undefined
         const request: RemoteTerminalRequest = folderReview ? { op: 'open', review: taskKey, outputReceipts: true }
-          : { op: 'open', task: taskKey, outputReceipts: true, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}) }
+          : { op: 'open', task: taskKey, outputReceipts: true, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}),
+            ...(dimensions ? { size: dimensions } : {}) }
         canResume = !resume
         resume = undefined
         await exchange(request, attempt)

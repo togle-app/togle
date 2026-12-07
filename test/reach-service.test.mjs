@@ -1073,9 +1073,10 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   let opened = 0
   const writes = []
   const sizes = []
-  tasks.terminal = async (key, folder) => {
+  tasks.terminal = async (key, folder, size) => {
     assert.equal(key, task.key)
     assert.equal(folder, root)
+    if (size) sizes.push([size.cols, size.rows])
     opened++
     let active = true
     return {
@@ -1136,7 +1137,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
     sendToHost(frame)
   }
   let first
-  const opening = owner.remoteTerminal(id, { op: 'open', task: task.key })
+  const opening = owner.remoteTerminal(id, { op: 'open', task: task.key, size: { cols: 91, rows: 27 } })
     .then(frame => { first = frame })
   void opening.catch(() => undefined)
   try {
@@ -1160,13 +1161,15 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   assert.equal(first.reset, true)
   assert.equal(first.read, true)
   assert.equal(first.pipelined, true)
+  assert.equal(first.sized, true)
+  assert.deepEqual(sizes, [[91, 27]], 'the host received the viewer dimensions on open')
   assert.equal(first.data, output.slice(0, first.next))
   assert.ok(first.next < first.end, 'large snapshots are paged')
   await assert.rejects(desktop.remoteTerminal(id, { op: 'open', task: task.key }), /already using/)
   const input = { op: 'sync', lease: first.lease, sequence: 1, from: first.next, input: 'hello\r', size: { cols: 90, rows: 24 } }
   const second = await owner.remoteTerminal(id, input)
   assert.equal(second.data, output.slice(first.next))
-  assert.deepEqual(sizes, [[90, 24]])
+  assert.deepEqual(sizes, [[91, 27], [90, 24]])
   assert.deepEqual(writes, ['hello\r'])
   const blank = await owner.remoteTerminal(id, { op: 'read', lease: first.lease, from: second.next })
   assert.equal(blank.data, '')

@@ -19,7 +19,7 @@ import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsa
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
-import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest } from '@shared/remote-terminal'
+import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, unlockBytes, type Identity, type Pass } from './crypto'
@@ -81,7 +81,7 @@ export interface ReachTasks {
     offer(task: TaskView): SessionHandoff | undefined
     takeOver(task: TaskView, token: string, allowed: () => boolean): Promise<void>
   }
-  terminal?(key: string, folder: string): Promise<HostedTerminal>
+  terminal?(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal>
 }
 
 export interface ReachOptions {
@@ -1893,7 +1893,8 @@ export class Reach extends EventEmitter<{
           try { return realpathSync(root) === workspace && realpathSync(task.folder) === folder } catch { return false }
         }
         if (!sameConnection() || !allowed()) throw new Error('Terminal access ended on the host.')
-        return { terminal: await this.options.tasks!.terminal!(task.key, task.folder), allowed }
+        const terminal = await this.options.tasks!.terminal!(task.key, task.folder, request.size)
+        return { terminal, allowed, sized: request.size !== undefined }
       }, request.cursor, request.resume, request.outputReceipts === true)
       if (!canOpen()) {
         this.terminalHost.release(pass.device, frame.lease)
