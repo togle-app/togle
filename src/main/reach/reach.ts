@@ -2329,10 +2329,10 @@ export class Reach extends EventEmitter<{
     const args = [this.options.courier, claim.owner, claim.credential, access, signal, report] as const
     try {
       const { token, reconnectUntil } = manages ? await requestCloudflareAdmissionDetails(...args) : await admitCloudflare(...args, nodeRelayPost)
-      if (kind !== 'computer' || reconnectUntil === undefined) return token
+      if (reconnectUntil === undefined) return token
       return { token, reconnectUntil, canReuse: () => this.identity === identity && this.standing === 'member' &&
         !this.admissionDenied && !this.legacyBinding && !this.accountPaused() &&
-        this.options.account?.who()?.user === claim.credential.account &&
+        (kind === 'server' || this.options.account?.who()?.user === claim.credential.account) &&
         this.cloudflareMember()?.credential.pass === claim.credential.pass }
     } catch (error) {
       if (!manages && !signal.aborted && error instanceof RelayResponseError && error.status === 403) {

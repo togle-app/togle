@@ -425,7 +425,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
   assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
 })
 
-async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, desktopReconnect = false) {
+async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
@@ -476,7 +476,7 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
       const issuedAt = Date.now()
       response.writeHead(200, { 'Content-Type': 'application/json', 'Server-Timing': 'togle-lookup;dur=21' })
         .end(JSON.stringify({ token, expiresAt: issuedAt + 60_000,
-          reconnectUntil: desktopReconnect && member.kind === 'computer' ? issuedAt + 30_000 : undefined }))
+          reconnectUntil: reconnect ? issuedAt + 30_000 : undefined }))
     } catch (error) {
       errors.push(error)
       response.writeHead(403).end()
@@ -599,7 +599,7 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     }
     forward()
     reply()
-  })
+  }, true)
   relay.allowServer()
   const auth = { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   const sharingKey = 'fixture-sharing-key'
@@ -673,12 +673,16 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
   const firstPhone = channel(phone, hostId)
   assert.ok(relay.deliveries.some(box => box.from === hostId.device && box.to === phoneId.device && box.box.startsWith(firstPhone)))
   const socket = relay.members.get(hostId.device)
+  const approvalsBeforeDrop = relay.attempted.filter(kind => kind === 'server').length
+  relay.pauseServer()
   socket.terminate()
   await until(() => {
     const fresh = channel(desktop, hostId), freshPhone = channel(phone, hostId)
     return fresh && fresh !== first && freshPhone && freshPhone !== firstPhone &&
       channel(host, manager) === fresh && channel(host, phoneId) === freshPhone
   }, 'fresh keys after the host reconnects')
+  assert.equal(relay.attempted.filter(kind => kind === 'server').length, approvalsBeforeDrop, 'a brief reconnect skips admission')
+  relay.allowServer()
 
   sample.title = 'After reconnect'
   sample.updatedAt = Date.now()
