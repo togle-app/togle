@@ -129,6 +129,20 @@ test('going offline leaves the device visible even with a session filter selecte
   await Renderer.act(() => tree.unmount());
 });
 
+test('an older host keeps its upgrade notice visible in a filtered list', async () => {
+  const laptop = device([task('a', 'website', 'working')]);
+  const server: Device = { ...device([]), device: 'server', name: 'Older server', role: 'server',
+    online: false, canAct: false, updateRequired: true };
+  const { tree, words, press, update } = await show([laptop, server]);
+  await press('Working 1');
+  expect(words()).toContain('Older server');
+  expect(words().flat()).toContain('Update required');
+  expect(words()).toContain('Run togle-beta update on this server to reconnect.');
+  await update([laptop, { ...server, updateRequired: undefined, online: true }]);
+  expect(words().flat()).not.toContain('Update required');
+  await Renderer.act(() => tree.unmount());
+});
+
 test('usage distinguishes a failed read from a successful report and can be retried', async () => {
   const host = {
     ...device([task('a', 'website', 'working')]),

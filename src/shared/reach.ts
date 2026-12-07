@@ -15,6 +15,8 @@ export interface ReachDevice {
   /** This device. */
   me: boolean
   online: boolean
+  /** This paired device needs a build that supports fresh connection keys. */
+  updateRequired?: boolean
   /** The Linux host's own build and its signed update offer. */
   update?: HostUpdateStatus
   /** Whether this managing computer shows approval notifications for the paired host. */
@@ -155,6 +157,7 @@ export interface DeviceTasks {
   name: string
   role: DeviceKind
   online: boolean
+  updateRequired?: boolean
   /** Whether the host accepts remote actions. Earlier hosts may omit this. */
   canAct?: boolean
   /** An opted-in host can send recent phone session activity and usage on request. */
@@ -175,6 +178,10 @@ export interface DeviceTasks {
   tasks: RemoteTask[]
   /** When the host shared its tasks, or zero while awaiting its first report. */
   at: number
+}
+
+export function deviceUpdateInstructions(role: DeviceKind): string {
+  return role === 'server' ? 'Run togle-beta update on this server to reconnect.' : 'Update Togle on this device to reconnect.'
 }
 
 /** What another device may ask a computer to do with one of its tasks. */

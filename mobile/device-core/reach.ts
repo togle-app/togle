@@ -175,6 +175,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         this.taskDelivery.suspend(device)
         this.taskDelivery.advertise(device, true)
         this.outbox.wake(device)
+      },
+      upgradeChanged: (device, required) => {
+        if (required) {
+          this.taskDelivery.suspend(device)
+          this.receivedReports.delete(device)
+          this.clearAwaitingTaskReport(device)
+          this.clearTaskRecovery(device)
+          this.checkPhoneRequests()
+        } else if (this.online.has(device)) void this.greet(device)
+        this.emit('changed')
       }
     })
   }
@@ -252,6 +262,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => ({
       device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
       online: pass.device === this.identity?.device ? this.link?.state === 'member' : this.online.has(pass.device),
+      ...(this.deviceSessions?.updateRequired(pass.device) ? { updateRequired: true } : {}),
       ...(pass.role === 'phone' ? { starts: !!pass.starts } : {})
     }))
     const who = this.options.account?.who()
@@ -283,11 +294,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     for (const device of peers) {
       const pass = this.book.trusted(device, this.now)
       if (!pass || pass.device === this.identity?.device || pass.role === 'phone' || this.taskRecoveries.has(device)) continue
-      if (this.options.kind === 'phone' && !this.receivedReports.has(device)) continue
+      const updateRequired = this.deviceSessions?.updateRequired(device)
+      if (this.options.kind === 'phone' && !updateRequired && !this.receivedReports.has(device)) continue
       const shared = this.remote.get(device)
       list.push({
-        device, name: pass.name, role: pass.role, online: this.online.has(device),
+        device, name: pass.name, role: pass.role, online: !updateRequired && this.online.has(device),
         tasks: shared?.tasks ?? [], at: shared?.at ?? 0,
+        ...(updateRequired ? { updateRequired } : {}),
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
         ...(shared?.phoneReports ? { phoneReports: true } : {}),
         ...(shared?.chatFollow ? { chatFollow: true } : {}),
@@ -623,7 +636,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.book?.get(device) || this.book.wasRemoved(device)) return 'denied'
     const role = this.book.trusted(device, this.now)?.role
     if ((role !== 'computer' && role !== 'server') || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on' ||
-        !this.online.has(device) || !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return 'wait'
+        !this.online.has(device) || this.deviceSessions?.updateRequired(device) || !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return 'wait'
     return this.sharedReplyTarget(device, task) ? 'ready' : 'denied'
   }
 
@@ -631,7 +644,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const role = this.book?.trusted(device, this.now)?.role
     const connected = this.link?.state === 'member' && this.link.welcome?.connection === 'on'
     return this.replyQueueAvailable() && !this.admissionDenied && (connected || this.link?.state === 'connecting') &&
-      (role === 'computer' || role === 'server') && this.sharedReplyTarget(device, task)
+      (role === 'computer' || role === 'server') && !this.deviceSessions?.updateRequired(device) && this.sharedReplyTarget(device, task)
   }
 
   queueReply(device: string, message: Extract<RemoteAct, { what: 'send-message' }>): Promise<void> {
@@ -705,6 +718,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
     const now = this.now
     await Promise.all([...this.online].map(async device => {
+      if (this.deviceSessions?.updateRequired(device)) return
       const peer = this.book?.trusted(device, now)
       if (device === this.identity?.device || !peer || peer.role === 'phone' || this.taskRecoveries.has(device) || this.awaitingTaskReports.has(device)) return
       const snapshot = this.remote.get(device)
@@ -1081,15 +1095,18 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
     const keep = note.kind === 'book'
     const sessions = this.deviceSessions
-    if (!keep && sessions && !sessions.legacy(device) && !sessions.channel(device)) {
-      const channel = await sessions.wait(device)
-      if ((!channel && !sessions.legacy(device)) || this.stopped || this.link !== link || this.link?.welcome !== welcome || this.book !== book ||
+    if (!keep && sessions && !sessions.channel(device)) {
+      await sessions.wait(device)
+      if (this.stopped || this.link !== link || this.link?.welcome !== welcome || this.book !== book ||
           !book?.trusted(device, this.now)) throw new CourierError('later', 'The secure device connection is reconnecting.')
     }
     const seal = (message: Note, previous?: Box): Box => {
       const channel = sessions?.channel(device)
       if (channel) return channel.seal(Buffer.from(JSON.stringify(message)))
-      if (sessions && !keep && !sessions.legacy(device)) throw new CourierError('later', 'The secure device connection is reconnecting.')
+      if (sessions && !keep) {
+        if (sessions.updateRequired(device)) throw new Error(`Update Togle on ${pass.name} to reconnect.`)
+        throw new CourierError('later', 'The secure device connection is reconnecting.')
+      }
       return previous ?? lock(this.keyFor(pass), identity.device, device, message)
     }
     const transmit = async (box: Box) => {
@@ -1131,6 +1148,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     try {
       this.deviceSessions?.greet(device)
       const book = this.send(device, this.bookNote(pass))
+      if (this.deviceSessions?.updateRequired(device)) { await book; return }
       if (this.options.cloudflareOnly && this.options.kind === 'phone') {
         if (pass.role === 'phone' || this.awaitingTaskReports.has(device) || this.taskRecoveries.has(device)) {
           await book
@@ -1279,7 +1297,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (trusted && this.deviceSessions) await this.deviceSessions.receive(pass.device, note, protectedBySession)
       return
     }
-    if (this.deviceSessions?.required(pass.device) && !protectedBySession && note.kind !== 'book') return
+    if (this.deviceSessions && !protectedBySession && note.kind !== 'book') return
     if (note.kind === 'task-delivery-ack') {
       if (this.options.cloudflareOnly) this.taskDelivery.confirm(pass.device, note.delivery)
       return
@@ -1302,8 +1320,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         if (book.wasRemoved(this.identity.device)) return this.letGo()
         if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
         if (book.trusted(pass.device, this.now)) this.deviceSessions?.observeBook(pass.device, note.noise === 1)
-        if (this.options.cloudflareOnly && this.online.has(pass.device) && book.trusted(pass.device, this.now) &&
-            !this.deviceSessions?.required(pass.device))
+        if (this.options.cloudflareOnly && !this.deviceSessions && this.online.has(pass.device) && book.trusted(pass.device, this.now))
           this.taskDelivery.advertise(pass.device, note.taskDelivery === 2)
         if (changed) for (const device of this.remote.keys()) {
           if (!book.wasRemoved(device)) continue

@@ -7,6 +7,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { deviceUpdateInstructions } from '../../src/shared/reach';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
@@ -99,7 +100,7 @@ export function Agents({
           ? device.tasks
           : device.tasks.filter(task => task.state === visibleFilter),
     }))
-    .filter(entry => visibleFilter === 'all' || entry.tasks.length);
+    .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired);
   const rows: (typeof shown)[] = [];
   for (let index = 0; index < shown.length; index += columns)
     rows.push(shown.slice(index, index + columns));
@@ -439,7 +440,7 @@ function DeviceCard({
               ]}
             />
             <Text style={s.meta}>
-              {device.online ? 'Online' : 'Offline'} ·{' '}
+              {device.updateRequired ? 'Update required' : device.online ? 'Online' : 'Offline'} ·{' '}
               {server ? 'Server' : 'Computer'}
             </Text>
           </View>
@@ -522,7 +523,9 @@ function DeviceCard({
           })
         ) : (
           <Text style={[s.secondary, s.divider, styles.none]}>
-            {device.tasksPending
+            {device.updateRequired
+              ? deviceUpdateInstructions(device.role)
+              : device.tasksPending
               ? 'Loading shared sessions…'
               : device.online
               ? noSessions

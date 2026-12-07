@@ -38,6 +38,7 @@ type Options = {
   verify(key: string, domain: string, value: unknown, signature: string): boolean
   send(device: string, note: SessionNote, channel?: DeviceChannel): Promise<void>
   ready(device: string): void
+  upgradeChanged(device: string, required: boolean): void
 }
 
 type Peer = {
@@ -45,7 +46,7 @@ type Peer = {
   scope: Scope
   hello: Hello
   advertised?: true
-  legacy?: true
+  updateRequired?: true
   remote?: string
   offer?: { note: Offer; exchange: ReturnType<typeof initiateNoise> }
   answer?: { note: Answer; channel: DeviceChannel }
@@ -157,34 +158,37 @@ export class DeviceSessions {
     return peer && this.owns(peer) ? peer.active?.channel : undefined
   }
 
-  legacy(device: string): boolean {
-    return this.peers.get(device)?.legacy === true && !this.required(device)
+  updateRequired(device: string): boolean {
+    return this.peers.get(device)?.updateRequired === true
   }
 
-  /** An authenticated roster message identifies an older peer during a mixed-version rollout. */
+  /** An authenticated roster message identifies an older peer that needs an update. */
   observeBook(device: string, supportsNoise: boolean): void {
     const peer = this.peer(device)
     if (!peer || peer.active) return
     if (supportsNoise) {
+      const previouslyRequired = peer.updateRequired
       peer.advertised = true
-      peer.legacy = undefined
+      peer.updateRequired = undefined
       this.greet(device)
-    } else if (!peer.advertised && !this.required(device)) {
-      peer.legacy = true
+      if (previouslyRequired) this.options.upgradeChanged(device, false)
+    } else if (!peer.updateRequired && !this.required(device)) {
+      peer.updateRequired = true
       clearTimeout(peer.retry)
       peer.retry = undefined
       for (const finish of peer.waiters) finish()
+      this.options.upgradeChanged(device, true)
     }
   }
 
   greet(device: string): void {
     const peer = this.peer(device)
-    if (peer && !this.legacy(device) && !peer.retry && (!peer.active || peer.active.remote !== peer.remote)) this.restart(peer)
+    if (peer && !peer.updateRequired && !peer.retry && (!peer.active || peer.active.remote !== peer.remote)) this.restart(peer)
   }
 
   wait(device: string): Promise<DeviceChannel | undefined> {
     const peer = this.peer(device)
-    if (!peer || peer.active || this.legacy(device)) return Promise.resolve(peer?.active?.channel)
+    if (!peer || peer.active || peer.updateRequired) return Promise.resolve(peer?.active?.channel)
     return new Promise(resolve => {
       const finish = (channel?: DeviceChannel) => {
         clearTimeout(timer)
@@ -209,11 +213,13 @@ export class DeviceSessions {
           !this.options.verify(member.sign, HELLO_SIGNATURE, helloBody(peer.scope, device, peer.scope.identity.device, note.token), note.signature)) return
       await this.remember(peer)
       if (!this.owns(peer) || peer.remote === note.token) return
+      const previouslyRequired = peer.updateRequired
       peer.advertised = true
-      peer.legacy = undefined
+      peer.updateRequired = undefined
       peer.remote = note.token
       this.dropNegotiation(peer)
       if (peer.active?.remote !== note.token) this.restart(peer)
+      if (previouslyRequired) this.options.upgradeChanged(device, false)
       return
     }
     const initiate = peer.scope.identity.device < device

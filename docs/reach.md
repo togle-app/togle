@@ -4,6 +4,8 @@ Reach is the development name for Togle Pro’s hosted device connection. The To
 
 **Status.** Togle Beta connects to the hosted relay for accounts enabled for device testing. Use Settings → Devices to choose a shared folder and enable remote actions on each host you want to control. Public Togle keeps device access off pending independent security review. Togle account sign-in and the Pro waitlist are available separately.
 
+Cloudflare device connections use fresh encryption keys for shared tasks, Chat, and Terminal. Devices marked **Update required** need Togle Beta 24 or later to connect. Update each affected desktop in Settings → Updates, update the Android app through its beta update flow, or run `togle-beta update` on a Linux host. Keep your existing pairing while the other device updates.
+
 ## What is built
 
 - **Your devices** in Settings → Devices. Sign in and choose **Enable remote access** on the computer you want to manage the group. Choose **Show invitation** to add a device. Scan the QR code with your phone or copy the invitation to paste into Togle on the new device. Confirm the device’s name and role on the managing computer. A new phone or desktop starts with view-only access. Select **Allow remote control on this computer** at pairing to give it remote control and any supported Chat replies on the managing computer. Use **Remove** to revoke the device.

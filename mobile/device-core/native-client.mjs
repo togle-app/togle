@@ -33,7 +33,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       ...(outbox?.confirmations.length ? { replyConfirmations: outbox.confirmations } : {}),
       devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
         const report = reports.get(device.device)
-        const online = state.link === 'member' && device.online
+        const online = state.link === 'member' && device.online && !device.updateRequired
         const canAct = online && state.connection === 'on' && mayAnswer(report)
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
         return { ...device, online, canAct, phoneReports,

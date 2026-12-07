@@ -11,6 +11,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { deviceUpdateInstructions } from '../../src/shared/reach';
 import {
   ChatDock,
   ChatQueue,
@@ -210,7 +211,7 @@ function SessionHeader({
         <SessionUpdated at={updatedAt} />
         {!host.online && (
           <Text style={[s.meta, styles.offline]}>
-            {host.name + ' is offline.'}
+            {host.updateRequired ? deviceUpdateInstructions(host.role) : host.name + ' is offline.'}
           </Text>
         )}
         {details && (
@@ -380,7 +381,7 @@ export function Session({
   const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
-  const queueBeforeSend = !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
+  const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
   const canCompose = canSend || queueBeforeSend;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
   const pending =
@@ -951,7 +952,7 @@ export function Session({
             </Appear>
           )}
         </View>
-        {canCompose ? (
+        {host.updateRequired ? null : canCompose ? (
           <ChatDock
             agent={displayName}
             draft={draft}

@@ -37,6 +37,7 @@ type HostStatus = {
   cloudflareOnly?: boolean
   needsInvitation?: boolean
   joiningInvitation?: boolean
+  updateRequired?: string[]
   problem?: string
 }
 
@@ -69,6 +70,7 @@ function status(host: HostStatus) {
     say(`Remote Terminal for ${desktopName(host.terminalSetup.name)}: ${host.terminalSetup.allowed ? 'on' : 'off'}`)
   if (host.shareTerminalSessions) say(host.shareTerminalHistory
     ? 'Terminal sessions: shared with read-only conversations' : 'Terminal sessions: shared as read-only summaries')
+  for (const device of host.updateRequired ?? []) say(`Update Togle on ${desktopName(device)} to reconnect.`)
   if (host.problem) say(host.problem)
 }
 

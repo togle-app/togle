@@ -76,6 +76,7 @@ function statusOf(host: Reach) {
     cloudflareOnly: state.cloudflareOnly,
     needsInvitation: state.needsInvitation,
     joiningInvitation: state.joiningInvitation,
+    updateRequired: state.devices.filter(device => device.updateRequired).map(device => device.name),
     ...(state.problem ? { problem: state.problem } : {})
   }
 }

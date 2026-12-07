@@ -557,7 +557,16 @@ function observeCourierNotes(t, legacyKey) {
   return box => notes.get(box.box) ?? unlock(legacyKey, box)
 }
 
-test('desktop, Linux and Android agree on fresh session keys and can still connect to an older host', async t => {
+async function deliverEncryptedTaskList(t, reader, host, at) {
+  const send = randomBytes(32), receive = randomBytes(32), hash = randomBytes(32)
+  const device = reader.state().me.device
+  const sender = new DeviceChannel({ send, receive, hash }, host.device, device)
+  const recipient = new DeviceChannel({ send: receive, receive: send, hash }, device, host.device)
+  t.mock.method(reader.deviceSessions, 'open', box => recipient.opens(box) ? recipient.open(box) : undefined)
+  await reader.received(sender.seal(Buffer.from(JSON.stringify({ kind: 'tasks', at, tasks: [] }))))
+}
+
+test('desktop and Android require fresh keys, show the upgrade, and reconnect after the host updates', async t => {
   const manager = makeIdentity(), hostId = makeIdentity(), phoneId = makeIdentity(), oldId = makeIdentity()
   const book = Book.start(manager, 'Managing computer')
   const add = (identity, role, name) => {
@@ -569,9 +578,19 @@ test('desktop, Linux and Android agree on fresh session keys and can still conne
   const phonePass = add(phoneId, 'phone', 'Phone')
   const oldPass = add(oldId, 'server', 'Older Linux host')
   const readNote = observeCourierNotes(t, pairKey(manager, hostId))
+  const legacyKey = pairKey(manager, oldPass)
+  const legacyHosts = new Map([[manager.device, legacyKey], [phoneId.device, pairKey(phoneId, oldPass)]])
+  let holdLegacyBooks = true
+  const legacyBooks = new Map()
   let missedAnswer = false
   let missedConfirm = false
   const relay = await fastCourier(Date.now, (box, forward, reply) => {
+    const key = holdLegacyBooks && box.from === oldId.device ? legacyHosts.get(box.to) : undefined
+    if (key && unlock(key, box).kind === 'book') {
+      legacyBooks.set(box.to, forward)
+      reply()
+      return
+    }
     if (!missedConfirm && [manager.device, hostId.device].includes(box.from) &&
         [manager.device, hostId.device].includes(box.to)) {
       const note = readNote(box)
@@ -600,25 +619,55 @@ test('desktop, Linux and Android agree on fresh session keys and can still conne
   const host = new Reach({ ...options(hostId, hostPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
     tasks: { list: async () => [{ ...sample }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
   const phone = new PhoneReach(options(phoneId, phonePass))
-  const oldHost = new Reach({ ...options(oldId, oldPass), deviceSessions: false,
-    tasks: { list: async () => [{ ...sample, title: 'Legacy task' }] } })
+  const olderOptions = { ...options(oldId, oldPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
+    tasks: { list: async () => [{ ...sample, title: 'Updated host task' }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } }
+  let oldHost = new Reach({ ...olderOptions, deviceSessions: false })
   t.after(async () => { desktop.stop(); host.stop(); oldHost.stop(); await phone.stop(); await relay.close() })
   await Promise.all([desktop.start(), host.start(), phone.start(), oldHost.start()])
 
   const channel = (client, identity) => client.deviceSessions.channel(identity.device)?.id
   const shared = (client, identity) => client.remoteTasks().find(row => row.device === identity.device)?.tasks[0]?.title
+  const needsUpdate = client => client.state().devices.find(row => row.device === oldId.device)?.updateRequired === true
+  const delivered = new Set()
+  const legacyReport = { kind: 'tasks', at: Date.now(), tasks: [{ ...sample, title: 'Legacy task', pending: [], folder: 'project' }] }
+  for (const [client, device] of [[desktop, manager.device], [phone, phoneId.device]]) {
+    client.link.on('box', box => {
+      if (box.from === oldId.device && holdLegacyBooks && unlock(legacyHosts.get(device), box).at === legacyReport.at) delivered.add(device)
+    })
+  }
+  await until(() => legacyBooks.size === 2, 'the older host rosters to be held by the relay')
+  await Promise.all([oldHost.send(manager.device, legacyReport), oldHost.send(phoneId.device, legacyReport)])
+  await until(() => delivered.size === 2, 'the reports to reach both clients before the roster')
+  for (const client of [desktop, phone]) {
+    assert.equal(needsUpdate(client), false)
+    assert.equal(shared(client, oldId), undefined, 'a report encrypted with the long-lived keys is discarded')
+  }
+  holdLegacyBooks = false
+  for (const forward of legacyBooks.values()) forward()
+  await until(() => needsUpdate(desktop) && needsUpdate(phone), 'both clients to identify the older host')
+  assert.equal(desktop.remoteTasks().find(row => row.device === oldId.device)?.updateRequired, true)
+  const stop = { what: 'stop', task: sample.key }
+  for (const client of [desktop, phone]) {
+    await assert.rejects(client.act(oldId.device, stop), /Update Togle on Older Linux host to reconnect/)
+  }
   await until(() => missedAnswer && missedConfirm && channel(desktop, hostId) && channel(host, manager),
     'session retry after a lost answer and confirmation')
   await until(() => channel(phone, hostId) && channel(host, phoneId), 'the Android and host session')
-  await until(() => shared(desktop, hostId) === sample.title && shared(phone, hostId) === sample.title &&
-    shared(desktop, oldId) === 'Legacy task', 'secure and legacy-compatible task reports')
+  await until(() => shared(desktop, hostId) === sample.title && shared(phone, hostId) === sample.title, 'secure task reports')
   assert.equal(channel(desktop, hostId), channel(host, manager))
   assert.equal(channel(phone, hostId), channel(host, phoneId))
   assert.equal(channel(desktop, oldId), undefined)
-  assert.equal(desktop.deviceSessions.legacy(oldId.device), true)
   assert.ok(desktop.options.store.values.get('reach-session-peers').peers.includes(hostId.device))
   await until(() => desktop.taskDelivery.canConfirmReports(hostId.device) && host.taskDelivery.canConfirmReports(manager.device),
     'both peers to negotiate task delivery when a session record replaces the lost confirmation')
+
+  oldHost.stop()
+  oldHost = new Reach(olderOptions)
+  await oldHost.start()
+  await until(() => shared(desktop, oldId) === 'Updated host task' && shared(phone, oldId) === 'Updated host task',
+    'the updated host to resume the existing pairing')
+  assert.equal(needsUpdate(desktop), false)
+  assert.equal(needsUpdate(phone), false)
 
   const first = channel(desktop, hostId)
   const firstPhone = channel(phone, hostId)
@@ -942,7 +991,7 @@ test('a Cloudflare desktop starts task sync when an online host becomes trusted'
   assert.deepEqual(sent, [[host.device, 'book'], [host.device, 'want']])
   assert.equal(desktop.remoteTasks().find(tasks => tasks.device === departed.device)?.online, false)
   const at = Date.now()
-  await desktop.received(lock(pairKey(host, readerPass), host.device, reader.device, { kind: 'tasks', at, tasks: [] }))
+  await deliverEncryptedTaskList(t, desktop, host, at)
   assert.equal(desktop.remoteTasks().find(tasks => tasks.device === host.device)?.at, at)
   await update(book.data())
   assert.equal(sent.length, 2)
@@ -1003,7 +1052,7 @@ test('a Cloudflare desktop spaces out unanswered task-list requests and retries 
   assert.equal(wants.length, 9, 'the new connection starts with a quick retry')
 
   const at = Date.now()
-  await desktop.received(lock(pairKey(host, book.get(manager.device)), device, manager.device, { kind: 'tasks', at, tasks: [] }))
+  await deliverEncryptedTaskList(t, desktop, host, at)
   assert.equal(desktop.remoteTasks()[0]?.at, at)
   await advance(30_000)
   assert.equal(wants.length, 9)
@@ -1313,6 +1362,7 @@ test('live task changes combine edits after a receipt and recover when an update
   let droppedAttempts = 0
   const updates = new Map()
   const requests = []
+  let greeted = false
   const fast = await fastCourier(Date.now, (box, forward, reply) => {
     const note = readNote(box)
     if (watching && box.from === server.device && (note.kind === 'tasks' || note.kind === 'task-changes')) {
@@ -1328,7 +1378,10 @@ test('live task changes combine edits after a receipt and recover when an update
         return
       }
     }
-    if (watching && box.from === manager.device && note.kind === 'want') requests.push(note)
+    if (box.from === manager.device && note.kind === 'want') {
+      if (note.greeting) greeted = true
+      if (watching) requests.push(note)
+    }
     if (watching && !heldReceipt && note.kind === 'task-delivery-ack' && box.from === manager.device) {
       heldReceipt = { note, forward }
       reply()
@@ -1358,7 +1411,8 @@ test('live task changes combine edits after a receipt and recover when an update
   await until(() => fast.members.has(server.device), 'the host to connect')
   await desktop.start()
   const view = () => desktop.remoteTasks().find(item => item.device === server.device)
-  await until(() => view()?.online && !host.taskPeers.get(manager.device)?.sending, 'the first task list to settle')
+  await until(() => greeted && view()?.online && view().tasks.length === 2 && !host.taskPeers.get(manager.device)?.sending,
+    'the first task list to settle after the secure greeting')
   const change = title => {
     task.title = title
     task.updatedAt++

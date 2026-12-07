@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { deviceUpdateInstructions, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { useReach } from './Devices'
@@ -2311,6 +2311,8 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
   const canStart = reachable && !!device.start
   const canArrange = canStart && !!device.groups
   const needsSetup = device.role === 'server' && device.online && device.at && !device.desktopReports
+  const status = device.updateRequired ? 'Update required' : reachable ? (device.canAct === false ? 'Online · View only' : 'Online')
+    : !device.at || offline && connected ? 'Offline' : 'Reconnecting'
   const choose = (event: ReactMouseEvent, target: { group?: string; task?: string }): void => {
     if (!canArrange) return
     event.preventDefault()
@@ -2332,7 +2334,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
   return (
     <section className="task-device task-remote-device" aria-label={`Agent tasks on ${device.name}`}>
       <DeviceTaskHeading name={device.name + (device.role === 'server' ? ' · server' : '')} updatedAt={device.at}
-        status={reachable ? (device.canAct === false ? 'Online · View only' : 'Online') : !device.at || offline && connected ? 'Offline' : 'Reconnecting'}
+        status={status}
         content={listId} folded={isFolded} onFold={() => toggleFold(foldKey)} />
       <div id={listId} className="device-task-content" hidden={isFolded}>
         {!isFolded && <>
@@ -2356,7 +2358,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
               </div> : <p className="group-empty">No tasks in this group yet.</p>}
             </TaskGroupCard>
           })}
-        </div> : <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
+        </div> : <p className="empty">{device.updateRequired ? deviceUpdateInstructions(device.role) : needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
         </>}
       </div>
       {canArrange && menu && !!menuItems.length && <PointMenu at={menu.at} label={chosenTask ? `Move ${chosenTask.title}` : `Change ${chosenGroup?.name}`}
@@ -2446,7 +2448,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const terminalHistory = device.role === 'server' && !task.mine && task.canRead === true
   const shared = sharesConversation(device, task)
   const canRead = connected && shared && device.online
-  const canCompose = shared && here && device.canAct === true && task.canSend === true
+  const canCompose = !device.updateRequired && shared && here && device.canAct === true && task.canSend === true
   const queueBeforeSend = !reachable || queued?.some(reply => reply.state !== 'failed') === true
   const canSend = canRead && canCompose && queued !== null && !queueBeforeSend
   const canAttach = canCompose && device.attachments === true
@@ -2628,7 +2630,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         {report?.model && <span className="hint status-model">{report.model}</span>}
         <TaskBackgroundHints task={task} />
         {task.updatedAt > 0 && <span className="hint task-updated" title={new Date(task.updatedAt).toLocaleString()}>Updated {ago(task.updatedAt, now)}</span>}
-        {!reachable && <span className="hint remote-connection" role="status">{connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
+        {!reachable && <span className="hint remote-connection" role="status">{device.updateRequired ? deviceUpdateInstructions(device.role) : connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
         <TaskSessionControls task={task} blocked={!canAct || !!busy} terminal={showTerminal}
           onYolo={(enabled, token) => perform({ what: 'set-yolo', task: task.key, enabled, token })}
           onView={canUseTerminal ? terminal => setView(terminal ? 'terminal' : 'chat') : undefined} />

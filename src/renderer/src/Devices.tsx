@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ReachDevice, ReachState } from '@shared/reach'
+import { deviceUpdateInstructions, type ReachDevice, type ReachState } from '@shared/reach'
 import { Field, FormOver, Row, Section, Toggle, useOneOpen } from './Rows'
 import { keepAnswer, keptAnswer } from './kept'
 
@@ -175,7 +175,7 @@ function Member({ reach, busy, run }: PartProps) {
         checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
-          {manages && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
+          {manages && !device.updateRequired && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
             <div className="row">
               <button className="small" disabled={!!busy || !device.online}
                 onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, device.update!.available!, 'now'))}>Update now</button>
@@ -246,6 +246,7 @@ function Member({ reach, busy, run }: PartProps) {
 }
 
 function deviceNote(device: ReachDevice): string {
+  if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role)}`
   const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline')
   const update = device.update
   if (!update) return kind

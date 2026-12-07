@@ -1482,15 +1482,15 @@ async function checkAgentSettings(T, agent) {
 
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true })
   await ui.click('.workspace-nav button', 'Agents')
   await ui.wait("[...document.querySelectorAll('.task-device .tasks-label')].some(e=>e.textContent==='build-server · server')")
   assert.deepEqual(await texts(ui, '.task-local-device .tasks-head .tasks-label'), ['This computer'])
   assert.deepEqual(await texts(ui, '.tasks-head-actions button'), ['New group', 'New task'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy strong'), ['Apply the staging plan', 'Write the nightly report'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy > span'), ['Codex · waiting', 'Hermes · working'])
-  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .task-project-where'), ['Offline'])
-  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), ['No tasks shared yet.'])
+  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .task-project-where'), ['Update required'])
+  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), ['Update Togle on this device to reconnect.'])
   await ui.click('.device-fold', 'MacBookOnline')
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-mac').hidden"), true)
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-srv').hidden"), false)
@@ -1589,6 +1589,7 @@ async function checkReach(T, agent) {
   await ui.click('#settings-accounts .setting-detail button', 'Cancel')
   await ui.wait("!document.querySelector('#settings-accounts .setting-detail')")
   assert.deepEqual(await texts(ui, '#settings-devices .reach-device'), ['Windows PC', 'MacBook', 'build-server', 'Travel laptop'])
+  assert.match(await ui.evaluate("[...document.querySelectorAll('#settings-devices .setting')].find(row => row.querySelector('.reach-device')?.textContent === 'Travel laptop').innerText"), /Update required/)
   const chatSwitch = '#settings-devices input[aria-label="Chat replies from MacBook"]'
   await ui.click(chatSwitch, 'Chat replies from MacBook')
   await ui.wait(`document.querySelector(${JSON.stringify(chatSwitch)})?.checked === false`)

@@ -32,6 +32,7 @@ export type Device = {
   name: string;
   role: 'computer' | 'server';
   online: boolean;
+  updateRequired?: boolean;
   canAct: boolean;
   phoneReports?: boolean;
   chatFollow?: true;
