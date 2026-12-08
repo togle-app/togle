@@ -953,6 +953,53 @@ test('renewed passes reach a phone while another device’s relay reply is held'
   assert.deepEqual(fast.errors, [])
 })
 
+test('a removed device uses fresh keys for its next invitation and keeps them on retry', async t => {
+  const invitation = `togle-pair:v2:room.${'s'.repeat(86)}:${'A'.repeat(64)}`
+  for (const [label, Client, kind] of [['desktop', Reach, 'computer'], ['Android', PhoneReach, 'phone'], ['Linux host', Reach, 'server']]) {
+    await t.test(label, async t => {
+      const guests = []
+      const relay = createServer(async (request, response) => {
+        assert.equal(request.url, '/v1/invitations/admission')
+        const body = []
+        for await (const part of request) body.push(part)
+        guests.push(JSON.parse(Buffer.concat(body).toString()).guest)
+        response.writeHead(403, { 'Content-Type': 'application/json' }).end('{}')
+      })
+      relay.listen(0, '127.0.0.1')
+      await once(relay, 'listening')
+      t.after(() => { relay.closeAllConnections(); return new Promise(resolve => relay.close(resolve)) })
+      const removed = makeIdentity()
+      const store = memoryStore()
+      // This is the saved state written when an older release accepted a signed removal.
+      store.values.set('reach-identity', removed)
+      store.values.set('reach-book', { standing: 'removed', account: null })
+      const options = { courier: `ws://127.0.0.1:${relay.address().port}/v1`, cloudflareOnly: true,
+        kind, name: () => label, store, delays: [500], account: { who: () => ({ user: account }), token: async () => access } }
+      const tryInvitation = async client => {
+        await client.start()
+        const count = guests.length
+        const joining = client.joinInvitation(invitation)
+        void joining.catch(() => undefined)
+        try {
+          await until(() => guests.length > count, 'the invitation proof to reach the relay')
+          return guests[count]
+        } finally {
+          client.cancelCode()
+          await joining
+          await client.stop()
+        }
+      }
+      const first = await tryInvitation(new Client(options))
+      const replacement = store.values.get('reach-identity')
+      assert.notEqual(first.device, removed.device)
+      assert.deepEqual(first, { ...publicKeys(replacement), kind })
+      assert.equal(store.values.get('reach-book').removedDevice, removed.device)
+      const retry = await tryInvitation(new Client(options))
+      assert.deepEqual(retry, first, 'restart after an interrupted invitation keeps the replacement key')
+    })
+  }
+})
+
 test('an older Cloudflare-only host keeps its saved group while waiting for an invitation', async t => {
   const store = memoryStore()
   const hostIdentity = makeIdentity()

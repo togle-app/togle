@@ -10,7 +10,7 @@
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
-import type { Box, DeviceKind } from '@shared/courier-protocol'
+import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
@@ -103,6 +103,7 @@ const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach
 export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly options: ReachOptions
   private identity?: Identity
+  private removedDevice?: string
   private book?: Book
   private link?: CourierLink
   private relayPass?: unknown
@@ -139,6 +140,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
   private invitation?: { room: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
+  private preparingInvitation?: AbortController
   private codeWanted = false
   private codeAttempt = 0
   private codeTries = 0
@@ -201,10 +203,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       await this.options.store.write(FILES.identity, this.identity)
     }
     await this.deviceSessions?.load(this.identity.device)
-    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; relayPass?: unknown }>(FILES.book)
+    const saved = await this.options.store.read<{ standing?: ReachState['standing']; book?: BookData; relayPass?: unknown; removedDevice?: string }>(FILES.book)
     this.relayPass = saved?.relayPass
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
-    if (saved?.standing === 'removed') this.standing = 'removed'
+    if (saved?.standing === 'removed') {
+      this.standing = 'removed'
+      this.removedDevice = isDeviceId(saved.removedDevice) ? saved.removedDevice : this.identity.device
+    }
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
     const loadingQueue = this.options.kind === 'phone' && this.options.cloudflareOnly
       ? this.outbox.load().catch(() => undefined) : undefined
@@ -220,16 +225,21 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (this.standing !== 'member' && this.outbox.list().length) await this.outbox.discard().catch(() => undefined)
       if (this.stopped) return
     }
-    this.link = new CourierLink({
-      url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
-      accountToken: !this.options.cloudflareOnly && this.options.kind === 'phone' ? this.options.account?.token : undefined,
-      admission: this.options.cloudflareOnly ? signal => this.admitCloudflare(signal) : undefined
-    })
-    this.wire(this.link)
+    this.link = this.createLink(this.identity)
     if (this.standing === 'member' && !this.needsInvitation()) this.link.start()
     this.renewing = setInterval(() => void this.renew(), RENEW_EVERY_MS)
     this.renewing.unref?.()
     this.emit('changed')
+  }
+
+  private createLink(identity: Identity): CourierLink {
+    const link = new CourierLink({
+      url: this.options.courier, identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
+      accountToken: !this.options.cloudflareOnly && this.options.kind === 'phone' ? this.options.account?.token : undefined,
+      admission: this.options.cloudflareOnly ? signal => this.admitCloudflare(signal) : undefined
+    })
+    this.wire(link)
+    return link
   }
 
   stop(): Promise<void> {
@@ -368,10 +378,26 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const legacy = !this.options.cloudflareOnly && /^togle-pair:v1:([A-Za-z0-9_-]{22}):([0-9A-F]{64})$/.exec(value.trim())
     const code = this.options.cloudflareOnly ? readCloudflareInvite(value) : legacy ? { room: legacy[1], secret: legacy[2] } : undefined
     if (!code) throw new Error('Use the pairing invitation shown in Togle on your managing computer.')
-    const { identity } = this
+    let { identity } = this
     if (!identity || !this.link) throw new Error('The device connection is closed.')
     if (this.standing === 'member' && !this.needsInvitation()) throw new Error('This phone is already paired.')
-    if (this.codeWanted || this.invitation) throw new Error('Cancel the current pairing attempt first.')
+    if (this.codeWanted || this.invitation || this.preparingInvitation) throw new Error('Cancel the current pairing attempt first.')
+    if (this.options.cloudflareOnly && this.standing === 'removed' && this.removedDevice === identity.device) {
+      const preparation = new AbortController()
+      this.preparingInvitation = preparation
+      try {
+        // Persist which key was removed before saving its replacement. A retry can keep the new key.
+        await this.saveBook()
+        if (preparation.signal.aborted) return
+        identity = makeIdentity()
+        await this.options.store.write(FILES.identity, identity)
+        this.link.stop()
+        this.identity = identity
+        this.deviceSessions?.resetIdentity()
+        this.link = this.createLink(identity)
+        if (preparation.signal.aborted) return
+      } finally { this.preparingInvitation = undefined }
+    }
     const { room, secret } = code
     const attempt: NonNullable<Reach['invitation']> = { room }
     this.invitation = attempt
@@ -437,6 +463,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private stopInvitation(): void {
+    this.preparingInvitation?.abort()
     const attempt = this.invitation
     this.invitation = undefined
     clearTimeout(attempt?.timer)
@@ -1485,6 +1512,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
+    if (this.standing !== 'removed') this.removedDevice = this.identity?.device
     this.actionReceipts.clear()
     this.bookVersion++
     this.standing = 'removed'
@@ -1510,6 +1538,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private async saveBook(joining?: Book, credential: unknown = this.relayPass): Promise<void> {
     const book = joining ?? this.book
     const value = { standing: joining ? 'member' : this.standing, ...(book ? { book: book.data() } : {}),
+      ...(!joining && this.standing === 'removed' && this.removedDevice ? { removedDevice: this.removedDevice } : {}),
       ...(credential ? { relayPass: credential } : {}) }
     const saved = this.savingBook.then(() => this.options.store.write(FILES.book, value))
     this.savingBook = saved.catch(() => undefined)

@@ -145,7 +145,7 @@ type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number
 type ReportQueue = { reads: QueuedReport[]; active: Set<string | undefined> }
 type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
-type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string; deviceAccessScope?: string | null }
+type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string; deviceAccessScope?: string | null; removedDevice?: string }
 type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
 type TaskPublication = TaskReportBase & { snapshot: string; confirmed?: true; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
@@ -274,6 +274,7 @@ export class Reach extends EventEmitter<{
 }> {
   private readonly options: ReachOptions
   private identity?: Identity
+  private removedDevice?: string
   private book?: Book
   private bookRenewal?: BookRenewal
   private savingBook: Promise<void> = Promise.resolve()
@@ -283,6 +284,7 @@ export class Reach extends EventEmitter<{
   private relayPass?: unknown
   private admissionDenied = false
   private joiningInvite?: { link: CourierLink; room: string; timer: ReturnType<typeof setTimeout>; joining?: Joining; committing?: boolean }
+  private preparingInvitation?: AbortController
   private groupRequest?: AbortController
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
@@ -450,7 +452,10 @@ export class Reach extends EventEmitter<{
     if (this.options.cloudflareOnly || this.options.kind === 'server') this.relayPass = saved?.relayPass
     this.legacyBinding = this.options.kind === 'computer' && !!saved?.book && !Object.hasOwn(saved, 'account')
     if (saved?.book) this.book = new Book(this.identity.device, saved.book)
-    if (saved?.standing === 'removed') this.standing = 'removed'
+    if (saved?.standing === 'removed') {
+      this.standing = 'removed'
+      this.removedDevice = isDeviceId(saved.removedDevice) ? saved.removedDevice : this.identity.device
+    }
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
     const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
     for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
@@ -480,8 +485,21 @@ export class Reach extends EventEmitter<{
       const muted = await this.options.store.read<unknown>(FILES.muted).catch(() => null)
       if (Array.isArray(muted)) this.mutedNotifications = new Set(muted.filter(isDeviceId).slice(0, 60))
     }
-    this.link = new CourierLink({
-      url: this.options.courier, identity: this.identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays, presence: this.options.presence,
+    this.link = this.createLink(this.identity)
+    if (this.standing === 'member' && !this.accountPaused()) {
+      if (this.needsCloudflareInvitation()) this.problem = 'Ask the managing computer for an invitation to continue on Cloudflare.'
+      else if (this.boundAccount || this.legacyBinding || this.legacyOwner()) await this.connectAccount().catch(() => undefined)
+      else this.link.start()
+    }
+    this.renewing = setInterval(() => void this.renew().catch(() => undefined), RENEW_EVERY_MS)
+    this.renewing.unref?.()
+    void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
+    this.emit('changed')
+  }
+
+  private createLink(identity: Identity): CourierLink {
+    const link = new CourierLink({
+      url: this.options.courier, identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays, presence: this.options.presence,
       timing: this.options.timing,
       admission: this.options.cloudflareOnly ? signal => this.admitCloudflareMember(signal) : undefined,
       accountToken: async () => {
@@ -492,16 +510,8 @@ export class Reach extends EventEmitter<{
         return token
       }
     })
-    this.wire(this.link)
-    if (this.standing === 'member' && !this.accountPaused()) {
-      if (this.needsCloudflareInvitation()) this.problem = 'Ask the managing computer for an invitation to continue on Cloudflare.'
-      else if (this.boundAccount || this.legacyBinding || this.legacyOwner()) await this.connectAccount().catch(() => undefined)
-      else this.link.start()
-    }
-    this.renewing = setInterval(() => void this.renew().catch(() => undefined), RENEW_EVERY_MS)
-    this.renewing.unref?.()
-    void this.attachmentInbox.prune(this.options.attachmentFolder, this.now).catch(() => undefined)
-    this.emit('changed')
+    this.wire(link)
+    return link
   }
 
   resumeConnection(reason: ConnectionResumeReason = 'wake'): void {
@@ -681,7 +691,7 @@ export class Reach extends EventEmitter<{
     if (!account) throw new Error('Sign in to your Togle account first.')
     const resuming = this.standing === 'member'
     if (resuming && recoveryInput) throw new Error('Use Togle on your replacement computer to recover your devices.')
-    if (this.changingGroup) throw new Error('A device connection is already in progress.')
+    if (this.changingGroup || this.preparingInvitation) throw new Error('A device connection is already in progress.')
     const previous = recoveryInput === undefined ? undefined : parseRecoveryKey(recoveryInput)
     if (previous?.owner === this.identity.device) throw new Error('You are already using the computer in this recovery key.')
     this.changingGroup = true
@@ -937,10 +947,26 @@ export class Reach extends EventEmitter<{
   /** Joins a Cloudflare invitation while leaving any saved group untouched until the encrypted welcome arrives. */
   async joinInvitation(value: string): Promise<void> {
     const invite = readCloudflareInvite(value)
-    const identity = this.identity
+    let identity = this.identity
     if (!this.options.cloudflareOnly || !invite || !identity) throw new Error('Use the Cloudflare invitation from your managing computer.')
-    if (this.joiningInvite) throw new Error('Cancel the current invitation first.')
+    if (this.joiningInvite || this.preparingInvitation || this.changingGroup) throw new Error('Finish the current device connection first.')
     if (this.standing === 'member' && !this.needsCloudflareInvitation()) throw new Error('This device is already paired.')
+    if (this.standing === 'removed' && this.removedDevice === identity.device) {
+      const preparation = new AbortController()
+      this.preparingInvitation = preparation
+      try {
+        // Persist which key was removed before saving its replacement. A retry can keep the new key.
+        await this.saveBook()
+        if (preparation.signal.aborted) return
+        identity = makeIdentity()
+        await this.options.store.write(FILES.identity, identity)
+        this.link?.stop()
+        this.identity = identity
+        this.deviceSessions?.resetIdentity()
+        this.link = this.createLink(identity)
+        if (preparation.signal.aborted) return
+      } finally { this.preparingInvitation = undefined }
+    }
     const { room, secret } = invite
     const link = new CourierLink({
       url: this.options.courier + '/pair', identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
@@ -995,6 +1021,7 @@ export class Reach extends EventEmitter<{
   }
 
   private endCloudflareInvitation(problem?: string): void {
+    this.preparingInvitation?.abort()
     const attempt = this.joiningInvite
     if (!attempt) return
     this.joiningInvite = undefined
@@ -3611,6 +3638,7 @@ export class Reach extends EventEmitter<{
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
+    if (this.standing !== 'removed') this.removedDevice = this.identity?.device
     this.actionReceipts.clear()
     this.stopCloudflare()
     this.deviceSessions?.disconnect()
@@ -3651,6 +3679,7 @@ export class Reach extends EventEmitter<{
       standing: this.standing,
       account: this.boundAccount ?? null,
       deviceAccessScope: this.deviceAccessScope,
+      ...(this.standing === 'removed' && this.removedDevice ? { removedDevice: this.removedDevice } : {}),
       ...(this.relayPass ? { relayPass: this.relayPass } : {}),
       ...(this.book ? { book: this.book.data() } : {}),
       ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})

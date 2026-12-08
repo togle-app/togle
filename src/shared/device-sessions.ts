@@ -149,6 +149,12 @@ export class DeviceSessions {
     for (const peer of this.saved) this.modern.add(peer)
   }
 
+  resetIdentity(): void {
+    this.disconnect()
+    this.saved.clear()
+    this.modern.clear()
+  }
+
   required(device: string): boolean {
     return this.modern.has(device) || this.peers.get(device)?.advertised === true
   }
