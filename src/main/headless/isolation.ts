@@ -48,6 +48,13 @@ async function privateDirectory(directory: string): Promise<string> {
   return directory
 }
 
+function exists(file: string): Promise<boolean> {
+  return fs.lstat(file).then(() => true, error => {
+    if (error.code === 'ENOENT') return false
+    throw error
+  })
+}
+
 /** Reveal agent state and received attachments inside the sandbox while masking the host profile. */
 export async function isolatedAgents(profile: string, bundle: string): Promise<AgentIsolation> {
   await systemBubblewrap()
@@ -66,10 +73,15 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
     if (within(data, resolved) || within(resolved, data)) throw new Error('Togle needs a host folder separate from the agent settings.')
     return resolved
   }
+  const claudeDirectory = process.env.CLAUDE_CONFIG_DIR
   const [codexHome, claudeHome] = await Promise.all([
     providerHome(process.env.CODEX_HOME || path.join(home, '.codex')),
-    providerHome(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'))
+    providerHome(claudeDirectory || path.join(home, '.claude'))
   ])
+  // Setting an override changes where Claude saves account settings and folder approvals.
+  // Keep an existing override-only profile from older Togle hosts usable.
+  const useClaudeDirectory = !!claudeDirectory || (!await exists(path.join(home, '.claude.json')) &&
+    await exists(path.join(claudeHome, '.claude.json')))
   // Keep the user's provider credentials and saved sessions. Give managed Codex a different daemon socket and runtime files.
   const control = await privateDirectory(path.join(state, 'codex-control'))
   const daemon = await privateDirectory(path.join(state, 'codex-daemon'))
@@ -95,8 +107,8 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
     '--bind', temporary, sandboxTemp, '--bind', sockets, `/tmp/codex-daemon-${uid}`,
     '--bind', control, path.join(codexHome, 'app-server-control'), '--bind', daemon, path.join(codexHome, 'app-server-daemon'),
     '--bind', claudeJobs, path.join(claudeHome, 'jobs'),
-    '--setenv', 'XDG_RUNTIME_DIR', sandboxRuntime, '--setenv', 'TMPDIR', sandboxTemp, '--setenv', 'CODEX_HOME', codexHome,
-    '--setenv', 'CLAUDE_CONFIG_DIR', claudeHome]
+    '--setenv', 'XDG_RUNTIME_DIR', sandboxRuntime, '--setenv', 'TMPDIR', sandboxTemp, '--setenv', 'CODEX_HOME', codexHome]
+  if (useClaudeDirectory) args.push('--setenv', 'CLAUDE_CONFIG_DIR', claudeHome)
   for (const name of ['TOGLE_DATA', 'TOGLE_HEADLESS_RELAY', 'TOGLE_HOST_UPDATE_TICKET', 'TOGLE_HOST_UPDATE_MODE',
     'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK']) args.push('--unsetenv', name)
   return {

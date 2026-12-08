@@ -71,3 +71,55 @@ test('Linux agents can use workspaces and attachments while the existing device 
   const { stdout } = await promisify(execFile)('/usr/bin/script', ['-qec', terminal.map(quote).join(' '), '/dev/null'], { cwd: workspace })
   assert.match(stdout, /terminal ready/)
 })
+
+test('Linux isolation preserves the Claude configuration that holds existing folder approvals', {
+  skip: process.platform !== 'linux' || !process.getuid?.(), timeout: 15_000
+}, async t => {
+  const { checkHostIsolation, isolatedAgents } = await import('./.build/headless-isolation.mjs')
+  try { await checkHostIsolation() }
+  catch (error) {
+    if (process.env.TOGLE_TEST_ISOLATION === '1') throw error
+    t.skip(error.message)
+    return
+  }
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'togle-claude-config-'))
+  t.after(() => fs.rm(fixture, { force: true, recursive: true }))
+  const home = path.join(fixture, 'home')
+  const profile = path.join(fixture, 'host')
+  const bundle = path.join(fixture, 'bundle')
+  const defaultDirectory = path.join(home, '.claude')
+  const customDirectory = path.join(home, 'custom-claude')
+  const names = ['HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']
+  const previous = names.map(name => [name, process.env[name]])
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  process.env.HOME = home
+  delete process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  await Promise.all([profile, bundle, defaultDirectory, customDirectory].map(folder => fs.mkdir(folder, { recursive: true })))
+  const writeConfig = (directory, label) => fs.writeFile(path.join(directory, '.claude.json'), JSON.stringify({ label }))
+  await Promise.all([writeConfig(home, 'original approval'), writeConfig(defaultDirectory, 'previous isolated setup'),
+    writeConfig(customDirectory, 'custom approval')])
+  const script = `
+    const { readFileSync } = require('node:fs');
+    const { join } = require('node:path');
+    const directory = process.env.CLAUDE_CONFIG_DIR || process.env.HOME;
+    console.log(JSON.parse(readFileSync(join(directory, '.claude.json'), 'utf8')).label);
+  `
+  const readConfig = async () => {
+    const isolation = await isolatedAgents(profile, bundle)
+    const [program, ...args] = isolation.wrapCommand([process.execPath, '-e', script])
+    const { stdout } = await promisify(execFile)(program, args, { cwd: home })
+    return stdout.trim()
+  }
+  assert.equal(await readConfig(), 'original approval')
+  await fs.rename(path.join(home, '.claude.json'), path.join(home, 'saved-config.json'))
+  assert.equal(await readConfig(), 'previous isolated setup')
+  await writeConfig(home, 'original approval')
+  process.env.CLAUDE_CONFIG_DIR = customDirectory
+  assert.equal(await readConfig(), 'custom approval')
+})
