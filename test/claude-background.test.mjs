@@ -453,6 +453,45 @@ test('a saved Linux job retains its approval settings when its worker temporaril
   }
 })
 
+test('Chat can reopen a managed Claude session whose saved approval settings were lost', { timeout: 40_000 }, async () => {
+  const home = scratch()
+  const keep = scratch()
+  const folder = scratch()
+  const jobsFolder = scratch()
+  const first = claude({ home, keep, backend: { jobsFolder } })
+  const original = await first.backend.start({ folder, prompt: '', title: 'Saved session', asks: true })
+  const id = original.id
+  const jobId = original.screen.job
+  const { settings } = job(home, jobId)
+  await first.backend.close()
+  rmSync(path.join(keep, 'jobs.json'))
+  rmSync(settings)
+  mkdirSync(path.join(jobsFolder, jobId))
+  writeFileSync(path.join(jobsFolder, jobId, 'state.json'), JSON.stringify({
+    sessionId: id, cwd: folder, respawnFlags: ['--settings', settings, '--permission-mode', 'default']
+  }))
+
+  const { backend } = claude({ home, keep, backend: { jobsFolder } })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  const key = 'claude:' + id
+  try {
+    // The old worker still has its settings in memory. Once it exits, Togle must recover them for the next reply.
+    await hub.open(key)
+    execFileSync(process.execPath, [fakeBg, 'stop', jobId], { env: { ...process.env, FAKE_CLAUDE_HOME: home } })
+    await until(async () => {
+      const { task } = await hub.detail(key)
+      return task.state === 'stopped' && !task.terminal
+    }, 'the saved task to have no worker or terminal')
+    assert.equal(await hub.sendFromPhone(key, 'resume the saved conversation'), 'sent')
+    assert.equal(job(home, jobId).sessionId, id)
+    assert.equal(job(home, jobId).heard.filter(words => words === 'resume the saved conversation').length, 1)
+    assert.ok(JSON.parse(readFileSync(settings, 'utf8')).permissions.ask.includes('Bash'))
+    assert.equal(JSON.parse(readFileSync(path.join(keep, 'jobs.json'), 'utf8')).jobs[0].id, id)
+  } finally {
+    await hub.dispose()
+  }
+})
+
 test('a task changes files in the folder it was started in: its settings tell Claude Code not to move it into a copy of the project', { timeout: 60_000 }, async () => {
   const where = (file) => JSON.parse(readFileSync(file, 'utf8')).worktree
   const home = scratch()

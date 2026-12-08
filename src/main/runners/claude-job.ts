@@ -158,8 +158,8 @@ export interface JobContext {
   input(session: string): Promise<QueueRecord>
   /** The session is gone for good. */
   over(job: ClaudeJob): void
-  /** Why a stopped session may not be opened now, in words: a terminal has its conversation open. Nothing when it may. */
-  openElsewhere(session: string): Promise<string | undefined>
+  /** Validates the saved session and prepares its existing approval callback before opening a stopped worker. */
+  beforeAttach(job: ClaudeJob): Promise<boolean | undefined>
 }
 
 /** How long a task started with words is shown as working before the list can say it is not: the program takes a moment to begin. */
@@ -248,7 +248,7 @@ export async function typeApart(write: (keys: string) => void, keys: string, pie
 const NOTICED_ELSEWHERE = /opened in another window/i
 
 export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
-  protected override readonly supportsYolo: boolean
+  protected override supportsYolo: boolean
   readonly runner = 'claude' as const
   /** Its own queue takes a line typed while it works, and takes it in at its next step. */
   readonly takesWordsWhileWorking = true
@@ -260,6 +260,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   /** The commands it runs in the background as the list last said them, by their ids: the window is told when they change. */
   private shellKey = ''
   private screenTask: AttachScreen | null = null
+  private opening: Promise<void> | null = null
   private sending = false
   private screens = 0
   private requests = 0
@@ -475,14 +476,26 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   // ---- The screen ----
 
   async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
+    checkAccess?.()
     if (this.screenTask || this.over) return
+    if (!this.opening) this.opening = this.openScreen(checkAccess, size).finally(() => { this.opening = null })
+    await this.opening
+    checkAccess?.()
+  }
+
+  private async openScreen(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
     // Opening a session that is stopped brings it back, and a conversation goes on in one program at a time: with a terminal
     // that has it open, it would split in two.
     if (this.pid === null) {
-      const elsewhere = await this.context.openElsewhere(this.current)
-      if (elsewhere) {
-        this.closed = elsewhere
-        throw new Error(elsewhere)
+      try {
+        const supportsYolo = await this.context.beforeAttach(this)
+        if (supportsYolo !== undefined && supportsYolo !== this.supportsYolo) {
+          this.setYolo()
+          this.supportsYolo = supportsYolo
+        }
+      } catch (error) {
+        this.closed = (error as Error).message
+        throw error
       }
     }
     const pty = await loadPty()
@@ -491,6 +504,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
     }
     checkAccess?.()
+    if (this.over) return
     this.closed = undefined
     this.lastActive = Date.now()
     const task: AttachScreen = new AttachScreen(
@@ -557,7 +571,8 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       const expected = submissionWords(words)
       if (!expected) return
       const ready = () => {
-        if (this.screenTask !== screen || this.session() !== session || this.state === 'waiting' || this.waitingFor) {
+        if (this.screenTask !== screen) throw new Error(this.closed ?? 'Claude Code closed its screen. Open the conversation before trying again.')
+        if (this.session() !== session || this.state === 'waiting' || this.waitingFor) {
           throw new Error('Claude Code’s prompt changed. Check Terminal before sending the reply again.')
         }
       }

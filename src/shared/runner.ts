@@ -100,6 +100,11 @@ export type TaskState = 'working' | 'waiting' | 'idle' | 'stopped' | 'failed'
 
 export type AgentSetupIssue = 'model-provider' | 'terminal-build'
 
+/** A failed Claude background session can be reopened through its terminal. */
+export function canOpenRemoteTaskScreen(runner: RunnerKind, state: TaskState, setup?: AgentSetupIssue): boolean {
+  return state !== 'stopped' && (state !== 'failed' || runner === 'claude' || setup === 'model-provider')
+}
+
 /**
  * A command a task started that still runs in the background (Claude Code calls it a shell): what it runs, and since when. A monitor
  * has the same shape: its description for `label`.

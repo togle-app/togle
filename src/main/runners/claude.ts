@@ -235,10 +235,7 @@ export class ClaudeBackend implements Backend {
         return { queued: history?.queued ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
       }),
       over: (job) => void this.finished(job),
-      openElsewhere: async (session) => {
-        const open = (await this.rows(0, true).catch(() => [] as AgentRow[])).find((row) => row.sessionId === session && row.kind !== 'background' && row.pid)
-        return open?.pid && alive(open.pid) ? STILL_OPEN : undefined
-      }
+      beforeAttach: task => this.prepareAttach(task)
     }))
     this.resolved.catch(() => { this.resolved = undefined })
     return this.resolved
@@ -681,6 +678,41 @@ export class ClaudeBackend implements Backend {
       // The host may have missed its first look at agents. Reopening a known job restores its saved callback.
       await this.hooks.attach(this.slot(job), known.asks, known.key).catch(() => undefined)
     }
+  }
+
+  private async prepareAttach(task: ClaudeJob): Promise<boolean | undefined> {
+    const rows = await this.rows(0, true).catch(() => [] as AgentRow[])
+    const session = task.session()
+    if (rows.some(row => row.sessionId === session && row.kind !== 'background' && row.pid && alive(row.pid))) throw new Error(STILL_OPEN)
+    const row = rows.find((candidate): candidate is JobRow => isJob(candidate) && candidate.id === task.job)
+    if (!row?.sessionId) return
+    if (row.sessionId !== session) throw new Error('The Claude session changed. Open the conversation again.')
+    if (!row.pid) await this.recoverHook(task, row)
+    await this.prepareHook(row.id)
+    return !!this.listeningKey(row)
+  }
+
+  /** Recover a stopped Togle job whose original settings were removed when an old host lost its registry entry. */
+  private async recoverHook(task: ClaudeJob, row: JobRow): Promise<void> {
+    const { jobsFolder, keep } = this.options
+    if (!jobsFolder || !keep || !row.sessionId || !row.cwd || this.known.has(row.id)) return
+    const record = rec(await fs.readFile(path.join(jobsFolder, row.id, 'state.json'), 'utf8')
+      .then(raw => JSON.parse(raw) as unknown).catch(() => undefined))
+    if (record.sessionId !== row.sessionId || record.cwd !== row.cwd) return
+    const [flag, settings, ...mode] = list(record.respawnFlags)
+    if (flag !== '--settings' || typeof settings !== 'string' ||
+        (mode.length !== 0 && (mode.length !== 2 || mode[0] !== '--permission-mode' || mode[1] !== 'default'))) return
+    const key = /^([a-f0-9]{16})\.json$/.exec(path.basename(settings))?.[1]
+    if (!key || settings !== path.join(keep, 'hooks', key + '.json') || this.known.has(row.id) ||
+        this.hooks.hears(key) || [...this.known.values()].some(known => known.key === key)) return
+    // Provider state can identify an absent Togle file. It cannot replace an existing hook or decide permissions.
+    try {
+      await this.hooks.attach(this.slot(row.id), true, key, { createOnly: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
+      throw error
+    }
+    await this.remember({ job: row.id, id: task.id ?? row.sessionId, key, folder: task.folder, title: task.title, asks: true })
   }
 
   private listeningKey(row: JobRow): string | undefined {

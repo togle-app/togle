@@ -25,7 +25,7 @@ import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
-import { CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
+import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
@@ -2915,7 +2915,7 @@ export class Reach extends EventEmitter<{
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
     const terminals = terminalAllowed
       ? new Set(list.filter(task => task.mine && (task.terminal ||
-        (task.screen && task.state !== 'stopped' && (task.state !== 'failed' || task.setup === 'model-provider')))).map(task => task.key))
+        (task.screen && canOpenRemoteTaskScreen(task.runner, task.state, task.setup)))).map(task => task.key))
       : undefined
     for (const task of tasks) {
       if (task.mine) {

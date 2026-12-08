@@ -90,8 +90,9 @@ export class HookServer {
    * The settings file Claude Code is started with (`--settings`) so it asks this task's address about permission, and
    * changes files in the task's own folder. With `key`, a task Togle knew before: the same address, and its settings file
    * written again. With `asks`, every command, edit and write asks, so the task stops at each one and Togle can show it.
+   * Use `createOnly` when recovering a missing settings file.
    */
-  async attach(target: HookTarget, asks: boolean, key?: string): Promise<{ key: string; settings: string }> {
+  async attach(target: HookTarget, asks: boolean, key?: string, options: { createOnly?: boolean } = {}): Promise<{ key: string; settings: string }> {
     const port = await this.listen()
     const id = key ?? randomBytes(8).toString('hex')
     if (!/^[0-9a-f]{16}$/.test(id)) throw new Error('That is not a task key.')
@@ -104,7 +105,7 @@ export class HookServer {
       spinnerTipsEnabled: false,
       ...(asks ? { permissions: { ask: ASKING } } : {})
     }
-    await fs.writeFile(settings, JSON.stringify(content), { mode: 0o600 })
+    await fs.writeFile(settings, JSON.stringify(content), { mode: 0o600, flag: options.createOnly ? 'wx' : 'w' })
     this.targets.set(id, target)
     return { key: id, settings }
   }

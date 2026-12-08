@@ -1148,7 +1148,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-reach-terminal-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const tasks = new Tasks()
-  const task = { ...tasks.tasks[2], folder: root, state: 'idle', pending: [] }
+  const task = { ...tasks.tasks[2], folder: root, runner: 'claude', state: 'failed', pending: [], screen: true, terminal: false }
   tasks.tasks = [task, { ...task, key: 'not-owned', mine: false }, { ...task, key: 'other-folder', folder: path.dirname(root) }]
   let output = '\x1b[2Jready> ' + 'x'.repeat(15_000)
   let end = output.length

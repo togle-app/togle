@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { AgentSetupIssue } from '@shared/runner'
-import { hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
+import { canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { TerminalSize } from '@shared/remote-terminal'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
@@ -956,7 +956,7 @@ export class RunnerHub {
     const close = () => { if (this.terminalLeases.get(key) === lease) this.terminalLeases.delete(key) }
     try {
       const opened = !!handle.terminal
-      if (!opened && handle.state !== 'stopped' && (handle.state !== 'failed' || owned.setup === 'model-provider'))
+      if (!opened && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup))
         await handle.screen?.show(undefined, size)
       const terminal = handle.terminal
       if (!terminal || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned || handle.folder !== folder)
