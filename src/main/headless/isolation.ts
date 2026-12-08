@@ -87,6 +87,8 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
   const daemon = await privateDirectory(path.join(state, 'codex-daemon'))
   const sockets = await privateDirectory(path.join(state, 'codex-sockets'))
   const claudeJobs = await privateDirectory(path.join(state, 'claude-jobs'))
+  const claudeDaemon = await privateDirectory(path.join(state, 'claude-daemon'))
+  const claudeSockets = await privateDirectory(path.join(state, 'claude-sockets'))
   const configuredDataHome = process.env.XDG_DATA_HOME
   const dataHome = configuredDataHome && path.isAbsolute(configuredDataHome) ? configuredDataHome : path.join(home, '.local/share')
   const installRoot = await fs.realpath(path.join(dataHome, 'togle-beta')).catch(() => null)
@@ -106,7 +108,9 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
     '--ro-bind', protectedBundle, protectedBundle, ...launcher, '--tmpfs', data, '--ro-bind', agents, agents, '--ro-bind', attachments, attachments,
     '--bind', temporary, sandboxTemp, '--bind', sockets, `/tmp/codex-daemon-${uid}`,
     '--bind', control, path.join(codexHome, 'app-server-control'), '--bind', daemon, path.join(codexHome, 'app-server-daemon'),
-    '--bind', claudeJobs, path.join(claudeHome, 'jobs'),
+    // Claude's Linux supervisor uses a socket under /tmp even when TMPDIR is set.
+    '--bind', claudeJobs, path.join(claudeHome, 'jobs'), '--bind', claudeDaemon, path.join(claudeHome, 'daemon'),
+    '--bind', claudeSockets, `/tmp/cc-daemon-${uid}`,
     '--setenv', 'XDG_RUNTIME_DIR', sandboxRuntime, '--setenv', 'TMPDIR', sandboxTemp, '--setenv', 'CODEX_HOME', codexHome]
   if (useClaudeDirectory) args.push('--setenv', 'CLAUDE_CONFIG_DIR', claudeHome)
   for (const name of ['TOGLE_DATA', 'TOGLE_HEADLESS_RELAY', 'TOGLE_HOST_UPDATE_TICKET', 'TOGLE_HOST_UPDATE_MODE',

@@ -428,6 +428,31 @@ test('a task started without asks leaves the person\'s own rules alone', { timeo
   }
 })
 
+test('a saved Linux job retains its approval settings when its worker temporarily cannot be verified', { timeout: 40_000 }, async () => {
+  const jobsFolder = scratch()
+  let isolated = true
+  const { backend, home } = claude({ backend: { jobsFolder, ownsProcess: async () => isolated } })
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: '', title: 'Saved session', asks: true })
+    const folder = path.join(jobsFolder, task.screen.job)
+    mkdirSync(folder)
+    writeFileSync(path.join(folder, 'state.json'), JSON.stringify({ sessionId: task.id }))
+    const { settings } = job(home, task.screen.job)
+    const approval = readFileSync(settings, 'utf8')
+    const events = watch(task)
+    isolated = false
+    await until(() => events.some(event => event.type === 'ended'), 'the unverified worker to be released')
+    isolated = true
+    const adopted = []
+    await backend.restore(task => adopted.push(task))
+    assert.deepEqual(adopted.map(task => task.id), [task.id])
+    assert.equal(readFileSync(settings, 'utf8'), approval)
+    assert.equal(adopted[0].supportsYolo, true)
+  } finally {
+    await backend.close()
+  }
+})
+
 test('a task changes files in the folder it was started in: its settings tell Claude Code not to move it into a copy of the project', { timeout: 60_000 }, async () => {
   const where = (file) => JSON.parse(readFileSync(file, 'utf8')).worktree
   const home = scratch()

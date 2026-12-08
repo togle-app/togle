@@ -851,9 +851,21 @@ export class ClaudeBackend implements Backend {
   }
 
   private async finished(job: ClaudeJob): Promise<void> {
+    if (this.jobs.get(job.job) !== job) return
     this.jobs.delete(job.job)
     const known = this.known.get(job.job)
-    if (known) await this.dismiss(known)
+    if (!known) return
+    const { jobsFolder } = this.options
+    if (jobsFolder) {
+      // Claude can omit a saved job while starting its process or while its PID cannot be verified.
+      const exists = await fs.stat(path.join(jobsFolder, job.job, 'state.json')).then(() => true, error => error.code !== 'ENOENT')
+      if (this.jobs.has(job.job) || this.known.get(job.job) !== known) return
+      if (exists) {
+        if (known.key) this.hooks.retarget(known.key, this.slot(job.job))
+        return
+      }
+    }
+    await this.dismiss(known)
   }
 
   /** Stops using Claude Code. The tasks go on in the background: only their screens close here, and what waits is left to their own screens. */

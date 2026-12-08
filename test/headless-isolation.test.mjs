@@ -123,3 +123,50 @@ test('Linux isolation preserves the Claude configuration that holds existing fol
   process.env.CLAUDE_CONFIG_DIR = customDirectory
   assert.equal(await readConfig(), 'custom approval')
 })
+
+test('Linux isolates the Claude supervisor state and sockets for each Togle host', {
+  skip: process.platform !== 'linux' || !process.getuid?.(), timeout: 15_000
+}, async t => {
+  const { checkHostIsolation, isolatedAgents } = await import('./.build/headless-isolation.mjs')
+  try { await checkHostIsolation() }
+  catch (error) {
+    if (process.env.TOGLE_TEST_ISOLATION === '1') throw error
+    t.skip(error.message)
+    return
+  }
+
+  const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'togle-claude-supervisor-'))
+  t.after(() => fs.rm(fixture, { force: true, recursive: true }))
+  const bundle = path.join(fixture, 'bundle')
+  const profile = path.join(fixture, 'host')
+  const claudeHome = path.join(fixture, 'claude')
+  const prior = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = claudeHome
+  t.after(() => {
+    if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = prior
+  })
+  const daemon = path.join(claudeHome, 'daemon')
+  const state = path.join(profile, 'agents', 'linux')
+  const daemonState = path.join(state, 'claude-daemon')
+  const sockets = path.join(state, 'claude-sockets')
+  const socketPath = `/tmp/cc-daemon-${process.getuid()}`
+  await Promise.all([bundle, daemon, daemonState, sockets].map(folder => fs.mkdir(folder, { mode: 0o700, recursive: true })))
+  await Promise.all([
+    fs.writeFile(path.join(daemon, 'owner'), 'native Claude'),
+    fs.writeFile(path.join(daemonState, 'owner'), 'Togle Claude'),
+    fs.writeFile(path.join(sockets, 'owner'), 'Togle socket directory')
+  ])
+
+  const isolation = await isolatedAgents(profile, bundle)
+  const script = `
+    const { readFileSync } = require('node:fs');
+    for (const file of process.argv.slice(1)) console.log(readFileSync(file, 'utf8'));
+  `
+  const [program, ...args] = isolation.wrapCommand([
+    process.execPath, '-e', script, path.join(daemon, 'owner'), path.join(socketPath, 'owner')
+  ])
+  const { stdout } = await promisify(execFile)(program, args, { cwd: fixture })
+  assert.equal(stdout, 'Togle Claude\nTogle socket directory\n')
+  assert.equal(await fs.readFile(path.join(daemon, 'owner'), 'utf8'), 'native Claude')
+})
