@@ -4,9 +4,10 @@ import { isDeviceId, isKey, type DeviceKind } from './courier-protocol'
 export const CLOUDFLARE_RELAY = 'wss://togle-courier.togle.app/v1'
 export interface DeviceKeys { device: string; sign: string; agree: string }
 type SigningDevice = DeviceKeys & { signKey: string }
+type AdmissionDevice = SigningDevice & { serverRegistration?: string | null }
 type Member = DeviceKeys & { role: DeviceKind; issuedAt: number; expiresAt: number }
 export interface RelayPass { account: string; pass: string }
-export interface RelayAdmission { token: string; expiresAt: number; reconnectUntil?: number }
+export interface RelayAdmission { token: string; expiresAt: number; reconnectUntil?: number; serverRegistration?: string }
 
 const ROSTER_PURPOSE = 'togle-courier-roster-pass-v1'
 const DEVICE_PURPOSE = 'togle-courier-device-admission-v1'
@@ -114,7 +115,11 @@ function readAdmissionTiming(header: string | null): RelayAdmissionStages | unde
   if (Object.keys(stages).length) return stages
 }
 
-function readAdmission({ token, expiresAt, reconnectUntil }: Record<string, unknown>): RelayAdmission {
+export function readServerRegistration(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length <= 512 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(value)) return value
+}
+
+function readAdmission({ token, expiresAt, reconnectUntil, serverRegistration }: Record<string, unknown>): RelayAdmission {
   const now = Date.now()
   if (typeof token !== 'string' || token.length > 4089 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(token) ||
       typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
@@ -122,7 +127,8 @@ function readAdmission({ token, expiresAt, reconnectUntil }: Record<string, unkn
   }
   const canReconnect = typeof reconnectUntil === 'number' && Number.isSafeInteger(reconnectUntil) &&
     reconnectUntil > now && reconnectUntil < expiresAt
-  return { token, expiresAt, ...(canReconnect ? { reconnectUntil } : {}) }
+  const registered = readServerRegistration(serverRegistration)
+  return { token, expiresAt, ...(canReconnect ? { reconnectUntil } : {}), ...(registered ? { serverRegistration: registered } : {}) }
 }
 
 export async function requestCloudflareAdmission(...args: Parameters<typeof requestCloudflareAdmissionDetails>): Promise<string> {
@@ -130,14 +136,14 @@ export async function requestCloudflareAdmission(...args: Parameters<typeof requ
 }
 
 export async function requestCloudflareAdmissionDetails(
-  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | SigningDevice, signal: AbortSignal,
+  relay: string, owner: DeviceKeys, credential: RelayPass, access: string | AdmissionDevice, signal: AbortSignal,
   timing?: (value: RelayAdmissionTiming) => void, post?: RelayPost
 ): Promise<RelayAdmission> {
   const { account, pass } = credential
   const claim = { owner: publicDeviceKeys(owner), pass }
   const at = Date.now()
   const origin = new URL(relayHttp(relay)).origin
-  const body = typeof access === 'string' ? claim : { ...claim, deviceProof: { account, at,
+  const body = typeof access === 'string' ? claim : { ...claim, serverRegistration: access.serverRegistration, deviceProof: { account, at,
     signature: signRelayText(access, DEVICE_PURPOSE + '\n' + JSON.stringify({ origin, pass, at })) } }
   const started = timing ? performance.now() : 0
   const reply = await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,

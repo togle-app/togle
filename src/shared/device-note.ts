@@ -8,7 +8,7 @@ import type { HostUpdateStatus } from './updates'
 
 /** Messages inside an encrypted device connection. Each client handles the actions it supports. */
 export type DeviceNote<Book, Action, Result extends object> =
-  | ({ kind: 'book'; book: Book; relayPass?: RelayPass; noise?: 1 } & TaskSyncFeatures & TaskDeliveryFeatures)
+  | ({ kind: 'book'; book: Book; relayPass?: RelayPass; noise?: 1; actionReceiptResume?: true } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
   | TaskListRequest

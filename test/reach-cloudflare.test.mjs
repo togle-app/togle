@@ -425,12 +425,15 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
   assert.equal(link.state, 'connecting', 'missing application replies still trigger reconnect')
 })
 
-async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false) {
+const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
+
+async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
   const credentials = new Map()
   const attempted = []
+  const serverRegistrations = []
   const setups = []
   const deliveries = []
   const errors = []
@@ -461,6 +464,7 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
       assert.ok(member.issuedAt <= now() && member.expiresAt > now(), 'the presented pass is current')
       attempted.push(member.kind)
       if (member.kind === 'server') {
+        serverRegistrations.push(body.serverRegistration)
         assert.equal(request.headers.authorization, undefined)
         assert.equal(deviceProof.account, account)
         assert.ok(signed(member.sign,
@@ -476,7 +480,8 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
       const issuedAt = Date.now()
       response.writeHead(200, { 'Content-Type': 'application/json', 'Server-Timing': 'togle-lookup;dur=21' })
         .end(JSON.stringify({ token, expiresAt: issuedAt + 60_000,
-          reconnectUntil: reconnect ? issuedAt + 30_000 : undefined }))
+          reconnectUntil: reconnect ? issuedAt + 30_000 : undefined,
+          serverRegistration: registerServers && member.kind === 'server' ? fixtureServerRegistration : undefined }))
     } catch (error) {
       errors.push(error)
       response.writeHead(403).end()
@@ -533,7 +538,7 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
   await once(server, 'listening')
   origin = 'http://127.0.0.1:' + server.address().port
   return {
-    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, setups, deliveries, errors,
+    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, serverRegistrations, setups, deliveries, errors,
     allowServer: () => holdServer.resolve(),
     pauseServer: () => { holdServer = Promise.withResolvers() },
     async close() {
@@ -612,13 +617,13 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     return { store, courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name,
       ...(pass.role === 'server' ? { hostedBeta: true } : { account: auth }), delays: [20, 40] }
   }
-  const choices = []
+  const choices = [], stopped = []
   const sample = { key: 'codex:encrypted', id: 'encrypted', runner: 'codex', agent: 'Codex', title: 'Encrypted task',
     folder: os.tmpdir(), state: 'working', mine: true, updatedAt: Date.now(), commandsRunning: false, pending: [], line: 'Working' }
   const desktopOptions = { ...options(manager, book.get(manager.device)), hostedBeta: true }
   let desktop = new Reach(desktopOptions)
   const host = new Reach({ ...options(hostId, hostPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
-    tasks: { list: async () => [{ ...sample }], replyChoice: (...args) => choices.push(args),
+    tasks: { list: async () => [{ ...sample }], replyChoice: (...args) => choices.push(args), stop: async key => { stopped.push(key) },
       phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
   const phone = new PhoneReach(options(phoneId, phonePass))
   const olderOptions = { ...options(oldId, oldPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
@@ -703,18 +708,42 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
   sample.state = 'waiting'
   sample.pending = [{ id: 'prompt', kind: 'question', codexInputId: 'choice-request',
     questions: [{ id: 'choice', text: 'Continue?', options: ['Continue', 'Wait'], secret: false, free: false }], offersAlways: false }]
-  const sendFromHost = host.send
-  let droppedReceipt = false
-  t.mock.method(host, 'send', (device, note, ...args) => {
-    if (!droppedReceipt && device === phoneId.device && note.kind === 'acted' && note.ok) {
-      droppedReceipt = true
-      return Promise.resolve()
+  const confirmAfterDrop = async (controller, controllerId, disconnected, act) => {
+    const forwarded = Promise.withResolvers()
+    const sendFromController = controller.send
+    const sendFromHost = host.send
+    const socket = relay.members.get(disconnected)
+    let dropped = false
+    const sending = t.mock.method(controller, 'send', (device, note, ...args) => {
+      const result = sendFromController.call(controller, device, note, ...args)
+      if (note.kind === 'act') void result.then(() => forwarded.resolve(), () => undefined)
+      return result
+    })
+    const answering = t.mock.method(host, 'send', async (device, note, ...args) => {
+      if (!dropped && device === controllerId && note.kind === 'acted' && note.ok) {
+        dropped = true
+        await forwarded.promise
+        socket.terminate()
+        return
+      }
+      return sendFromHost.call(host, device, note, ...args)
+    })
+    try {
+      await controller.act(hostId.device, act)
+      assert.equal(dropped, true, 'the first confirmation was lost')
+      assert.notEqual(relay.members.get(disconnected), socket, 'the receipt came through a replacement socket')
+      assert.equal(sending.mock.calls.filter(call => call.arguments[1].kind === 'act').length, 1, 'one action was sent')
+    } finally {
+      sending.mock.restore()
+      answering.mock.restore()
     }
-    return sendFromHost.call(host, device, note, ...args)
-  })
-  await phone.act(hostId.device, { what: 'reply-choice', task: sample.key, request: 'choice-request', choice: 0 })
-  assert.equal(droppedReceipt, true, 'Android recovered a dropped receipt')
+  }
+  await confirmAfterDrop(phone, phoneId.device, phoneId.device,
+    { what: 'reply-choice', task: sample.key, request: 'choice-request', choice: 0 })
   assert.deepEqual(choices, [[sample.key, 'choice-request', 0]], 'the phone action ran only once')
+  await host.setControlAccess(manager.device, true)
+  await confirmAfterDrop(desktop, manager.device, hostId.device, { what: 'stop', task: sample.key })
+  assert.deepEqual(stopped, [sample.key], 'the desktop action ran only once')
   assert.deepEqual(relay.errors, [])
 })
 
@@ -1021,6 +1050,32 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   assert.equal(host.state().sharedFolder, os.tmpdir())
   assert.equal(host.state().shareSubfolders, true)
   assert.deepEqual(store.values.get('reach-book'), saved)
+})
+
+test('a Cloudflare-only Linux host keeps its server registration across a restart', async t => {
+  const relay = await fastCourier(Date.now, undefined, false, true)
+  relay.allowServer()
+  const manager = makeIdentity(), identity = makeIdentity()
+  const book = Book.start(manager, 'Managing computer')
+  const member = issuePass(manager, { ...publicKeys(identity), name: 'Linux host', role: 'server' })
+  assert.ok(book.add(member))
+  const store = memoryStore()
+  store.values.set('reach-identity', identity)
+  store.values.set('reach-book', { standing: 'member', account: null, book: book.for(member), relayPass: issueRelayPass(manager, account, member) })
+  const options = { courier: relay.url, cloudflareOnly: true, hostedBeta: true, store, kind: 'server', name: () => 'Linux host', delays: [20, 40] }
+  let host = new Reach(options)
+  t.after(async () => { host.stop(); await relay.close() })
+  await host.start()
+  await until(() => relay.members.has(identity.device) && store.values.get('reach-book').serverRegistration === fixtureServerRegistration,
+    'the host to connect and save its registration')
+  assert.deepEqual(relay.serverRegistrations, [null])
+  host.stop()
+  await until(() => !relay.members.has(identity.device), 'the first host socket to close')
+  host = new Reach(options)
+  await host.start()
+  await until(() => relay.members.has(identity.device), 'a new process to connect')
+  assert.deepEqual(relay.serverRegistrations, [null, fixtureServerRegistration])
+  assert.deepEqual(relay.errors, [])
 })
 
 test('a Cloudflare desktop starts task sync when an online host becomes trusted', async t => {

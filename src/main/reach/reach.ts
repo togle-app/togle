@@ -39,7 +39,7 @@ import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type Phon
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
-import { cloudflareInviteCode, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
+import { cloudflareInviteCode, readCloudflareInvite, readServerRegistration, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
@@ -145,7 +145,7 @@ type QueuedReport = { pass: Pass; n: string; query: PhoneQuery; revision: number
 type ReportQueue = { reads: QueuedReport[]; active: Set<string | undefined> }
 type TaskSharing = { timer: ReturnType<typeof setTimeout>; again: boolean }
 type BookRenewal = { book: Book; saving?: Promise<boolean> }
-type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string; deviceAccessScope?: string | null; removedDevice?: string }
+type SavedBook = { standing: ReachState['standing']; account: string | null; book?: BookData; relayPass?: unknown; sharingKey?: string; deviceAccessScope?: string | null; removedDevice?: string; serverRegistration?: string }
 type TaskReportBase = { at: number; revision: number; metadata: string; tasks: RemoteTask[] }
 type TaskPublication = TaskReportBase & { snapshot: string; confirmed?: true; resumeReply?: TaskListCurrent | TaskListDelta }
 type TaskPeer = {
@@ -275,6 +275,7 @@ export class Reach extends EventEmitter<{
   private readonly options: ReachOptions
   private identity?: Identity
   private removedDevice?: string
+  private serverRegistration?: string
   private book?: Book
   private bookRenewal?: BookRenewal
   private savingBook: Promise<void> = Promise.resolve()
@@ -324,9 +325,10 @@ export class Reach extends EventEmitter<{
   private savingReceipts: Promise<void> = Promise.resolve()
   private savingSharing: Promise<void> = Promise.resolve()
   private readonly actionReceipts = new ActionReceipts()
+  private readonly receiptResumePeers = new Set<string>()
   private readonly asked = new Map<string, {
     pass: Pass; startToken?: string; resolve: (result: ActResult) => void; reject: (error: Error) => void
-    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof setTimeout>
+    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof probeActionReceipt>
   }>()
   private readonly outbox: ReplyOutbox
   private readonly deviceSessions?: DeviceSessions
@@ -457,6 +459,7 @@ export class Reach extends EventEmitter<{
       this.removedDevice = isDeviceId(saved.removedDevice) ? saved.removedDevice : this.identity.device
     }
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
+    if (this.options.kind === 'server' && this.standing === 'member') this.serverRegistration = readServerRegistration(saved?.serverRegistration)
     const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
     for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
     const settings = await this.options.store.read<SharingSettings & { sharingKey?: string }>(FILES.settings)
@@ -534,6 +537,7 @@ export class Reach extends EventEmitter<{
 
   stop(): void {
     this.actionReceipts.clear()
+    this.receiptResumePeers.clear()
     this.outbox.stop()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
@@ -1046,7 +1050,8 @@ export class Reach extends EventEmitter<{
     const sharingKey = this.options.kind === 'server' ? (sameGroup ? this.sharingKey : randomBytes(16).toString('base64url')) : undefined
     const deviceAccessScope = sameGroup ? this.deviceAccessScope : randomBytes(16).toString('hex')
     await this.writeBook({ standing: 'member', account: account ?? null, book: book.data(), deviceAccessScope,
-      relayPass: credential, ...(sharingKey ? { sharingKey } : {}) })
+      relayPass: credential, ...(sharingKey ? { sharingKey } : {}),
+      ...(sameGroup && this.serverRegistration ? { serverRegistration: this.serverRegistration } : {}) })
     if (this.joiningInvite !== attempt) return
     if (this.options.kind === 'server' && !sameGroup) this.resetServerSharing()
     this.sharingKey = sharingKey
@@ -1630,7 +1635,10 @@ export class Reach extends EventEmitter<{
       this.asked.set(n, { pass, startToken, resolve, reject, timer, receiptProbe })
     })
     // A reply from the device itself confirms the outcome, even if the relay acknowledgement is late.
-    void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
+    void this.send(device, { kind: 'act', act, n, at: this.now }).then(
+      () => this.asked.get(n)?.receiptProbe?.forwarded(),
+      error => this.takeActionReply(n)?.reject(error)
+    )
     return answered
   }
 
@@ -1639,7 +1647,7 @@ export class Reach extends EventEmitter<{
     if (reply) {
       this.asked.delete(n)
       clearTimeout(reply.timer)
-      clearTimeout(reply.receiptProbe)
+      reply.receiptProbe?.close()
     }
     return reply
   }
@@ -1744,12 +1752,18 @@ export class Reach extends EventEmitter<{
   private checkRemoteRequests(): void {
     this.chatHost.check()
     this.chatFollower.check()
-    for (const [n, { pass, startToken }] of this.asked) {
+    for (const [n, { pass, startToken, receiptProbe }] of this.asked) {
       if (!this.connectedDevice(pass.device, pass.role)) {
+        if (receiptProbe && this.receiptResumePeers.has(pass.device) && this.standing === 'member' && !this.legacyBinding && !this.accountPaused() &&
+            this.link?.state !== 'off' && this.link?.state !== 'refused' && this.book?.trusted(pass.device, this.now)?.role === pass.role &&
+            receiptProbe.waitForReconnect()) continue
         this.takeActionReply(n)?.reject(new RemoteActionUnconfirmed(pass.name))
-      } else if (startToken !== undefined) {
-        const token = this.remote.get(pass.device)?.start?.token
-        if (token && token !== startToken) this.takeActionReply(n)?.reject(new Error(`The connection to ${pass.name} changed.`))
+      } else {
+        receiptProbe?.reconnect()
+        if (startToken !== undefined) {
+          const token = this.remote.get(pass.device)?.start?.token
+          if (token && token !== startToken) this.takeActionReply(n)?.reject(new Error(`The connection to ${pass.name} changed.`))
+        }
       }
     }
     for (const [n, read] of this.sessionReads)
@@ -2354,7 +2368,9 @@ export class Reach extends EventEmitter<{
     if (!claim) throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
     const { kind, timing } = this.options
     const started = timing && kind !== 'server' ? performance.now() : undefined
-    const access = kind === 'server' ? identity : await this.options.account?.token()
+    const access = kind === 'server'
+      ? identity && { ...identity, serverRegistration: this.serverRegistration ?? null }
+      : await this.options.account?.token()
     if (!access || signal.aborted || this.identity !== identity ||
         (typeof access === 'string' && this.options.account?.who()?.user !== claim.credential.account)) {
       throw new Error('Sign in with the Togle account used by the managing computer.')
@@ -2363,7 +2379,12 @@ export class Reach extends EventEmitter<{
     const report = timing && ((value: RelayAdmissionTiming) => timing({ kind: 'admission', device: kind, accountTokenMs, ...value }))
     const args = [this.options.courier, claim.owner, claim.credential, access, signal, report] as const
     try {
-      const { token, reconnectUntil } = manages ? await requestCloudflareAdmissionDetails(...args) : await admitCloudflare(...args, nodeRelayPost)
+      const { token, reconnectUntil, serverRegistration } = manages ? await requestCloudflareAdmissionDetails(...args) : await admitCloudflare(...args, nodeRelayPost)
+      if (kind === 'server' && serverRegistration && serverRegistration !== this.serverRegistration && !signal.aborted &&
+          this.identity === identity && this.cloudflareMember()?.credential.pass === claim.credential.pass) {
+        this.serverRegistration = serverRegistration
+        void this.saveBook().catch(() => undefined)
+      }
       if (reconnectUntil === undefined) return token
       return { token, reconnectUntil, canReuse: () => this.identity === identity && this.standing === 'member' &&
         !this.admissionDenied && !this.legacyBinding && !this.accountPaused() &&
@@ -2436,7 +2457,7 @@ export class Reach extends EventEmitter<{
       this.book?.manages(this.identity.device) ? issueRelayPass(this.identity, this.boundAccount, member) : undefined
     return { kind: 'book', book: this.book!.for(member), ...(relayPass ? { relayPass } : {}),
       ...(this.deviceSessions ? { noise: 1 } : {}),
-      ...(this.options.cloudflareOnly ? TASK_DELIVERY_FEATURES : {}),
+      ...(this.options.cloudflareOnly ? { ...TASK_DELIVERY_FEATURES, actionReceiptResume: true } : {}),
       ...(this.options.kind === 'computer' && member.role !== 'phone' ? TASK_SYNC_FEATURES : {}) }
   }
 
@@ -3001,6 +3022,8 @@ export class Reach extends EventEmitter<{
           for (const device of this.online) if (book.wasRemoved(device)) this.deviceSessions?.disconnect(device)
         }
         const member = book.trusted(pass.device, this.now)
+        if (member && this.options.cloudflareOnly && note.actionReceiptResume === true) this.receiptResumePeers.add(pass.device)
+        else this.receiptResumePeers.delete(pass.device)
         if (member) this.deviceSessions?.observeBook(pass.device, note.noise === 1)
         if (this.options.cloudflareOnly && !this.deviceSessions && member && this.online.has(pass.device))
           this.taskDelivery.advertise(pass.device, note.taskDelivery === 2, note.taskReportAck === true)
@@ -3626,6 +3649,7 @@ export class Reach extends EventEmitter<{
 
   private resetServerSharing(): void {
     this.sharingKey = undefined
+    this.serverRegistration = undefined
     this.sharedFolder = undefined
     this.shareSubfolders = false
     this.shareTerminalSessions = false
@@ -3640,6 +3664,7 @@ export class Reach extends EventEmitter<{
   private letGo(): void {
     if (this.standing !== 'removed') this.removedDevice = this.identity?.device
     this.actionReceipts.clear()
+    this.receiptResumePeers.clear()
     this.stopCloudflare()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
@@ -3681,6 +3706,7 @@ export class Reach extends EventEmitter<{
       deviceAccessScope: this.deviceAccessScope,
       ...(this.standing === 'removed' && this.removedDevice ? { removedDevice: this.removedDevice } : {}),
       ...(this.relayPass ? { relayPass: this.relayPass } : {}),
+      ...(this.standing === 'member' && this.serverRegistration ? { serverRegistration: this.serverRegistration } : {}),
       ...(this.book ? { book: this.book.data() } : {}),
       ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
     })

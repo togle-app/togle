@@ -126,9 +126,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
   private readonly actionReceipts = new ActionReceipts()
+  private readonly receiptResumePeers = new Set<string>()
   private readonly asked = new Map<string, {
     device: string; name: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void
-    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof setTimeout>
+    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof probeActionReceipt>
   }>()
   private readonly outbox: ReplyOutbox
   private readonly deviceSessions?: DeviceSessions
@@ -244,6 +245,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   stop(): Promise<void> {
     this.actionReceipts.clear()
+    this.receiptResumePeers.clear()
     this.stopped = true
     this.deviceSessions?.disconnect()
     this.chatFollower.close()
@@ -725,7 +727,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.asked.set(n, { device, name: pass.name, resolve, reject, timer, receiptProbe })
     })
     // The host's receipt confirms the result even if the relay reply is late.
-    void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
+    void this.send(device, { kind: 'act', act, n, at: this.now }).then(
+      () => this.asked.get(n)?.receiptProbe?.forwarded(),
+      error => this.takeActionReply(n)?.reject(error)
+    )
     return answered
   }
 
@@ -734,7 +739,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (reply) {
       this.asked.delete(n)
       clearTimeout(reply.timer)
-      clearTimeout(reply.receiptProbe)
+      reply.receiptProbe?.close()
     }
     return reply
   }
@@ -835,7 +840,13 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (this.stopped) return
     const connected = this.standing === 'member' && this.link?.state === 'member' && this.link.welcome?.connection === 'on'
     for (const [n, action] of this.asked) {
-      if (connected && this.online.has(action.device) && this.book?.trusted(action.device, this.now)) continue
+      const trusted = this.book?.trusted(action.device, this.now)
+      if (connected && this.online.has(action.device) && trusted) {
+        action.receiptProbe?.reconnect()
+        continue
+      }
+      if (trusted && this.standing === 'member' && this.link?.state !== 'off' && this.link?.state !== 'refused' &&
+          this.receiptResumePeers.has(action.device) && action.receiptProbe?.waitForReconnect()) continue
       this.takeActionReply(n)?.reject(new RemoteActionUnconfirmed(action.name))
     }
   }
@@ -934,7 +945,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     })
     link.on('online', (device, online) => {
       this.setPeerOnline(device, online)
-      if (!online) this.checkPhoneRequests()
+      this.checkPhoneRequests()
       this.emit('changed')
     })
     link.on('presence', devices => {
@@ -1011,6 +1022,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.letGo()
     }
     if (this.link?.welcome?.connection !== 'on') this.remote.clear()
+    this.checkPhoneRequests()
     if (member && this.standing === 'member') {
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device)
       await this.renew()
@@ -1158,7 +1170,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return {
       kind: 'book', book: this.book!.for(pass), ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}),
       ...(this.deviceSessions ? { noise: 1 } : {}),
-      ...(this.options.cloudflareOnly ? TASK_DELIVERY_FEATURES : {}),
+      ...(this.options.cloudflareOnly ? { ...TASK_DELIVERY_FEATURES, actionReceiptResume: true } : {}),
     }
   }
 
@@ -1347,6 +1359,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const newlyTrusted: string[] = []
         const changed = book.merge(note.book, this.now, newlyTrusted)
         if (book.wasRemoved(this.identity.device)) return this.letGo()
+        if (this.options.cloudflareOnly && note.actionReceiptResume === true && book.trusted(pass.device, this.now)) this.receiptResumePeers.add(pass.device)
+        else this.receiptResumePeers.delete(pass.device)
         if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
         if (book.trusted(pass.device, this.now)) this.deviceSessions?.observeBook(pass.device, note.noise === 1)
         if (this.options.cloudflareOnly && !this.deviceSessions && this.online.has(pass.device) && book.trusted(pass.device, this.now))
@@ -1514,6 +1528,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private letGo(): void {
     if (this.standing !== 'removed') this.removedDevice = this.identity?.device
     this.actionReceipts.clear()
+    this.receiptResumePeers.clear()
     this.bookVersion++
     this.standing = 'removed'
     this.book = undefined

@@ -8,11 +8,37 @@ export function canRecoverActionReceipt(what: string): boolean {
   return CONTROLS.has(what)
 }
 
-export function probeActionReceipt(what: string, ask: () => void): ReturnType<typeof setTimeout> | undefined {
+export function probeActionReceipt(what: string, ask: () => void): ActionReceiptProbe | undefined {
   if (!canRecoverActionReceipt(what)) return
-  const timer = setTimeout(ask, RECEIPT_WAIT_MS)
-  timer.unref?.()
-  return timer
+  return new ActionReceiptProbe(ask)
+}
+
+export class ActionReceiptProbe {
+  private readonly timer: ReturnType<typeof setTimeout>
+  private relayed = false
+  private waitingForConnection = false
+
+  constructor(private readonly ask: () => void) {
+    this.timer = setTimeout(ask, RECEIPT_WAIT_MS)
+    this.timer.unref?.()
+  }
+
+  forwarded(): void { this.relayed = true }
+
+  waitForReconnect(): boolean {
+    if (!this.relayed) return false
+    this.waitingForConnection = true
+    this.close()
+    return true
+  }
+
+  reconnect(): void {
+    if (!this.waitingForConnection) return
+    this.waitingForConnection = false
+    this.ask()
+  }
+
+  close(): void { clearTimeout(this.timer) }
 }
 
 /** A recent affirmative receipt can be queried without asking the host to perform the action again. */
