@@ -102,7 +102,7 @@ Current clients on Cloudflare use their paired identities to authenticate a Nois
 
 **Local confirmation.** Togle prompts for Touch ID on supported Macs. Windows, Linux, and Macs without Touch ID use a native consent dialog. That dialog confirms intent in the active desktop session. Operating-system user verification on those platforms remains future work.
 
-**Limits.** Remote actions require a current relay membership check at dispatch. Forward secrecy applies to application messages sent under negotiated session keys. Initial roster exchange and messages to older clients use long-lived device keys. Compromising an authorized endpoint exposes whatever that endpoint can access. Independent review is still required before public release.
+**Limits.** Remote actions require a current relay membership check at dispatch. Hosted application traffic uses negotiated session keys for forward secrecy. Initial roster exchange uses the paired device keys. A peer that cannot negotiate session keys shows **Update required**. Compromising an authorized endpoint exposes whatever that endpoint can access. Public device access depends on completing the security review and hosted relay checks.
 
 **Removal.** A removed device is told at once if it is online, and the removal travels with the list of your devices to the others, signed by the computer that removed it. A device removed while it was off learns it the next time it connects. A removed phone or server can't renew its pass, so it runs out within a week everywhere.
 
