@@ -1,7 +1,8 @@
 import { verifiesRelayText, type DeviceKeys } from './cloudflare-client'
-import { isKey } from './courier-protocol'
+import { isDeviceId, isKey } from './courier-protocol'
 
 export const RECOVERY_ANCHOR = 'togle-reach-recovery-key-v1'
+export const REPLACEMENT_INVITATION = 'Your managing computer was replaced. Use an invitation from the replacement computer.'
 
 export interface RecoveryAnchor {
   owner: string
@@ -38,9 +39,17 @@ export function recoveryAnchor(value: unknown, manager: DeviceKeys, verify: Veri
 
 export function verifiesGroupRecovery(proof: GroupRecoveryProof, previous: RecoveryAnchor, successor: RecoveryAnchor | undefined,
   manager: DeviceKeys, account: string, origin: string, now: number): boolean {
-  return previous.account === account && proof.account === account && proof.origin === origin && proof.previousOwner === previous.owner &&
-    successor?.owner === manager.device && successor.account === account && successor.key === proof.recovery &&
+  return successor?.owner === manager.device && successor.account === account && successor.key === proof.recovery &&
     proof.owner?.device === manager.device && proof.owner.sign === manager.sign && proof.owner.agree === manager.agree &&
-    Number.isSafeInteger(proof.at) && proof.at > 0 && proof.at <= now + 60_000 &&
+    verifiesRecoveryNotice(proof, previous, account, origin, now)
+}
+
+export function verifiesRecoveryNotice(value: unknown, previous: RecoveryAnchor, account: string, origin: string, now: number): boolean {
+  if (!value || typeof value !== 'object') return false
+  const proof = value as GroupRecoveryProof
+  const replacement = proof.owner
+  return previous.account === account && proof.account === account && proof.origin === origin && proof.previousOwner === previous.owner &&
+    !!replacement && isDeviceId(replacement.device) && replacement.device !== previous.owner && isKey(replacement.sign) && isKey(replacement.agree) &&
+    isKey(proof.recovery) && proof.recovery !== previous.key && Number.isSafeInteger(proof.at) && proof.at > 0 && proof.at <= now + 60_000 &&
     verifiesRelayText(previous.key, groupRecoveryText(proof), proof.recoveryProof)
 }

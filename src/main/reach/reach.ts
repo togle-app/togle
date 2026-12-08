@@ -18,6 +18,7 @@ import type { DeviceNote } from '@shared/device-note'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
 import { TaskReadinessTiming, type TasksReadyTiming } from '@shared/task-readiness'
+import { REPLACEMENT_INVITATION } from '@shared/reach-recovery'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
@@ -2445,7 +2446,9 @@ export class Reach extends EventEmitter<{
     } catch (error) {
       if (!manages && !signal.aborted && error instanceof RelayResponseError && error.status === 403) {
         this.admissionDenied = true
-        this.problem = 'Ask the managing computer for a new invitation to reconnect.'
+        const recovered = this.book?.recognizesReplacement(error.recoveredFrom, claim.credential.account,
+          new URL(relayHttp(this.options.courier)).origin, this.now)
+        this.problem = recovered ? REPLACEMENT_INVITATION : 'Ask the managing computer for a new invitation to reconnect.'
         this.link?.stop()
         this.emit('changed')
       }

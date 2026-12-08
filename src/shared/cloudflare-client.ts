@@ -66,7 +66,7 @@ export function acceptRelayPass(value: unknown, owner: DeviceKeys, member: Membe
 }
 
 export class RelayResponseError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly recoveredFrom?: unknown) { super(message) }
 }
 
 export const relayHttp = (relay: string): string => relay.replace(/^ws(s?):/, 'http$1:')
@@ -97,7 +97,7 @@ export async function postToRelay(
     if (!response.ok) {
       const failureBody = await response.json().catch(() => null)
       const error = failureBody?.error
-      throw new RelayResponseError(response.status, typeof error === 'string' && error.length <= 240 ? error : failure)
+      throw new RelayResponseError(response.status, typeof error === 'string' && error.length <= 240 ? error : failure, failureBody?.recoveredFrom)
     }
     return { body: await response.json(), headers: response.headers }
   } finally {

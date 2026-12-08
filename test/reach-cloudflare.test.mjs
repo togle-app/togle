@@ -429,7 +429,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
 const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 
 async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
-  { restore, guest, recoveryConfigured, recover } = {}) {
+  { restore, guest, recoveryConfigured, recover, decline } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
@@ -487,6 +487,8 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
         assert.equal(deviceProof, undefined)
       }
       if (response.destroyed) return
+      const refused = decline?.(member, origin)
+      if (refused) return response.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify(refused))
       const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
       credentials.set(token, member)
       const issuedAt = Date.now()
@@ -994,6 +996,48 @@ test('recovery saves the confirmed transition alongside the replacement computer
   assert.equal(saved.recoveredFrom.recovery, saved.recovery.key)
   assert.ok(signed(recoveryPublicKey(recovery), groupRecoveryText(saved.recoveredFrom), saved.recoveredFrom.recoveryProof))
   assert.deepEqual(fast.errors, [])
+})
+
+test('desktop and Android recognize a replacement only from the pinned recovery key', async t => {
+  const manager = makeIdentity()
+  const replacement = makeIdentity()
+  const recovery = makeRecoveryKey(manager.device)
+  const forged = makeRecoveryKey(manager.device)
+  const replacementKey = makeRecoveryKey(replacement.device)
+  const book = Book.start(manager, 'Manager')
+  assert.ok(book.pinRecovery(signedRecoveryAnchor(manager, account, recovery)))
+  for (const valid of [true, false]) {
+    await t.test(valid ? 'valid proof' : 'unrecognized proof', async t => {
+      const fast = await fastCourier(Date.now, undefined, false, false, { decline: (_member, origin) => {
+        const fields = { origin, account, owner: publicKeys(replacement), recovery: recoveryPublicKey(replacementKey),
+          previousOwner: manager.device, at: Date.now() }
+        return { error: 'Replacement reported', recoveredFrom: {
+          ...fields, recoveryProof: signRecoveryText(valid ? recovery : forged, groupRecoveryText(fields))
+        } }
+      } })
+      const clients = [[Reach, 'computer'], [PhoneReach, 'phone']].map(([Client, kind]) => {
+        const device = makeIdentity()
+        const pass = issuePass(manager, { ...publicKeys(device), role: kind, name: kind })
+        assert.ok(book.add(pass))
+        const store = memoryStore()
+        const saved = { standing: 'member', account, book: book.for(pass), relayPass: issueRelayPass(manager, account, pass) }
+        store.values.set('reach-identity', device)
+        store.values.set('reach-book', saved)
+        const client = new Client({ kind, store, name: () => kind, courier: fast.url, cloudflareOnly: true,
+          account: { who: () => ({ user: account }), token: async () => access } })
+        return { client, store, saved }
+      })
+      t.after(async () => { await Promise.all(clients.map(({ client }) => client.stop())); await fast.close() })
+      await Promise.all(clients.map(({ client }) => client.start()))
+      await until(() => clients.every(({ client }) => client.state().needsInvitation), 'both devices to receive the admission reply')
+      for (const { client, store, saved } of clients) {
+        assert.equal(client.state().problem, valid ? 'Your managing computer was replaced. Use an invitation from the replacement computer.'
+          : 'Ask the managing computer for a new invitation to reconnect.')
+        assert.deepEqual(store.values.get('reach-book'), saved)
+      }
+      assert.deepEqual(fast.errors, [])
+    })
+  }
 })
 
 test('a managing computer retries restoring its signed current device list while staying connected', async t => {

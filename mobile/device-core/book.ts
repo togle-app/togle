@@ -1,7 +1,7 @@
 // The group: which devices are this person's, what each may do, and which were removed. Every device keeps its own copy
 // and verifies passes and removals against the original managing computer’s pinned key.
 import { RENEW_WITHIN_MS } from '../../src/shared/reach-time'
-import { recoveryAnchor, verifiesGroupRecovery, type GroupRecoveryProof, type RecoveryAnchor } from '../../src/shared/reach-recovery'
+import { recoveryAnchor, verifiesGroupRecovery, verifiesRecoveryNotice, type GroupRecoveryProof, type RecoveryAnchor } from '../../src/shared/reach-recovery'
 import { deviceId, issuePass, passHolds, signWith, signedBy, type DeviceKeys, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
 
 export interface Removal { device: string; by: string; at: number; signature: string }
@@ -108,6 +108,10 @@ export class Book {
     const proof = data.recoveredFrom
     return !this.recovery || !proof || proof.previousOwner !== this.owner ||
       verifiesGroupRecovery(proof, this.recovery, recoveryAnchor(data.recovery, manager, signedBy), manager, account, origin, now)
+  }
+
+  recognizesReplacement(proof: unknown, account: string, origin: string, now: number): boolean {
+    return !!this.recovery && verifiesRecoveryNotice(proof, this.recovery, account, origin, now)
   }
 
   /** Every device of the group, this one included. */

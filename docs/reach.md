@@ -106,6 +106,8 @@ When the managing computer reconnects and the relay asks it to restore an accoun
 
 The managing computer can sign its public recovery key into the encrypted device book. When a later invitation identifies the computer it replaces, a paired device that saved that key verifies the recovery proof against it. The proof binds the account, relay origin, replacement device keys, and new public recovery key. The recovery seed stays on the managing computer and with the person who saved it. Each device still joins through its own invitation and the host decides which controls to grant.
 
+An old device can recognize a confirmed replacement from a recovery proof included in the relay's admission reply. Togle checks it against the public key saved in the device book before telling the person to use an invitation from the replacement computer.
+
 **Local confirmation.** Togle prompts for Touch ID on supported Macs. Windows, Linux, and Macs without Touch ID use a native consent dialog. That dialog confirms intent in the active desktop session. Operating-system user verification on those platforms remains future work.
 
 **Limits.** Remote actions require a current relay membership check at dispatch. Hosted application traffic uses negotiated session keys for forward secrecy. Initial roster exchange uses the paired device keys. A peer that cannot negotiate session keys shows **Update required**. Compromising an authorized endpoint exposes whatever that endpoint can access. Public device access depends on completing the security review and hosted relay checks.

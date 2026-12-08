@@ -15,6 +15,7 @@ import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
+import { REPLACEMENT_INVITATION } from '../../src/shared/reach-recovery'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -501,7 +502,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     } catch (error) {
       if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
         this.admissionDenied = true
-        this.problem = 'Ask the managing computer for a new invitation to reconnect.'
+        const recovered = this.book?.recognizesReplacement(error.recoveredFrom, claim.credential.account,
+          new URL(relayHttp(this.options.courier)).origin, this.now)
+        this.problem = recovered ? REPLACEMENT_INVITATION : 'Ask the managing computer for a new invitation to reconnect.'
         this.link?.stop()
         this.emit('changed')
       }
