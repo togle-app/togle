@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text } from 'react-native';
+import { Linking, Text } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
 import type { Device, Task } from '../src/device-client';
@@ -137,9 +137,17 @@ test('an older host keeps its upgrade notice visible in a filtered list', async 
   await press('Working 1');
   expect(words()).toContain('Older server');
   expect(words().flat()).toContain('Update required');
-  expect(words()).toContain('Run togle-beta update on this server to reconnect.');
+  expect(words()).toContain('Install the latest Togle Beta on this server to reconnect.');
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    await press('Linux beta releases');
+    expect(open).toHaveBeenCalledWith('https://github.com/togle-app/togle/releases');
+  } finally {
+    open.mockRestore();
+  }
   await update([laptop, { ...server, updateRequired: undefined, online: true }]);
   expect(words().flat()).not.toContain('Update required');
+  expect(words()).not.toContain('Linux beta releases');
   await Renderer.act(() => tree.unmount());
 });
 

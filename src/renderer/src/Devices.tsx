@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { deviceUpdateInstructions, type ReachDevice, type ReachState } from '@shared/reach'
+import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
 import { Field, FormOver, Row, Section, Toggle, useOneOpen } from './Rows'
 import { keepAnswer, keptAnswer } from './kept'
 
@@ -180,6 +180,8 @@ function Member({ reach, busy, run }: PartProps) {
         checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
+          {device.role === 'server' && device.updateRequired &&
+            <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
           {manages && !device.updateRequired && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
             <div className="row">
               <button className="small" disabled={!!busy || !device.online}

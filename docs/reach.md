@@ -4,7 +4,7 @@ Reach is the development name for Togle Pro’s hosted device connection. The To
 
 **Status.** Togle Beta connects to the hosted relay for accounts enabled for device testing. Use Settings → Devices to choose a shared folder and enable remote actions on each host you want to control. Public Togle keeps device access off until the security review and relay readiness checks are complete. Togle account sign-in and the Pro waitlist are available separately.
 
-Cloudflare device connections use fresh encryption keys for shared tasks, Chat, and Terminal. Devices marked **Update required** need Togle Beta 24 or later to connect. Update each affected desktop in Settings → Updates, update the Android app through its beta update flow, or run `togle-beta update` on a Linux host. Keep your existing pairing while the other device updates.
+Cloudflare device connections use fresh encryption keys for shared tasks, Chat, and Terminal. Devices marked **Update required** need Togle Beta 24 or later to connect. Update each affected desktop in Settings → Updates or update the Android app through its beta update flow. On a Linux host with a built-in updater, run `togle-beta update --when-idle`. For older Linux hosts, download `install.sh` from the latest beta release and run `sh install.sh --headless` on the server when its tasks are idle. The installer checks the signed release and keeps the existing pairing. [Togle beta releases](https://github.com/togle-app/togle/releases)
 
 ## What is built
 

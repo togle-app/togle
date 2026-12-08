@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, changedFiles, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { deviceUpdateInstructions, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { useReach } from './Devices'
@@ -2339,6 +2339,10 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
       <div id={listId} className="device-task-content" hidden={isFolded}>
         {!isFolded && <>
         <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />
+        {device.updateRequired && <p className="empty">
+          {deviceUpdateInstructions(device.role)}{' '}
+          {device.role === 'server' && <button type="button" className="link" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
+        </p>}
         {groups.length ? <div className="task-groups">
           {groups.map(group => {
             const key = `${foldKey}:group:${group.id}`
@@ -2358,7 +2362,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
               </div> : <p className="group-empty">No tasks in this group yet.</p>}
             </TaskGroupCard>
           })}
-        </div> : <p className="empty">{device.updateRequired ? deviceUpdateInstructions(device.role) : needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
+        </div> : !device.updateRequired && <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
         </>}
       </div>
       {canArrange && menu && !!menuItems.length && <PointMenu at={menu.at} label={chosenTask ? `Move ${chosenTask.title}` : `Change ${chosenGroup?.name}`}

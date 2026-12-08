@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Linking,
   Platform,
   Pressable,
   StyleSheet,
@@ -7,7 +8,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { deviceUpdateInstructions } from '../../src/shared/reach';
+import { deviceUpdateInstructions, LINUX_BETA_RELEASES } from '../../src/shared/reach';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
@@ -532,6 +533,15 @@ function DeviceCard({
               : 'Shared sessions appear when this device is online.'}
           </Text>
         ))}
+      {expanded && server && device.updateRequired && (
+        <Text
+          accessibilityRole="link"
+          style={[s.secondary, styles.none, { color: colors.accent }]}
+          onPress={() => Linking.openURL(LINUX_BETA_RELEASES).catch(() => undefined)}
+        >
+          Linux beta releases
+        </Text>
+      )}
     </View>
   );
 }
