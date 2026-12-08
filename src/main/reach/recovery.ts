@@ -1,5 +1,7 @@
 import { createPrivateKey, createPublicKey, randomBytes, sign } from 'node:crypto'
 import { recoveryText } from '@shared/courier-protocol'
+import { RECOVERY_ANCHOR, type RecoveryAnchor } from '@shared/reach-recovery'
+import { signWith, type Identity } from './crypto'
 
 const DER_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex')
 const KEY_FORMAT = /^togle-recovery:v1:([A-Za-z0-9_-]{22}):([A-Za-z0-9_-]{43})$/
@@ -21,6 +23,11 @@ function privateKey({ seed }: RecoveryKey) {
 
 export const recoveryPublicKey = (key: RecoveryKey): string =>
   createPublicKey(privateKey(key)).export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64url')
+
+export function signedRecoveryAnchor(identity: Identity, account: string, key: RecoveryKey): RecoveryAnchor {
+  const anchor = { owner: identity.device, account, key: recoveryPublicKey(key) }
+  return { ...anchor, signature: signWith(identity, RECOVERY_ANCHOR, anchor) }
+}
 
 export function proveRecovery(previous: RecoveryKey, nonce: string, device: string, recovery: string): string {
   return signRecoveryText(previous, recoveryText(nonce, device, previous.owner, recovery))

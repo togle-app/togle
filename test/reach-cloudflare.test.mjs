@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import { WebSocketServer } from 'ws'
 import { fakeCourier } from './fake-courier.mjs'
-import { Book, CourierLink, DeviceChannel, Reach, issuePass, issueRelayPass, lock, makeIdentity, pairKey, publicKeys, unlock } from './.build/togle.mjs'
+import { Book, CourierLink, DeviceChannel, Reach, formatRecoveryKey, groupRecoveryText, issuePass, issueRelayPass, lock, makeIdentity, makeRecoveryKey,
+  pairKey, publicKeys, recoveryPublicKey, signRecoveryText, signedRecoveryAnchor, unlock } from './.build/togle.mjs'
 import { Reach as PhoneReach } from './.build/phone-reach.mjs'
 
 const account = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -428,7 +429,7 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
 const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 
 async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
-  { restore, guest } = {}) {
+  { restore, guest, recoveryConfigured, recover } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
@@ -441,11 +442,21 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
   let holdServer = Promise.withResolvers()
   let origin
   const server = createServer(async (request, response) => {
-    if (request.method !== 'POST' || !['/v1/admission', '/v1/groups'].includes(request.url)) return response.writeHead(404).end()
+    if (request.method !== 'POST' || !['/v1/admission', '/v1/groups', '/v1/groups/recover'].includes(request.url)) return response.writeHead(404).end()
     try {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
+      if (request.url === '/v1/groups/recover') {
+        if (!recover) return response.writeHead(404).end()
+        assert.equal(request.headers.authorization, 'Bearer ' + access)
+        assert.equal(body.account, account)
+        assert.equal(body.previousOwner, recover.owner)
+        const message = groupRecoveryText({ origin, ...body })
+        assert.ok(signed(body.owner.sign, message, body.signature))
+        assert.ok(signed(recover.key, message, body.recoveryProof))
+        return response.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ owner: body.owner.device, recoveryConfigured: true }))
+      }
       if (request.url === '/v1/groups') {
         const { owner, recovery, at, signature } = body
         assert.equal(request.headers.authorization, 'Bearer ' + access)
@@ -511,7 +522,8 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
                 return
               }
               send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()],
-                ...(restore && member.device === member.owner ? { restoreRoster: true } : {}) })
+                ...(restore && member.device === member.owner ? { restoreRoster: true } : {}),
+                ...(recoveryConfigured && member.device === member.owner ? { recoveryConfigured: true } : {}) })
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
               members.set(member.device, ws)
               memberKinds.set(member.device, member.kind)
@@ -889,6 +901,98 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   previous.terminate()
   await until(() => fast.members.has(device) && fast.members.get(device) !== previous && desktop.state().link === 'member', 'the desktop to reconnect')
   assert.deepEqual(fast.attempted, ['computer'], 'reconnect skips the admission request')
+  assert.deepEqual(fast.errors, [])
+})
+
+test('a paired Android device saves the public recovery key signed by its managing computer', async t => {
+  const manager = makeIdentity()
+  const phone = makeIdentity()
+  const recovery = makeRecoveryKey(manager.device)
+  const book = Book.start(manager, 'Manager')
+  const phonePass = issuePass(manager, { ...publicKeys(phone), name: 'Phone', role: 'phone' })
+  assert.ok(book.add(phonePass))
+  const secret = pairKey(manager, phone)
+  let heldBook
+  const fast = await fastCourier(Date.now, (box, forward, reply) => {
+    if (box.from === manager.device && unlock(secret, box).kind === 'book') {
+      heldBook = forward
+      reply()
+      return
+    }
+    forward()
+    reply()
+  }, false, false, { recoveryConfigured: true })
+  const options = (identity, pass) => {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    store.values.set('reach-book', { standing: 'member', book: book.for(pass), account, relayPass: issueRelayPass(manager, account, pass) })
+    return { store, courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: pass.role, name: () => pass.name, hostedBeta: true,
+      account: { who: () => ({ user: account }), token: async () => access } }
+  }
+  const desktopOptions = options(manager, book.get(manager.device))
+  desktopOptions.store.values.set('reach-recovery', { account, key: recovery })
+  const desktop = new Reach(desktopOptions)
+  const phoneOptions = options(phone, phonePass)
+  const android = new PhoneReach(phoneOptions)
+  t.after(async () => { desktop.stop(); await android.stop(); await fast.close() })
+  await desktop.start()
+  await android.start()
+  await until(() => heldBook, 'the signed device book to reach the relay')
+  assert.equal(phoneOptions.store.values.get('reach-book').book.recovery, undefined)
+  heldBook()
+  const anchor = signedRecoveryAnchor(manager, account, recovery)
+  await until(() => phoneOptions.store.values.get('reach-book').book.recovery?.key === anchor.key, 'the Android device to save the recovery key')
+  assert.deepEqual(phoneOptions.store.values.get('reach-book').book.recovery, anchor)
+  assert.equal(JSON.stringify(phoneOptions.store.values.get('reach-book')).includes(recovery.seed), false)
+  assert.deepEqual(fast.errors, [])
+})
+
+test('a recovery claim must match the saved public recovery key and the replacement device', () => {
+  const manager = makeIdentity()
+  const replacement = makeIdentity()
+  const wrong = makeIdentity()
+  const phone = makeIdentity()
+  const oldKey = makeRecoveryKey(manager.device)
+  const newKey = makeRecoveryKey(replacement.device)
+  const original = Book.start(manager, 'Original manager')
+  const phonePass = issuePass(manager, { ...publicKeys(phone), name: 'Phone', role: 'phone' })
+  assert.ok(original.add(phonePass))
+  const prior = Book.joined(phone.device, original.get(manager.device), original.for(phonePass))
+  const anchor = signedRecoveryAnchor(manager, account, oldKey)
+  assert.equal(prior.pinRecovery({ ...anchor, key: recoveryPublicKey(makeRecoveryKey(manager.device)) }), false)
+  assert.equal(prior.pinRecovery(anchor), true)
+  assert.equal(prior.pinRecovery(signedRecoveryAnchor(manager, account, makeRecoveryKey(manager.device))), false)
+
+  const basis = { origin: service, account, previousOwner: manager.device, owner: publicKeys(replacement),
+    recovery: recoveryPublicKey(newKey), at: Date.now() }
+  const proof = { ...basis, recoveryProof: signRecoveryText(oldKey, groupRecoveryText(basis)) }
+  const recovered = { recovery: signedRecoveryAnchor(replacement, account, newKey), recoveredFrom: proof }
+  const restored = new Book(phone.device, prior.data())
+  assert.equal(restored.allowsRecovery(recovered, replacement, account, service, basis.at), true)
+  assert.equal(restored.allowsRecovery(recovered, wrong, account, service, basis.at), false)
+  assert.equal(restored.allowsRecovery(recovered, replacement, 'other-account', service, basis.at), false)
+  assert.equal(restored.allowsRecovery(recovered, replacement, account, 'https://another.example.test', basis.at), false)
+  assert.equal(restored.allowsRecovery({ ...recovered, recoveredFrom: { ...proof, at: basis.at - 1 } }, replacement, account, service, basis.at), false)
+  assert.equal(restored.allowsRecovery({ ...recovered, recovery: { ...recovered.recovery, signature: anchor.signature } }, replacement, account, service, basis.at), false)
+  assert.equal(restored.allowsRecovery({}, replacement, account, service, basis.at), true, 'older invitations can still use manual pairing')
+})
+
+test('recovery saves the confirmed transition alongside the replacement computer’s public recovery key', async t => {
+  const old = makeIdentity()
+  const recovery = makeRecoveryKey(old.device)
+  const fast = await fastCourier(Date.now, undefined, false, false, { recover: { owner: old.device, key: recoveryPublicKey(recovery) } })
+  const store = memoryStore()
+  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Replacement', store,
+    account: { who: () => ({ user: account }), token: async () => access } })
+  t.after(async () => { desktop.stop(); await fast.close() })
+  await desktop.start()
+  await desktop.connectAccount(formatRecoveryKey(recovery))
+  const saved = store.values.get('reach-book').book
+  const manager = saved.members.find(member => member.device === saved.owner)
+  assert.equal(saved.recovery.owner, manager.device)
+  assert.equal(saved.recoveredFrom.previousOwner, old.device)
+  assert.equal(saved.recoveredFrom.recovery, saved.recovery.key)
+  assert.ok(signed(recoveryPublicKey(recovery), groupRecoveryText(saved.recoveredFrom), saved.recoveredFrom.recoveryProof))
   assert.deepEqual(fast.errors, [])
 })
 

@@ -1,10 +1,15 @@
 // The group: which devices are this person's, what each may do, and which were removed. Every device keeps its own copy
 // and verifies passes and removals against the original managing computer’s pinned key.
 import { RENEW_WITHIN_MS } from '../../src/shared/reach-time'
-import { deviceId, issuePass, passHolds, signWith, signedBy, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
+import { recoveryAnchor, verifiesGroupRecovery, type GroupRecoveryProof, type RecoveryAnchor } from '../../src/shared/reach-recovery'
+import { deviceId, issuePass, passHolds, signWith, signedBy, type DeviceKeys, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
 
 export interface Removal { device: string; by: string; at: number; signature: string }
-export interface BookData { v: 1; owner?: string; members: Pass[]; removed: Removal[] }
+export interface BookData {
+  v: 1; owner?: string; members: Pass[]; removed: Removal[]
+  recovery?: RecoveryAnchor
+  recoveredFrom?: GroupRecoveryProof
+}
 
 export { RENEW_WITHIN_MS }
 /** A removal is kept this long: longer than a pass lasts, so a removed device's last pass runs out first. */
@@ -34,6 +39,7 @@ function isRemoval(value: unknown): value is Removal {
 export class Book {
   readonly me: string
   private owner?: string
+  private recovery?: RecoveryAnchor
   private readonly members = new Map<string, Pass>()
   private readonly removed = new Map<string, Removal>()
 
@@ -42,6 +48,7 @@ export class Book {
     for (const pass of data?.members ?? []) if (isPass(pass)) this.members.set(pass.device, pass)
     for (const removal of data?.removed ?? []) if (isRemoval(removal)) this.removed.set(removal.device, removal)
     if (data?.owner) this.bindOwner(data.owner)
+    this.pinRecovery(data?.recovery)
   }
 
   /** Pin the original computer once, using keys already held in the encrypted local book. */
@@ -79,12 +86,28 @@ export class Book {
     return book.trusted(me, now) ? book : undefined
   }
 
-  data(): BookData { return { v: 1, owner: this.owner, members: [...this.members.values()], removed: [...this.removed.values()] } }
+  data(members = this.list()): BookData {
+    return { v: 1, owner: this.owner, members, removed: [...this.removed.values()],
+      ...(this.recovery ? { recovery: this.recovery } : {}) }
+  }
 
   /** What a device is sent: a server gets its own pass and the devices that may act on it, never the other servers. */
   for(recipient: Pass): BookData {
     const members = [...this.members.values()].filter((pass) => recipient.role !== 'server' || pass.role !== 'server' || pass.device === recipient.device)
-    return { v: 1, owner: this.owner, members, removed: [...this.removed.values()] }
+    return this.data(members)
+  }
+
+  private pinRecovery(value: unknown): boolean {
+    const owner = this.issuers()[0]
+    if (!owner || this.recovery) return false
+    this.recovery = recoveryAnchor(value, owner, signedBy)
+    return !!this.recovery
+  }
+
+  allowsRecovery(data: BookData, manager: DeviceKeys, account: string, origin: string, now: number): boolean {
+    const proof = data.recoveredFrom
+    return !this.recovery || !proof || proof.previousOwner !== this.owner ||
+      verifiesGroupRecovery(proof, this.recovery, recoveryAnchor(data.recovery, manager, signedBy), manager, account, origin, now)
   }
 
   /** Every device of the group, this one included. */
@@ -149,7 +172,7 @@ export class Book {
   merge(incoming: BookData, now = Date.now(), newlyTrusted?: string[]): boolean {
     if (!incoming || incoming.v !== 1 || (incoming.owner && incoming.owner !== this.owner)
       || !Array.isArray(incoming.members) || !Array.isArray(incoming.removed)) return false
-    let changed = false
+    let changed = this.pinRecovery(incoming.recovery)
     for (const removal of incoming.removed) {
       if (!isRemoval(removal) || !Number.isFinite(removal.at) || removal.at > now + 60_000 || now - removal.at > REMOVAL_KEEP_MS
         || !this.manages(removal.by) || this.manages(removal.device)) continue

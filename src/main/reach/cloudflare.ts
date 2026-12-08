@@ -4,6 +4,7 @@ import {
   requestCloudflareAdmissionDetails as admit, signRelayText,
   type DeviceKeys, type RelayAdmission, type RelayAdmissionTiming, type RelayPass, type RelayPost
 } from '@shared/cloudflare-client'
+import { groupRecoveryText, type GroupRecoveryProof } from '@shared/reach-recovery'
 import type { Identity } from './crypto'
 import { recoveryPublicKey, signRecoveryText, type RecoveryKey } from './recovery'
 import { nodeRelayPost } from './relay-http'
@@ -45,18 +46,21 @@ export async function requestCloudflareAdmissionDetails(
 
 export async function requestCloudflareGroup(
   relay: string, identity: Identity, account: string, access: string, key: RecoveryKey, previous: RecoveryKey | undefined, signal: AbortSignal
-): Promise<void> {
+): Promise<GroupRecoveryProof | undefined> {
   const origin = new URL(relayHttp(relay)).origin
   const owner = publicDeviceKeys(identity)
   const recovery = recoveryPublicKey(key)
   const at = Date.now()
   let result: Record<string, unknown>
+  let proof: GroupRecoveryProof | undefined
   if (previous) {
     const fields = { account, owner, recovery, previousOwner: previous.owner, at }
-    const message = 'togle-courier-group-recovery-v1\n' + JSON.stringify({ origin, ...fields })
+    const message = groupRecoveryText({ origin, ...fields })
+    const recoveryProof = signRecoveryText(previous, message)
     const reply = await postToRelay(relay, '/groups/recover', { ...fields, signature: signRelayText(identity, message),
-      recoveryProof: signRecoveryText(previous, message) }, access, signal, 'Togle could not recover your devices.')
+      recoveryProof }, access, signal, 'Togle could not recover your devices.')
     result = reply.body
+    proof = { origin, ...fields, recoveryProof }
   } else {
     const fields = { account, owner, recovery, at }
     const message = 'togle-courier-group-setup-v1\n' + JSON.stringify({ origin, ...fields })
@@ -65,4 +69,5 @@ export async function requestCloudflareGroup(
     result = reply.body
   }
   if (result.owner !== identity.device || result.recoveryConfigured !== true) throw new Error('The relay did not confirm this device group.')
+  return proof
 }

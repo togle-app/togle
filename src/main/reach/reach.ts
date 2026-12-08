@@ -31,7 +31,7 @@ import { withFilePaths } from '@shared/pasted-pictures'
 import { issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, signedBy, signWith, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, type BookData } from './book'
 import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmission, type LinkOptions } from './link'
-import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, type RecoveryKey } from './recovery'
+import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, signedRecoveryAnchor, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { chatCursorToken } from '@shared/chat-cursor-token'
 import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
@@ -40,7 +40,7 @@ import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type Phon
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
-import { cloudflareInviteCode, readCloudflareInvite, readServerRegistration, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
+import { cloudflareInviteCode, readCloudflareInvite, readServerRegistration, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
@@ -753,9 +753,11 @@ export class Reach extends EventEmitter<{
       this.groupRequest = request
       try {
         const key = await this.localRecoveryKey(account)
-        await requestCloudflareGroup(this.options.courier, this.identity!, account, token, key, previous, request.signal)
+        const proof = await requestCloudflareGroup(this.options.courier, this.identity!, account, token, key, previous, request.signal)
         if (request.signal.aborted || this.options.account?.who()?.user !== account) throw new Error('Sign in with your Togle account first.')
         const book = Book.start(this.identity!, this.options.name().slice(0, 60) || 'Computer', undefined, this.now)
+        book.pinRecovery(signedRecoveryAnchor(this.identity!, account, key))
+        if (proof) book.recordRecovery(proof)
         const deviceAccessScope = randomBytes(16).toString('hex')
         await this.writeBook({ standing: 'member', account, book: book.data(), deviceAccessScope })
         this.deviceAccessScope = deviceAccessScope
@@ -797,10 +799,20 @@ export class Reach extends EventEmitter<{
         if (this.link.welcome) this.link.welcome.recoveryConfigured = true
       }
       if (this.options.account?.who()?.user !== account || !this.book?.manages(key.owner)) throw new Error('Open Devices on the computer that manages the group.')
+      if (this.pinSavedRecoveryKey()) void this.sendBookToAll()
       return formatRecoveryKey(key)
     } finally {
       this.copyingRecovery = false
     }
+  }
+
+  private pinSavedRecoveryKey(): boolean {
+    const { identity, book, recovery, boundAccount } = this
+    if (!this.options.cloudflareOnly || !identity || !book?.manages(identity.device) || !recovery || recovery.account !== boundAccount ||
+        recovery.key.owner !== identity.device || this.link?.welcome?.recoveryConfigured !== true) return false
+    if (!book.pinRecovery(signedRecoveryAnchor(identity, recovery.account, recovery.key))) return false
+    void this.saveBook().catch(() => undefined)
+    return true
   }
 
   /** Signing out pauses this account’s paired connection on this computer. */
@@ -1049,6 +1061,10 @@ export class Reach extends EventEmitter<{
     if (!book || !credential || attempt.link.welcome?.owner !== welcome.adder.device ||
         (this.options.kind !== 'server' && account !== credential.account)) {
       throw new Error('The managing computer’s invitation could not be verified.')
+    }
+    if (this.book && !this.book.allowsRecovery(welcome.book, welcome.adder, credential.account,
+        new URL(relayHttp(this.options.courier)).origin, this.now)) {
+      throw new Error('The saved recovery key could not verify this managing computer.')
     }
     const sameGroup = prior?.device === welcome.adder.device
     const sharingKey = this.options.kind === 'server' ? (sameGroup ? this.sharingKey : randomBytes(16).toString('base64url')) : undefined
@@ -2235,6 +2251,7 @@ export class Reach extends EventEmitter<{
     this.checkRemoteRequests()
     this.connectCloudflare()
     if (member && this.standing === 'member' && this.link?.welcome?.connection === 'on') {
+      this.pinSavedRecoveryKey()
       if (this.options.cloudflareOnly && this.link.welcome.restoreRoster === true) void this.restoreRoster(this.link).catch(() => undefined)
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device, true)
       await this.renew().catch(() => undefined)

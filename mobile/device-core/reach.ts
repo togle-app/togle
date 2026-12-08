@@ -39,7 +39,7 @@ import {
 } from '../../src/shared/task-delivery'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
-import { acceptRelayPass, readCloudflareInvite, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { acceptRelayPass, readCloudflareInvite, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -1096,7 +1096,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.invitation = undefined
     clearTimeout(attempt?.timer)
     if (!book || link?.welcome?.owner !== welcome.adder.device || (pairing &&
-        (!credential || credential.account !== this.options.account?.who()?.user))) {
+        (!credential || credential.account !== this.options.account?.who()?.user ||
+          this.book?.allowsRecovery(welcome.book, welcome.adder, credential.account, new URL(relayHttp(this.options.courier)).origin, this.now) === false))) {
       link?.say({ t: 'room-close', room })
       pairing?.stop()
       this.problem = 'The computer’s answer didn’t hold. Show a new code and try again.'

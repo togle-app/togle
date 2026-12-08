@@ -31,6 +31,14 @@ export function signRelayText(identity: SigningDevice, text: string): string {
   return Buffer.from(sign(null, Buffer.from(text), key)).toString('base64url')
 }
 
+export function verifiesRelayText(publicKey: string, text: string, signature: unknown): boolean {
+  if (!isKey(publicKey) || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return false
+  try {
+    const key = createPublicKey({ key: Buffer.concat([ED25519, Buffer.from(publicKey, 'base64url')]), type: 'spki', format: 'der' })
+    return verify(null, Buffer.from(text), key, Buffer.from(signature, 'base64url'))
+  } catch { return false }
+}
+
 export function issueRelayPass(identity: SigningDevice, account: string, member: Member): RelayPass {
   const { device, sign, agree, role, issuedAt, expiresAt } = member
   const payload = Buffer.from(JSON.stringify({ device, sign, agree, kind: role, account, owner: identity.device, issuedAt, expiresAt })).toString('base64url')
@@ -43,11 +51,10 @@ export function acceptRelayPass(value: unknown, owner: DeviceKeys, member: Membe
   const { account, pass } = value as Partial<RelayPass>
   if (typeof account !== 'string' || !ACCOUNT.test(account) || typeof pass !== 'string' || pass.length > 2048) return
   const split = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{86})$/.exec(pass)
-  if (!split || !isDeviceId(owner.device) || !isKey(owner.sign)) return
+  if (!split || !isDeviceId(owner.device)) return
   const [, payload, signature] = split
   try {
-    const key = createPublicKey({ key: Buffer.concat([ED25519, Buffer.from(owner.sign, 'base64url')]), type: 'spki', format: 'der' })
-    if (!verify(null, Buffer.from(ROSTER_PURPOSE + '\n' + payload), key, Buffer.from(signature, 'base64url'))) return
+    if (!verifiesRelayText(owner.sign, ROSTER_PURPOSE + '\n' + payload, signature)) return
     const claim = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
     if (claim.account === account && claim.owner === owner.device && claim.device === member.device &&
         claim.sign === member.sign && claim.agree === member.agree && claim.kind === member.role &&
