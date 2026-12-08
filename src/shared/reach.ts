@@ -94,6 +94,8 @@ export type SessionHandoff = {
   interrupts?: true
   /** Reopening a registered background job uses the agent's saved options. */
   needsTerminal?: true
+  /** The desktop can open Claude's folder approval if resuming this saved session needs it. */
+  reviewClaudeFolder?: true
   /** Present when the session can be handed off now. */
   token?: string
 }

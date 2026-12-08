@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
 import { Icon } from './Icon'
 import { Menu, type MenuItem } from './Menu'
@@ -9,9 +9,9 @@ import { useHotkeys } from './hotkeys'
 import { AttachButton, PictureChips, attachmentMessage, fileDrop, readSelectedAttachments, useAttached } from './ReplyPictures'
 import { canAssign, useAssignmentDevices } from './AssignmentDevices'
 import { madeKey, NO_GROUPS, ownGroupOf, projectFolderOf, type TaskGroups } from '@shared/task-groups'
+import { FolderTrustReview } from './FolderTrustReview'
 
 const api = window.togle
-const FolderReviewTerminal = lazy(async () => ({ default: (await import('./TerminalView')).TerminalView }))
 
 const STORE = 'togle.taskbox'
 interface Choice {
@@ -539,21 +539,9 @@ export function TaskBox() {
   }
   if (review) return (
     <form ref={form} className="taskbox" aria-label="Review Claude Code folder trust" onSubmit={event => { event.preventDefault(); void finishReview(true) }}>
-      <strong className="taskbox-review-title" title={review.device ? relativeLocation(folderStart) : folder}>
-        Review folder trust for {folderLabel}{review.device && device ? ` on ${device.name}` : ''}
-      </strong>
-      <p className="taskbox-context">Approve the folder in Claude Code, then start your saved draft.</p>
-      <div className="taskbox-trust-terminal">
-        <Suspense fallback={<p className="taskbox-context" role="status">Opening Claude Code…</p>}>
-          <FolderReviewTerminal taskKey={review.key} remoteDevice={review.device} folderReview={!!review.device}
-            remoteOnline={!review.device || device?.online === true} />
-        </Suspense>
-      </div>
-      {error && <p className="taskbox-error" role="alert">{error}</p>}
-      <div className="taskbox-trust-actions">
-        <button type="button" className="small" disabled={busy} onClick={() => void finishReview(false)}>Back to draft</button>
-        <button className="small primary" disabled={busy || !ready}>Start task</button>
-      </div>
+      <FolderTrustReview reviewKey={review.key} folder={folderLabel ?? 'this folder'} folderPath={review.device ? relativeLocation(folderStart) : folder}
+        host={review.device ? { device: review.device, name: device?.name, online: device?.online === true } : undefined}
+        problem={error} busy={busy} ready={ready} cancel={() => void finishReview(false)} />
     </form>
   )
   if (sentNotice) return (

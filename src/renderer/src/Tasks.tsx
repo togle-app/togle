@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { AGENT_INSTALLS, changedFiles, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
-import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { AGENT_INSTALLS, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { useReach } from './Devices'
@@ -31,6 +31,7 @@ import { Ticks } from './Ticks'
 import { followSharedConversation, pruneSharedConversations, SharedConversation, sharedEntries, SharedUsage, sharesConversation, useSharedConversation, warmSharedConversation } from './SharedConversation'
 import { ThreadRail } from './ThreadRail'
 import { pruneRemoteScreens, TerminalView } from './TerminalView'
+import { FolderTrustReview } from './FolderTrustReview'
 
 const api = window.togle
 
@@ -2434,6 +2435,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
   const [answered, setAnswered] = useState<{ request: string; approval?: string }>()
   const [confirmHandoff, setConfirmHandoff] = useState<string>()
+  const [reviewToken, setReviewToken] = useState<string>()
   const [error, setError] = useState('')
   const [draft, setDraft] = useKeptState(`reply:${key}`, '')
   const [quoted, setQuoted] = useKeptState<string | null>(`quote:${key}`, null)
@@ -2465,9 +2467,10 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const showTerminal = canUseTerminal && view === 'terminal'
   const openedTerminal = useRef(false)
   openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
-  const handoff = device.role === 'server' && device.canAct === true && !task.mine
+  const handoff: SessionHandoff | undefined = device.role === 'server' && device.canAct === true && !task.mine
     ? task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined) : undefined
   const takeOverToken = handoff?.token
+  const folderReview = handoff?.reviewClaudeFolder && reviewToken === takeOverToken ? reviewToken : undefined
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
   const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task, shared, connected && device.online,
     !showTerminal, confirmation?.id, device.chatFollow === true)
@@ -2519,7 +2522,11 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       if (action.what === 'allow-once') setAnswered({ request: action.request, approval: action.token })
       retry()
     } catch (failure) {
-      setError(errorText(failure))
+      const message = errorText(failure)
+      if (action.what === 'take-over' && handoff?.kind === 'saved' && message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+        if (handoff.reviewClaudeFolder) setReviewToken(action.token)
+        else setError(`Approve this folder in Claude Code on ${device.name}, then choose Continue again.`)
+      } else setError(message)
     } finally {
       inFlight.current = false
       setBusy(null)
@@ -2611,7 +2618,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         </div>
         <div className="task-actions">
           {sessionMenu}
-          {handoff && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
+          {handoff && !folderReview && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
             if (!takeOverToken) return
             if (handoff.interrupts) setConfirmHandoff(takeOverToken)
             else void perform({ what: 'take-over', task: task.key, token: takeOverToken })
@@ -2662,13 +2669,23 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           <button type="button" className="ghost small" onClick={() => setConfirmHandoff(undefined)}>Cancel</button>
         </span>
       </div>}
-      {terminalHistory && !confirmWorking && <div className="task-banner" role={busy?.what === 'take-over' ? 'status' : 'note'}><span>{busy?.what === 'take-over'
+      {terminalHistory && !confirmWorking && !folderReview && <div className="task-banner" role={busy?.what === 'take-over' ? 'status' : 'note'}><span>{busy?.what === 'take-over'
         ? `Opening this conversation on ${device.name}…` : handoff
         ? !reachable ? 'The conversation will be ready to review again when the device reconnects.'
           : !takeOverToken ? 'You can take control after the current turn and its background commands finish.'
             : handoff.needsTerminal ? 'Open this conversation with its current Claude settings.'
               : 'Open this conversation to reply and use session controls.'
         : `Read-only conversation. Continue this session on ${device.name}.`}</span></div>}
+      {folderReview && <form className="task-banner folder-trust-review" aria-label="Review Claude Code folder trust" onSubmit={event => {
+        event.preventDefault()
+        if (!reachable || busy) return
+        setReviewToken(undefined)
+        void perform({ what: 'take-over', task: task.key, token: folderReview })
+      }}>
+        <FolderTrustReview reviewKey={folderReview} folder={task.folder || 'this conversation'} continuing
+          host={{ device: device.device, name: device.name, online: reachable }}
+          busy={!!busy} ready={reachable} cancel={() => setReviewToken(undefined)} />
+      </form>}
       {!terminalHistory && task.terminal && <div className="task-banner" role="note"><span>This task runs in a terminal on {device.name}. It is watched from here and answered only there.</span></div>}
       {!terminalHistory && !task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
       {task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (

@@ -51,6 +51,7 @@ const background = (value: unknown): boolean =>
 function handoff(value: unknown): boolean {
   return value === undefined || (record(value) && (value.kind === 'terminal' || value.kind === 'background' || value.kind === 'saved') &&
     (value.interrupts === undefined || value.interrupts === true) && (value.needsTerminal === undefined || value.needsTerminal === true) &&
+    (value.reviewClaudeFolder === undefined || (value.kind === 'saved' && value.reviewClaudeFolder === true && typeof value.token === 'string')) &&
     token(value.token))
 }
 

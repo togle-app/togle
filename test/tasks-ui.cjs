@@ -5482,6 +5482,34 @@ async function checkWorkingHandoff(T, agent) {
   ui.window.destroy()
 }
 
+async function checkSavedSessionFolderReview(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, savedFolderReview: true, liveTerminal: true })
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.task('Saved Claude conversation')
+  const prompt = "document.querySelector('.folder-trust-review .xterm-rows')?.textContent.includes('Trust this folder?')"
+  await ui.click('.task-actions button', 'Continue')
+  await ui.wait(prompt)
+  assert.deepEqual((await ui.calls('reachTerminal')).find(call => call.args[1].op === 'open').args,
+    ['srv', { op: 'open', review: 'r'.repeat(43), outputReceipts: true }])
+  await ui.click('.folder-trust-review button', 'Cancel')
+  await ui.wait("!document.querySelector('.folder-trust-review')")
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].op === 'close')")
+  assert.equal((await ui.calls('reachAct')).length, 1)
+
+  await ui.click('.task-actions button', 'Continue')
+  await ui.wait(prompt)
+  await ui.evaluate("document.querySelector('.folder-trust-review .xterm-helper-textarea').focus()")
+  ui.window.webContents.sendInputEvent({ type: 'char', keyCode: 'y' })
+  await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachTerminal' && call.args[1].input === 'y')")
+  await ui.click('.folder-trust-review button', 'Continue session')
+  await ui.wait("!!document.querySelector('.task-reply textarea')")
+  assert.deepEqual((await ui.calls('reachAct')).map(call => call.args),
+    Array.from({ length: 3 }, () => ['srv', { what: 'take-over', task: 'claude:saved', token: 'r'.repeat(43) }]))
+  assert.deepEqual(await ui.calls('startRunnerTask'), [])
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
 async function checkCodexQuestions(T, agent) {
   const ui = await open(T, agent, 1024)
   const key = 'codex:async-questions'
@@ -5595,6 +5623,7 @@ app.whenReady().then(async () => {
     await go(checkTerminalReconnectLayout)
     await go(checkTerminalParity)
     await go(checkWorkingHandoff)
+    await go(checkSavedSessionFolderReview)
     await go(checkFilesAndUsage)
     await go(checkTaskBoxFolderTrust)
     await go(checkF8Attachment)

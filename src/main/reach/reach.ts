@@ -185,8 +185,8 @@ type RunningStart = {
   request: string
   until: number
   task: Promise<StartedTask>
-  review?: { folder: string; until: number; checkAccess(): void }
 }
+type FolderReview = { folder: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
 type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalPeers?: string[]; terminalOwner?: string }
 type DeviceAccess = { owner: string; devices: string[]; scope?: string }
@@ -317,6 +317,7 @@ export class Reach extends EventEmitter<{
   private sharingRevision = 0
   private readonly startEpoch = randomBytes(16).toString('hex')
   private readonly remoteStarts = new Map<string, RunningStart>()
+  private readonly folderReviews = new Map<string, FolderReview>()
   private readonly startReceipts: StartReceipts
   private acted: ActedHere[] = []
   private savingActivity: Promise<void> = Promise.resolve()
@@ -548,6 +549,7 @@ export class Reach extends EventEmitter<{
   stop(): void {
     this.actionReceipts.clear()
     this.receiptResumePeers.clear()
+    this.folderReviews.clear()
     this.outbox.stop()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
@@ -1922,7 +1924,9 @@ export class Reach extends EventEmitter<{
     if (request.op === 'open') {
       const host = this.remote.get(device)
       if ('review' in request) {
-        if (host?.start?.reviewClaudeFolder !== true) throw new Error('This host cannot review folders from Togle.')
+        const offered = attachmentId(request.review) ? host?.start?.reviewClaudeFolder
+          : host?.tasks.some(task => task.handoff?.reviewClaudeFolder && task.handoff.token === request.review)
+        if (!offered) throw new Error('This host cannot review this folder from Togle.')
       } else if (!host?.tasks.some(task => task.key === request.task && task.remoteTerminal === true)) {
         throw new Error('This device has not shared that terminal with you.')
       }
@@ -2058,6 +2062,14 @@ export class Reach extends EventEmitter<{
     if (receipt?.scope === this.startReceiptScope(root)) return receipt.task
   }
 
+  private rememberFolderReview(key: string, folder: string, checkAccess: () => void): void {
+    const now = this.now
+    for (const [id, review] of this.folderReviews) if (review.until <= now) this.folderReviews.delete(id)
+    if (this.folderReviews.has(key) || this.folderReviews.size < 2_048) {
+      this.folderReviews.set(key, { folder, checkAccess, until: now + ACT_FRESH_MS })
+    }
+  }
+
   private async startFrom(pass: Pass, act: RemoteStart): Promise<StartedTask> {
     const root = this.sharingFolder()
     const start = this.options.tasks?.start
@@ -2095,6 +2107,7 @@ export class Reach extends EventEmitter<{
         return { key: stored.task }
       }
       let enteredRunner = false
+      let requiresReview = false
       let batch: StagedAttachments | undefined
       try {
         const offer = await this.startOffer(pass.device)
@@ -2119,8 +2132,10 @@ export class Reach extends EventEmitter<{
         try {
           view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
         } catch (error) {
-          if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
-            receipt.review = { folder, checkAccess, until: this.now + ACT_FRESH_MS }
+          if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+            requiresReview = true
+            this.rememberFolderReview(key, folder, checkAccess)
+          }
           throw error
         }
         // Save the task key before group placement or the reply to the desktop.
@@ -2131,9 +2146,9 @@ export class Reach extends EventEmitter<{
         } catch { throw new RemoteStartUnconfirmed() }
         return { key: view.key, title: view.title }
       } catch (error) {
-        if (!enteredRunner || receipt.review) {
+        if (!enteredRunner || requiresReview) {
           await this.startReceipts.finish(key, saved).catch(() => undefined)
-          if (!receipt.review) this.remoteStarts.delete(key)
+          if (!requiresReview) this.remoteStarts.delete(key)
         }
         throw error
       } finally { await batch?.discard() }
@@ -2197,9 +2212,11 @@ export class Reach extends EventEmitter<{
         if (!verified) throw new Error('Could not verify this desktop’s connection.')
         if (!canOpen()) throw new Error('Terminal access ended on the host.')
         if ('review' in request) {
-          const review = this.remoteStarts.get(`${pass.device}:${request.review}`)?.review
+          const review = this.folderReviews.get(`${pass.device}:${request.review}`)
           const openReview = this.options.tasks?.reviewFolder
-          if (!review || !openReview || review.until <= this.now) throw new Error('Start the task again to review its folder.')
+          if (!review || !openReview || review.until <= this.now) {
+            throw new Error(attachmentId(request.review) ? 'Start the task again to review its folder.' : 'Choose Continue again to review this folder.')
+          }
           review.checkAccess()
           const allowed = () => {
             try { review.checkAccess(); return true } catch { return false }
@@ -2909,7 +2926,8 @@ export class Reach extends EventEmitter<{
       const local = localByKey?.get(task.key)
       const offer = local && terminalHandoff?.offer(local)
       if (offer?.needsTerminal && !terminalAllowed) continue
-      if (offer) task.handoff = offer
+      if (offer) task.handoff = offer.kind === 'saved' && offer.token && local?.runner === 'claude' &&
+        terminalAllowed && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
       if (offer?.kind === 'terminal' && offer.token && !offer.interrupts) task.takeOverToken = offer.token
     }
     const start = terminalAllowed ? await this.startOffer(pass.device) : undefined
@@ -3828,7 +3846,26 @@ export class Reach extends EventEmitter<{
         if (!canOpen()) return answer(false, 'This session needs Terminal access on the host.')
         if (offer.interrupts && act.interrupt !== true)
           return answer(false, 'Confirm that you want to stop the current turn and take control.')
-        await handoff.takeOver(task, act.token, canOpen)
+        const reviewKey = `${pass.device}:${act.token}`
+        try {
+          await handoff.takeOver(task, act.token, canOpen)
+        } catch (error) {
+          if (error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED && offer.kind === 'saved' &&
+              task.runner === 'claude' && tasks.reviewFolder && this.canHostTerminal(pass.device) && canOpen()) {
+            const root = this.sharingFolder()!
+            const workspace = path.resolve(root)
+            const folder = realpathSync(task.folder)
+            const checkAccess = (): void => {
+              if (!canOpen() || !this.canHostTerminal(pass.device) ||
+                  realpathSync(root) !== workspace || realpathSync(task.folder) !== folder || !withinFolder(workspace, folder) ||
+                  (!this.shareSubfolders && folder !== workspace)) throw new Error('Terminal access changed on the host.')
+            }
+            checkAccess()
+            this.rememberFolderReview(reviewKey, folder, checkAccess)
+          }
+          throw error
+        }
+        this.folderReviews.delete(reviewKey)
         what = `Took control of ${task.title}`
       } else if (act.what === 'reply-choice') {
         if (!this.pilotChoicesOn() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
@@ -3904,6 +3941,7 @@ export class Reach extends EventEmitter<{
     if (this.standing !== 'removed') this.removedDevice = this.identity?.device
     this.actionReceipts.clear()
     this.receiptResumePeers.clear()
+    this.folderReviews.clear()
     this.stopCloudflare()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()

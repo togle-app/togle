@@ -103,7 +103,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-review-continue', 'review-continue'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -1752,6 +1752,89 @@ test('a remote Claude folder review opens only for the desktop whose task needs 
   assert.equal(restricted.createFolders, undefined)
   await assert.rejects(owner.act(id, { what: 'create-folder', token: restricted.token, parent: '', name: 'Blocked' }), /isn’t sharing subfolders/)
   await assert.rejects(realpath(path.join(root, 'Blocked')), { code: 'ENOENT' })
+})
+
+test('continuing a saved Claude session offers its folder review to the requesting desktop', async t => {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-continue-folder-review-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const task = { key: 'claude:saved', runner: 'claude', agent: 'Claude Code', title: 'Saved conversation', folder,
+    state: 'idle', updatedAt: Date.now(), mine: false, commandsRunning: false, line: '', pending: [] }
+  const tasks = new Tasks()
+  tasks.tasks = [task]
+  tasks.terminal = async () => { throw new Error('No live terminal is shared') }
+  tasks.phone = { detail: async () => ({ task, log: [] }) }
+  tasks.phoneMessage = async () => 'queued'
+  const token = 'r'.repeat(43)
+  const review = { op: 'open', review: token }
+  const resume = { what: 'take-over', task: task.key, token }
+  let approved = false
+  let resumed = 0
+  let closed = 0
+  let heldReview
+  tasks.reviewFolder = async (actual, checkAccess) => {
+    assert.equal(actual, folder)
+    if (heldReview) {
+      heldReview.began.resolve()
+      await heldReview.finished.promise
+    }
+    checkAccess()
+    const text = 'Trust this folder?'
+    return { active: () => true, read: () => ({ text, end: text.length }),
+      write: input => { if (input === 'y') approved = true }, resize() {}, close: () => { closed++ } }
+  }
+  tasks.terminalHandoff = {
+    offer: session => session.mine ? undefined : { kind: 'saved', token },
+    takeOver: async (session, received, allowed) => {
+      assert.equal(session.key, task.key)
+      assert.equal(received, token)
+      assert.equal(allowed(), true)
+      if (!approved) throw new Error('Review this folder in Claude Code before starting the task.')
+      resumed++
+      task.mine = true
+    }
+  }
+  const owner = await device('Managing desktop', 'computer', { account: signedIn('token-review-continue'), hostedBeta: true })
+  await owner.connectAccount()
+  const host = await device('Claude host', 'server', { hostedBeta: true, tasks, phonePilot: true, phoneActivity: true, desktopActivity: true, phoneMessages: true })
+  const other = await device('Other desktop')
+  await add(owner, host)
+  await add(owner, other)
+  const hostId = host.state().me.device
+  const ownerId = owner.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: true, includeTerminalHistory: true })
+  for (const peer of [owner, other]) await host.setControlAccess(peer.state().me.device, true)
+  const offer = (peer = owner) => peer.remoteTasks().find(device => device.device === hostId)?.tasks.find(item => item.key === task.key)?.handoff
+  await until(() => offer()?.token === token, 'saved session offer')
+  assert.equal(offer().reviewClaudeFolder, undefined)
+  await assert.rejects(owner.remoteTerminal(hostId, review), /cannot review/)
+  for (const peer of [owner, other]) await host.setTerminalAccess(peer.state().me.device, true)
+  await until(() => offer()?.reviewClaudeFolder && offer(other)?.reviewClaudeFolder, 'folder review capability')
+  await assert.rejects(owner.remoteTerminal(hostId, review), /Choose Continue again/)
+  await assert.rejects(owner.act(hostId, resume), /Review this folder in Claude Code/)
+  await assert.rejects(other.remoteTerminal(hostId, review), /Choose Continue again/)
+
+  const hold = { began: Promise.withResolvers(), finished: Promise.withResolvers() }
+  heldReview = hold
+  t.after(() => hold.finished.resolve())
+  const opening = assert.rejects(owner.remoteTerminal(hostId, review), /Terminal access changed|Terminal access ended/)
+  await hold.began.promise
+  await host.setTerminalAccess(ownerId, false)
+  hold.finished.resolve()
+  await opening
+  heldReview = undefined
+  assert.equal(resumed, 0)
+
+  await host.setTerminalAccess(ownerId, true)
+  await assert.rejects(owner.act(hostId, resume), /Review this folder in Claude Code/)
+  const frame = await owner.remoteTerminal(hostId, review)
+  assert.equal(frame.data, 'Trust this folder?')
+  assert.equal(approved, false)
+  await owner.remoteTerminal(hostId, { op: 'sync', lease: frame.lease, sequence: 1, from: frame.next, input: 'y' })
+  await owner.remoteTerminal(hostId, { op: 'close', lease: frame.lease })
+  await until(() => closed === 1, 'the folder review to close')
+  await owner.act(hostId, resume)
+  assert.equal(resumed, 1)
+  assert.equal(task.mine, true)
 })
 
 test('a paired desktop reads scoped pictures and sends actual file bytes to the agent on a headless host', async t => {

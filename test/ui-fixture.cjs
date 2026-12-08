@@ -531,6 +531,11 @@ module.exports = function install(fixture) {
       state: 'working', line: '', mine: false, terminal: true, canRead: true, commandsRunning: false,
       pending: [], updatedAt: Date.now(), handoff: { kind: 'terminal', token: 'h'.repeat(43), interrupts: true }
     })
+    if (fixture.savedFolderReview) remote[0].tasks.push({
+      key: 'claude:saved', title: 'Saved Claude conversation', agent: 'Claude Code', folder: 'reports',
+      state: 'idle', line: '', mine: false, terminal: true, canRead: true, commandsRunning: false,
+      pending: [], updatedAt: Date.now(), handoff: { kind: 'saved', token: 'r'.repeat(43), reviewClaudeFolder: true }
+    })
     const reachChanged = () => emit('onReachChanged')
     if (fixture.remoteStartRecovery) {
       remote[0].start.startReceipts = true
@@ -634,7 +639,7 @@ module.exports = function install(fixture) {
       }
       if (request.op === 'open') {
         if (request.resume) terminalLease = 'r'.repeat(22)
-        if (fixture.remoteFolderSetup && request.review) output = 'Trust this folder? Press y to approve.'
+        if ((fixture.remoteFolderSetup || fixture.savedFolderReview) && request.review) output = 'Trust this folder? Press y to approve.'
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}),
           ...(fixture.terminalOutputReceipts && request.outputReceipts ? { outputReceipts: true } : {}),
@@ -651,7 +656,7 @@ module.exports = function install(fixture) {
       }
       if (fixture.liveTerminal) {
         if (request.input) {
-          if (fixture.remoteFolderSetup && request.input === 'y') remoteFolderApproved = true
+          if ((fixture.remoteFolderSetup || fixture.savedFolderReview) && request.input === 'y') remoteFolderApproved = true
           output += '\r\nheard: ' + request.input
           queueMicrotask(pushOutput)
         }
@@ -760,6 +765,9 @@ module.exports = function install(fixture) {
       }
       if (act.what === 'stop') task.state = 'stopped'
       if (act.what === 'take-over') {
+        if (fixture.savedFolderReview && task.key === 'claude:saved' && !remoteFolderApproved) {
+          throw new Error('Review this folder in Claude Code before starting the task.')
+        }
         task.mine = true
         task.terminal = false
         task.canSend = true

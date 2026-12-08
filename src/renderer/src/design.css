@@ -947,6 +947,7 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .task-banner .row { display: flex; gap: 6px; }
 .task-banner.signed-out, .task-banner.agent-setup { border-color: var(--wait); background: var(--wait-soft); color: var(--ink); }
 .task-banner.task-words { color: var(--ink); }
+.task-banner.folder-trust-review { display: grid; grid-template-columns: minmax(0, 1fr); }
 .task-banner.task-words q { color: var(--ink); font-style: italic; overflow-wrap: anywhere; }
 .task-banner code { padding: 0; background: none; color: var(--ink); font: 12px var(--font-mono); }
 .task-terminal { position: relative; display: flex; flex-direction: column; flex: 1; gap: 8px; min-height: 0; }
