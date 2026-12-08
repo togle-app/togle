@@ -6,26 +6,26 @@ import { createHash } from 'node:crypto'
 import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRequest, type SessionYolo, type TaskView } from '@shared/runner'
 import type { RemoteTask, RemoteTaskGroup } from '@shared/reach'
 import type { TaskReport } from '@shared/task-changes'
-import { hideSecrets } from '@shared/secret-redaction'
+import { hideCommandSecrets, hideSecrets } from '@shared/secret-redaction'
 
 export { hideSecrets }
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
-const shareBackground = (items: BackgroundShell[]) => items.map(({ label }) => ({ label: clip(hideSecrets(label), 160) }))
+const shareBackground = (items: BackgroundShell[]) => items.map(({ label }) => ({ label: clip(hideCommandSecrets(label), 160) }))
 const REVIEW_COMMAND = 'Review this command on its computer'
 const COMMAND_CHARS = 8_000
-const shownCommand = (command: string): string => command.length <= COMMAND_CHARS && hideSecrets(command) === command ? command : REVIEW_COMMAND
+const shownCommand = (command: string): string => command.length <= COMMAND_CHARS && hideCommandSecrets(command) === command ? command : REVIEW_COMMAND
 
 type TerminalScope = { device: string; revision: number }
 type TerminalControls = TerminalScope & { approve: boolean; yolo: boolean }
-const reviewable = (value: string | undefined, limit: number): value is string => !!value?.trim() && value.length <= limit &&
-  !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) && hideSecrets(value) === value
+const reviewable = (value: string | undefined, limit: number, redact = hideSecrets): value is string => !!value?.trim() && value.length <= limit &&
+  !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) && redact(value) === value
 
 /** Share an approval only when the whole command or file list can be reviewed. */
 export function remoteApproval(request: PendingRequest, task: string, { device, revision }: TerminalScope) {
   const { remoteApprovalId, folder, raw, files } = request
   if (!remoteApprovalId || !reviewable(folder, 1_000)) return
-  const details = request.kind === 'command' && reviewable(raw, COMMAND_CHARS) ? { command: raw }
+  const details = request.kind === 'command' && reviewable(raw, COMMAND_CHARS, hideCommandSecrets) ? { command: raw }
     : request.kind === 'edit' && files?.length && files.length <= 20 && files.every(file => reviewable(file, 400)) ? { files }
       : undefined
   if (!details) return
@@ -76,6 +76,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
   const question = offerChoices ? pilotQuestion(task) : undefined
   const managed = task.mine && (!task.terminal || task.screen)
   const yolo = managed ? task.yolo : undefined
+  const line = task.pending.some(request => request.kind === 'command') ? hideCommandSecrets(task.line) : hideSecrets(task.line)
   return {
     key: task.key,
     title: clip(hideSecrets(task.title || 'A task'), 160),
@@ -86,7 +87,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
     ...(task.shells?.length ? { shells: shareBackground(task.shells) } : {}),
     ...(task.turnOver ? { turnOver: true } : {}),
     ...(task.setup ? { setup: task.setup } : {}),
-    line: clip(hideSecrets(task.line), 240),
+    line: clip(line, 240),
     ...(managed && task.state === 'waiting' && task.waitingFor && !task.pending.length
       ? { waitingFor: clip(hideSecrets(task.waitingFor), 160) } : {}),
     pending: task.pending.map((request) => question && request.codexInputId === question.id ? question : ({

@@ -218,3 +218,16 @@ test('shared text hides environment credential assignments and preserves nearby 
   assert.equal(hideSecrets('DB_PASSWORD="part of a clipped value'), 'DB_PASSWORD=••••')
   assert.equal(hideSecrets('postgres://dev:example:words@db.example.test/app'), 'postgres://dev:••••@db.example.test/app')
 })
+
+test('shared Chat preserves words about credentials and masks recognizable credential values', () => {
+  const prose = [
+    'A session token could expire before the next request.',
+    'The password reset link expires tonight.',
+    'The signing key remains on the server.',
+    'The refresh token was already used.'
+  ].join('\n')
+  assert.equal(hideSecrets(prose), prose)
+  assert.equal(hideSecrets('token: example-value --access-token example-value --password demo'), 'token: •••• --access-token •••• --password ••••')
+  assert.equal(hideSecrets('token "quoted example" and token abcdefghijklmnop1234'), 'token •••• and token ••••')
+  assert.equal(hideSecrets('{"refreshToken":"example-value"}'), '{"refreshToken":••••}')
+})

@@ -1376,7 +1376,8 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   t.after(() => rm(root, { recursive: true, force: true }))
   const tasks = new Tasks()
   const request = { id: 'r1', remoteApprovalId: 'first', kind: 'command', command: 'printf first', raw: 'printf first', folder: root, offersAlways: true }
-  const secret = { ...request, id: 'private', command: 'TOKEN=secret-value', raw: 'TOKEN=secret-value' }
+  const positional = 'example-tool password sample-passphrase'
+  const secret = { ...request, id: 'private', command: positional, raw: positional }
   const edit = { id: 'edit', remoteApprovalId: 'an-edit', kind: 'edit', folder: root, files: [path.join(root, 'src', 'index.ts')], offersAlways: false }
   const task = { ...tasks.tasks[2], folder: root, pending: [request, secret, edit] }
   tasks.tasks = [task]
@@ -1401,6 +1402,7 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   assert.equal(first.folder, root)
   assert.equal(first.command, request.raw)
   assert.equal(offered(owner).find(item => item.id === 'private').approval, undefined, 'redacted command details cannot be approved')
+  assert.equal(offered(owner).find(item => item.id === 'private').command, 'Review this command on its computer')
   assert.deepEqual(offered(owner).find(item => item.id === 'edit').files, edit.files)
   assert.ok(offered(owner).find(item => item.id === 'edit').approval)
   await until(() => offered(desktop)?.length === 3, 'the other desktop to see requests')
@@ -2185,7 +2187,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const log = [
     { id: 1, at, kind: 'you', text: 'Check the release' },
     { id: 2, at, kind: 'command', text: 'private command output' },
-    { id: 3, at, kind: 'agent', text: 'Check complete. DB_PASSWORD="sample words" REGION=eu' },
+    { id: 3, at, kind: 'agent', text: 'A session token could expire. DB_PASSWORD="sample words" REGION=eu' },
   ]
   const hermesPrompt = { id: 1, at, kind: 'you', text: 'Check the Linux build' }
   const hermesReply = { id: 102, at, kind: 'agent', text: 'The Linux build passed.' }
@@ -2257,7 +2259,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.deepEqual(result.activity, [
     { kind: 'you', text: 'Check the release' },
     { kind: 'work', text: '1 step: ran 1 command' },
-    { kind: 'agent', text: 'Check complete. DB_PASSWORD=•••• REGION=eu' },
+    { kind: 'agent', text: 'A session token could expire. DB_PASSWORD=•••• REGION=eu' },
   ])
   assert.deepEqual(result.usage.readings, ['123 tokens'])
   const measured = await read('usage', { kind: 'usage' })
@@ -2513,7 +2515,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   const log = [
     { id: 1, at, kind: 'you', text: 'Check the new layout', delivery: 'delivered' },
     { id: 2, at, kind: 'command', text: 'Private command output' },
-    { id: 3, at, kind: 'agent', text: 'All five specs pass (129 tests). password=demo-secret-123' }
+    { id: 3, at, kind: 'agent', text: 'All five specs pass (129 tests). A session token could expire. password=demo-secret-123' }
   ]
   const details = []
   tasks.phone = {
@@ -2544,7 +2546,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   assert.deepEqual(report.activity, [
     { kind: 'you', text: 'Check the new layout', id: 1, at, delivery: 'delivered' },
     { kind: 'work', text: '1 step: ran 1 command', id: 2, at },
-    { kind: 'agent', text: 'All five specs pass (129 tests). password=••••', id: 3, at }
+    { kind: 'agent', text: 'All five specs pass (129 tests). A session token could expire. password=••••', id: 3, at }
   ])
   assert.equal(report.model, 'GPT 6.2 Sol · high · Fast')
   assert.deepEqual(details, [task.key])

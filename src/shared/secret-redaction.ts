@@ -14,8 +14,13 @@ const QUOTED_VALUE = String.raw`"(?:[^"\\\x60]|[\\\x60][\s\S])*"|'(?:[^'\\]|\\[\
 // Shell assignments can join quoted and unquoted parts without a space.
 const ASSIGNED_VALUE = String.raw`(?:${QUOTED_VALUE}|\\[^\r\n]|[^\s"',;\\\x60])+|["'][^\r\n]*`
 const ASSIGNMENT = new RegExp(String.raw`(\b(?:[a-z0-9_]+_)?(?:${CREDENTIAL_NAME}|pass)[ \t]*=[ \t]*)(${ASSIGNED_VALUE})`, 'gi')
-// Match "pass" in assignments, labels and flags. It is also an ordinary verb.
-const LABELLED_VALUE = new RegExp(String.raw`(\b(?:${CREDENTIAL_NAME}|pass(?=[ \t]*:))(?:[ \t]*:[ \t]*|[ \t]+)|--pass[ \t]+)(${QUOTED_VALUE}|[^\s"',;]{4,})`, 'gi')
+const VALUE = String.raw`${QUOTED_VALUE}|[^\s"',;]{4,}`
+const EXPLICIT_VALUE = new RegExp(String.raw`(\b(?:${CREDENTIAL_NAME}|pass)[ \t]*:[ \t]*|--(?:[a-z0-9]+[-_])*(?:${CREDENTIAL_NAME}|pass)[ \t]+)(${VALUE})`, 'gi')
+const AFTER_CREDENTIAL = String.raw`(\b(?:${CREDENTIAL_NAME})[ \t]+)`
+// In prose, a credential name followed by a space needs evidence of a value, such as quotes or a generated identifier.
+const OPAQUE_VALUE = String.raw`(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}(?![A-Za-z0-9._~+/=-])`
+const IMPLICIT_VALUE = new RegExp(String.raw`${AFTER_CREDENTIAL}(${QUOTED_VALUE}|${OPAQUE_VALUE})`, 'gi')
+const COMMAND_VALUE = new RegExp(String.raw`${AFTER_CREDENTIAL}(${VALUE})`, 'gi')
 const JSON_CREDENTIAL = new RegExp(String.raw`("(?:[a-z0-9_-]+[_-])?(?:${CREDENTIAL_NAME}|(?:access|auth|refresh|id)[-_]?token|pass|authorization|cookie)"\s*:\s*)("(?:[^"\\]|\\.)*")`, 'gi')
 const URL_PASSWORD = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/g
 
@@ -25,6 +30,12 @@ const hideValue = (match: string, label: string, value: string): string =>
 /** Hide recognized credentials in text shared with other devices. */
 export function hideSecrets(text: string): string {
   for (const format of SECRET_FORMATS) text = text.replace(format, HIDDEN)
-  return text.replace(ASSIGNMENT, hideValue).replace(LABELLED_VALUE, hideValue).replace(JSON_CREDENTIAL, hideValue)
+  return text.replace(ASSIGNMENT, hideValue).replace(EXPLICIT_VALUE, hideValue).replace(JSON_CREDENTIAL, hideValue)
+    .replace(IMPLICIT_VALUE, hideValue)
     .replace(URL_PASSWORD, (_match, address: string) => address + HIDDEN + '@')
+}
+
+/** Commands may pass a credential as a positional argument. */
+export function hideCommandSecrets(command: string): string {
+  return hideSecrets(command).replace(COMMAND_VALUE, hideValue)
 }
