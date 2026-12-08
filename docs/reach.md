@@ -77,6 +77,8 @@ Enable message sharing alongside activity sharing to try the composer. The deskt
 
 With desktop activity enabled on a host, open one of its managed tasks under **Agents** on a paired computer. The conversation opens with its model and session usage. Account-wide limits follow the host’s account-usage setting. It refreshes while it is open. The view is available when remote actions are turned off on the host. Enable desktop activity on each pilot computer that should share its conversation.
 
+When the receiving device is offline, desktop and Android can keep a Chat reply on the sending device. They check the current session and permissions again before delivery. Task lists and open conversations catch up when the connection returns. Terminal input and remote approvals apply to a live session. If both devices support receipt recovery, a reconnect can confirm a forwarded action by its original ID without running it again.
+
 ## How it works
 
 The parts are in `src/main/reach/`:
