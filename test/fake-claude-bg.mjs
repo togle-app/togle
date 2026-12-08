@@ -6,6 +6,7 @@
 //   agents --json [--all]           the sessions, one object each; `interactive.json` in the folder adds a person's own
 //   attach <id>                     a screen on the session (a client of it); a stopped one comes back, reading the settings
 //                                   file it was given once more, and failing in a line when that file is gone
+//   respawn <id>                    retries a failed launch with its original settings
 //   stop <id> | rm <id>             ends the session | forgets it
 //   __killall                       (tests) ends every session
 // A session is a program of its own that goes on after whoever started it is gone. It reads the hook address from the
@@ -116,6 +117,7 @@ else if (command === 'agents') {
   let rec = job ? read(job) : null
   if (!rec) { console.error(`No job matching '${job}'. Run 'claude agents' to list running sessions.`); process.exit(1) }
   if (!alive(rec.pid)) {
+    if (rec.state === 'failed' && rec.detail) { console.error(rec.detail); process.exit(1) }
     if (rec.settings && !fs.existsSync(rec.settings)) { console.error(`Error: Settings file not found: ${rec.settings}`); process.exit(1) }
     write(job, { pid: undefined, port: undefined })
     start(rec)
@@ -129,6 +131,15 @@ else if (command === 'agents') {
   socket.on('error', () => process.exit(1))
   if (process.stdin.isTTY) process.stdin.setRawMode(true)
   process.stdin.on('data', (data) => socket.write(data))
+} else if (command === 'respawn') {
+  const rec = read(argv[1])
+  if (rec?.state !== 'failed' || alive(rec.pid) || !rec.settings || !fs.existsSync(rec.settings)) {
+    console.error('The failed session could not be restarted.')
+    process.exit(1)
+  }
+  write(rec.job, { state: 'stopped', detail: undefined })
+  start(rec)
+  for (let waited = 0; waited < 8000 && !read(rec.job)?.port; waited += 20) await sleep(20)
 } else if (command === 'stop') {
   const rec = read(argv[1])
   if (!rec) { console.error(`No job matching '${argv[1]}'.`); process.exit(1) }

@@ -235,7 +235,7 @@ export class ClaudeBackend implements Backend {
         return { queued: history?.queued ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
       }),
       over: (job) => void this.finished(job),
-      beforeAttach: task => this.prepareAttach(task)
+      beforeAttach: (task, checkAccess) => this.prepareAttach(task, checkAccess)
     }))
     this.resolved.catch(() => { this.resolved = undefined })
     return this.resolved
@@ -680,22 +680,22 @@ export class ClaudeBackend implements Backend {
     }
   }
 
-  private async prepareAttach(task: ClaudeJob): Promise<boolean | undefined> {
+  private async prepareAttach(task: ClaudeJob, checkAccess?: () => void): Promise<boolean | undefined> {
     const rows = await this.rows(0, true).catch(() => [] as AgentRow[])
     const session = task.session()
     if (rows.some(row => row.sessionId === session && row.kind !== 'background' && row.pid && alive(row.pid))) throw new Error(STILL_OPEN)
     const row = rows.find((candidate): candidate is JobRow => isJob(candidate) && candidate.id === task.job)
     if (!row?.sessionId) return
     if (row.sessionId !== session) throw new Error('The Claude session changed. Open the conversation again.')
-    if (!row.pid) await this.recoverHook(task, row)
+    if (!row.pid) await this.recoverSavedJob(task, row, checkAccess)
     await this.prepareHook(row.id)
     return !!this.listeningKey(row)
   }
 
   /** Recover a stopped Togle job whose original settings were removed when an old host lost its registry entry. */
-  private async recoverHook(task: ClaudeJob, row: JobRow): Promise<void> {
+  private async recoverSavedJob(task: ClaudeJob, row: JobRow, checkAccess?: () => void): Promise<void> {
     const { jobsFolder, keep } = this.options
-    if (!jobsFolder || !keep || !row.sessionId || !row.cwd || this.known.has(row.id)) return
+    if (!jobsFolder || !keep || !row.sessionId || !row.cwd) return
     const record = rec(await fs.readFile(path.join(jobsFolder, row.id, 'state.json'), 'utf8')
       .then(raw => JSON.parse(raw) as unknown).catch(() => undefined))
     if (record.sessionId !== row.sessionId || record.cwd !== row.cwd) return
@@ -703,16 +703,37 @@ export class ClaudeBackend implements Backend {
     if (flag !== '--settings' || typeof settings !== 'string' ||
         (mode.length !== 0 && (mode.length !== 2 || mode[0] !== '--permission-mode' || mode[1] !== 'default'))) return
     const key = /^([a-f0-9]{16})\.json$/.exec(path.basename(settings))?.[1]
-    if (!key || settings !== path.join(keep, 'hooks', key + '.json') || this.known.has(row.id) ||
-        this.hooks.hears(key) || [...this.known.values()].some(known => known.key === key)) return
-    // Provider state can identify an absent Togle file. It cannot replace an existing hook or decide permissions.
-    try {
-      await this.hooks.attach(this.slot(row.id), true, key, { createOnly: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
-      throw error
+    if (!key || settings !== path.join(keep, 'hooks', key + '.json')) return
+    const known = this.known.get(row.id)
+    if (known) {
+      if (known.key !== key || known.id !== row.sessionId) return
+      await this.prepareHook(row.id)
+    } else {
+      if (this.hooks.hears(key) || [...this.known.values()].some(item => item.key === key)) return
+      checkAccess?.()
+      // A lost settings file uses the standard approval rules. Keep any existing settings.
+      try {
+        await this.hooks.attach(this.slot(row.id), true, key, { createOnly: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
+        throw error
+      }
+      await this.remember({ job: row.id, id: row.sessionId, key, folder: task.folder, title: task.title, asks: true })
     }
-    await this.remember({ job: row.id, id: task.id ?? row.sessionId, key, folder: task.folder, title: task.title, asks: true })
+
+    // Claude attaches to stopped workers, but a failed launch returns its old error until explicitly restarted.
+    if (row.state !== 'failed' || record.state !== 'failed' || record.resumeSessionId !== row.sessionId || record.inFlight ||
+        typeof record.detail !== 'string' || !record.detail.trimEnd().endsWith('Settings file not found: ' + settings) ||
+        !this.hooks.hears(key) || !await exists(settings)) return
+    const context = await this.context()
+    const rows = await this.rows(0, true)
+    const current = rows.find(candidate => isJob(candidate) && candidate.id === row.id)
+    if (current?.sessionId !== row.sessionId || current.cwd !== row.cwd) throw new Error('The Claude session changed. Open the conversation again.')
+    if (current.pid || current.state !== 'failed') return
+    if (rows.some(candidate => candidate.sessionId === row.sessionId && candidate.pid)) throw new Error(STILL_OPEN)
+    checkAccess?.()
+    const result = await context.run(['respawn', row.id], row.cwd)
+    if (!result.ok) throw new Error('Claude Code could not restart the saved conversation.')
   }
 
   private listeningKey(row: JobRow): string | undefined {

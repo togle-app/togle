@@ -159,7 +159,7 @@ export interface JobContext {
   /** The session is gone for good. */
   over(job: ClaudeJob): void
   /** Validates the saved session and prepares its existing approval callback before opening a stopped worker. */
-  beforeAttach(job: ClaudeJob): Promise<boolean | undefined>
+  beforeAttach(job: ClaudeJob, checkAccess?: () => void): Promise<boolean | undefined>
 }
 
 /** How long a task started with words is shown as working before the list can say it is not: the program takes a moment to begin. */
@@ -488,7 +488,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     // that has it open, it would split in two.
     if (this.pid === null) {
       try {
-        const supportsYolo = await this.context.beforeAttach(this)
+        const supportsYolo = await this.context.beforeAttach(this, checkAccess)
         if (supportsYolo !== undefined && supportsYolo !== this.supportsYolo) {
           this.setYolo()
           this.supportsYolo = supportsYolo

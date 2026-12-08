@@ -453,7 +453,7 @@ test('a saved Linux job retains its approval settings when its worker temporaril
   }
 })
 
-test('Chat can reopen a managed Claude session whose saved approval settings were lost', { timeout: 40_000 }, async () => {
+test('Chat reopens the same Claude session after its launch failed for missing approval settings', { timeout: 40_000 }, async () => {
   const home = scratch()
   const keep = scratch()
   const folder = scratch()
@@ -467,8 +467,10 @@ test('Chat can reopen a managed Claude session whose saved approval settings wer
   rmSync(path.join(keep, 'jobs.json'))
   rmSync(settings)
   mkdirSync(path.join(jobsFolder, jobId))
+  const detail = 'exit 1 before init — Error: Settings file not found: ' + settings
   writeFileSync(path.join(jobsFolder, jobId, 'state.json'), JSON.stringify({
-    sessionId: id, cwd: folder, respawnFlags: ['--settings', settings, '--permission-mode', 'default']
+    sessionId: id, resumeSessionId: id, cwd: folder, state: 'failed', detail,
+    respawnFlags: ['--settings', settings, '--permission-mode', 'default']
   }))
 
   const { backend } = claude({ home, keep, backend: { jobsFolder } })
@@ -478,10 +480,11 @@ test('Chat can reopen a managed Claude session whose saved approval settings wer
     // The old worker still has its settings in memory. Once it exits, Togle must recover them for the next reply.
     await hub.open(key)
     execFileSync(process.execPath, [fakeBg, 'stop', jobId], { env: { ...process.env, FAKE_CLAUDE_HOME: home } })
+    writeFileSync(path.join(home, 'jobs', jobId + '.json'), JSON.stringify({ ...job(home, jobId), state: 'failed', detail }))
     await until(async () => {
       const { task } = await hub.detail(key)
-      return task.state === 'stopped' && !task.terminal
-    }, 'the saved task to have no worker or terminal')
+      return task.state === 'failed' && !task.terminal
+    }, 'the saved task to report its failed launch')
     assert.equal(await hub.sendFromPhone(key, 'resume the saved conversation'), 'sent')
     assert.equal(job(home, jobId).sessionId, id)
     assert.equal(job(home, jobId).heard.filter(words => words === 'resume the saved conversation').length, 1)
