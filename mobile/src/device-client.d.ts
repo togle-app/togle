@@ -1,5 +1,6 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
+import type { TasksReadyTiming } from '../../src/shared/task-readiness';
 import type { QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
@@ -107,4 +108,5 @@ export function createPhoneClient(options: {
   accessToken(): Promise<string | undefined>;
   store: DeviceStore;
   onChange(state: PhoneState): void;
+  timing?(value: TasksReadyTiming): void;
 }): PhoneClient;

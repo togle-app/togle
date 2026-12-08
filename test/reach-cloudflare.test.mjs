@@ -427,7 +427,8 @@ test('Cloudflare uses control pings between roster checks and falls back if pong
 
 const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 
-async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false) {
+async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
+  { restore, guest } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
@@ -505,7 +506,12 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
               assert.equal(frame.t, 'prove')
               assert.ok(signed(member.sign, 'togle-courier-hello\n' + JSON.stringify({ device: member.device, nonce }), frame.signature))
               active = true
-              send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()] })
+              if (guest?.(member)) {
+                send({ t: 'welcome', member: false, online: [] })
+                return
+              }
+              send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()],
+                ...(restore && member.device === member.owner ? { restoreRoster: true } : {}) })
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
               members.set(member.device, ws)
               memberKinds.set(member.device, member.kind)
@@ -514,6 +520,10 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
             if (frame.t === 'devices') {
               send({ t: 'ok', id: frame.id, devices: [...members.keys()].filter(device => !frame.device || frame.device === device)
                 .map(device => ({ device, kind: memberKinds.get(device), online: true })) })
+              return
+            }
+            if (frame.t === 'restore-roster' && restore) {
+              restore(frame, () => send({ t: 'ok', id: frame.id }))
               return
             }
             assert.equal(frame.t, 'send')
@@ -882,6 +892,80 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   assert.deepEqual(fast.errors, [])
 })
 
+test('a managing computer restores only its signed current device list without waiting for the relay', async t => {
+  const manager = makeIdentity()
+  const phone = makeIdentity()
+  const removed = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  assert.ok(book.add(issuePass(manager, { ...publicKeys(phone), name: 'Private device name', role: 'phone' })))
+  assert.ok(book.add(issuePass(manager, { ...publicKeys(removed), name: 'Removed phone', role: 'phone' })))
+  book.remove(manager, removed.device)
+  const store = memoryStore()
+  store.values.set('reach-identity', manager)
+  store.values.set('reach-book', { standing: 'member', book: book.data(), account })
+  const restore = Promise.withResolvers()
+  const relay = await fastCourier(Date.now, undefined, false, false, { restore: (frame, reply) => restore.resolve({ frame, reply }) })
+  const desktop = new Reach({
+    courier: relay.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    account: { who: () => ({ user: account }), token: async () => access }
+  })
+  t.after(async () => { desktop.stop(); await relay.close() })
+  await desktop.start()
+  const { frame, reply } = await Promise.race([restore.promise, wait(3_000).then(() => assert.fail('Relay received no restore request'))])
+  assert.deepEqual(frame.owner, publicKeys(manager))
+  assert.equal(frame.more, undefined)
+  const restored = frame.passes.map(pass => {
+    const [payload, signature] = pass.split('.')
+    assert.ok(signed(manager.sign, 'togle-courier-roster-pass-v1\n' + payload, signature))
+    const { name, device } = JSON.parse(Buffer.from(payload, 'base64url'))
+    assert.equal(name, undefined)
+    return device
+  })
+  assert.deepEqual(restored.sort(), [manager.device, phone.device].sort())
+  assert.equal(desktop.state().link, 'member')
+  assert.ok(desktop.state().devices.some(device => device.device === phone.device))
+  reply()
+  assert.deepEqual(relay.errors, [])
+})
+
+test('a Cloudflare membership retry keeps the desktop and Android pairing saved', async t => {
+  const manager = makeIdentity()
+  const phoneIdentity = makeIdentity()
+  const book = Book.start(manager, 'Managing PC')
+  const phonePass = issuePass(manager, { ...publicKeys(phoneIdentity), name: 'Phone', role: 'phone' })
+  assert.ok(book.add(phonePass))
+  const pending = new Set()
+  let guest = true
+  const relay = await fastCourier(Date.now, undefined, false, false, { guest: member => {
+    if (!guest) return false
+    pending.add(member.device)
+    return true
+  } })
+  const clients = [[Reach, manager, book.get(manager.device)], [PhoneReach, phoneIdentity, phonePass]].map(([Client, identity, pass]) => {
+    const store = memoryStore()
+    const saved = { standing: 'member', book: book.data(), account, relayPass: issueRelayPass(manager, account, pass) }
+    store.values.set('reach-identity', identity)
+    store.values.set('reach-book', saved)
+    const client = new Client({ courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store,
+      delays: [50], account: { who: () => ({ user: account }), token: async () => access } })
+    return { client, store, saved, kind: pass.role }
+  })
+  const desktop = clients.find(({ kind }) => kind === 'computer')
+  const recovery = { account, key: { owner: manager.device, secret: 'fixture' } }
+  desktop.store.values.set('reach-recovery', recovery)
+  t.after(async () => { await Promise.all(clients.map(({ client }) => client.stop())); await relay.close() })
+  await Promise.all(clients.map(({ client }) => client.start()))
+  await until(() => pending.size === 2, 'both accounts to begin reconnecting')
+  for (const { client, store, saved } of clients) {
+    assert.equal(client.state().standing, 'member')
+    assert.deepEqual(store.values.get('reach-book'), saved)
+  }
+  assert.deepEqual(desktop.store.values.get('reach-recovery'), recovery)
+  guest = false
+  await until(() => clients.every(({ client }) => client.state().link === 'member'), 'both saved devices to reconnect')
+  assert.deepEqual(relay.errors, [])
+})
+
 test('a reconnecting manager saves renewed passes before requesting Cloudflare admission', async t => {
   let offset = 0
   const now = () => Date.now() + offset
@@ -1181,6 +1265,80 @@ test('a Cloudflare desktop spaces out unanswered task-list requests and retries 
   assert.equal(desktop.remoteTasks()[0]?.at, at)
   await advance(30_000)
   assert.equal(wants.length, 9)
+})
+
+test('desktop and Android time the first accepted task list on connection and reconnect', async t => {
+  const manager = makeIdentity()
+  const phoneIdentity = makeIdentity()
+  const server = makeIdentity()
+  const book = Book.start(manager, 'Manager')
+  const phonePass = issuePass(manager, { ...publicKeys(phoneIdentity), name: 'Phone', role: 'phone' })
+  const serverPass = issuePass(manager, { ...publicKeys(server), name: 'Server', role: 'server' })
+  assert.ok(book.add(phonePass))
+  assert.ok(book.add(serverPass))
+  const keys = new Map([[manager.device, pairKey(manager, serverPass)], [phoneIdentity.device, pairKey(phoneIdentity, serverPass)]])
+  const held = new Map()
+  let holding = true
+  const relay = await fastCourier(Date.now, (box, forward, reply) => {
+    if (holding && box.from === server.device) {
+      const note = unlock(keys.get(box.to), box)
+      if (['tasks', 'task-changes', 'tasks-current'].includes(note.kind)) {
+        if (!held.has(box.to)) held.set(box.to, forward)
+        reply()
+        return
+      }
+    }
+    forward()
+    reply()
+  }, true)
+  const options = (identity, pass, timing) => {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    const sharingKey = 'fixture-sharing-key'
+    store.values.set('reach-book', { standing: 'member', book: book.for(pass), account: pass.role === 'server' ? null : account,
+      sharingKey, relayPass: issueRelayPass(manager, account, pass) })
+    if (pass.role === 'server') store.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+    return { courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store, timing,
+      deviceSessions: false, hostedBeta: true, delays: [20], account: { who: () => ({ user: account }), token: async () => access } }
+  }
+  const desktopTimings = []
+  const phoneTimings = []
+  const desktop = new Reach(options(manager, book.get(manager.device), sample => {
+    if (sample.kind === 'tasks-ready') desktopTimings.push(sample)
+  }))
+  const phone = new PhoneReach(options(phoneIdentity, phonePass, sample => phoneTimings.push(sample)))
+  const task = { key: 'codex:timing', id: 'timing', runner: 'codex', agent: 'Codex', title: 'Ready', folder: os.tmpdir(),
+    state: 'working', mine: true, updatedAt: Date.now(), pending: [], commandsRunning: false, line: 'Working' }
+  const host = new Reach({ ...options(server, serverPass), account: undefined, phonePilot: true, phoneActivity: true,
+    tasks: { list: async () => [task] } })
+  t.after(async () => { desktop.stop(); host.stop(); await phone.stop(); await relay.close() })
+  relay.allowServer()
+  await host.start()
+  await Promise.all([desktop.start(), phone.start()])
+
+  const check = async count => {
+    await until(() => held.size === 2, 'both task lists to be held')
+    assert.equal(desktopTimings.length, count - 1)
+    assert.equal(phoneTimings.length, count - 1)
+    await wait(60)
+    holding = false
+    for (const forward of held.values()) forward()
+    held.clear()
+    await until(() => desktopTimings.length === count && phoneTimings.length === count, 'both viewers to record readiness')
+    for (const [samples, device] of [[desktopTimings, 'computer'], [phoneTimings, 'phone']]) {
+      const sample = samples.at(-1)
+      assert.deepEqual(Object.keys(sample).sort(), ['device', 'elapsedMs', 'kind'])
+      assert.equal(sample.device, device)
+      assert.equal(sample.kind, 'tasks-ready')
+      assert.ok(sample.elapsedMs >= 50)
+    }
+  }
+  await check(1)
+  holding = true
+  relay.members.get(manager.device).terminate()
+  relay.members.get(phoneIdentity.device).terminate()
+  await check(2)
+  assert.deepEqual(relay.errors, [])
 })
 
 test('Cloudflare confirms or updates cached tasks on reconnect and repairs missed reports', async t => {

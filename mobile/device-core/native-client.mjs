@@ -10,9 +10,9 @@ function mayAnswer(host) {
     task.state === 'waiting' && task.pending.some(request => request.kind === 'question' && request.choices?.length))
 }
 
-export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, accessToken, store, onChange }) {
+export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, accessToken, store, onChange, timing }) {
   const phone = new Reach({
-    kind: 'phone', courier: relay, cloudflareOnly, name: () => name, store,
+    kind: 'phone', courier: relay, cloudflareOnly, name: () => name, store, timing,
     account: { who: () => ({ email, user: userId }), token: accessToken }
   })
   let closed = false

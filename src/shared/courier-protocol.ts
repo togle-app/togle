@@ -14,6 +14,8 @@ export const COURIER_KEEPALIVE = { t: 'ping', id: 'keepalive' } as const
 export const MAX_FRAME_BYTES = 256 * 1024
 /** The most one message in a room may carry, in characters. */
 export const MAX_ROOM_SAY = 16 * 1024
+/** Limit signature checks per directory restoration request. */
+export const MAX_RESTORE_PASSES = 64
 /** How long a box waits for a device that is off. */
 export const KEEP_MS = 24 * 3600_000
 /** How long a room for adding a device stays open. */
@@ -46,6 +48,7 @@ export type Up =
   | { t: 'forget'; id: string; device: string }
   /** Ask for the roster, or request one device by ID. Older relays can return the full list. */
   | { t: 'devices'; id: string; device?: string }
+  | { t: 'restore-roster'; id: string; owner: { device: string; sign: string; agree: string }; passes: string[]; more?: true }
   | { t: 'set-recovery'; id: string; recovery: string }
   | { t: 'invite-open'; id: string; session: string }
   | { t: 'invite-join'; id: string; room: string }
@@ -64,7 +67,7 @@ export type Down =
    * and whether the connection is on. `first`: a computer signing in started the account's devices. `group`: a computer
    * signed in to an account that has devices already, so it is added from one of them.
    */
-  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; online: string[]; connection?: Connection; autoPong?: true }
+  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; restoreRoster?: true; online: string[]; connection?: Connection; autoPong?: true }
   | { t: 'refused'; code: RefusedCode; message: string }
   | { t: 'box'; box: Box; at: number }
   | { t: 'ok'; id: string; queued?: boolean; devices?: DeviceSeen[]; room?: string; session?: string; expiresAt?: number }

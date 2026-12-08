@@ -12,11 +12,12 @@ import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
+import { isDeviceId, MAX_RESTORE_PASSES, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '@shared/action-receipts'
 import type { DeviceNote } from '@shared/device-note'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
+import { TaskReadinessTiming, type TasksReadyTiming } from '@shared/task-readiness'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
@@ -121,7 +122,7 @@ export interface ReachOptions {
   open?: LinkOptions['open']
   delays?: number[]
   presence?: LinkOptions['presence']
-  timing?: (value: ConnectionTiming | AdmissionTiming) => void
+  timing?: (value: ConnectionTiming | AdmissionTiming | TasksReadyTiming) => void
 }
 
 /** What passes between two devices, inside a locked box. */
@@ -334,6 +335,7 @@ export class Reach extends EventEmitter<{
   private readonly deviceSessions?: DeviceSessions
   private readonly taskPeers = new Map<string, TaskPeer>()
   private readonly taskDelivery = new TaskDelivery()
+  private readonly taskReadiness?: TaskReadinessTiming
   private readonly retainedTaskReports = new Map<string, { at: number; digest: string; report?: TaskReportBase }>()
   private lastTaskReportAt = 0
   private lastWakeTaskCheckAt?: number
@@ -385,6 +387,7 @@ export class Reach extends EventEmitter<{
   constructor(options: ReachOptions) {
     super()
     this.options = options
+    if (options.timing) this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing)
     this.startReceipts = new StartReceipts(options.store, () => this.now)
     this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
       (device, task) => this.queuedReplyReadiness(device, task), async (device, message) => (await this.requestAct(device, message)).delivery)
@@ -505,6 +508,7 @@ export class Reach extends EventEmitter<{
       url: this.options.courier, identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays, presence: this.options.presence,
       timing: this.options.timing,
       admission: this.options.cloudflareOnly ? signal => this.admitCloudflareMember(signal) : undefined,
+      memberOnly: this.options.cloudflareOnly,
       accountToken: async () => {
         if (!this.boundAccount && !this.legacyBinding) return undefined
         const user = this.options.account?.who()?.user
@@ -2102,7 +2106,8 @@ export class Reach extends EventEmitter<{
   // ---- The courier ------------------------------------------------------------------------------------------------------
 
   private wire(link: CourierLink): void {
-    link.on('state', () => {
+    link.on('state', state => {
+      this.taskReadiness?.linkChanged(state)
       // Pairing rooms are tied to the socket that opened them.
       if (link.state === 'connecting' && this.code && this.standing !== 'member') this.codeEnded()
       if (link.state !== 'member') {
@@ -2230,11 +2235,30 @@ export class Reach extends EventEmitter<{
     this.checkRemoteRequests()
     this.connectCloudflare()
     if (member && this.standing === 'member' && this.link?.welcome?.connection === 'on') {
+      if (this.options.cloudflareOnly && this.link.welcome.restoreRoster === true) void this.restoreRoster(this.link).catch(() => undefined)
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device, true)
       await this.renew().catch(() => undefined)
       this.tasksChanged()
     }
     this.emit('changed')
+  }
+
+  private async restoreRoster(link: CourierLink): Promise<void> {
+    const { book, identity, boundAccount } = this
+    const welcome = link.welcome
+    if (!book || !identity || !boundAccount || !book.manages(identity.device) || welcome?.owner !== identity.device) return
+    const { device, sign, agree } = identity
+    const passes = book.list().flatMap(member => {
+      const trusted = book.trusted(member.device, this.now)
+      const credential = trusted && issueRelayPass(identity, boundAccount, trusted)
+      return credential ? [credential.pass] : []
+    })
+    for (let from = 0; from < Math.max(passes.length, 1); from += MAX_RESTORE_PASSES) {
+      if (this.link !== link || link.welcome !== welcome || link.state !== 'member' || this.book !== book || this.accountPaused()) return
+      const end = from + MAX_RESTORE_PASSES
+      await link.request({ t: 'restore-roster', owner: { device, sign, agree }, passes: passes.slice(from, end),
+        ...(end < passes.length ? { more: true } : {}) })
+    }
   }
 
   private roomSaid(room: string, data: string): void {
@@ -2866,6 +2890,7 @@ export class Reach extends EventEmitter<{
     }
     this.remote.set(device, report)
     this.receivedReports.add(device)
+    this.taskReadiness?.taskReport()
     this.outbox.wake(device, replyReceipts)
     this.checkRemoteRequests()
     this.emit('changed')

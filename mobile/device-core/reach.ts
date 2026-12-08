@@ -14,6 +14,7 @@ import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
+import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -74,6 +75,7 @@ export interface ReachOptions {
   now?: () => number
   open?: LinkOptions['open']
   delays?: number[]
+  timing?: (value: TasksReadyTiming) => void
 }
 
 type DeviceTasks = SharedDeviceTasks & { deltaBase?: true }
@@ -116,6 +118,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
   private readonly taskDelivery = new TaskDelivery()
+  private readonly taskReadiness?: TaskReadinessTiming
   private readonly chatFollower = new ChatFollower((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS), () => this.now)
   /** Local receipt times for reports confirmed on the current connection. */
   private readonly receivedReports = new Map<string, number>()
@@ -154,6 +157,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   constructor(options: ReachOptions) {
     super()
     this.options = options
+    if (options.timing) this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing)
     this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
       (device, task) => this.queuedReplyReadiness(device, task), (device, message) => this.act(device, message))
     if (options.cloudflareOnly && options.deviceSessions !== false) this.deviceSessions = new DeviceSessions({
@@ -237,7 +241,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const link = new CourierLink({
       url: this.options.courier, identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       accountToken: !this.options.cloudflareOnly && this.options.kind === 'phone' ? this.options.account?.token : undefined,
-      admission: this.options.cloudflareOnly ? signal => this.admitCloudflare(signal) : undefined
+      admission: this.options.cloudflareOnly ? signal => this.admitCloudflare(signal) : undefined,
+      memberOnly: this.options.cloudflareOnly
     })
     this.wire(link)
     return link
@@ -874,6 +879,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.clearAwaitingTaskReport(device)
     if (!this.receivedReports.has(device) || this.remote.get(device)?.at !== at) this.receivedReports.set(device, this.now)
     this.remote.set(device, report)
+    this.taskReadiness?.taskReport()
     this.outbox.wake(device, replyReceipts)
     this.checkPhoneRequests()
     this.emit('changed')
@@ -923,7 +929,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private wire(link: CourierLink): void {
-    link.on('state', () => {
+    link.on('state', state => {
+      this.taskReadiness?.linkChanged(state)
       if (link.state !== 'member') {
         this.online.clear()
         this.deviceSessions?.disconnect()

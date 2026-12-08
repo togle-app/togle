@@ -3,7 +3,6 @@ import NetInfo from '@react-native-community/netinfo';
 import { AppState } from 'react-native';
 import { CourierLink } from '../device-core/link';
 
-jest.mock('@shared/courier-protocol', () => jest.requireActual('../../src/shared/courier-protocol'), { virtual: true });
 jest.mock('../device-core/crypto', () => ({ signWith: () => 'signature' }));
 jest.mock('@react-native-community/netinfo', () => ({ addEventListener: jest.fn() }));
 

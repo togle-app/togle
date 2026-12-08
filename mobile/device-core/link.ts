@@ -51,6 +51,8 @@ export interface LinkOptions {
   /** Opens a socket (a test can hand its own). */
   open?: (url: string, headers?: Record<string, string>) => WebSocket
   admission?: (signal: AbortSignal) => Promise<LinkAdmission>
+  /** A paired link expects membership. Invitations use a separate guest link. */
+  memberOnly?: boolean
   /** How long to wait before each try after a drop. */
   delays?: number[]
   /** Timing for the liveness check. */
@@ -247,6 +249,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
         return
       }
       case 'welcome':
+        if (this.options.memberOnly && frame.member !== true) {
+          this.reconnectAdmission = undefined
+          this.closed(socket, true)
+          return
+        }
         // The legacy sign-in token was only needed for the hello.
         this.signIn = undefined
         this.tries = 0

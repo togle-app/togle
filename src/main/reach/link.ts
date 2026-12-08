@@ -50,6 +50,8 @@ export interface LinkOptions {
   accountToken?: () => Promise<string | undefined>
   /** Fetches a Cloudflare WebSocket credential before opening an early-handshake connection. */
   admission?: (signal: AbortSignal) => Promise<LinkAdmission>
+  /** A paired link expects membership. Invitations use a separate guest link. */
+  memberOnly?: boolean
   /** Opens a socket (a test can hand its own). */
   open?: (url: string, headers?: Record<string, string>) => WebSocket
   /** How long to wait before each try after a drop. */
@@ -278,6 +280,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       try { frame = JSON.parse(String(data)) as Down } catch { return }
       if (frame.t === 'challenge' && timing) timing.challenged ??= performance.now()
       if (frame.t === 'welcome') {
+        if (this.options.memberOnly && frame.member !== true) {
+          this.reconnectAdmission = undefined
+          socket.close(1008, 'Expected a paired connection.')
+          return
+        }
         clearTimeout(handshake)
         this.finishTiming(timing, 'welcome')
       }

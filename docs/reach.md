@@ -102,6 +102,8 @@ Current clients on Cloudflare use their paired identities to authenticate a Nois
 
 **First setup and recovery.** Each managing computer proves possession of its own key and creates an isolated group. One Togle account supplies Pro access to multiple groups. Account access alone does not grant any device’s permissions or reserve a first-computer slot. The managing computer can add devices, and paired devices can use the agent controls each host enables. Recovery proves possession of the saved key for the old group and binds the proof to the replacement’s fresh challenge and new recovery public key. The relay replaces only that group atomically. The saved old key expires when recovery succeeds.
 
+When the managing computer reconnects and the relay asks it to restore an account-backed directory, it sends signed passes for the devices it still trusts. The relay checks current account membership and removals before adding offline devices to its directory. The managing computer and signed pairing records stay in place during this repair.
+
 **Local confirmation.** Togle prompts for Touch ID on supported Macs. Windows, Linux, and Macs without Touch ID use a native consent dialog. That dialog confirms intent in the active desktop session. Operating-system user verification on those platforms remains future work.
 
 **Limits.** Remote actions require a current relay membership check at dispatch. Hosted application traffic uses negotiated session keys for forward secrecy. Initial roster exchange uses the paired device keys. A peer that cannot negotiate session keys shows **Update required**. Compromising an authorized endpoint exposes whatever that endpoint can access. Public device access depends on completing the security review and hosted relay checks.
@@ -115,6 +117,8 @@ The messages between Togle and the courier are in [`src/shared/courier-protocol.
 ## Timing a relay connection
 
 Start the desktop app or the Linux host with `TOGLE_REACH_TIMINGS=1` to log local connection timings. Look for `[reach timing]` in the desktop process output or the host's `host.log`. Connection entries show actual retry wait, admission, WebSocket upgrade, challenge, and proof durations. After an open Cloudflare connection drops, the first retry uses about 250 ms with jitter and later retries back off.
+
+On desktop, `tasks-ready` records the time from the start of a connection or reconnect to the first accepted remote task list. Android can capture the same duration through the phone client's optional timing callback. The sample contains only the device type and duration.
 
 A fresh, visible desktop conversation also records the time from receipt on the desktop connection to arrival in the renderer, the React commit, and the next frame after a paint opportunity. These timings contain durations and outcomes without session content or device identifiers.
 
