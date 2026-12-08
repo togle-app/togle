@@ -1,0 +1,24 @@
+{
+  "cli": {
+    "appVersionSource": "local"
+  },
+  "build": {
+    "beta": {
+      "channel": "beta",
+      "environment": "preview",
+      "android": {
+        "buildType": "apk",
+        "distribution": "internal",
+        "credentialsSource": "local"
+      },
+      "ios": {
+        "distribution": "store"
+      }
+    },
+    "production": {
+      "channel": "production",
+      "environment": "production",
+      "distribution": "store"
+    }
+  }
+}

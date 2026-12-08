@@ -1,12 +1,6 @@
 const path = require('node:path');
-const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+const { getDefaultConfig } = require('expo/metro-config');
 
-/**
- * Metro configuration
- * https://reactnative.dev/docs/metro
- *
- * @type {import('@react-native/metro-config').MetroConfig}
- */
-const config = { watchFolders: [path.resolve(__dirname, '../src/shared')] };
-
-module.exports = mergeConfig(getDefaultConfig(__dirname), config);
+const config = getDefaultConfig(__dirname);
+config.watchFolders.push(path.resolve(__dirname, '../src/shared'));
+module.exports = config;

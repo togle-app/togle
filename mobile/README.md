@@ -14,7 +14,7 @@ The mobile client is open source under the repository’s [MIT license](../LICEN
 
 ## Build Android
 
-Use Node 22.13+, 24.3+, or 26+, and JDK 17. Install Android Platform Tools, Android API 36, Build Tools 36.0.0, NDK 27.1.12297006 and CMake 3.22.1. Run `npm ci` from `mobile/`.
+Use Node 22.13+, 24.3+, or 26+, and JDK 17. Install Android Platform Tools, Android API 37, Build Tools 37.0.0, NDK 27.1.12297006 and CMake 3.22.1. Run `npm ci` from `mobile/`.
 
 You can build the app with no service configuration. To sign in and connect to devices, set the following environment variables and run `npm run configure`.
 
@@ -29,9 +29,17 @@ Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongsi
 
 For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run the test desktop with `TOGLE_PHONE_PILOT=1` and `TOGLE_PHONE_PILOT_FOLDER` pointing to the isolated task folder. Set `TOGLE_PHONE_PILOT_ACTIVITY=1` for session activity and usage, `TOGLE_PILOT_ACCOUNT_USAGE=1` if the host should also share provider-wide totals and limits, and `TOGLE_PHONE_PILOT_MESSAGES=1` for the chat composer and task controls. Turn on remote actions in the desktop’s device settings.
 
-## iOS
+## Build iOS
 
-The iOS project uses the same React Native screens and connection. On macOS with Xcode, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Set the service addresses as above and run `npm run ios` from `mobile/` to launch a simulator build.
+Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Set the service addresses as above and run `npm run ios` from `mobile/` to build and launch the simulator app.
+
+## Expo builds and updates
+
+Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile to build for TestFlight. The `production` profile builds for Google Play and the App Store. Configure the account environment variables above for each build environment. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git.
+
+The app includes Expo Update for both platforms. Update checks are disabled until the app and native targets have a signed update source and a compatible runtime version. Ship the first Android and iOS builds with that configuration to enable over-the-air JavaScript and asset updates. The build profiles carry separate `beta` and `production` channels. The launch settings let the app open while an update downloads for a later launch.
+
+Before exporting an update, run `npm run configure` with the account environment variables for that release channel.
 
 ## Third-party notices
 

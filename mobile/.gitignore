@@ -56,8 +56,10 @@ yarn-error.log
 *.jsbundle
 /src/config.generated.ts
 /src/device-client.js
+/.expo/
 
 # Local service configuration and signing credentials
+/credentials.json
 .env
 .env.*
 *.jks

@@ -1,4 +1,20 @@
 {
-  "name": "Togle",
-  "displayName": "Togle"
+  "expo": {
+    "name": "Togle",
+    "slug": "togle",
+    "version": "0.1.0",
+    "platforms": ["android", "ios"],
+    "android": {
+      "package": "app.togle.mobile"
+    },
+    "ios": {
+      "bundleIdentifier": "app.togle.mobile",
+      "supportsTablet": true
+    },
+    "updates": {
+      "enabled": false,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
+  }
 }
