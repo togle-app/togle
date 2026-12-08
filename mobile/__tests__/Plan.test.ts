@@ -24,7 +24,7 @@ beforeEach(() => {
   mockGetSession.mockResolvedValue(session('first'));
 });
 
-test('Studio beta access, an active Pro subscription, and a trial show the right mobile plan', async () => {
+test('Studio beta access, paid or lifetime Pro, and a trial show the right mobile plan', async () => {
   const expired = new Date(Date.now() - 86_400_000).toISOString();
   const active = new Date(Date.now() + 86_400_000).toISOString();
   for (const [proEnds, trialEnds, expected] of [
@@ -32,6 +32,7 @@ test('Studio beta access, an active Pro subscription, and a trial show the right
     [expired, expired, 'free'],
     [expired, active, 'trial'],
     [active, active, 'pro'],
+    ['infinity', expired, 'pro'],
   ]) {
     mockRpc.mockResolvedValueOnce({
       data: [{ plan: 'pro', public_beta: true, pro_ends: proEnds, trial_ends: trialEnds }],

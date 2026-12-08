@@ -69,7 +69,7 @@ export async function readPlan(userId: string): Promise<Plan> {
   // use actual paid and trial dates for accounts outside the device beta.
   if (plan === 'pro' && row.public_beta === true) {
     const now = Date.now();
-    if (Date.parse(row.pro_ends) > now) return 'pro';
+    if (row.pro_ends === 'infinity' || Date.parse(row.pro_ends) > now) return 'pro';
     if (Date.parse(row.trial_ends) > now) return 'trial';
     return 'free';
   }
