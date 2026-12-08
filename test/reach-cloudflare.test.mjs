@@ -523,7 +523,7 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
               return
             }
             if (frame.t === 'restore-roster' && restore) {
-              restore(frame, () => send({ t: 'ok', id: frame.id }))
+              restore(frame, code => send(code ? { t: 'error', id: frame.id, code, message: 'Retry shortly.' } : { t: 'ok', id: frame.id }))
               return
             }
             assert.equal(frame.t, 'send')
@@ -892,7 +892,7 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   assert.deepEqual(fast.errors, [])
 })
 
-test('a managing computer restores only its signed current device list without waiting for the relay', async t => {
+test('a managing computer retries restoring its signed current device list while staying connected', async t => {
   const manager = makeIdentity()
   const phone = makeIdentity()
   const removed = makeIdentity()
@@ -903,15 +903,16 @@ test('a managing computer restores only its signed current device list without w
   const store = memoryStore()
   store.values.set('reach-identity', manager)
   store.values.set('reach-book', { standing: 'member', book: book.data(), account })
-  const restore = Promise.withResolvers()
-  const relay = await fastCourier(Date.now, undefined, false, false, { restore: (frame, reply) => restore.resolve({ frame, reply }) })
+  const restores = []
+  const relay = await fastCourier(Date.now, undefined, false, false, { restore: (frame, reply) => restores.push({ frame, reply }) })
   const desktop = new Reach({
     courier: relay.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
     account: { who: () => ({ user: account }), token: async () => access }
   })
   t.after(async () => { desktop.stop(); await relay.close() })
   await desktop.start()
-  const { frame, reply } = await Promise.race([restore.promise, wait(3_000).then(() => assert.fail('Relay received no restore request'))])
+  await until(() => restores.length === 1, 'the first directory repair request')
+  const { frame, reply } = restores[0]
   assert.deepEqual(frame.owner, publicKeys(manager))
   assert.equal(frame.more, undefined)
   const restored = frame.passes.map(pass => {
@@ -924,7 +925,14 @@ test('a managing computer restores only its signed current device list without w
   assert.deepEqual(restored.sort(), [manager.device, phone.device].sort())
   assert.equal(desktop.state().link, 'member')
   assert.ok(desktop.state().devices.some(device => device.device === phone.device))
-  reply()
+  const socket = relay.members.get(manager.device)
+  reply('later')
+  await until(() => restores.length === 2, 'the directory repair to retry after the held reply')
+  const { id, ...batch } = restores[1].frame
+  assert.notEqual(id, frame.id)
+  assert.deepEqual({ id: frame.id, ...batch }, frame)
+  assert.equal(relay.members.get(manager.device), socket)
+  restores[1].reply()
   assert.deepEqual(relay.errors, [])
 })
 

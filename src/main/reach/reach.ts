@@ -2253,11 +2253,22 @@ export class Reach extends EventEmitter<{
       const credential = trusted && issueRelayPass(identity, boundAccount, trusted)
       return credential ? [credential.pass] : []
     })
+    const current = () => this.link === link && link.welcome === welcome && link.state === 'member' && this.book === book && !this.accountPaused()
     for (let from = 0; from < Math.max(passes.length, 1); from += MAX_RESTORE_PASSES) {
-      if (this.link !== link || link.welcome !== welcome || link.state !== 'member' || this.book !== book || this.accountPaused()) return
       const end = from + MAX_RESTORE_PASSES
-      await link.request({ t: 'restore-roster', owner: { device, sign, agree }, passes: passes.slice(from, end),
-        ...(end < passes.length ? { more: true } : {}) })
+      const batch = { t: 'restore-roster', owner: { device, sign, agree }, passes: passes.slice(from, end),
+        ...(end < passes.length ? { more: true } : {}) }
+      for (let retry = 0; ; retry++) {
+        if (!current()) return
+        try {
+          await link.request(batch)
+          break
+        } catch (error) {
+          if (!(error instanceof CourierError) || error.code !== 'later' || retry >= 2) throw error
+          // The relay can accept the same signed batch again after an uncertain reply.
+          await wait(500 * (retry + 1), undefined, { ref: false })
+        }
+      }
     }
   }
 
