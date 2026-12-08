@@ -2745,6 +2745,17 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   const task = tasks.tasks[0].key
   await until(() => controller.remoteTasks().some(peer => peer.device === hostId && peer.tasks.some(item => item.key === task)), 'the shared task')
 
+  let dropped = false
+  const sendFromHost = host.send
+  t.mock.method(host, 'send', (device, note, ...args) => {
+    if (!dropped && note.kind === 'acted' && note.ok) {
+      dropped = true
+      return Promise.resolve()
+    }
+    return sendFromHost.call(host, device, note, ...args)
+  })
+  const sendFromController = t.mock.method(controller, 'send')
+
   const writing = Promise.withResolvers(), finishWrite = Promise.withResolvers()
   const write = store.write
   store.write = async (name, value) => {
@@ -2774,6 +2785,10 @@ test('a remote action checks the relay while saving its receipt and waits for bo
     assert.deepEqual(tasks.done, [], 'an online sender still needs a durable receipt')
     finishWrite.resolve()
     await first
+    assert.equal(dropped, true, 'the first successful receipt was lost')
+    const requests = sendFromController.mock.calls.map(call => call.arguments[1]).filter(note => note.kind === 'act' || note.kind === 'act-receipt')
+    assert.deepEqual(requests.map(note => note.kind), ['act', 'act-receipt'])
+    assert.equal(requests[1].n, requests[0].n)
     assert.deepEqual(tasks.done, [['stop', task]])
 
     directory = undefined

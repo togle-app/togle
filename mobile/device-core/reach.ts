@@ -11,6 +11,7 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import type { Box, DeviceKind } from '@shared/courier-protocol'
+import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import type { TaskView } from '@shared/runner'
@@ -123,7 +124,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly keys = new Map<string, Buffer>()
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
-  private readonly asked = new Map<string, { device: string; name: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private readonly actionReceipts = new ActionReceipts()
+  private readonly asked = new Map<string, {
+    device: string; name: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof setTimeout>
+  }>()
   private readonly outbox: ReplyOutbox
   private readonly deviceSessions?: DeviceSessions
   private readonly shared = new Map<string, string>()
@@ -228,6 +233,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   stop(): Promise<void> {
+    this.actionReceipts.clear()
     this.stopped = true
     this.deviceSessions?.disconnect()
     this.chatFollower.close()
@@ -686,7 +692,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const answered = new Promise<PhoneDelivery | undefined>((resolve, reject) => {
       const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), 15_000)
       timer.unref?.()
-      this.asked.set(n, { device, name: pass.name, resolve, reject, timer })
+      const receiptProbe = probeActionReceipt(act.what, () => {
+        if (this.asked.has(n)) void this.send(device, { kind: 'act-receipt', n }).catch(() => undefined)
+      })
+      this.asked.set(n, { device, name: pass.name, resolve, reject, timer, receiptProbe })
     })
     // The host's receipt confirms the result even if the relay reply is late.
     void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
@@ -698,6 +707,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (reply) {
       this.asked.delete(n)
       clearTimeout(reply.timer)
+      clearTimeout(reply.receiptProbe)
     }
     return reply
   }
@@ -1346,6 +1356,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       case 'act':
         await this.actOn(pass, note)
         return
+      case 'act-receipt':
+        if (pass.role !== 'server' && this.actOnThis && this.link?.welcome?.connection === 'on' && this.online.has(pass.device) &&
+            this.actionReceipts.has(pass.device, note.n, this.now)) {
+          await this.send(pass.device, { kind: 'acted', n: note.n, ok: true, at: this.now }).catch(() => undefined)
+        }
+        return
       case 'acted': {
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.device !== pass.device) return
@@ -1409,14 +1425,17 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
-    const answer = (ok: boolean, message?: string): Promise<void> => this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), at: this.now }).catch(() => undefined)
+    const act = note.act
+    const answer = (ok: boolean, message?: string): Promise<void> => {
+      if (ok && canRecoverActionReceipt(act.what)) this.actionReceipts.remember(pass.device, note.n, note.at + ACT_FRESH_MS)
+      return this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), at: this.now }).catch(() => undefined)
+    }
     if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return
     if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
     if (!requestIsFresh(note.at, this.now, ACT_FRESH_MS)) {
       if (this.seen.has(`${pass.device}:${note.n}`)) return
       return answer(false, REQUEST_TIME_ERROR)
     }
-    const act = note.act
     if (pass.role === 'phone' && act?.what !== 'reply-choice') return answer(false, 'A phone can only select an answer to a Codex question.')
     if (!this.actOnThis) return answer(false, `${this.book?.get(this.identity!.device)?.name ?? 'That computer'} doesn’t take answers from other devices right now.`)
     if (act?.what === 'reply-choice' && !this.pilotChoicesOn()) return answer(false, 'This computer is not accepting remote answers to Codex questions.')
@@ -1466,6 +1485,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
+    this.actionReceipts.clear()
     this.bookVersion++
     this.standing = 'removed'
     this.book = undefined

@@ -16,6 +16,7 @@ export type DeviceNote<Book, Action, Result extends object> =
   | { kind: 'host-update'; status: HostUpdateStatus; at: number }
   | { kind: 'act'; act: Action; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & Result)
+  | { kind: 'act-receipt'; n: string }
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
   | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
   | { kind: 'terminal-request'; id: string; at: number; request: RemoteTerminalRequest }

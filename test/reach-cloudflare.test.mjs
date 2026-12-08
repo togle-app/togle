@@ -612,12 +612,14 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     return { store, courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name,
       ...(pass.role === 'server' ? { hostedBeta: true } : { account: auth }), delays: [20, 40] }
   }
+  const choices = []
   const sample = { key: 'codex:encrypted', id: 'encrypted', runner: 'codex', agent: 'Codex', title: 'Encrypted task',
     folder: os.tmpdir(), state: 'working', mine: true, updatedAt: Date.now(), commandsRunning: false, pending: [], line: 'Working' }
   const desktopOptions = { ...options(manager, book.get(manager.device)), hostedBeta: true }
   let desktop = new Reach(desktopOptions)
   const host = new Reach({ ...options(hostId, hostPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
-    tasks: { list: async () => [{ ...sample }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
+    tasks: { list: async () => [{ ...sample }], replyChoice: (...args) => choices.push(args),
+      phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
   const phone = new PhoneReach(options(phoneId, phonePass))
   const olderOptions = { ...options(oldId, oldPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
     tasks: { list: async () => [{ ...sample, title: 'Updated host task' }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } }
@@ -696,6 +698,23 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
   assert.equal(desktop.deviceSessions.required(hostId.device), true, 'the known peer still requires Noise after a restart')
   await until(() => channel(desktop, hostId) && channel(desktop, hostId) !== restarted &&
     channel(host, manager) === channel(desktop, hostId), 'fresh keys after the desktop restarts')
+
+  await host.setControlAccess(phoneId.device, true)
+  sample.state = 'waiting'
+  sample.pending = [{ id: 'prompt', kind: 'question', codexInputId: 'choice-request',
+    questions: [{ id: 'choice', text: 'Continue?', options: ['Continue', 'Wait'], secret: false, free: false }], offersAlways: false }]
+  const sendFromHost = host.send
+  let droppedReceipt = false
+  t.mock.method(host, 'send', (device, note, ...args) => {
+    if (!droppedReceipt && device === phoneId.device && note.kind === 'acted' && note.ok) {
+      droppedReceipt = true
+      return Promise.resolve()
+    }
+    return sendFromHost.call(host, device, note, ...args)
+  })
+  await phone.act(hostId.device, { what: 'reply-choice', task: sample.key, request: 'choice-request', choice: 0 })
+  assert.equal(droppedReceipt, true, 'Android recovered a dropped receipt')
+  assert.deepEqual(choices, [[sample.key, 'choice-request', 0]], 'the phone action ran only once')
   assert.deepEqual(relay.errors, [])
 })
 

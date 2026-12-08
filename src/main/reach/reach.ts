@@ -13,6 +13,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
+import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '@shared/action-receipts'
 import type { DeviceNote } from '@shared/device-note'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
@@ -320,8 +321,10 @@ export class Reach extends EventEmitter<{
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
   private savingSharing: Promise<void> = Promise.resolve()
+  private readonly actionReceipts = new ActionReceipts()
   private readonly asked = new Map<string, {
-    pass: Pass; startToken?: string; resolve: (result: ActResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>
+    pass: Pass; startToken?: string; resolve: (result: ActResult) => void; reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof setTimeout>
   }>()
   private readonly outbox: ReplyOutbox
   private readonly deviceSessions?: DeviceSessions
@@ -520,6 +523,7 @@ export class Reach extends EventEmitter<{
   }
 
   stop(): void {
+    this.actionReceipts.clear()
     this.outbox.stop()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
@@ -1593,7 +1597,10 @@ export class Reach extends EventEmitter<{
       const timeout = act.what === 'start-task' ? 150_000 : act.what === 'take-over' ? 60_000 : 15_000
       const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), timeout)
       timer.unref?.()
-      this.asked.set(n, { pass, startToken, resolve, reject, timer })
+      const receiptProbe = probeActionReceipt(act.what, () => {
+        if (this.asked.has(n)) void this.send(device, { kind: 'act-receipt', n }).catch(() => undefined)
+      })
+      this.asked.set(n, { pass, startToken, resolve, reject, timer, receiptProbe })
     })
     // A reply from the device itself confirms the outcome, even if the relay acknowledgement is late.
     void this.send(device, { kind: 'act', act, n, at: this.now }).catch(error => this.takeActionReply(n)?.reject(error))
@@ -1605,6 +1612,7 @@ export class Reach extends EventEmitter<{
     if (reply) {
       this.asked.delete(n)
       clearTimeout(reply.timer)
+      clearTimeout(reply.receiptProbe)
     }
     return reply
   }
@@ -3032,6 +3040,12 @@ export class Reach extends EventEmitter<{
       case 'act':
         await this.actOn(pass, note)
         return
+      case 'act-receipt':
+        if (!this.legacyBinding && !this.accountPaused() && this.canActFrom(pass.device) && this.connectedDevice(pass.device, pass.role) &&
+            this.actionReceipts.has(pass.device, note.n, this.now)) {
+          await this.send(pass.device, { kind: 'acted', n: note.n, ok: true, at: this.now }).catch(() => undefined)
+        }
+        return
       case 'host-update': {
         if (this.options.kind !== 'computer' || pass.role !== 'server' || !this.connectedDevice(pass.device, 'server') ||
             !Number.isFinite(note.at) || !isHostUpdateStatus(note.status) ||
@@ -3387,15 +3401,17 @@ export class Reach extends EventEmitter<{
   }
 
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
-    const answer = (ok: boolean, message?: string, result?: ActResult): Promise<void> =>
-      this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), ...result, at: this.now }).catch(() => undefined)
+    const act = note.act
+    const answer = (ok: boolean, message?: string, result?: ActResult): Promise<void> => {
+      if (ok && !result && canRecoverActionReceipt(act.what)) this.actionReceipts.remember(pass.device, note.n, note.at + ACT_FRESH_MS)
+      return this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), ...result, at: this.now }).catch(() => undefined)
+    }
     if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return
     if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
     if (!requestIsFresh(note.at, this.now, ACT_FRESH_MS)) {
       if (this.seen.has(`${pass.device}:${note.n}`)) return
       return answer(false, REQUEST_TIME_ERROR)
     }
-    const act = note.act
     if (act?.what === 'update-host') {
       const updates = this.options.hostUpdates
       const allowed = () => this.mayUpdateHost(pass.device)
@@ -3595,6 +3611,7 @@ export class Reach extends EventEmitter<{
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
+    this.actionReceipts.clear()
     this.stopCloudflare()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
