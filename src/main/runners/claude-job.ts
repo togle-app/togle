@@ -455,11 +455,11 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     // one before it is over, answered on the screen, and not yet noticed.
     this.cancelRequests()
     const id = `claude-${++this.requests}`
-    const { request, rule, canReviewRemotely } = requestOf(id, event, this.folder)
+    const { request, rule, policy } = requestOf(id, event, this.folder)
     gone.addEventListener('abort', () => this.dropRequest(id, 'cancelled'), { once: true })
     const tool = text(event.tool_name)
     const input = rec(event.tool_input)
-    const asked = this.ask(request, canReviewRemotely)
+    const asked = this.ask(request, policy)
     this.lastActive = Date.now()
     // Its own wait for the program to say it waits, from the start: what was seen of the one before does not count.
     this.sawWaiting = false

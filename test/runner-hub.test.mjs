@@ -144,8 +144,8 @@ class FakeTask extends T.TaskBase {
   say(text) {
     this.emit({ type: 'message', text })
   }
-  want(request, canAutoApprove = false) {
-    return this.ask(request, false, canAutoApprove)
+  want(request, policy) {
+    return this.ask(request, policy)
   }
   done() {
     this.emit({ type: 'turn-ended', outcome: 'completed', error: null })
@@ -248,21 +248,26 @@ test('YOLO approves pending and future permissions for one session, keeps questi
     const [task] = backend.started
     task.supportsYolo = true
     const command = { id: 'command', kind: 'command', command: 'echo ok', offersAlways: true }
-    const request = task.want(command, true)
-    const question = task.want({ id: 'question', kind: 'question', offersAlways: false }, true)
+    const yolo = { autoApprove: true }
+    const request = task.want(command, yolo)
+    const question = task.want({ id: 'question', kind: 'question', offersAlways: false }, yolo)
     const version = task.yolo.version
     let allowed = true
     hub.setYolo(key, true, version, () => allowed)
     assert.deepEqual(await request, { kind: 'decision', decision: 'allow-once' })
-    assert.deepEqual(await task.want({ id: 'edit', kind: 'edit', offersAlways: false }, true), { kind: 'decision', decision: 'allow-once' })
-    assert.deepEqual(task.pending.map(item => item.id), ['question'])
+    assert.deepEqual(await task.want({ id: 'edit', kind: 'edit', offersAlways: false }, yolo), { kind: 'decision', decision: 'allow-once' })
+    const remoteReview = task.want({ ...command, id: 'remote-review' }, { reviewRemotely: true })
+    assert.deepEqual(task.pending.map(item => item.id), ['question', 'remote-review'])
+    assert.ok(task.pending[1].remoteApprovalId)
+    hub.answer(key, 'remote-review', 'allow-once')
+    assert.deepEqual(await remoteReview, { kind: 'decision', decision: 'allow-once' })
     assert.equal((await hub.detail(key)).task.yolo.enabled, true)
     assert.throws(() => hub.setYolo(key, false, version), /setting changed/)
     assert.ok((await hub.detail(key)).log.some(line => line.text === 'YOLO mode allowed it.'))
     hub.reply(key, 'question', 'Answer')
     assert.deepEqual(await question, { kind: 'text', text: 'Answer' })
     allowed = false
-    const manual = task.want(command, true)
+    const manual = task.want(command, yolo)
     assert.equal((await hub.detail(key)).task.yolo.enabled, false)
     allowed = true
     assert.equal(task.yolo.enabled, false, 'a revoked mode is not restored')

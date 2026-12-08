@@ -1616,6 +1616,55 @@ test('opening a known Claude job restores YOLO approval even when startup restor
   }
 })
 
+test('Claude can read pasted attachments with YOLO or a one-time approval in Chat', { timeout: 40_000 }, async () => {
+  const folder = scratch()
+  const file = path.join(scratch(), 'received-attachments', 'image.png')
+  const { backend, home } = claude()
+  const task = await backend.start({ folder, title: 'Read an attachment', prompt: '', asks: true })
+  const settings = job(home, task.screen.job).settings
+  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const approval = (tool_name, tool_input) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ session_id: task.id, cwd: folder, hook_event_name: 'PermissionRequest', tool_name, tool_input }),
+    signal: AbortSignal.timeout(5_000) }).then(reply => reply.json())
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
+  let allowed = true
+  try {
+    task.setYolo(() => allowed)
+    const pendingWhenLogged = []
+    const unsubscribe = task.on(event => {
+      if (event.type === 'request') pendingWhenLogged.push(task.pending.length)
+    })
+    assert.deepEqual(await approval('Read', { file_path: file }), allow)
+    assert.deepEqual(await approval('Grep', { pattern: 'test', path: path.dirname(file) }), allow)
+    assert.deepEqual(await approval('Glob', { pattern: '*.png', path: path.dirname(file) }), allow)
+    assert.deepEqual(pendingWhenLogged, [0, 0, 0])
+    unsubscribe()
+
+    allowed = false
+    const input = { file_path: file, offset: 1, limit: 2 }
+    const manual = approval('Read', input)
+    await until(() => task.pending.length === 1, 'the Read request to wait after YOLO permission is revoked')
+    const view = { key: 'claude:' + task.id, title: task.title, folder, agent: 'Claude Code', state: 'waiting',
+      line: '', pending: [...task.pending], mine: true, screen: true }
+    const scope = { device: 'controller', revision: 1, approve: true, yolo: true }
+    const [review] = T.shareTask(view, false, false, scope).pending
+    assert.equal(review.command, 'Read\n' + JSON.stringify(input))
+    assert.match(review.approval, /^[\w-]{43}$/)
+    assert.equal(T.shareTask(view, false, false, { ...scope, approve: false }).pending[0].approval, undefined)
+    task.answer(task.pending[0].id, 'allow-once')
+    assert.deepEqual(await manual, allow)
+
+    const waiting = approval('Read', { file_path: file })
+    await until(() => task.pending.length === 1, 'the next Read request to wait before enabling YOLO')
+    allowed = true
+    task.setYolo(() => allowed)
+    assert.deepEqual(await waiting, allow)
+    assert.deepEqual(task.pending, [])
+  } finally {
+    await backend.close()
+  }
+})
+
 test('a task that was removed meanwhile is forgotten, with its settings', { timeout: 40_000 }, async () => {
   const home = scratch()
   const keep = scratch()

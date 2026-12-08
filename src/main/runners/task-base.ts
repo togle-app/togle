@@ -7,6 +7,12 @@ import type { TaskHandle } from './types'
 /** What the person answered a waiting request with, as the backend hears it. */
 export type Answer = { kind: 'decision'; decision: Decision } | { kind: 'text'; text: string } | { kind: 'cancelled' }
 
+/** The adapter decides which actions YOLO can approve and which requests can be reviewed on another device. */
+export interface ApprovalPolicy {
+  autoApprove?: boolean
+  reviewRemotely?: boolean
+}
+
 interface Wait {
   request: PendingRequest
   canAutoApprove: boolean
@@ -106,16 +112,16 @@ export abstract class TaskBase implements TaskHandle {
   }
 
   /** The agent asks the person. Resolves with the answer, or `cancelled` when the task ends first. */
-  protected ask(request: PendingRequest, canReviewRemotely = false, canAutoApprove = canReviewRemotely): Promise<Answer> {
+  protected ask(request: PendingRequest, { autoApprove = false, reviewRemotely = false }: ApprovalPolicy = {}): Promise<Answer> {
     if (this.base === 'stopped' || this.base === 'failed') return Promise.resolve({ kind: 'cancelled' })
-    const eligible = canAutoApprove && request.kind !== 'question'
+    const eligible = autoApprove && request.kind !== 'question'
     if (eligible && this.yolo?.enabled) {
       // Keep the activity in the log without publishing a pending approval to listeners.
       this.emit({ type: 'request', request })
       this.emit({ type: 'request-ended', id: request.id, outcome: 'allowed', automatic: true })
       return Promise.resolve({ kind: 'decision', decision: 'allow-once' })
     }
-    const pending = canReviewRemotely ? { ...request, remoteApprovalId: randomUUID() } : request
+    const pending = reviewRemotely ? { ...request, remoteApprovalId: randomUUID() } : request
     return new Promise<Answer>((resolve) => {
       this.waits.set(pending.id, { request: pending, canAutoApprove: eligible, settle: resolve })
       this.emit({ type: 'request', request: pending })

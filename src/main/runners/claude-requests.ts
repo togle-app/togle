@@ -3,7 +3,7 @@
 import { CONNECTOR_TOOL_NAME, type AgentQuestion, type PendingRequest } from '@shared/runner'
 import type { HookVerdict } from './claude-hooks'
 import { list, rec, text } from './jsonrpc'
-import type { Answer } from './task-base'
+import type { Answer, ApprovalPolicy } from './task-base'
 
 export const oneLine = (value: string, longest = 90): string => value.replace(/\s+/g, ' ').trim().slice(0, longest)
 
@@ -14,6 +14,7 @@ export const PLAN_REVISE = 'Keep planning'
 // What a tool is, for the person reading a request.
 const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
+const FILE_INSPECTION_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LSP'])
 const summary = (tool: string, input: Record<string, unknown>): string => {
   if (typeof input.command === 'string') return input.command
   if (typeof input.url === 'string') return `${tool} ${input.url}`
@@ -53,7 +54,7 @@ function alwaysRule(tool: string, command: string, folder: string, event: Record
 export function requestOf(id: string, event: Record<string, unknown>, fallbackFolder: string): {
   request: PendingRequest
   rule?: Record<string, unknown>
-  canReviewRemotely?: boolean
+  policy?: ApprovalPolicy
 } {
   const tool = text(event.tool_name)
   const input = rec(event.tool_input)
@@ -76,19 +77,25 @@ export function requestOf(id: string, event: Record<string, unknown>, fallbackFo
   }
   if (EDITS.has(tool)) {
     const file = text(input.file_path) || text(input.notebook_path)
-    return { request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways }, canReviewRemotely: true }
+    return {
+      request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways },
+      policy: { autoApprove: true, reviewRemotely: true }
+    }
   }
   const connector = input === event.tool_input && CONNECTOR_TOOL_NAME.test(tool)
-  // Approval must cover the tool and every argument, even if one argument happens to be named "command".
-  const command = connector ? `${tool}\n${JSON.stringify(input)}` : summary(tool, input)
+  const fileInspection = input === event.tool_input && FILE_INSPECTION_TOOLS.has(tool)
+  const structured = connector || fileInspection
+  // Chat approvals cover every argument. Other viewers see the usual short summary for file inspection.
+  const raw = structured ? `${tool}\n${JSON.stringify(input)}` : summary(tool, input)
+  const command = fileInspection ? summary(tool, input) : raw
   const always = alwaysRule(tool, command, folder, event)
   // A shell-backed Monitor can be reviewed like Bash. A WebSocket watch has no shell command.
   const shell = SHELL_PERMISSION_TOOLS.has(tool) && typeof input.command === 'string' && !!input.command.trim()
   return {
-    request: { id, kind: 'command', command, raw: command, folder, offersAlways,
+    request: { id, kind: 'command', command, raw, folder, offersAlways,
       ...(connector ? { connector: tool } : {}), ...(always ? { always: always.words } : {}) },
     ...(always ? { rule: always.rule } : {}),
-    canReviewRemotely: shell || connector
+    policy: { autoApprove: shell || connector || fileInspection, reviewRemotely: shell || structured }
   }
 }
 

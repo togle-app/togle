@@ -352,7 +352,7 @@ class AcpTask extends TaskBase {
       ? { id: String(rpcId), kind: 'edit', folder: this.folder, files: filesOf(call).length ? filesOf(call) : [oneLine(text(call.title))], offersAlways: !!alwaysOption }
       : { id: String(rpcId), kind: 'command', command, raw: command, folder: this.folder, offersAlways: !!alwaysOption, ...(alwaysOption ? { always: `${oneLine(text(alwaysOption.name)) || 'Always allow'} (${this.server.name} keeps it)` } : {}) }
     const canAutoApprove = (edit || call.kind === 'execute') && options.some(option => option.kind === 'allow_once')
-    const answer = await this.ask(request, false, canAutoApprove)
+    const answer = await this.ask(request, { autoApprove: canAutoApprove })
     const choose = (kind: string): unknown => {
       const option = options.find((o) => text(o.kind) === kind)
       return option ? { outcome: { outcome: 'selected', optionId: text(option.optionId) } } : null
