@@ -104,9 +104,11 @@ Current clients on Cloudflare use their paired identities to authenticate a Nois
 
 When the managing computer reconnects and the relay asks it to restore an account-backed directory, it sends signed passes for the devices it still trusts. The relay checks current account membership and removals before adding offline devices to its directory. The managing computer and signed pairing records stay in place during this repair.
 
-The managing computer can sign its public recovery key into the encrypted device book. When a later invitation identifies the computer it replaces, a paired device that saved that key verifies the recovery proof against it. The proof binds the account, relay origin, replacement device keys, and new public recovery key. The recovery seed stays on the managing computer and with the person who saved it. Each device still joins through its own invitation and the host decides which controls to grant.
+The managing computer signs its public recovery key into the encrypted device book. A paired device that saved this key verifies the replacement's signed proof when the relay announces the change. The proof binds the account, relay origin, replacement device keys, and new public recovery key. The recovery seed stays on the managing computer and with the person who saved it.
 
-An old device can recognize a confirmed replacement from a recovery proof included in the relay's admission reply. Togle checks it against the public key saved in the device book before telling the person to use an invitation from the replacement computer.
+After entering the saved recovery key, open Togle on your other devices. In **Settings → Devices** on the replacement computer, select the returning devices you recognize and choose **Reconnect selected devices**. Each approved desktop, Android phone, or Linux host verifies its own encrypted approval and reconnects with a fresh pass. The relay checks that the device belonged to the previous group and still has a valid pass. Older clients and devices whose passes have expired can use a new invitation.
+
+Remote control, Chat replies, and Terminal access require approval on their hosts. A Linux host can reconnect before choosing which folder to share with the new group.
 
 **Local confirmation.** Togle prompts for Touch ID on supported Macs. Windows, Linux, and Macs without Touch ID use a native consent dialog. That dialog confirms intent in the active desktop session. Operating-system user verification on those platforms remains future work.
 

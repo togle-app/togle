@@ -63,7 +63,7 @@ export function Devices({ reveal = false }: { reveal?: boolean }) {
   return (
     <Section id="settings-devices" title="Devices">
       {member ? <Member reach={reach} busy={busy} run={run} /> : <NotYet reach={reach} busy={busy} run={run} />}
-      {reach.problem && <p className="error" role="alert">{reach.problem}</p>}
+      {reach.problem && !reach.waitingForRecovery && <p className="error" role="alert">{reach.problem}</p>}
       {error && <p className="error" role="alert">{error}</p>}
     </Section>
   )
@@ -77,6 +77,10 @@ function NotYet({ reach, busy, run }: PartProps) {
   const [recoveryKey, setRecoveryKey] = useState('')
   const cancelRecovery = (): void => { setRecovering(false); setRecoveryKey('') }
   if (reach.accountPaused) return <Row label={false} name="Remote access is paused" note="Sign in under Accounts with the Togle account that connected this computer." />
+  if (reach.waitingForRecovery) return <>
+    <Row label={false} name="Reconnect this computer" note={reach.problem ?? 'Open Settings → Devices on the replacement computer to approve this device.'} />
+    <JoinByInvitation reach={reach} busy={busy} run={run} />
+  </>
   if (reach.needsInvitation) return <JoinByInvitation reach={reach} busy={busy} run={run} />
   if (reach.code) return <ShowingCode reach={reach} busy={busy} run={run} />
   const connecting = reach.link === 'connecting'
@@ -101,7 +105,7 @@ function NotYet({ reach, busy, run }: PartProps) {
           setRecoveryKey('')
           void run('recover', async () => { await api.reachStartAgain(key); cancelRecovery() })
         }}>
-          <Field name="Recovery key" note="Recovery disconnects the previous group. You can pair the devices you still use again from here.">
+          <Field name="Recovery key" note="After replacing the managing computer, review the devices waiting to reconnect here.">
             <input type="password" aria-label="Recovery key" autoComplete="off" spellCheck={false} maxLength={120} value={recoveryKey} onChange={event => setRecoveryKey(event.target.value)} />
           </Field>
           <div className="row">
@@ -162,6 +166,7 @@ function Member({ reach, busy, run }: PartProps) {
   return (
     <>
       <Row label={false} name="Connection" note={connectionWords(reach)} />
+      {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
       {reach.hostedBeta && (
         <Row label={false} name="Shared agent folder" note={reach.sharedFolder || 'Choose a folder to share its agent sessions with your paired devices.'}>
           <div className="row">
@@ -241,6 +246,65 @@ function Member({ reach, busy, run }: PartProps) {
           <button className="ghost small" disabled={!!busy} onClick={() => void run('out', () => api.reachSignOut())}>Sign out</button>
         </Row>
       )}
+    </>
+  )
+}
+
+function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
+  const [devices, setDevices] = useState<Awaited<ReturnType<typeof api.reachRecoveryRequests>>>([])
+  const [selected, setSelected] = useState(() => new Set<string>())
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    let checking = false
+    const refresh = async () => {
+      if (checking || document.hidden) return
+      checking = true
+      try {
+        const requests = await api.reachRecoveryRequests()
+        if (active) { setDevices(requests); setFailed(false) }
+      } catch {
+        if (active) setFailed(true)
+      } finally { checking = false }
+    }
+    void refresh()
+    const timer = setInterval(() => void refresh(), 10_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      active = false
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  const approved = devices.filter(device => selected.has(device.device)).map(device => device.device)
+  const note = failed ? 'Couldn’t check for returning devices. Togle will try again.'
+    : devices.length ? 'Select the devices you recognize. Remote control and Terminal access require their own approvals.'
+    : 'Open Togle on the devices you want to reconnect. They’ll appear here when ready.'
+  return (
+    <>
+      <Row label={false} name="Reconnect your devices" note={note} />
+      {devices.map(device => (
+        <Row key={device.device} label={false} name={device.name} note={ROLE_WORDS[device.role]}>
+          <input type="checkbox" aria-label={`Reconnect ${device.name}`} disabled={!!busy}
+            checked={selected.has(device.device)} onChange={event => {
+              const checked = event.target.checked
+              setSelected(current => {
+                const next = new Set(current)
+                if (checked) next.add(device.device)
+                else next.delete(device.device)
+                return next
+              })
+            }} />
+        </Row>
+      ))}
+      {!!devices.length && <div className="setting">
+        <button type="button" className="primary small" disabled={!!busy || failed || approved.length === 0}
+          onClick={() => void run('reconnect-devices', async () => {
+            await api.reachApproveRecovery(approved)
+            setSelected(new Set())
+            setDevices(await api.reachRecoveryRequests())
+          })}>{busy === 'reconnect-devices' ? 'Reconnecting…' : 'Reconnect selected devices'}</button>
+      </div>}
     </>
   )
 }

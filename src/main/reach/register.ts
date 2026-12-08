@@ -170,6 +170,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:start-again', async (key) => { await reach.connectAccount(text(key, 'Your recovery key', 120)); return reach.state() })
   handle('reach:invite', async () => { await reach.openInvite(); return reach.state() })
   handle('reach:copy-recovery', async () => { clipboard.writeText(await reach.recoveryKeyForCopy()) })
+  handle('reach:recovery-requests', () => reach.recoveryRequests())
+  handle('reach:approve-recovery', devices => {
+    if (!Array.isArray(devices)) throw new Error('Choose the devices to reconnect.')
+    return reach.approveRecoveryDevices(devices.map(device => text(device, 'The device', 22)))
+  })
   handle('reach:sign-out', async () => { await reach.signOut(); return reach.state() })
   handle('reach:show-code', async () => { await reach.showCode(); return reach.state() })
   handle('reach:join-invitation', async (code) => { await reach.joinInvitation(text(code, 'The invitation', 1200)); return reach.state() })

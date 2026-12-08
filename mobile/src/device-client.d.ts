@@ -49,6 +49,7 @@ export type PhoneState = {
   code?: { code: string; expiresAt: number; joined: boolean; problem?: string };
   invitation?: 'waiting';
   needsInvitation?: boolean;
+  waitingForRecovery?: boolean;
   problem?: string;
   devices: Device[];
   queuedReplies?: QueuedRemoteReply[];

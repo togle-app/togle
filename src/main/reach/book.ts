@@ -110,13 +110,15 @@ export class Book {
     if (this.manages(this.me)) this.recoveredFrom = proof
   }
 
+  recoveryTransition(): GroupRecoveryProof | undefined { return this.recoveredFrom }
+
   allowsRecovery(data: BookData, manager: DeviceKeys, account: string, origin: string, now: number): boolean {
     const proof = data.recoveredFrom
     return !this.recovery || !proof || proof.previousOwner !== this.owner ||
       verifiesGroupRecovery(proof, this.recovery, recoveryAnchor(data.recovery, manager, signedBy), manager, account, origin, now)
   }
 
-  recognizesReplacement(proof: unknown, account: string, origin: string, now: number): boolean {
+  recognizesReplacement(proof: unknown, account: string, origin: string, now: number): proof is GroupRecoveryProof {
     return !!this.recovery && verifiesRecoveryNotice(proof, this.recovery, account, origin, now)
   }
 

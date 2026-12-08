@@ -129,6 +129,7 @@ export { Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeId
 export { Book, RENEW_WITHIN_MS, REMOVAL_KEEP_MS, isPass } from '../src/main/reach/book'
 export { formatRecoveryKey, makeRecoveryKey, recoveryPublicKey, signRecoveryText, signedRecoveryAnchor } from '../src/main/reach/recovery'
 export { groupRecoveryText } from '../src/shared/reach-recovery'
+export { handoffKey, recoveryScope } from '../src/shared/reach-handoff'
 export { issueRelayPass } from '../src/shared/cloudflare-client'
 export { Adding, Joining, WRONG_CODE, codeFor, isCode, roomOf } from '../src/main/reach/pairing'
 export { phoneReport, PhoneMessageNotDispatched, ReportSessionChanged } from '../src/main/reach/phone-report'

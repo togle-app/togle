@@ -66,7 +66,7 @@ export function acceptRelayPass(value: unknown, owner: DeviceKeys, member: Membe
 }
 
 export class RelayResponseError extends Error {
-  constructor(readonly status: number, message: string, readonly recoveredFrom?: unknown) { super(message) }
+  constructor(readonly status: number, message: string, readonly recoveredFrom?: unknown, readonly recoveryGrant?: string) { super(message) }
 }
 
 export const relayHttp = (relay: string): string => relay.replace(/^ws(s?):/, 'http$1:')
@@ -97,7 +97,8 @@ export async function postToRelay(
     if (!response.ok) {
       const failureBody = await response.json().catch(() => null)
       const error = failureBody?.error
-      throw new RelayResponseError(response.status, typeof error === 'string' && error.length <= 240 ? error : failure, failureBody?.recoveredFrom)
+      throw new RelayResponseError(response.status, typeof error === 'string' && error.length <= 240 ? error : failure,
+        failureBody?.recoveredFrom, readShortCredential(failureBody?.recoveryGrant))
     }
     return { body: await response.json(), headers: response.headers }
   } finally {
@@ -122,9 +123,11 @@ function readAdmissionTiming(header: string | null): RelayAdmissionStages | unde
   if (Object.keys(stages).length) return stages
 }
 
-export function readServerRegistration(value: unknown): string | undefined {
+function readShortCredential(value: unknown): string | undefined {
   if (typeof value === 'string' && value.length <= 512 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(value)) return value
 }
+
+export const readServerRegistration = readShortCredential
 
 function readAdmission({ token, expiresAt, reconnectUntil, serverRegistration }: Record<string, unknown>): RelayAdmission {
   const now = Date.now()

@@ -583,12 +583,16 @@ export function Workspace({
   ) : phone?.standing !== 'member' || phone.needsInvitation ? (
     <Block>
       <Text accessibilityRole="header" style={s.h2}>
-        {phone?.standing === 'removed' || phone?.needsInvitation
+        {phone?.waitingForRecovery
+          ? 'Reconnect this phone'
+          : phone?.standing === 'removed' || phone?.needsInvitation
           ? 'Add this phone again'
           : 'Connect this phone'}
       </Text>
       <Text style={s.secondary} accessibilityLiveRegion="polite">
-        {phone?.invitation === 'waiting' || phone?.code?.joined
+        {phone?.waitingForRecovery && !showPaste
+          ? 'Open Settings → Devices on the replacement computer to approve this phone.'
+          : phone?.invitation === 'waiting' || phone?.code?.joined
           ? 'Approve this phone on your computer.'
           : phone?.code
           ? 'In Settings → Devices on your computer, choose Enter a code and type the code below.'
@@ -611,7 +615,7 @@ export function Workspace({
         </Text>
       )}
       <ErrorMessage
-        message={linkError || phone?.code?.problem || phone?.problem || ''}
+        message={linkError || phone?.code?.problem || (!phone?.waitingForRecovery && phone?.problem) || ''}
       />
       {(phone?.link === 'refused' && !phone.needsInvitation) || !phone ? (
         <Button title="Try again" onPress={reconnect} />

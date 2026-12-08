@@ -15,7 +15,8 @@ import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
-import { REPLACEMENT_INVITATION } from '../../src/shared/reach-recovery'
+import { REPLACEMENT_INVITATION, verifiesGroupRecovery, type GroupRecoveryProof } from '../../src/shared/reach-recovery'
+import { handoffKey, RECOVERY_WAITING, RECOVERY_WINDOW_MS, recoveryScope, RecoveryWaiting, requestHandoff } from '../../src/shared/reach-handoff'
 import type { TaskView } from '@shared/runner'
 import { isPhoneReport, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../src/phone-report'
 import { chatCursorToken } from '../../src/shared/chat-cursor-token'
@@ -111,6 +112,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private link?: CourierLink
   private relayPass?: unknown
   private admissionDenied = false
+  private recoveryNotice?: { book: Book; proof: GroupRecoveryProof; grant: string; since: number }
+  private acceptingRecovery = false
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
   private problem?: string
@@ -290,6 +293,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
       standing: this.standing,
       ...(this.needsInvitation() ? { needsInvitation: true } : {}),
+      ...(this.recoveryNotice && !this.invitation ? { waitingForRecovery: true } : {}),
       ...(this.addFromAnother ? { addFromAnother: true } : {}),
       ...(me ? { me: { device: me.device, name: me.name, role: me.role } } : this.identity ? { me: { device: this.identity.device, name: this.options.name(), role: this.options.kind } } : {}),
       devices: devices.sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name)),
@@ -377,6 +381,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.code = undefined
     this.stopInvitation()
     this.problem = undefined
+    if (this.recoveryNotice) this.link?.start()
     if (this.standing !== 'member' && (this.options.kind === 'phone' || !this.options.account?.who())) this.link?.stop()
     this.emit('changed')
   }
@@ -389,7 +394,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     let { identity } = this
     if (!identity || !this.link) throw new Error('The device connection is closed.')
     if (this.standing === 'member' && !this.needsInvitation()) throw new Error('This phone is already paired.')
-    if (this.codeWanted || this.invitation || this.preparingInvitation) throw new Error('Cancel the current pairing attempt first.')
+    if (this.codeWanted || this.invitation || this.preparingInvitation || this.acceptingRecovery) throw new Error('Finish the current device connection first.')
     if (this.options.cloudflareOnly && this.standing === 'removed' && this.removedDevice === identity.device) {
       const preparation = new AbortController()
       this.preparingInvitation = preparation
@@ -409,6 +414,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const { room, secret } = code
     const attempt: NonNullable<Reach['invitation']> = { room }
     this.invitation = attempt
+    if (this.recoveryNotice) this.link.stop()
     const link = this.options.cloudflareOnly ? this.invitationConnection(attempt, identity) : this.link
     this.problem = undefined
     try {
@@ -435,6 +441,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (this.invitation !== attempt) return
       if (link.state === 'guest') link.say({ t: 'room-close', room })
       this.stopInvitation()
+      if (this.recoveryNotice) this.link.start()
       this.emit('changed')
       throw error
     }
@@ -454,6 +461,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (this.invitation !== attempt) return
       this.stopInvitation()
       this.problem = problem
+      if (this.recoveryNotice) this.link?.start()
       this.emit('changed')
     }
     attempt.timer = setTimeout(() => ended('This invitation expired. Show a new one on your computer.'), 10 * 60_000)
@@ -491,22 +499,99 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   private async admitCloudflare(signal: AbortSignal): Promise<LinkAdmission> {
+    if (this.invitation || this.acceptingRecovery) throw new Error('Finishing the device connection.')
     const claim = this.cloudflareMember()
+    if (!claim && this.recoveryNotice) this.stopRecoveryReconnect(REPLACEMENT_INVITATION)
     const token = claim && !signal.aborted ? await this.options.account?.token() : undefined
     if (!claim || !token || signal.aborted) throw new Error('Use an invitation from the managing computer.')
+    if (this.recoveryNotice && this.recoveryNotice.book === this.book) return this.reconnectFromRecovery(this.recoveryNotice, claim, token, signal)
     try {
       const admission = await requestCloudflareAdmissionDetails(this.options.courier, claim.owner, claim.credential, token, signal)
       if (admission.reconnectUntil === undefined) return admission.token
       return { token: admission.token, reconnectUntil: admission.reconnectUntil,
         canReuse: () => !this.admissionDenied && this.cloudflareMember()?.credential.pass === claim.credential.pass }
     } catch (error) {
-      if (!signal.aborted && error instanceof RelayResponseError && error.status === 403) {
-        this.admissionDenied = true
-        const recovered = this.book?.recognizesReplacement(error.recoveredFrom, claim.credential.account,
-          new URL(relayHttp(this.options.courier)).origin, this.now)
-        this.problem = recovered ? REPLACEMENT_INVITATION : 'Ask the managing computer for a new invitation to reconnect.'
-        this.link?.stop()
-        this.emit('changed')
+      if (!signal.aborted && !this.invitation && this.cloudflareMember()?.credential.pass === claim.credential.pass &&
+          error instanceof RelayResponseError && error.status === 403) {
+        const book = this.book
+        const origin = new URL(relayHttp(this.options.courier)).origin
+        if (book?.recognizesReplacement(error.recoveredFrom, claim.credential.account, origin, this.now)) {
+          if (error.recoveryGrant) {
+            this.admissionDenied = true
+            const pending = { book, proof: error.recoveredFrom, grant: error.recoveryGrant, since: Date.now() }
+            this.recoveryNotice = pending
+            return this.reconnectFromRecovery(pending, claim, token, signal)
+          }
+          this.stopRecoveryReconnect(REPLACEMENT_INVITATION)
+        } else {
+          this.stopRecoveryReconnect('Ask the managing computer for a new invitation to reconnect.')
+        }
+      }
+      throw error
+    }
+  }
+
+  private stopRecoveryReconnect(problem: string): void {
+    this.recoveryNotice = undefined
+    this.admissionDenied = true
+    this.problem = problem
+    this.link?.stop()
+    this.emit('changed')
+  }
+
+  private async reconnectFromRecovery(pending: NonNullable<Reach['recoveryNotice']>, claim: { owner: Pass; credential: RelayPass },
+    token: string, signal: AbortSignal): Promise<string> {
+    const { book: former, proof } = pending
+    const { identity } = this
+    const member = identity && former.trusted(identity.device, this.now)
+    const reject = () => new RelayResponseError(403, REPLACEMENT_INVITATION)
+    const current = () => !this.stopped && this.recoveryNotice === pending && this.book === former &&
+      this.identity === identity && !this.invitation && this.options.account?.who()?.user === proof.account
+    try {
+      if (!identity || !member || this.now >= proof.at + RECOVERY_WINDOW_MS) throw reject()
+      const scope = recoveryScope(proof)
+      const key = handoffKey(pairKey(identity, proof.owner), scope)
+      const request = lock(key, identity.device, proof.owner.device, { kind: 'recovery-request', member })
+      const reply = await requestHandoff(this.options.courier, scope, identity, claim.owner, claim.credential, request, pending.grant, signal)
+      if (signal.aborted || !current()) throw new Error('The device group changed.')
+      if (!reply) {
+        if (this.problem !== RECOVERY_WAITING) {
+          this.problem = RECOVERY_WAITING
+          this.emit('changed')
+        }
+        throw new RecoveryWaiting(pending.since)
+      }
+      let welcome: { kind?: string; adder: Pass; book: BookData; relayPass: unknown }
+      try { welcome = unlock(key, reply) } catch { throw reject() }
+      const book = welcome?.kind === 'recovery-approval' && welcome.book && Book.joined(identity.device, welcome.adder, welcome.book, this.now)
+      const me = book ? book.trusted(identity.device, this.now) : undefined
+      const credential = me && acceptRelayPass(welcome.relayPass, welcome.adder, me, this.now)
+      const anchor = former.data([]).recovery
+      if (!book || !anchor || credential?.account !== scope.account || me?.role !== member.role ||
+          !verifiesGroupRecovery(proof, anchor, book.data([]).recovery, welcome.adder, scope.account, scope.origin, this.now)) throw reject()
+      const admission = await requestCloudflareAdmissionDetails(this.options.courier, welcome.adder, credential, token, signal)
+      if (signal.aborted || !current()) throw new Error('The device group changed.')
+      this.acceptingRecovery = true
+      try {
+        await this.saveBook(book, credential)
+        if (!current()) throw new Error('The device group changed.')
+        this.book = book
+        this.relayPass = credential
+        this.recoveryNotice = undefined
+        this.admissionDenied = false
+        this.problem = undefined
+        this.remote.clear()
+        this.online.clear()
+        this.keys.clear()
+        this.taskDelivery.clear()
+        this.clearTaskSync()
+        this.deviceSessions?.disconnect()
+      } finally { this.acceptingRecovery = false }
+      this.emit('changed')
+      return admission.token
+    } catch (error) {
+      if (!signal.aborted && current() && error instanceof RelayResponseError && (error.status === 403 || error.status === 404)) {
+        this.stopRecoveryReconnect(REPLACEMENT_INVITATION)
       }
       throw error
     }
@@ -1113,6 +1198,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.book = book
     this.relayPass = credential
     this.admissionDenied = false
+    this.recoveryNotice = undefined
     this.standing = 'member'
     this.problem = undefined
     if (confirmation) link?.say({ t: 'room-say', room, data: confirmation })
@@ -1543,6 +1629,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.bookVersion++
     this.standing = 'removed'
     this.book = undefined
+    this.recoveryNotice = undefined
     this.stopInvitation()
     this.relayPass = undefined
     this.code = undefined

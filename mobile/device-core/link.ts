@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
+import { RecoveryWaiting } from '../../src/shared/reach-handoff'
 import { signWith, type Identity } from './crypto'
 import { watchConnection } from './connection-events.mjs'
 
@@ -178,11 +179,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       catch { this.reconnectAdmission = undefined }
     }
     const controller = new AbortController()
-    const failed = () => {
+    const failed = (error?: unknown) => {
       if (this.pendingAdmission?.controller !== controller) return
       this.cancelAdmission()
       this.reconnectAdmission = undefined
-      this.retryLater()
+      this.retryLater(false, error instanceof RecoveryWaiting ? error.retryAfter : undefined)
     }
     const timeout = setTimeout(failed, ADMISSION_TIMEOUT_MS)
     timeout.unref?.()
@@ -335,9 +336,11 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     else this.retryLater(wasConnected)
   }
 
-  private retryLater(wasConnected = false): void {
+  private retryLater(wasConnected = false, recoveryDelay?: number): void {
     const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
-    const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
+    const normalDelay = delays[Math.min(this.tries, delays.length - 1)]
+    const next = this.options.delays ? normalDelay : recoveryDelay ?? normalDelay
+    const delay = next * (0.8 + Math.random() * 0.4)
     this.tries++
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)
     this.retry.unref?.()

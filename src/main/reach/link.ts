@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
 import { COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { reachTime, type ConnectionTiming } from '@shared/reach-timing'
+import { RecoveryWaiting } from '@shared/reach-handoff'
 import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '@shared/reach-time'
 import { signWith, type Identity } from './crypto'
 import { proveRecovery, type RecoveryKey } from './recovery'
@@ -220,12 +221,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       if (typeof grant !== 'string') this.reconnectAdmission = { grant, accepted: false }
       this.openSocket(typeof grant === 'string' ? grant : grant.token, timing)
       this.pendingAdmission = undefined
-    }).catch(() => {
+    }).catch(error => {
       if (this.pendingAdmission !== attempt) return
       this.pendingAdmission = undefined
       this.reconnectAdmission = undefined
       this.finishTiming(timing, timing?.admitted === undefined ? 'admission-failed' : 'socket-closed')
-      this.retryLater()
+      this.retryLater(false, error instanceof RecoveryWaiting ? error.retryAfter : undefined)
     })
   }
 
@@ -400,10 +401,12 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.retryLater(this.state === 'member' || this.state === 'guest')
   }
 
-  private retryLater(wasConnected = false): void {
+  private retryLater(wasConnected = false, recoveryDelay?: number): void {
     this.set('connecting')
     const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
-    const delay = delays[Math.min(this.tries, delays.length - 1)] * (0.8 + Math.random() * 0.4)
+    const normalDelay = delays[Math.min(this.tries, delays.length - 1)]
+    const next = this.options.delays ? normalDelay : recoveryDelay ?? normalDelay
+    const delay = next * (0.8 + Math.random() * 0.4)
     this.tries++
     if (this.options.timing) this.retryStarted = performance.now()
     this.retry = setTimeout(() => { if (this.wanted && !this.socket) this.connect() }, delay)

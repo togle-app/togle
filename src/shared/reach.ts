@@ -217,6 +217,7 @@ export interface ReachState {
   cloudflareOnly?: boolean
   needsInvitation?: boolean
   joiningInvitation?: boolean
+  waitingForRecovery?: boolean
   sharedFolder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean
@@ -232,6 +233,7 @@ export interface ReachState {
   /** Whether this device is one of the person's devices, or was removed from them. */
   standing: 'alone' | 'member' | 'removed'
   canManageDevices?: boolean
+  canReconnectDevices?: boolean
   /** One-time phone pairing invitation, while shown by the managing computer. */
   invite?: { code: string; expiresAt: number; joined: boolean }
   accountPaused?: boolean

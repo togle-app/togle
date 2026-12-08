@@ -36,6 +36,7 @@ type HostStatus = {
   setupAvailable?: true
   cloudflareOnly?: boolean
   needsInvitation?: boolean
+  waitingForRecovery?: boolean
   joiningInvitation?: boolean
   updateRequired?: string[]
   problem?: string
@@ -209,6 +210,7 @@ async function joinCloudflareHost(): Promise<HostStatus | undefined> {
 async function setup(reconfigure = false): Promise<void> {
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY
   const initial = await runningHost()
+  if (initial.waitingForRecovery) return status(initial)
   if (!reconfigure && initial.standing === 'member' && !initial.needsInvitation && initial.folder) return status(initial)
   if (!initial.setupAvailable) {
     say('The previous Togle service is still running. When its tasks are idle, run togle-beta shutdown, then togle-beta setup.')

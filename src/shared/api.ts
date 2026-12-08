@@ -313,6 +313,8 @@ export interface TogleApi {
   reachStartAgain(key: string): Promise<import('./reach').ReachState>
   reachInvite(): Promise<import('./reach').ReachState>
   reachCopyRecovery(): Promise<void>
+  reachRecoveryRequests(): Promise<Pick<import('./reach').ReachDevice, 'device' | 'name' | 'role'>[]>
+  reachApproveRecovery(devices: string[]): Promise<void>
   reachSignOut(): Promise<import('./reach').ReachState>
   /** Shows a code to type into a computer that is one of the person's devices. */
   reachShowCode(): Promise<import('./reach').ReachState>

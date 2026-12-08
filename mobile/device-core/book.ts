@@ -110,7 +110,7 @@ export class Book {
       verifiesGroupRecovery(proof, this.recovery, recoveryAnchor(data.recovery, manager, signedBy), manager, account, origin, now)
   }
 
-  recognizesReplacement(proof: unknown, account: string, origin: string, now: number): boolean {
+  recognizesReplacement(proof: unknown, account: string, origin: string, now: number): proof is GroupRecoveryProof {
     return !!this.recovery && verifiesRecoveryNotice(proof, this.recovery, account, origin, now)
   }
 
