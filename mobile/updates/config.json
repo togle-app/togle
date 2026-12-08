@@ -1,0 +1,8 @@
+{
+  "origin": "https://togle-mobile-updates.togle.app",
+  "assets": "https://github.com/togle-app/togle/releases/download/mobile-ota/",
+  "android": {
+    "beta": "android-beta-1",
+    "production": "android-production-1"
+  }
+}

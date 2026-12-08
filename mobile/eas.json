@@ -4,21 +4,23 @@
   },
   "build": {
     "beta": {
-      "channel": "beta",
       "environment": "preview",
       "android": {
         "buildType": "apk",
         "distribution": "internal",
-        "credentialsSource": "local"
+        "credentialsSource": "local",
+        "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "beta" }
       },
       "ios": {
         "distribution": "store"
       }
     },
     "production": {
-      "channel": "production",
       "environment": "production",
-      "distribution": "store"
+      "distribution": "store",
+      "android": {
+        "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "production" }
+      }
     }
   }
 }

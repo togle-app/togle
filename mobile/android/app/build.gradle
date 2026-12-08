@@ -82,6 +82,13 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 def developmentSuffix = providers.gradleProperty('togleDevelopmentSuffix').orElse('.dev').get()
+def updateFeed = new groovy.json.JsonSlurper().parse(file('../../updates/config.json'))
+def updateChannel = providers.environmentVariable('TOGLE_MOBILE_UPDATE_CHANNEL').orElse('beta').get()
+def updateRuntime = updateFeed.android[updateChannel]
+if (!updateRuntime) {
+    throw new GradleException('Choose beta or production for TOGLE_MOBILE_UPDATE_CHANNEL.')
+}
+def updateCertificate = file('../../updates/certificate.pem').getText('UTF-8').trim().replace('\r', '').replace('\n', '\\n')
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -98,7 +105,14 @@ android {
         applicationId "app.togle.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        manifestPlaceholders = [usesCleartextTraffic: "false", appDisplayName: "@string/app_name"]
+        manifestPlaceholders = [
+            usesCleartextTraffic: "false",
+            appDisplayName: "@string/app_name",
+            togleUpdatesEnabled: "false",
+            togleUpdateUrl: "${updateFeed.origin}/updates/${updateRuntime}",
+            togleUpdateRuntime: updateRuntime,
+        ]
+        resValue "string", "togle_update_certificate", updateCertificate
         versionCode 36
         versionName "0.1.0-beta.36"
     }
@@ -116,6 +130,7 @@ android {
             matchingFallbacks = ['release', 'debug']
         }
         release {
+            manifestPlaceholders.togleUpdatesEnabled = 'true'
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

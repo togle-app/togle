@@ -37,9 +37,16 @@ Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 2
 
 Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile to build for TestFlight. The `production` profile builds for Google Play and the App Store. Configure the account environment variables above for each build environment. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git.
 
-The app includes Expo Update for both platforms. Update checks are disabled until the app and native targets have a signed update source and a compatible runtime version. Ship the first Android and iOS builds with that configuration to enable over-the-air JavaScript and asset updates. The build profiles carry separate `beta` and `production` channels. The launch settings let the app open while an update downloads for a later launch.
+Android release builds check for signed Expo updates at launch and can open while an update downloads for a later launch. The native build selects `beta` by default. The production Expo Build profile sets `TOGLE_MOBILE_UPDATE_CHANNEL=production`. Each channel has its own runtime in `updates/config.json`. Change the runtime when native code or dependencies need a new app build. iOS needs its first verified native build before enabling the feed.
 
-Before exporting an update, run `npm run configure` with the account environment variables for that release channel.
+Run `npm run configure` with the account environment variables for the release channel. Export and prepare the update from `mobile/`, then sign it with the existing offline Togle release key named by `TOGLE_UPDATE_SIGNING_KEY_FILE`.
+
+```sh
+npx expo export --platform android --output-dir ../dist-mobile-ota-export
+npm run update:prepare -- beta ../dist-mobile-ota-export ../dist-mobile-ota-beta
+```
+
+Use a GitHub prerelease named `mobile-ota` for the files served by `updates/worker.mjs`. Upload the content-addressed `ota-*` assets first, then replace the channel's `.multipart` manifest. Keep assets referenced by earlier manifests available during rollout. The app verifies the manifest with `updates/certificate.pem` and checks each downloaded asset against its signed SHA-256 hash.
 
 ## Third-party notices
 

@@ -11,6 +11,8 @@
     "start": "expo start",
     "test": "jest",
     "configure": "node scripts/configure.mjs",
+    "update:prepare": "node scripts/prepare-update.mjs",
+    "update:test": "node --test updates/feed.test.mjs",
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/configure.mjs"
   },

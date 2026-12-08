@@ -11,7 +11,11 @@
       android:theme="@style/AppTheme"
       android:usesCleartextTraffic="${usesCleartextTraffic}"
       android:supportsRtl="true">
-      <meta-data android:name="expo.modules.updates.ENABLED" android:value="false" />
+      <meta-data android:name="expo.modules.updates.ENABLED" android:value="${togleUpdatesEnabled}" />
+      <meta-data android:name="expo.modules.updates.EXPO_UPDATE_URL" android:value="${togleUpdateUrl}" />
+      <meta-data android:name="expo.modules.updates.EXPO_RUNTIME_VERSION" android:value="${togleUpdateRuntime}" />
+      <meta-data android:name="expo.modules.updates.CODE_SIGNING_CERTIFICATE" android:value="@string/togle_update_certificate" />
+      <meta-data android:name="expo.modules.updates.CODE_SIGNING_METADATA" android:value="{&quot;keyid&quot;:&quot;root&quot;,&quot;alg&quot;:&quot;rsa-v1_5-sha256&quot;}" />
       <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="ALWAYS" />
       <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0" />
       <activity
