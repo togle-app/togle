@@ -3,11 +3,12 @@
 // it goes, never its sign-in; only the start and the end of each file, for its id, folder, title and what was asked.
 // Keys and passwords in a title are taken out.
 import { createReadStream, promises as fs } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
 import { lastTurns } from './history-turns'
+import { claudeFormat, claudeHome, claudeProjectDirectories, claudeRow, escapePattern, formatPattern } from './session-formats'
+import { askedLine, oneLine, withoutSecrets } from './session-text'
 
 /**
  * A session in the list: its id, its title (the one Claude Code or the person gave it, else what was asked first), what was
@@ -35,123 +36,34 @@ const START_BYTES = 64 * 1048576
 const LONGEST_LINE = 24 * 1048576
 const TITLE_CHARS = 90
 
-const claudeDir = (): string => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+const storage = claudeFormat.storage
+const sessionName = (file: string): string => path.basename(file).slice(0, -storage.extension.length)
 // The folders of its other accounts sit beside the one in use, named after it (~/.claude-work, ~/.claude_personal).
-const HOME_NAME = /^\.claude(?:[-_.][\p{L}\p{N}][\p{L}\p{N}._-]*)?$/iu
+const HOME_NAME = formatPattern(storage.otherHomes)
 
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
-const oneLine = (text: string, max: number): string => {
-  const line = text.replace(/\s+/g, ' ').trim()
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
-}
-
-/** The most of what was asked first that Togle's sorting reads with a task's name. */
-const ASKED_CHARS = 300
-/** The line Togle adds after the words a task is given with a call (TaskBox.tsx, call-agents.ts): where the call is saved, not what was asked. */
-const CALL_LINE = /\s*A call is saved at [\s\S]*$/
-/** A path in the person's home folder, written from ~: the folder's name is their user name. */
-function withoutHome(text: string): string {
-  const home = os.homedir().replace(/[\\/]+$/, '')
-  if (!home) return text
-  const pattern = home.split(/[\\/]+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+')
-  return text.replace(new RegExp(pattern, process.platform === 'win32' ? 'gi' : 'g'), '~')
-}
-/**
- * What was asked first in a task, as Togle's sorting reads it: the person's words (without Togle's line about a saved call),
- * in one line with no secret in it and the home folder written as ~, at most 300 characters. None when it says no more than
- * the task's name (a task named by its first words).
- */
-export function askedLine(text: string, title: string): string | undefined {
-  const asked = oneLine(withoutHome(withoutSecrets(text.slice(0, 4000).replace(CALL_LINE, ''))), ASKED_CHARS)
-  const plain = (line: string): string => line.replace(/…$/, '').replace(/\s+/g, ' ').trim().toLowerCase()
-  if (!asked || plain(title).startsWith(plain(asked)) || (plain(asked).startsWith(plain(title)) && asked.length <= title.length + 8)) return undefined
-  return asked
-}
-
-// ---- Keys, passwords and tokens ----
-
-const REMOVED = '[secret removed]'
-
-/**
- * Whether what's written after "password:" or "TOKEN=" looks made up to be secret (a password, a key), not a word, a
- * number, a path, or code that reads it from somewhere ("req.headers.authorization", "process.env.API_KEY").
- */
-function secretLike(value: string): boolean {
-  if (value.startsWith('[secret')) return false
-  if (/^(?:process\.env|os\.environ|env\b|config\b|settings\b|secrets?\.|self\.|this\.|req\.|request\.|getenv|ENV\[|\$|%\w+%|<|\{)/i.test(value)) return false
-  // A name in code (a.b.c), a call, a path.
-  if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+;?$/.test(value) || value.includes('(') || /^(?:[A-Za-z]:[\\/]|\/|~\/|\.\.?[\\/])/.test(value)) return false
-  // Letters and digits together (hunter2, a key), or a long run of both cases (a key without digits).
-  return (/\d/.test(value) && /[A-Za-z]/.test(value)) || (value.length >= 16 && /[a-z]/.test(value) && /[A-Z]/.test(value) && !/['’]/.test(value))
-}
-const unlessPlain = (keep: string) => (match: string, lead: string, value: string): string => (secretLike(value) ? `${lead}${keep}` : match)
-
-// Each takes time in proportion to the text's length (no pattern can backtrack over it).
-const SECRETS: [RegExp, string | ((...m: string[]) => string)][] = [
-  // A private key (PGP's too), or one cut off before its end line.
-  [
-    /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]{0,10000}?-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s]{0,10000})/g,
-    REMOVED
-  ],
-  [/\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}/g, REMOVED],
-  [/\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, REMOVED],
-  [/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, REMOVED],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, REMOVED],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REMOVED],
-  [/\bAIza[0-9A-Za-z_-]{35}/g, REMOVED],
-  [/\bnpm_[A-Za-z0-9]{36}/g, REMOVED],
-  [/\bwhsec_[A-Za-z0-9+/=]{20,}/g, REMOVED],
-  [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, REMOVED],
-  [/\bGOCSPX-[A-Za-z0-9_-]{20,}/g, REMOVED],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, REMOVED],
-  // Webhooks, whose address is the key.
-  [/\b(https:\/\/hooks\.slack\.com\/services\/)[A-Za-z0-9/_-]{20,}/g, `$1${REMOVED}`],
-  [/\b(https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/)[A-Za-z0-9_-]{20,}/g, `$1${REMOVED}`],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{20,}/gi, `$1 ${REMOVED}`],
-  // An address with its password in it: a database's (postgresql+psycopg2://app:…@, redis://:…@), a registry's.
-  [/\b([a-z][a-z0-9+.-]{1,30}:\/\/[^:\s/@]{0,100}:)[^@\s/]{1,200}@/gi, `$1${REMOVED}@`],
-  // A connection string's key (Azure's AccountKey=…;), and passwords given to commands.
-  [/\b((?:Account|SharedAccess)Key=)[^;\s"']{10,200}/g, `$1${REMOVED}`],
-  [/(\bcurl\b[^\n]{0,200}?\s(?:-u|--user)\s+[^:\s]{1,100}:)\S{1,200}/g, `$1${REMOVED}`],
-  [/(\bmysql(?:dump|admin)?\b[^\n]{0,200}?\s-p)[^\s-]\S{0,200}/g, `$1${REMOVED}`],
-  [/(\bdocker\s+login\b[^\n]{0,200}?\s(?:-p|--password)[\s=]+)\S{1,200}/g, `$1${REMOVED}`],
-  // A password in quotes, spaces and all; and one said in words ("the password is …").
-  [/(\b(?:password|passwd|passphrase)["']?\s{0,3}[:=]\s{0,3})(["'])[^"'\n]{4,200}\2/gi, `$1$2${REMOVED}$2`],
-  [/(\b(?:password|passcode|passphrase)\s+(?:is|was)\s+["']?)([^\s"',;]{4,100})/gi, unlessPlain(REMOVED)],
-  // A setting of theirs by its name: DB_PASS=…, SECRET_KEY_BASE=…, SMTP_PASSWORD="…".
-  [/(\b[A-Z][A-Z0-9_]*(?:PASS|SECRET|TOKEN|KEY|CREDENTIALS?)[A-Z0-9_]*\s{0,3}=\s{0,3}["']?)([^\s"'`]{4,200})/g, unlessPlain(REMOVED)],
-  [
-    /((?:api[_-]?key|apikey|secret(?:[_-]?key)?|access[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|token|password|passwd|pwd)["']?\s{0,3}[:=]\s{0,3}["']?)([^\s"'`,;)}\]]{6,200})/gi,
-    unlessPlain(REMOVED)
-  ]
-]
-
-/** A text with the keys, tokens and passwords in it taken out. */
-export function withoutSecrets(text: string): string {
-  let out = text
-  for (const [pattern, put] of SECRETS) out = typeof put === 'string' ? out.replace(pattern, put) : out.replace(pattern, put as (...m: string[]) => string)
-  return out
-}
-
 // ---- Reading a session's lines ----
 
 const parse = (line: string): Json | null => {
   if (!line || line[0] !== '{') return null
   try {
     const value: unknown = JSON.parse(line)
-    return isObject(value) ? value : null
+    return isObject(value) ? claudeRow(value) : null
   } catch {
     return null
   }
 }
 
 // What Claude Code adds to a message of theirs: reminders, a command's own output, notices of work done meanwhile.
-const INJECTED = /<(system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)>[\s\S]*?<\/\1>/g
-const NOT_SAID = /^\[Request interrupted by user[^\]]*\]$|^No response requested\.?$/
+const INJECTED = formatPattern(claudeFormat.text.injected)
+const NOT_SAID = formatPattern(claudeFormat.text.ignoredReply)
 // Claude Code queues subagent messages in this envelope without separate sender metadata.
-const AGENT_MESSAGE_OPEN = /^<agent-message from="[^"\r\n]+">\r?\n/
+const AGENT_MESSAGE_OPEN = formatPattern(claudeFormat.text.helperMessageStart)
+const COMMAND_ARGS = formatPattern(claudeFormat.text.commandArgs)
+const COMMAND_NAME = formatPattern(claudeFormat.text.commandName)
+const PASTE_TAGS = formatPattern(claudeFormat.text.pasteTags)
 /**
  * Pasted text as Claude Code writes it into what the person said: between two tags that carry the same id, with a line break of its own after
  * the opening tag and before the closing one, and blank lines around the whole (seen on 2.1.318 to 2.1.329: two or three line breaks before
@@ -162,21 +74,21 @@ const AGENT_MESSAGE_OPEN = /^<agent-message from="[^"\r\n]+">\r?\n/
  * the line breaks left in, that word was broken in the conversation, and the message no longer had the words that were sent, so Chat showed
  * it twice: once from the record, and once as the message it had sent and never found there.
  */
-const PASTED = /\n{0,3}<pasted_content\b([^>]*)>\n?([\s\S]*?)\n?<\/pasted_content\b(?:\1)?>\n{0,2}/g
+const PASTED = formatPattern(claudeFormat.text.pasted)
 /**
  * A message without the paste tags. Pasted text of one line is part of the line it went into, and is put back there with nothing added:
  * a line typed in one burst reads as it was typed. Pasted text of several lines (a log, a file) stands on lines of its own.
  */
 const withoutPasteTags = (text: string): string =>
-  text.replace(PASTED, (_whole, _id: string, pasted: string) => (pasted.includes('\n') ? `\n${pasted}\n` : pasted)).replace(/<\/?pasted_content[^>]*>/g, '')
+  text.replace(PASTED, (_whole, _id: string, pasted: string) => (pasted.includes('\n') ? `\n${pasted}\n` : pasted)).replace(PASTE_TAGS, '')
 /**
  * What they wrote in a message, without what Claude Code added to it. A command they ran with words after it stays as
  * they typed it ("/fix-issue SSO login fails"): the words are what they asked.
  */
 const theirWords = (text: string): string => {
-  if (AGENT_MESSAGE_OPEN.test(text.trimStart()) && text.trimEnd().endsWith('\n</agent-message>')) return ''
-  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1].trim()
-  const name = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text)?.[1]
+  if (AGENT_MESSAGE_OPEN.test(text.trimStart()) && text.trimEnd().endsWith(claudeFormat.text.helperMessageEnd)) return ''
+  const args = COMMAND_ARGS.exec(text)?.[1].trim()
+  const name = COMMAND_NAME.exec(text)?.[1]
   const typed = args ? `${name ? `${name.startsWith('/') ? name : `/${name}`} ` : ''}${args}` : ''
   const rest = withoutPasteTags(text.replace(INJECTED, ''))
     .trim()
@@ -187,14 +99,17 @@ const theirWords = (text: string): string => {
 /** The text blocks of a Claude message. */
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content.filter(isObject).filter((block) => block.type === 'text').map((block) => str(block.text)).join('\n\n')
+  return blocksOf(content).filter((block) => block.type === 'text').map((block) => str(block.text)).join('\n\n')
+}
+
+function blocksOf(content: unknown): Json[] {
+  return Array.isArray(content) ? content.filter(isObject).map(claudeFormat.read.block) : []
 }
 
 /** A Claude Code line that's their own message (not a tool's result, an added notice, or a helper agent's). */
 function said(r: Json): boolean {
   if (r.type !== 'user' || r.isMeta || r.isSidechain || r.isCompactSummary || !isObject(r.message)) return false
-  if (isObject(r.origin) && r.origin.kind !== 'human') return false
+  if (isObject(r.origin) && claudeFormat.read.origin(r.origin).kind !== 'human') return false
   return !!theirWords(textOf(r.message.content))
 }
 
@@ -204,9 +119,10 @@ function said(r: Json): boolean {
  * task or another session sends the same way: those are not theirs.
  */
 function queuedCommand(r: Json): { words: string; theirs: boolean } | null {
-  const queued = r.attachment
-  if (r.type !== 'attachment' || !isObject(queued) || queued.type !== 'queued_command') return null
-  const theirs = (queued.commandMode === undefined || queued.commandMode === 'prompt') && (!isObject(queued.origin) || queued.origin.kind === 'human')
+  const queued = claudeFormat.read.attachment(r.attachment)
+  if (r.type !== 'attachment' || queued.type !== 'queued_command') return null
+  const theirs = (queued.commandMode === undefined || queued.commandMode === 'prompt') &&
+    (!isObject(queued.origin) || claudeFormat.read.origin(queued.origin).kind === 'human')
   return { words: theirWords(textOf(queued.prompt)), theirs }
 }
 
@@ -268,9 +184,13 @@ async function startLines(file: string, bytes: number, longest: number): Promise
   return lines
 }
 
-/** The last value of a JSON string field in raw text, even in a line too long to read whole. */
-function lastField(raw: string, field: string): string {
-  const pattern = new RegExp(`"${field}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){1,2000})"`, 'g')
+function titleFields(names: readonly string[]): RegExp {
+  const fields = names.map(name => escapePattern(JSON.stringify(name))).join('|')
+  return new RegExp(`(?:${fields || '(?!)'})\\s*:\\s*"((?:[^"\\\\]|\\\\.){1,2000})"`, 'g')
+}
+
+/** The last matching title in raw text, even in a line too long to read whole. */
+function lastTitle(raw: string, pattern: RegExp): string {
   let last = ''
   for (const m of raw.matchAll(pattern)) last = m[1]
   if (!last) return ''
@@ -283,25 +203,19 @@ function lastField(raw: string, field: string): string {
 
 // The title Claude Code keeps writing as a session goes on, and the one they gave it (/rename); older versions wrote a
 // summary line.
-const CLAUDE_TITLE = /"type"\s*:\s*"(custom-title|ai-title|summary)"/
-const titleIn = (raw: string): string => lastField(raw, 'customTitle') || lastField(raw, 'aiTitle') || lastSummary(raw)
-/** The text of the last `{"type":"summary","summary":…}` line (not a field of that name in something else). */
-function lastSummary(raw: string): string {
-  let last = ''
-  for (const m of raw.matchAll(/"type"\s*:\s*"summary"\s*,\s*"summary"\s*:\s*"((?:[^"\\]|\\.){1,2000})"/g)) last = m[1]
-  try {
-    return last ? String(JSON.parse(`"${last}"`)) : ''
-  } catch {
-    return ''
-  }
-}
+const CLAUDE_TITLE = formatPattern(claudeFormat.titles.foundInTail)
+const SUMMARY = formatPattern(claudeFormat.titles.summary)
+const CUSTOM_TITLE = titleFields(claudeFormat.titles.customFields)
+const GENERATED_TITLE = titleFields(claudeFormat.titles.generatedFields)
+const customTitle = (raw: string): string => lastTitle(raw, CUSTOM_TITLE)
+const titleIn = (raw: string): string => lastTitle(raw, GENERATED_TITLE) || lastTitle(raw, SUMMARY)
 
-const SDK_ENTRYPOINT = /^sdk(?:-[\w-]+)?$/
-const SESSION_FILE_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const SDK_ENTRYPOINT = formatPattern(claudeFormat.text.sdkEntrypoint)
+const SESSION_FILE_ID = formatPattern(storage.sessionId)
 
 /** Which session it was, where it worked, and how its own first prompt was given. */
 function claudeStart(lines: string[], file: string) {
-  const name = path.basename(file).replace(/\.jsonl$/i, '')
+  const name = sessionName(file)
   const named = SESSION_FILE_ID.test(name)
   const start = { id: name, cwd: undefined as string | undefined, first: '', entrypoint: '', sidechain: false, interactive: false }
   for (const line of lines) {
@@ -352,7 +266,7 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Sessi
   if (!start.first) return null
   // Its title as it is now: one they gave it (/rename), wherever it was written (Claude Code goes on writing its own
   // titles after it), else the one Claude Code wrote, else what was asked first.
-  const title = oneLine(withoutSecrets((lastField(tail.raw, 'customTitle') || lastField(head.raw, 'customTitle') || titleIn(tail.raw) || titleIn(head.raw) || start.first).slice(0, 2000)), TITLE_CHARS)
+  const title = oneLine(withoutSecrets((customTitle(tail.raw) || customTitle(head.raw) || titleIn(tail.raw) || titleIn(head.raw) || start.first).slice(0, 2000)), TITLE_CHARS)
   const asked = askedLine(start.first, title)
   return { id: start.id, title, ...(asked ? { asked } : {}), cwd: start.cwd, updatedAt: mtime }
 }
@@ -360,23 +274,27 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Sessi
 // List entries by file, as long as the file is the same: a list asked for again reads only what changed.
 const entries = new Map<string, { stamp: string; entry: SessionEntry | null }>()
 
-async function filesIn(dir: string, depth: number, match: RegExp): Promise<string[]> {
+async function filesIn(dir: string, depth: number): Promise<string[]> {
   const items = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
   const found: string[] = []
   for (const item of items) {
     const at = path.join(dir, item.name)
-    if (item.isDirectory() && depth > 0) found.push(...(await filesIn(at, depth - 1, match)))
-    else if (item.isFile() && match.test(item.name)) found.push(at)
+    if (item.isDirectory() && depth > 0) found.push(...(await filesIn(at, depth - 1)))
+    else if (item.isFile() && item.name.toLowerCase().endsWith(storage.extension.toLowerCase())) found.push(at)
   }
   return found
+}
+
+async function sessionFilesIn(home: string): Promise<string[]> {
+  return (await Promise.all(claudeProjectDirectories(home).map(directory => filesIn(directory, 1)))).flat()
 }
 
 /** A stopped interactive job can leave a session file containing only its title and agent name. */
 export async function claudeTitleOnlySessions(home: string, ids: ReadonlySet<string>): Promise<Set<string>> {
   const titles = new Set<string>()
   const other = new Set<string>()
-  for (const file of await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)) {
-    const id = path.basename(file, '.jsonl')
+  for (const file of await sessionFilesIn(home)) {
+    const id = sessionName(file)
     if (!ids.has(id)) continue
     const stat = await fs.stat(file).catch(() => null)
     const transcript = stat && stat.size > 0 && stat.size <= HEAD_BYTES
@@ -403,14 +321,15 @@ const pathKey = async (dir: string): Promise<string> => {
  * accounts' folders beside it, those that hold sessions.
  */
 export async function claudeHomes(): Promise<string[]> {
-  const inUse = claudeDir()
+  const inUse = claudeHome()
   const root = path.dirname(inUse)
   const beside = (await fs.readdir(root).catch(() => [] as string[])).filter((name) => HOME_NAME.test(name)).sort().map((name) => path.join(root, name))
   const found: { dir: string; key: string }[] = []
   for (const dir of [inUse, ...beside]) {
     const key = await pathKey(dir)
     if (found.some((home) => home.key === key)) continue
-    if (await fs.stat(path.join(dir, 'projects')).then((s) => s.isDirectory(), () => false)) found.push({ dir, key })
+    const projects = await Promise.all(claudeProjectDirectories(dir).map(directory => fs.stat(directory).then(s => s.isDirectory(), () => false)))
+    if (projects.some(Boolean)) found.push({ dir, key })
   }
   return found.map((home) => home.dir)
 }
@@ -421,8 +340,8 @@ export async function claudeHomes(): Promise<string[]> {
  */
 export async function claudeHasSession(id: string): Promise<boolean> {
   for (const home of await claudeHomes()) {
-    for (const file of await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)) {
-      if (path.basename(file, path.extname(file)) !== id) continue
+    for (const file of await sessionFilesIn(home)) {
+      if (sessionName(file) !== id) continue
       const stat = await fs.stat(file).catch(() => null)
       if (stat && stat.size > 0) return true
     }
@@ -443,7 +362,7 @@ export async function claudeLastSaid(id: string): Promise<string> {
   if (file && !(await fs.stat(file).then((stat) => stat.size > 0, () => false))) file = undefined
   if (!file) {
     for (const home of await claudeHomes()) {
-      file = (await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)).find((candidate) => path.basename(candidate, '.jsonl') === id)
+      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
       if (file) break
     }
     if (!file) return ''
@@ -473,7 +392,7 @@ export async function claudeLastSaid(id: string): Promise<string> {
  * CLAUDE_CODE_EFFORT_LEVEL); xhigh is saved" when a setting holds the effort; the default row reads "`Fable 5.2 (default)`". "Kept model as …"
  * is no pick. In each of the 36 the next answer used that model, and that effort where one was said.
  */
-const MODEL_PICKED = /^<local-command-stdout>\s*Set model to `([^`]+)`([^<]*)<\/local-command-stdout>$/
+const MODEL_PICKED = formatPattern(claudeFormat.text.modelPicked)
 
 /**
  * The model the person picked with this line of the session's file, and the effort when the line says one; null for any other line. The line is
@@ -482,7 +401,7 @@ const MODEL_PICKED = /^<local-command-stdout>\s*Set model to `([^`]+)`([^<]*)<\/
  */
 function modelPicked(r: Json): ModelInfo | null {
   const text = r.type === 'system' && r.subtype === 'local_command' ? str(r.content) : r.type === 'user' && isObject(r.message) ? textOf(r.message.content) : ''
-  if (!text.includes('Set model to')) return null
+  if (!text) return null
   // (Without the color codes a screen's line may carry.)
   const said = MODEL_PICKED.exec(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim())
   const model = said?.[1].replace(/\s*\(default\)\s*$/i, '').trim()
@@ -509,7 +428,7 @@ export async function claudeModel(id: string): Promise<ModelInfo | null> {
   if (file && !(await fs.stat(file).then((stat) => stat.size > 0, () => false))) file = undefined
   if (!file) {
     for (const home of await claudeHomes()) {
-      file = (await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)).find((candidate) => path.basename(candidate, '.jsonl') === id)
+      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
       if (file) break
     }
     if (!file) return null
@@ -543,7 +462,7 @@ async function modelAtEnd(file: string, size: number): Promise<ModelInfo | null 
       const model = str(r.message.model)
       if (!model || model.startsWith('<')) continue
       const effort = str(r.effort) || str(r.perTurnEffort)
-      const fast = isObject(r.message.usage) && r.message.usage.speed === 'fast'
+      const fast = claudeFormat.read.usage(r.message.usage).speed === 'fast'
       return { model, ...(effort ? { effort } : {}), ...(fast ? { fast } : {}) }
     }
     if (bytes >= size) break
@@ -560,7 +479,7 @@ export async function claudeWrittenAt(id: string): Promise<number | undefined> {
   if (file && !(await fs.stat(file).then((stat) => stat.isFile(), () => false))) file = undefined
   if (!file) {
     for (const home of await claudeHomes()) {
-      file = (await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)).find((candidate) => path.basename(candidate, '.jsonl') === id)
+      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
       if (file) break
     }
     if (!file) return undefined
@@ -568,6 +487,8 @@ export async function claudeWrittenAt(id: string): Promise<number | undefined> {
   }
   return (await fs.stat(file).catch(() => null))?.mtimeMs
 }
+
+const COST_MARKERS = claudeFormat.records.row.values.type['cost-state'].map(kind => JSON.stringify(kind))
 
 /** Claude's latest cost checkpoint is cumulative for this session. */
 export async function claudeSessionCost(id: string): Promise<import('./usage').ReportedCost | undefined> {
@@ -578,7 +499,7 @@ export async function claudeSessionCost(id: string): Promise<import('./usage').R
   for (const bytes of TAIL_BYTES) {
     const tail = await readEnd(file, size, 'tail', bytes)
     for (const line of tail.lines.reverse()) {
-      if (!line.includes('"cost-state"')) continue
+      if (!COST_MARKERS.some(marker => line.includes(marker))) continue
       const row = parse(line)
       if (row?.type !== 'cost-state' || row.sessionId !== id || typeof row.totalCostUSD !== 'number' || !Number.isFinite(row.totalCostUSD) || row.totalCostUSD < 0) continue
       return { currency: 'USD', amount: row.totalCostUSD, estimated: true, partial: row.hasUnknownModelCost === true }
@@ -603,14 +524,10 @@ const DETAIL_LINE_MOST = 8 * 1048576
 const DETAIL_MOST = 400_000
 // A thought with no words kept is told only when it took this long, in milliseconds.
 const THOUGHT_LEAST = 1_000
-const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
-// Monitor runs a command too, and watches what it prints.
-const RUNS = new Set(['Bash', 'PowerShell', 'Monitor'])
-const SEARCHES = new Set(['Grep', 'Glob'])
 // What Claude Code writes as the result of a command that was refused or interrupted.
-const REFUSED = /^(?:The user doesn't want|User rejected|The user rejected|Permission to use .{1,40} has been denied|\[Request interrupted)/i
+const REFUSED = formatPattern(claudeFormat.text.refused)
 // What it writes when the person stopped it with Esc (Stop, here too): the command was run, and cut short: it is told as stopped, not as refused.
-const INTERRUPTED = /^\[Request interrupted/i
+const INTERRUPTED = formatPattern(claudeFormat.text.interrupted)
 
 /** Where a line is in a session's file, in bytes. */
 interface Place {
@@ -695,15 +612,15 @@ const spanOf = (from: number, to: number): number | undefined => (from > 0 && to
 function toolName(name: string, input: Json): string {
   const connector = /^mcp__(.+?)__(.+)$/.exec(name)
   if (connector) return `${connector[1]}: ${connector[2]}`
-  if (name === 'Skill' && str(input.skill)) return `Skill: ${str(input.skill)}`
+  if (claudeFormat.tool(name) === 'skill' && str(input.skill)) return `Skill: ${str(input.skill)}`
   return name
 }
 
 /** What a command printed, as its result's line has it. */
 function printed(r: Json, block: Json, alone: boolean): string {
-  const result = r.toolUseResult
+  const result = claudeFormat.read.toolResult(r.toolUseResult)
   // The line's own account of the result, when the line is of this one result.
-  if (alone && isObject(result) && (typeof result.stdout === 'string' || typeof result.stderr === 'string')) {
+  if (alone && (typeof result.stdout === 'string' || typeof result.stderr === 'string')) {
     return [str(result.stdout), str(result.stderr)].filter((part) => part.trim()).join('\n')
   }
   return textOf(block.content)
@@ -761,30 +678,31 @@ function thought(state: Conversation, r: Json, block: Json, position: number, fi
 /** A tool Claude Code called: the entry it becomes, and what waits for its result. */
 function called(state: Conversation, block: Json, at: number): void {
   const name = str(block.name)
-  const input = isObject(block.input) ? block.input : {}
+  const input = claudeFormat.read.toolInput(block.input)
+  const group = claudeFormat.tool(name)
   const id = str(block.id)
   const wait = (entry?: LogEntry, subject?: string): void => {
     if (id) state.tools.set(id, { at, tool: name, ...(entry ? { entry } : {}), ...(subject ? { subject } : {}) })
   }
-  if (RUNS.has(name)) {
+  if (group === 'run') {
     if (str(input.command)) wait(push(state, 'command', str(input.command).slice(0, COMMAND_MOST), at, { status: 'running' }))
-  } else if (EDITS.has(name)) {
+  } else if (group === 'edit') {
     // Its result says whether it changed the file, and holds how.
     const file = str(input.file_path) || str(input.notebook_path)
     if (file) wait(push(state, 'files', `Changed 1 file: ${file}`, at, { paths: [file] }))
-  } else if (name === 'Read') {
+  } else if (group === 'read') {
     if (str(input.file_path)) read(state, str(input.file_path), at)
-  } else if (SEARCHES.has(name)) {
+  } else if (group === 'search') {
     if (str(input.pattern)) wait(step(state, 'search', str(input.pattern), at))
-  } else if (name === 'WebFetch' || name === 'WebSearch') {
+  } else if (group === 'web') {
     const what = str(input.url) || str(input.query)
     if (what) wait(step(state, 'web', what, at))
-  } else if (name === 'Agent') {
+  } else if (group === 'helper') {
     wait(step(state, 'helper', str(input.description) || 'A helper', at, { status: 'running' }))
-  } else if (name === 'TaskCreate') {
+  } else if (group === 'createTask') {
     // Its number comes with the result: it is on the checklist from then.
     if (str(input.subject)) wait(undefined, str(input.subject).slice(0, NAME_MOST))
-  } else if (name === 'TaskUpdate') {
+  } else if (group === 'updateTask') {
     const item = state.tasks.get(String(input.taskId))
     const to = str(input.status)
     if (to === 'deleted') state.tasks.delete(String(input.taskId))
@@ -805,10 +723,10 @@ function called(state: Conversation, block: Json, at: number): void {
 function ended(state: Conversation, call: string, waiting: Waiting, r: Json, block: Json, alone: boolean, at: number, place: Place | undefined): void {
   const failed = block.is_error === true
   const took = spanOf(waiting.at, at)
-  const result = alone && isObject(r.toolUseResult) ? r.toolUseResult : {}
-  if (waiting.tool === 'TaskCreate') {
+  const result = alone ? claudeFormat.read.toolResult(r.toolUseResult) : {}
+  if (claudeFormat.tool(waiting.tool) === 'createTask') {
     if (failed || !waiting.subject) return
-    const task = isObject(result.task) ? result.task : {}
+    const task = claudeFormat.read.resultTask(result.task)
     const number = typeof task.id === 'string' || typeof task.id === 'number' ? String(task.id) : /#(\d+)/.exec(textOf(block.content))?.[1]
     if (!number) return
     state.tasks.set(number, { text: waiting.subject, state: 'todo' })
@@ -890,14 +808,14 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
     if (!isObject(r.message)) return
     const place = places?.[index]
     const content = r.message.content
-    const blocks = Array.isArray(content) ? content.filter(isObject) : []
+    const blocks = blocksOf(content)
     if (r.type === 'user') {
       if (said(r)) {
         const words = theirWords(textOf(content))
         // Words that waited in the queue and then started this turn are this line.
         unqueue(state, words)
         // The pictures in it (one pasted, a screenshot), each read again from this line when the window shows it.
-        const pictures = place ? blocks.flatMap((block, position) => (isPicture(block) ? [`image:${place.offset}#${position}`] : [])) : []
+        const pictures = place ? blocks.flatMap((block, position) => (pictureSource(block) ? [`image:${place.offset}#${position}`] : [])) : []
         push(state, 'you', words.slice(0, WORDS_MOST), at, pictures.length ? { images: pictures } : {})
         for (const picture of pictures) state.places.set(picture, place as Place)
         return
@@ -921,7 +839,7 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
           const words = str(block.text).trim()
           if (words && !NOT_SAID.test(words)) push(state, 'agent', words.slice(0, WORDS_MOST), at)
         } else if (block.type === 'thinking') thought(state, r, block, position, thoughts++ === 0, at, place)
-        else if (block.type === 'tool_use' || block.type === 'server_tool_use') called(state, block, at)
+        else if (block.type === 'tool_use') called(state, block, at)
       })
     }
   })
@@ -986,7 +904,7 @@ async function readConversation(id: string, all: boolean): Promise<TaskHistory |
   }
   if (!file) {
     for (const home of await claudeHomes()) {
-      file = (await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)).find((candidate) => path.basename(candidate, '.jsonl') === id)
+      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
       if (file) break
     }
     if (!file) return null
@@ -1038,7 +956,11 @@ const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/we
 const PICTURE_LINE_MOST = 48 * 1048576
 
 /** A picture block in what the person said: its bytes are in the line, in base64. */
-const isPicture = (block: Json): boolean => block.type === 'image' && isObject(block.source) && block.source.type === 'base64' && PICTURE_TYPES.has(str(block.source.media_type)) && !!str(block.source.data)
+function pictureSource(block: Json): Json | undefined {
+  if (block.type !== 'image') return
+  const source = claudeFormat.read.picture(block.source)
+  if (source.type === 'base64' && PICTURE_TYPES.has(str(source.media_type)) && str(source.data)) return source
+}
 
 /**
  * A picture the person put in what they said (one pasted, a screenshot), read again from its line: `key` is the one its entry
@@ -1049,10 +971,9 @@ export async function claudePicture(id: string, key: string): Promise<{ type: st
   if (!Number.isInteger(position)) return null
   const r = await lineAt(id, key, PICTURE_LINE_MOST)
   if (!r || r.type !== 'user' || !isObject(r.message) || !Array.isArray(r.message.content)) return null
-  const block = r.message.content[position]
-  if (!isObject(block) || !isPicture(block)) return null
-  const source = block.source as Json
-  return { type: str(source.media_type), data: str(source.data) }
+  const block = blocksOf(r.message.content)[position]
+  const source = block && pictureSource(block)
+  return source ? { type: str(source.media_type), data: str(source.data) } : null
 }
 
 /**
@@ -1065,12 +986,12 @@ export async function claudeChange(id: string, more: string): Promise<string | n
   if (!key) return null
   const r = await lineAt(id, key)
   if (!r || r.type !== 'user' || !isObject(r.message) || !Array.isArray(r.message.content)) return null
-  const results = r.message.content.filter(isObject).filter((block) => block.type === 'tool_result')
+  const results = blocksOf(r.message.content).filter((block) => block.type === 'tool_result')
   const call = key.slice('file:'.length)
   // The line's own account of the result is of its one result: that one.
   if (results.length !== 1 || str(results[0].tool_use_id) !== call || results[0].is_error === true) return null
-  const result = isObject(r.toolUseResult) ? r.toolUseResult : {}
-  const patch = Array.isArray(result.structuredPatch) ? result.structuredPatch.filter(isObject) : []
+  const result = claudeFormat.read.toolResult(r.toolUseResult)
+  const patch = Array.isArray(result.structuredPatch) ? result.structuredPatch.filter(isObject).map(claudeFormat.read.patch) : []
   if (patch.length) {
     const number = (value: unknown): number => (typeof value === 'number' ? value : 0)
     return patch.map((hunk) => [`@@ -${number(hunk.oldStart)},${number(hunk.oldLines)} +${number(hunk.newStart)},${number(hunk.newLines)} @@`, ...(Array.isArray(hunk.lines) ? hunk.lines.map(str) : [])].join('\n')).join('\n')
@@ -1088,12 +1009,12 @@ export async function claudeChange(id: string, more: string): Promise<string | n
 export async function claudeStep(id: string, more: string): Promise<string | null> {
   const r = await lineAt(id, more)
   if (!r || !isObject(r.message) || !Array.isArray(r.message.content)) return null
-  const blocks = r.message.content.filter(isObject)
+  const blocks = blocksOf(r.message.content)
   const thinking = /^think:(.+):(\d+)$/.exec(more)
   let text = ''
   if (thinking) {
-    const block = r.message.content[Number(thinking[2])]
-    if (str(r.uuid) !== thinking[1] || !isObject(block) || block.type !== 'thinking') return null
+    const block = blocks[Number(thinking[2])]
+    if (str(r.uuid) !== thinking[1] || block?.type !== 'thinking') return null
     text = str(block.thinking)
   } else {
     const results = blocks.filter((block) => block.type === 'tool_result')
@@ -1110,7 +1031,7 @@ export async function claudeStep(id: string, more: string): Promise<string | nul
  */
 export async function claudeSessionListing(limit = 100, reported?: ReadonlySet<string>) {
   const files: string[] = []
-  for (const home of await claudeHomes()) files.push(...(await filesIn(path.join(home, 'projects'), 1, /\.jsonl$/i)))
+  for (const home of await claudeHomes()) files.push(...(await sessionFilesIn(home)))
   const stated = (
     await Promise.all(
       files.map(async (file) => {
@@ -1128,7 +1049,7 @@ export async function claudeSessionListing(limit = 100, reported?: ReadonlySet<s
     const recent = index < SCANNED && found.length < limit
     if (!recent && !reported?.size) break
     // Classify live rows even when their transcripts fall outside the saved list.
-    if (!recent && !reported?.has(path.basename(c.file).replace(/\.jsonl$/i, ''))) continue
+    if (!recent && !reported?.has(sessionName(c.file))) continue
     const stamp = `${c.size}:${Math.round(c.mtime)}`
     let entry = entries.get(c.file)?.stamp === stamp ? entries.get(c.file)!.entry : undefined
     if (entry === undefined) {

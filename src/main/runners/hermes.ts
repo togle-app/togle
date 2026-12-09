@@ -31,8 +31,9 @@ import path from 'node:path'
 import type { LogEntry, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
 import { exists, lines } from './acp'
-import { askedLine } from './claude-sessions'
+import { askedLine } from './session-text'
 import { hermesEntries, hermesModel } from './hermes-history'
+import { escapePattern, hermesFormat } from './session-formats'
 import { lastTurns } from './history-turns'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
 import { hermesHistoryUsage, hermesPlan, hermesSessionUsage } from './usage'
@@ -96,9 +97,13 @@ export interface StoredRow {
  * `local` by an older Hermes: the two list the same sessions), the terminal screen (`tui`) and the Desktop app (`desktop`). Its
  * messaging platforms and its scheduled jobs (`cron`) are not tasks of the person's, so they are not asked for.
  */
-const SCREEN_SOURCES = ['local', 'cli', 'tui', 'desktop'] as const
+const SCREEN_SOURCES = hermesFormat.listing.screenSources
 /** Where a session Togle starts with `hermes chat` is kept. */
-const STARTED_SOURCES = ['local', 'cli'] as const
+const STARTED_SOURCES = hermesFormat.listing.startedSources
+
+const columns = hermesFormat.listing.columns
+const listingHeader = new RegExp(`^\\s*(?:${escapePattern(columns.title)}|${escapePattern(columns.preview)})\\s+.*\\b${escapePattern(columns.active)}\\b.*\\b${escapePattern(columns.id)}\\s*$`)
+const titleColumn = new RegExp(`^\\s*${escapePattern(columns.title)}\\b`)
 
 const UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }
 
@@ -120,14 +125,14 @@ function ageOf(said: string, now: number): number {
  */
 export function parseSessionList(output: string, now = Date.now()): StoredRow[] {
   const rows = output.split(/\r?\n/)
-  const head = rows.findIndex((line) => /^\s*(Title|Preview)\s+.*\bLast Active\b.*\bID\s*$/.test(line))
+  const head = rows.findIndex(line => listingHeader.test(line))
   if (head < 0) return []
   const header = rows[head]
-  const workspace = header.indexOf('Workspace')
-  const preview = header.indexOf('Preview', 1)
-  const active = header.indexOf('Last Active')
-  const source = header.indexOf('Src')
-  const id = header.lastIndexOf('ID')
+  const workspace = header.indexOf(columns.workspace)
+  const preview = header.indexOf(columns.preview, 1)
+  const active = header.indexOf(columns.active)
+  const source = header.indexOf(columns.source)
+  const id = header.lastIndexOf(columns.id)
   // The first column ends where the next one starts, and the time where the source or the id does.
   const firstEnds = Math.min(...[workspace, preview, active].filter((at) => at > 0))
   const ageEnds = source > active ? source : id
@@ -140,10 +145,12 @@ export function parseSessionList(output: string, now = Date.now()): StoredRow[] 
     if (!key || cells.length <= id) continue
     const place = workspace > 0 ? cells.slice(workspace, active).join('').trim() : ''
     // With titles, a column of its own holds the start of the first message.
-    const said = preview > 0 && /^\s*Title\b/.test(header) ? cells.slice(preview, active).join('').trim() : ''
+    const said = preview > 0 && titleColumn.test(header) ? cells.slice(preview, active).join('').trim() : ''
     // A dash is how the list says a session has no title (or, with no titles, no first message): none.
     const first = cells.slice(0, firstEnds).join('').trim()
-    found.push({ id: key, title: first === '—' ? '' : first, ...(said && said !== '—' ? { preview: said } : {}), workspace: place === '—' ? '' : place, updatedAt: ageOf(cells.slice(active, ageEnds).join(''), now) })
+    const empty = hermesFormat.listing.empty
+    found.push({ id: key, title: first === empty ? '' : first, ...(said && said !== empty ? { preview: said } : {}),
+      workspace: place === empty ? '' : place, updatedAt: ageOf(cells.slice(active, ageEnds).join(''), now) })
   }
   return found
 }

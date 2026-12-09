@@ -11,16 +11,14 @@
 // over, the notice that the turn ended never came, and nothing said what ran. And one that waited on a monitor was shown as plain Idle,
 // with nothing said of what it waited for.
 import { promises as fs } from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { BackgroundShell } from '@shared/runner'
 import { isJob, type AgentRow } from './claude-job'
 import { oneLine } from './claude-requests'
-import { claudeTitleOnlySessions, withoutSecrets } from './claude-sessions'
-import { list, rec, text } from './jsonrpc'
-
-/** Where Claude Code keeps its own files: where its program is told to (CLAUDE_CONFIG_DIR), else ~/.claude. */
-export const claudeConfigDir = (env: NodeJS.ProcessEnv): string => env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+import { claudeTitleOnlySessions } from './claude-sessions'
+import { withoutSecrets } from './session-text'
+import { list, text } from './jsonrpc'
+import { claudeFormat } from './session-formats'
 
 async function readObject(file: string): Promise<Record<string, unknown> | null> {
   try {
@@ -32,13 +30,14 @@ async function readObject(file: string): Promise<Record<string, unknown> | null>
 }
 
 /** Hide the old job record once its original conversation is available on its own. */
-export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>, jobs = path.join(home, 'jobs')): Promise<AgentRow[]> {
+export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>,
+  jobs = path.join(home, claudeFormat.storage.jobDirectory)): Promise<AgentRow[]> {
   const running = new Set(rows.filter(row => row.pid).map(row => row.sessionId))
   const aliases = (await Promise.all(rows.map(async row => {
     if (row.pid || row.state !== 'stopped' || !row.sessionId || !isJob(row) || saved.has(row.sessionId) || running.has(row.sessionId)) return
-    const job = await readObject(path.join(jobs, row.id, 'state.json'))
-    const resumed = text(job?.resumeSessionId)
-    if (job?.state === 'stopped' && job.interactiveLineage === true && job.sessionId === row.sessionId &&
+    const job = claudeFormat.read.job(await readObject(path.join(jobs, row.id, claudeFormat.storage.jobStateFile)))
+    const resumed = text(job.resumeSessionId)
+    if (job.state === 'stopped' && job.interactiveLineage === true && job.sessionId === row.sessionId &&
       resumed && resumed !== row.sessionId && (running.has(resumed) || saved.has(resumed))) return { row, session: row.sessionId }
   }))).filter(row => row !== undefined)
   if (!aliases.length) return rows
@@ -49,8 +48,8 @@ export async function withoutStoppedAliases(home: string, rows: AgentRow[], save
 
 /** What a job's state file lists of one kind that still runs: `shell` (a command) or `monitor` (a watch that tells its agent when there is something). */
 function runningOf(state: Record<string, unknown> | null, kind: 'shell' | 'monitor'): BackgroundShell[] {
-  return list(state?.fan).flatMap((item): BackgroundShell[] => {
-    const entry = rec(item)
+  return list(claudeFormat.read.job(state).fan).flatMap((item): BackgroundShell[] => {
+    const entry = claudeFormat.read.backgroundWork(item)
     // One that has finished is not running: a finished item stays in the file with a doneAt (0 when its time is not told), and one still
     // running has none. Its command can hold a key or a password: it is shown without them, as every command of a task is.
     if (entry.kind !== kind || typeof entry.doneAt === 'number') return []
@@ -74,22 +73,24 @@ export const monitorsOf = (state: Record<string, unknown> | null): BackgroundShe
  * and there is no turn for Stop to end. A row is left as it was when the files cannot be read (another version of Claude Code, or
  * none of its files at hand).
  */
-export async function withShells(home: string, rows: AgentRow[], jobs = path.join(home, 'jobs')): Promise<AgentRow[]> {
+export async function withShells(home: string, rows: AgentRow[], jobs = path.join(home, claudeFormat.storage.jobDirectory)): Promise<AgentRow[]> {
   return Promise.all(
     rows.map(async (row) => {
       if (typeof row.pid !== 'number') return row
       try {
-        const registry = row.status === 'busy' ? await readObject(path.join(home, 'sessions', `${row.pid}.json`)) : null
-        const job = isJob(row) ? await readObject(path.join(jobs, row.id, 'state.json')) : null
+        const native = row.status === 'busy' ? await readObject(path.join(home, claudeFormat.storage.registryDirectory, `${row.pid}.json`)) : null
+        const registry = native && claudeFormat.read.registry(native)
+        const job = isJob(row) ? await readObject(path.join(jobs, row.id, claudeFormat.storage.jobStateFile)) : null
+        const tempo = text(claudeFormat.read.job(job).tempo)
         const shells = shellsOf(job)
         const monitors = monitorsOf(job)
         // Told busy; idle with a shell by the program's record (without it, by the job's: its tempo is idle and a shell runs). A monitor that
         // runs is something the agent waits on: not idle.
         const watching = monitors.length > 0 && row.status !== 'waiting'
-        const quiet = !watching && row.status === 'busy' && (registry ? registry.status === 'shell' : shells.length > 0 && text(job?.tempo) === 'idle')
+        const quiet = !watching && row.status === 'busy' && (registry ? registry.status === 'shell' : shells.length > 0 && tempo === 'idle')
         // Its turn is over when the list says idle, or the program's record says `shell` (or idle), or, with no record, the job's tempo is idle: only
         // the monitor keeps it busy, so there is no turn to stop.
-        const over = row.status === 'idle' || (registry ? registry.status === 'shell' || registry.status === 'idle' : text(job?.tempo) === 'idle')
+        const over = row.status === 'idle' || (registry ? registry.status === 'shell' || registry.status === 'idle' : tempo === 'idle')
         if (!quiet && !watching && !shells.length && !monitors.length) return row
         return { ...row, ...(quiet ? { status: 'shell' } : watching ? { status: 'busy' } : {}), ...(shells.length ? { shells } : {}), ...(monitors.length ? { monitors } : {}), ...(watching && over ? { turnOver: true } : {}) }
       } catch {

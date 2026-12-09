@@ -168,21 +168,47 @@ export function validLivePreview(report: Record<string, unknown>, since?: ChatCu
     history.recorded === false && history.earlier === undefined && Array.isArray(history.cursor) && history.cursor.length > 0)
 }
 
-/** A reply can open only the conversation the controller asked for. */
-export function isSessionReport(value: unknown, task: string, since?: ChatCursor | null): value is PhoneSessionReport {
-  if (!record(value) || value.kind !== 'session' || value.task !== task || value.queue !== undefined || !isUsage(value.usage) ||
+function isQueue(value: unknown): value is PhoneQueue {
+  return record(value) && historyId(value.revision) && typeof value.canSend === 'boolean' &&
+    Array.isArray(value.messages) && value.messages.length <= 20 && value.messages.every(message => words(message, 320)) &&
+    (value.note === undefined || (typeof value.note === 'string' && value.note.length <= 220))
+}
+
+function sessionReport(value: unknown, task: string, since?: ChatCursor | null,
+  phone?: Extract<PhoneQuery, { kind: 'session' }>): value is PhoneSessionReport {
+  if (!record(value) || value.kind !== 'session' || value.task !== task || !isUsage(value.usage) ||
+    (value.queue !== undefined && (!phone || !isQueue(value.queue))) ||
     !validChatUsageToken(value.usage, since) || !validLivePreview(value, since) ||
     !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
+  if (phone && phone.view !== 'chat' && value.history !== undefined) return false
+  const maxMessage = phone && phone.view !== 'chat' ? 800 : 6_000
+  const maxReply = !phone || (phone.view === 'chat' && phone.longReplies) ? REMOTE_CHAT_REPLY_CHARS : maxMessage
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
-      (words(entry.text, entry.kind === 'agent' ? REMOTE_CHAT_REPLY_CHARS : 6_000) ||
-        (entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
+      (words(entry.text, entry.kind === 'agent' ? maxReply : maxMessage) ||
+        (!phone && entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
       (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
       (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
       (entry.at === undefined || timestamp(entry.at)) &&
       (entry.replyTo === undefined || (entry.kind === 'you' && words(entry.replyTo, 200))) &&
       (entry.delivery === undefined || (entry.kind === 'you' && (entry.delivery === 'sent' || entry.delivery === 'delivered'))))
+}
+
+/** A reply can open only the conversation the controller asked for. */
+export function isSessionReport(value: unknown, task: string, since?: ChatCursor | null): value is PhoneSessionReport {
+  return sessionReport(value, task, since)
+}
+
+/** Phones and desktops read the same report, with the phone's requested page and limits. */
+export function isPhoneReport(value: unknown, query: PhoneQuery, since?: ChatCursor | null): value is PhoneSessionReport | PhoneUsageReport {
+  if (query.kind === 'usage') return isUsageReport(value)
+  if (!sessionReport(value, query.task, since, query)) return false
+  const { history } = value
+  const older = query.older
+  if (!older) return history?.before === undefined
+  return history?.session === older.session && history.recorded === older.recorded &&
+    history.before === older.before && history.earlier !== older.before
 }
 
 /** Expand compact references against the cursor sent with this read. */

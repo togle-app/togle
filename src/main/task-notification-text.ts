@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from 'node:util'
 import type { Tokens } from 'marked'
 import { richDocument, richPreview } from '@shared/rich-text'
 import type { LogEntry, TaskNotice } from '@shared/runner'
-import { withoutSecrets } from './runners/claude-sessions'
+import { withoutSecrets } from './runners/session-text'
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 const filler = /^(?:done|finished|completed|all done|ran it|here you go|here(?:’s|'s| is) (?:the |my )?(?:summary|result|update)|summary|results?|changes)[.!:\s]*$/i

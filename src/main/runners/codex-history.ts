@@ -5,9 +5,10 @@
 import type { LogEntry } from '@shared/runner'
 import { codexQuestionReplies, type CodexQuestion } from '@shared/codex-questions'
 import { withQuote } from '@shared/quote'
-import { list, rec, text } from './jsonrpc'
+import { list, text } from './jsonrpc'
 import { unwrapShell } from './process-tree'
 import { codexUserMessage } from './codex-pictures'
+import { codexFormat } from './session-formats'
 
 type Json = Record<string, unknown>
 
@@ -36,12 +37,12 @@ function stable(value: string): number {
 /** Requests live in agent messages independently of blocking tool requests. A reply from any client settles
  * only the question IDs it actually answered. An older turn cannot reopen a prompt. */
 export function pendingCodexQuestions(turns: unknown[]): CodexQuestion[] {
-  const active = turns.map(rec).find(turn => turn.status === 'inProgress')
+  const active = turns.map(codexFormat.read.turn).find(turn => turn.status === 'inProgress')
   const pending = new Map<string, CodexQuestion>()
-  for (const item of list(active?.items).map(rec)) {
+  for (const item of list(active?.items).map(codexFormat.read.item)) {
     if (item.type === 'agentMessage' && text(item.id)) {
       list(item.questions).forEach((raw, index) => {
-        const q = rec(raw)
+        const q = codexFormat.read.question(raw)
         const title = text(q.title).trim()
         if (!title) return
         const id = JSON.stringify(['request_user_input_async', item.id, index])
@@ -58,7 +59,7 @@ export function pendingCodexQuestions(turns: unknown[]): CodexQuestion[] {
 
 /** The words of a thought: its summary and its text, each a list of words or of parts that hold words. */
 function thoughtWords(item: Json): string {
-  const words = (part: unknown): string => (typeof part === 'string' ? part : text(rec(part).text))
+  const words = (part: unknown): string => (typeof part === 'string' ? part : text(codexFormat.read.contentPart(part).text))
   return [...list(item.summary), ...list(item.content)].map(words).filter((part) => part.trim()).join('\n\n').trim()
 }
 
@@ -84,9 +85,9 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
     details.set(key, start ? words.slice(0, DETAIL_MOST) : words.slice(-DETAIL_MOST))
     return key
   }
-  for (const turn of turns.map(rec)) {
+  for (const turn of turns.map(codexFormat.read.turn)) {
     const turnAt = typeof turn.startedAt === 'number' ? turn.startedAt * 1000 : 0
-    list(turn.items).map(rec).forEach((item, index) => {
+    list(turn.items).map(codexFormat.read.item).forEach((item, index) => {
       const key = text(item.id)
       const id = stable(key || `${text(turn.id)}:${index}`)
       const at = typeof item.startedAtMs === 'number' ? item.startedAtMs : turnAt
@@ -116,14 +117,14 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
         }
         case 'fileChange': {
           // Each file with how it changed, kept by its place among the files that have a path (the list the window shows).
-          const changes = list(item.changes).map(rec).filter((change) => text(change.path))
+          const changes = list(item.changes).map(codexFormat.read.change).filter((change) => text(change.path))
           if (!changes.length || text(item.status) !== 'completed') break
           const paths = changes.map((change) => text(change.path)).slice(0, 200)
           let opens = false
           paths.forEach((_, index) => {
             const change = changes[index]
             const raw = text(change.diff)
-            const how = text(rec(change.kind).type)
+            const how = text(change.how)
             // A file made or removed is told as its whole text, without the marks of a change: each line is added, or taken out.
             const marked = /^(?:@@|---|diff )/.test(raw) || !raw ? raw : how === 'add' ? addedLines(raw) : how === 'delete' ? raw.replace(/\n$/, '').split('\n').map((line) => `-${line}`).join('\n') : raw
             if (keep(`${key}#${index}`, marked, true)) opens = true
@@ -147,7 +148,7 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
           break
         }
         case 'webSearch': {
-          const action = rec(item.action)
+          const action = codexFormat.read.commandAction(item.action)
           const what = text(item.query).trim() || text(action.url).trim() || text(action.query).trim()
           if (what) entries.push({ id, at, kind: 'step', step: 'web', text: what.slice(0, NAME_MOST), ...timed })
           break
@@ -178,6 +179,6 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
 
 /** The turns of an answer to `thread/turns/list`, newest first as the server gives them, and where the older ones go on. */
 export function turnsOf(answer: unknown): { turns: unknown[]; next: string | null } {
-  const found = rec(answer)
+  const found = codexFormat.read.page(answer)
   return { turns: list(found.data), next: text(found.nextCursor) || null }
 }

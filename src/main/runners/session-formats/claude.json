@@ -1,0 +1,322 @@
+{
+  "storage": {
+    "homeEnvironment": "CLAUDE_CONFIG_DIR",
+    "homeDirectory": ".claude",
+    "otherHomes": {
+      "source": "^\\.claude(?:[-_.][\\p{L}\\p{N}][\\p{L}\\p{N}._-]*)?$",
+      "flags": "iu"
+    },
+    "projectDirectories": ["projects"],
+    "registryDirectory": "sessions",
+    "jobDirectory": "jobs",
+    "jobStateFile": "state.json",
+    "extension": ".jsonl",
+    "sessionId": {
+      "source": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$",
+      "flags": "i"
+    },
+    "usageFile": {
+      "source": "^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\\.jsonl$",
+      "flags": "i"
+    },
+    "helperDirectory": "subagents",
+    "helperFile": {
+      "source": "^agent-[\\w-]+\\.jsonl$",
+      "flags": "i"
+    }
+  },
+  "titles": {
+    "customFields": ["customTitle"],
+    "generatedFields": ["aiTitle"],
+    "foundInTail": {
+      "source": "\"type\"\\s*:\\s*\"(custom-title|ai-title|summary)\"",
+      "flags": ""
+    },
+    "summary": {
+      "source": "\"type\"\\s*:\\s*\"summary\"\\s*,\\s*\"summary\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.){1,2000})\"",
+      "flags": "g"
+    }
+  },
+  "text": {
+    "injected": {
+      "source": "<(system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)>[\\s\\S]*?<\\/\\1>",
+      "flags": "g"
+    },
+    "ignoredReply": {
+      "source": "^\\[Request interrupted by user[^\\]]*\\]$|^No response requested\\.?$",
+      "flags": ""
+    },
+    "helperMessageStart": {
+      "source": "^<agent-message from=\"[^\"\\r\\n]+\">\\r?\\n",
+      "flags": ""
+    },
+    "helperMessageEnd": "\n</agent-message>",
+    "pasted": {
+      "source": "\\n{0,3}<pasted_content\\b([^>]*)>\\n?([\\s\\S]*?)\\n?<\\/pasted_content\\b(?:\\1)?>\\n{0,2}",
+      "flags": "g"
+    },
+    "pasteTags": {
+      "source": "<\\/?pasted_content[^>]*>",
+      "flags": "g"
+    },
+    "commandArgs": {
+      "source": "<command-args>([\\s\\S]*?)<\\/command-args>",
+      "flags": ""
+    },
+    "commandName": {
+      "source": "<command-name>\\s*([^<]*?)\\s*<\\/command-name>",
+      "flags": ""
+    },
+    "sdkEntrypoint": {
+      "source": "^sdk(?:-[\\w-]+)?$",
+      "flags": ""
+    },
+    "modelPicked": {
+      "source": "^<local-command-stdout>\\s*Set model to `([^`]+)`([^<]*)<\\/local-command-stdout>$",
+      "flags": ""
+    },
+    "interrupted": {
+      "source": "^\\[Request interrupted",
+      "flags": "i"
+    },
+    "refused": {
+      "source": "^(?:The user doesn't want|User rejected|The user rejected|Permission to use .{1,40} has been denied|\\[Request interrupted)",
+      "flags": "i"
+    }
+  },
+  "tools": {
+    "run": ["Bash","PowerShell","Monitor"],
+    "edit": ["Edit","Write","MultiEdit","NotebookEdit"],
+    "read": ["Read"],
+    "search": ["Grep","Glob"],
+    "web": ["WebFetch","WebSearch"],
+    "helper": ["Agent"],
+    "createTask": ["TaskCreate"],
+    "updateTask": ["TaskUpdate"],
+    "skill": ["Skill"]
+  },
+  "records": {
+    "agentRow": {
+      "fields": {
+        "id": "id",
+        "sessionId": "sessionId",
+        "cwd": "cwd",
+        "kind": "kind",
+        "status": "status",
+        "state": "state",
+        "pid": "pid",
+        "name": "name",
+        "waitingFor": "waitingFor",
+        "startedAt": "startedAt"
+      },
+      "values": {
+        "kind": { "background": ["background"] },
+        "status": { "busy": ["busy"], "waiting": ["waiting"], "idle": ["idle"], "shell": ["shell"] },
+        "state": { "failed": ["failed"], "stopped": ["stopped"] }
+      }
+    },
+    "registry": {
+      "fields": { "status": "status" },
+      "values": { "status": { "shell": ["shell"], "idle": ["idle"] } }
+    },
+    "job": {
+      "fields": {
+        "resumeSessionId": "resumeSessionId",
+        "interactiveLineage": "interactiveLineage",
+        "sessionId": "sessionId",
+        "state": "state",
+        "tempo": "tempo",
+        "fan": "fan"
+      },
+      "values": { "state": { "stopped": ["stopped"] }, "tempo": { "idle": ["idle"] } }
+    },
+    "backgroundWork": {
+      "fields": { "id": "id", "kind": "kind", "label": "label", "startedAt": "startedAt", "doneAt": "doneAt" },
+      "values": { "kind": { "shell": ["shell"], "monitor": ["monitor"] } }
+    },
+    "row": {
+      "fields": {
+        "type": "type",
+        "uuid": "uuid",
+        "timestamp": "timestamp",
+        "sessionId": "sessionId",
+        "cwd": "cwd",
+        "entrypoint": "entrypoint",
+        "message": "message",
+        "isMeta": "isMeta",
+        "isSidechain": "isSidechain",
+        "isCompactSummary": "isCompactSummary",
+        "origin": "origin",
+        "attachment": "attachment",
+        "operation": "operation",
+        "reason": "reason",
+        "content": "content",
+        "subtype": "subtype",
+        "toolUseResult": "toolUseResult",
+        "thinkingDurationMs": "thinkingDurationMs",
+        "effort": "effort",
+        "perTurnEffort": "perTurnEffort",
+        "totalCostUSD": "totalCostUSD",
+        "hasUnknownModelCost": "hasUnknownModelCost"
+      },
+      "values": {
+        "type": {
+          "user": ["user"],
+          "assistant": ["assistant"],
+          "attachment": ["attachment"],
+          "queue-operation": ["queue-operation"],
+          "system": ["system"],
+          "agent-name": ["agent-name"],
+          "ai-title": ["ai-title"],
+          "custom-title": ["custom-title"],
+          "summary": ["summary"],
+          "cost-state": ["cost-state"]
+        },
+        "operation": {
+          "enqueue": ["enqueue"],
+          "popAll": ["popAll"],
+          "remove": ["remove"]
+        },
+        "reason": {
+          "absorbed_mid_turn": ["absorbed_mid_turn"]
+        },
+        "subtype": {
+          "local_command": ["local_command"]
+        }
+      }
+    },
+    "message": {
+      "fields": {
+        "id": "id",
+        "model": "model",
+        "content": "content",
+        "usage": "usage"
+      }
+    },
+    "origin": {
+      "fields": {
+        "kind": "kind"
+      },
+      "values": {
+        "kind": {
+          "human": ["human"]
+        }
+      }
+    },
+    "attachment": {
+      "fields": {
+        "type": "type",
+        "commandMode": "commandMode",
+        "origin": "origin",
+        "prompt": "prompt"
+      },
+      "values": {
+        "type": {
+          "queued_command": ["queued_command"]
+        },
+        "commandMode": {
+          "prompt": ["prompt"]
+        }
+      }
+    },
+    "block": {
+      "fields": {
+        "type": "type",
+        "text": "text",
+        "thinking": "thinking",
+        "id": "id",
+        "name": "name",
+        "input": "input",
+        "content": "content",
+        "tool_use_id": "tool_use_id",
+        "is_error": "is_error",
+        "source": "source"
+      },
+      "values": {
+        "type": {
+          "text": ["text"],
+          "thinking": ["thinking"],
+          "image": ["image"],
+          "tool_result": ["tool_result"],
+          "tool_use": ["tool_use","server_tool_use"]
+        }
+      }
+    },
+    "picture": {
+      "fields": {
+        "type": "type",
+        "media_type": "media_type",
+        "data": "data"
+      },
+      "values": {
+        "type": {
+          "base64": ["base64"]
+        }
+      }
+    },
+    "toolInput": {
+      "fields": {
+        "command": "command",
+        "file_path": "file_path",
+        "notebook_path": "notebook_path",
+        "pattern": "pattern",
+        "url": "url",
+        "query": "query",
+        "description": "description",
+        "subject": "subject",
+        "taskId": "taskId",
+        "status": "status",
+        "skill": "skill"
+      },
+      "values": {
+        "status": {
+          "deleted": ["deleted"],
+          "completed": ["completed"],
+          "in_progress": ["in_progress"],
+          "pending": ["pending"]
+        }
+      }
+    },
+    "toolResult": {
+      "fields": {
+        "stdout": "stdout",
+        "stderr": "stderr",
+        "task": "task",
+        "structuredPatch": "structuredPatch",
+        "type": "type",
+        "content": "content",
+        "isAsync": "isAsync",
+        "durationMs": "durationMs",
+        "durationSeconds": "durationSeconds"
+      },
+      "values": {
+        "type": {
+          "create": ["create"]
+        }
+      }
+    },
+    "resultTask": {
+      "fields": {
+        "id": "id"
+      }
+    },
+    "patch": {
+      "fields": {
+        "oldStart": "oldStart",
+        "oldLines": "oldLines",
+        "newStart": "newStart",
+        "newLines": "newLines",
+        "lines": "lines"
+      }
+    },
+    "usage": {
+      "fields": {
+        "speed": "speed",
+        "input_tokens": "input_tokens",
+        "output_tokens": "output_tokens",
+        "cache_creation_input_tokens": "cache_creation_input_tokens",
+        "cache_read_input_tokens": "cache_read_input_tokens"
+      }
+    }
+  }
+}

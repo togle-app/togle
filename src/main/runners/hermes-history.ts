@@ -4,11 +4,12 @@
 import type { LogEntry, ModelInfo, PlanItem } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
 import { list, rec, text } from './jsonrpc'
+import { formatPattern, hermesFormat } from './session-formats'
 
 const WORDS_MOST = 20_000
 // A line the person typed while a turn worked is kept as a user message wrapped in marks (Hermes put it in the turn at its next tool, and did
 // not start a turn of its own for it: measured on 0.22.5): their words are between the marks.
-const STEERED = /^\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]$/
+const STEERED = formatPattern(hermesFormat.text.steered)
 const COMMAND_MOST = 2_000
 const NAME_MOST = 300
 // The most of what one command printed, or of one thought, kept to be opened (its end), and the most kept of a whole session:
@@ -17,17 +18,6 @@ const DETAIL_MOST = 400_000
 const DETAILS_MOST = 6 * 1048576
 // The most files one run of reads names.
 const READS_MOST = 60
-// Hermes's tools by name: those that run a command, the one that runs code, those that change a file, and the
-// ones told as a step of their own kind. Any other tool is told by its name.
-const RUNS = new Set(['terminal', 'shell', 'bash', 'execute_command', 'run_command'])
-const CODE = new Set(['execute_code'])
-const EDITS = new Set(['write_file', 'patch', 'edit_file', 'file_edit', 'apply_patch', 'str_replace', 'create_file'])
-const READS = new Set(['read_file'])
-const SEARCHES = new Set(['search_files', 'session_search'])
-const WEB = new Set(['web_search', 'web_extract'])
-const PLANS = new Set(['todo_list'])
-// Rows Hermes keeps for itself, not for the person to read.
-const NOT_SHOWN = new Set(['hidden', 'internal_notification', 'model_switch', 'process_complete'])
 
 /**
  * The model a Hermes session runs on and the effort it asks for, from its export: the row's `model`, and the `effort` of the `reasoning_config`
@@ -35,17 +25,9 @@ const NOT_SHOWN = new Set(['hidden', 'internal_notification', 'model_switch', 'p
  * objects. Null when the export tells neither.
  */
 export function hermesModel(session: unknown): ModelInfo | null {
-  const object = (value: unknown): Record<string, unknown> => {
-    if (typeof value !== 'string') return rec(value)
-    try {
-      return rec(JSON.parse(value))
-    } catch {
-      return {}
-    }
-  }
-  const row = rec(session)
-  const config = object(row.model_config)
-  const reasoning = object(config.reasoning_config)
+  const row = hermesFormat.read.session(session)
+  const config = hermesFormat.read.model(objectOf(row.model_config))
+  const reasoning = hermesFormat.read.reasoning(objectOf(config.reasoning_config))
   const model = text(row.model) || text(config.model)
   const effort = reasoning.enabled === false ? 'off' : text(reasoning.effort)
   return model || effort ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : null
@@ -54,7 +36,7 @@ export function hermesModel(session: unknown): ModelInfo | null {
 /** The words of a message: its text, or the text parts of a list of parts. */
 function wordsOf(content: unknown): string {
   if (typeof content === 'string') return content
-  return list(content).map(rec).filter((part) => part.type === 'text').map((part) => text(part.text)).join('\n')
+  return list(content).map(hermesFormat.read.contentPart).filter((part) => part.type === 'text').map((part) => text(part.text)).join('\n')
 }
 
 /** What a tool call was given or what a tool answered, when it is a JSON object. */
@@ -82,7 +64,7 @@ function callsOf(value: unknown): unknown[] {
 function planOf(todos: unknown): PlanItem[] {
   return tidyPlan(
     list(todos)
-      .map(rec)
+      .map(hermesFormat.read.todo)
       .filter((item) => text(item.content).trim() && text(item.status) !== 'cancelled')
       .map((item): PlanItem => ({ text: text(item.content).trim().slice(0, NAME_MOST), state: text(item.status) === 'completed' ? 'done' : text(item.status) === 'in_progress' ? 'doing' : 'todo' }))
   )
@@ -108,9 +90,9 @@ const addedLines = (whole: string): string => whole.replace(/\r\n?/g, '\n').repl
  * by the key the step carries in `more`.
  */
 export function hermesEntries(session: unknown, details?: Map<string, string>): LogEntry[] {
-  const rows = list(rec(session).messages)
-    .map(rec)
-    .filter((row) => row.active !== 0 && row.active !== false && !row._compressed_summary && !NOT_SHOWN.has(text(row.display_kind)))
+  const rows = list(hermesFormat.read.session(session).messages)
+    .map(hermesFormat.read.row)
+    .filter((row) => row.active !== 0 && row.active !== false && !row._compressed_summary && row.display_kind !== 'hidden')
     // In the order Hermes wrote them: a row's time can be before the row that came first.
     .sort((a, b) => (typeof a.id === 'number' && typeof b.id === 'number' ? a.id - b.id : 0))
   const entries: LogEntry[] = []
@@ -130,32 +112,33 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
       const kept = wordsOf(row.content).trim()
       const words = STEERED.exec(kept)?.[1]?.trim() ?? kept
       // What Hermes adds to a turn of its own is marked "[System:": not the person's words.
-      if (words && !words.startsWith('[System:')) entries.push({ id, at, kind: 'you', text: words.slice(0, WORDS_MOST) })
+      if (words && !words.startsWith(hermesFormat.text.systemPrefix)) entries.push({ id, at, kind: 'you', text: words.slice(0, WORDS_MOST) })
     } else if (role === 'assistant') {
       // Its thinking comes before what it then says or does. Hermes keeps the words, and no time for them.
       const more = keep(`think:${id}`, text(row.reasoning))
       if (more) entries.push({ id: id + 98, at, kind: 'step', step: 'think', text: '', more })
       const words = wordsOf(row.content).trim()
       if (words) entries.push({ id, at, kind: 'agent', text: words.slice(0, WORDS_MOST) })
-      callsOf(row.tool_calls).map(rec).slice(0, 90).forEach((call, index) => {
-        const tool = rec(call.function)
+      callsOf(row.tool_calls).map(hermesFormat.read.call).slice(0, 90).forEach((call, index) => {
+        const tool = hermesFormat.read.tool(call.function)
         const name = text(tool.name)
-        const given = objectOf(tool.arguments)
+        const group = hermesFormat.tool(name)
+        const given = hermesFormat.read.toolInput(objectOf(tool.arguments))
         const own = id + 1 + index
         const wait = (entry: LogEntry): void => {
           entries.push(entry)
           if (text(call.id)) waiting.set(text(call.id), { entry, at, tool: name })
         }
-        if (RUNS.has(name) && text(given.command)) wait({ id: own, at, kind: 'command', text: text(given.command).slice(0, COMMAND_MOST), status: 'running' })
-        else if (CODE.has(name) && text(given.code).trim()) wait({ id: own, at, kind: 'step', step: 'code', text: text(given.code).trim().slice(0, COMMAND_MOST), status: 'running' })
-        else if (EDITS.has(name)) {
+        if (group === 'run' && text(given.command)) wait({ id: own, at, kind: 'command', text: text(given.command).slice(0, COMMAND_MOST), status: 'running' })
+        else if (group === 'code' && text(given.code).trim()) wait({ id: own, at, kind: 'step', step: 'code', text: text(given.code).trim().slice(0, COMMAND_MOST), status: 'running' })
+        else if (group === 'edit') {
           // Its row says whether it changed the file, and how (a patch's diff; for a file written, what was written).
           const file = text(given.path) || text(given.file_path) || text(given.filename)
           if (!file) return
           const entry: LogEntry = { id: own, at, kind: 'files', text: `Changed 1 file: ${file}`, paths: [file] }
           entries.push(entry)
           if (text(call.id)) waiting.set(text(call.id), { entry, at, tool: name, ...(typeof given.content === 'string' ? { written: given.content } : {}) })
-        } else if (READS.has(name)) {
+        } else if (group === 'read') {
           // Several reads one after another are one step that names them all.
           const file = text(given.path)
           const before = last()
@@ -163,13 +146,13 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
           if (before?.kind === 'step' && before.step === 'read' && before.paths && before.paths.length < READS_MOST) {
             if (!before.paths.includes(file)) before.paths.push(file)
           } else entries.push({ id: own, at, kind: 'step', step: 'read', text: file.slice(0, NAME_MOST), paths: [file] })
-        } else if (SEARCHES.has(name)) {
+        } else if (group === 'search') {
           const what = text(given.pattern) || text(given.query)
           if (what) wait({ id: own, at, kind: 'step', step: 'search', text: what.slice(0, NAME_MOST) })
-        } else if (WEB.has(name)) {
+        } else if (group === 'web') {
           const what = text(given.query) || text(list(given.urls)[0])
           if (what) wait({ id: own, at, kind: 'step', step: 'web', text: what.slice(0, NAME_MOST) })
-        } else if (PLANS.has(name)) {
+        } else if (group === 'plan') {
           // The list as it was given; its row then says how it stands in all.
           // The list as it was given.
           const plan = planOf(given.todos)
@@ -189,8 +172,8 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
       waiting.delete(text(row.tool_call_id))
       const { entry } = held
       const said = wordsOf(row.content)
+      const result = hermesFormat.read.result(objectOf(said))
       if (entry.kind === 'files') {
-        const result = objectOf(said)
         // A change that failed changed nothing: it is not opened to a change that did not happen.
         if (result.error || result.success === false || result.stale_write_blocked) {
           entry.status = 'failed'
@@ -201,7 +184,6 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
         if (more) entry.more = text(row.tool_call_id)
         return
       }
-      const result = objectOf(said)
       const failed = (typeof result.exit_code === 'number' && result.exit_code !== 0) || !!result.error
       // How long it took: what the tool says itself, else from the call to its row, when their times are in order.
       const told = typeof result.duration_seconds === 'number' && result.duration_seconds >= 0 ? result.duration_seconds * 1000 : held.at > 0 && at >= held.at ? at - held.at : undefined

@@ -1,0 +1,138 @@
+{
+  "listing": {
+    "screenSources": ["local","cli","tui","desktop"],
+    "startedSources": ["local","cli"],
+    "columns": {
+      "title": "Title",
+      "preview": "Preview",
+      "workspace": "Workspace",
+      "active": "Last Active",
+      "source": "Src",
+      "id": "ID"
+    },
+    "empty": "—"
+  },
+  "text": {
+    "steered": {
+      "source": "^\\[OUT-OF-BAND USER MESSAGE[^\\]]*\\]\\s*([\\s\\S]*?)\\s*\\[\\/OUT-OF-BAND USER MESSAGE\\]$",
+      "flags": ""
+    },
+    "systemPrefix": "[System:"
+  },
+  "tools": {
+    "run": ["terminal","shell","bash","execute_command","run_command"],
+    "code": ["execute_code"],
+    "edit": ["write_file","patch","edit_file","file_edit","apply_patch","str_replace","create_file"],
+    "read": ["read_file"],
+    "search": ["search_files","session_search"],
+    "web": ["web_search","web_extract"],
+    "plan": ["todo_list"]
+  },
+  "records": {
+    "session": {
+      "fields": {
+        "messages": "messages",
+        "model": "model",
+        "model_config": "model_config"
+      }
+    },
+    "model": {
+      "fields": {
+        "model": "model",
+        "reasoning_config": "reasoning_config"
+      }
+    },
+    "reasoning": {
+      "fields": {
+        "enabled": "enabled",
+        "effort": "effort"
+      }
+    },
+    "row": {
+      "fields": {
+        "id": "id",
+        "timestamp": "timestamp",
+        "role": "role",
+        "active": "active",
+        "_compressed_summary": "_compressed_summary",
+        "display_kind": "display_kind",
+        "content": "content",
+        "reasoning": "reasoning",
+        "tool_calls": "tool_calls",
+        "tool_call_id": "tool_call_id"
+      },
+      "values": {
+        "role": {
+          "user": ["user"],
+          "assistant": ["assistant"],
+          "tool": ["tool"]
+        },
+        "display_kind": {
+          "hidden": ["hidden","internal_notification","model_switch","process_complete"]
+        }
+      }
+    },
+    "contentPart": {
+      "fields": {
+        "type": "type",
+        "text": "text"
+      },
+      "values": {
+        "type": {
+          "text": ["text"]
+        }
+      }
+    },
+    "call": {
+      "fields": {
+        "id": "id",
+        "function": "function"
+      }
+    },
+    "tool": {
+      "fields": {
+        "name": "name",
+        "arguments": "arguments"
+      }
+    },
+    "toolInput": {
+      "fields": {
+        "command": "command",
+        "code": "code",
+        "path": "path",
+        "file_path": "file_path",
+        "filename": "filename",
+        "content": "content",
+        "pattern": "pattern",
+        "query": "query",
+        "urls": "urls",
+        "todos": "todos"
+      }
+    },
+    "result": {
+      "fields": {
+        "error": "error",
+        "success": "success",
+        "stale_write_blocked": "stale_write_blocked",
+        "diff": "diff",
+        "exit_code": "exit_code",
+        "duration_seconds": "duration_seconds",
+        "output": "output",
+        "todos": "todos"
+      }
+    },
+    "todo": {
+      "fields": {
+        "content": "content",
+        "status": "status"
+      },
+      "values": {
+        "status": {
+          "cancelled": ["cancelled"],
+          "completed": ["completed"],
+          "in_progress": ["in_progress"]
+        }
+      }
+    }
+  }
+}

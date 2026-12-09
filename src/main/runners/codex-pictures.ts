@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { MAX_SHOW_PNG_BYTES, splitPictures, withFilePaths } from '@shared/pasted-pictures'
-import { list, rec, text } from './jsonrpc'
+import { list, text } from './jsonrpc'
+import { codexFormat } from './session-formats'
 
 /** A picture key identifies one block of a recorded user message. The renderer never supplies a file path to this reader. */
 const prefix = 'codex-image:'
@@ -20,7 +21,7 @@ export function codexPicturePosition(key: string): { turnId: string; itemId: str
 function caption(block: Record<string, unknown>, count: number): string {
   const words = text(block.text)
   if (!count) return words
-  const elements = list(block.text_elements ?? block.textElements).map(rec)
+  const elements = list(block.textElements).map(codexFormat.read.textElement)
   if (!elements.length) {
     // Older messages may only have the numbered chips at the start of their caption.
     let rest = words
@@ -30,7 +31,7 @@ function caption(block: Record<string, unknown>, count: number): string {
   const bytes = Buffer.from(words), pieces: string[] = []
   let last = 0
   for (const element of elements) {
-    const { start, end } = rec(element.byteRange ?? element.byte_range)
+    const { start, end } = codexFormat.read.byteRange(element.byteRange)
     if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < last || end <= start || end > bytes.length) continue
     const marker = bytes.toString('utf8', start, end)
     if (!/^\[Image #[1-9]\d*\]$/.test(marker) || (element.placeholder != null && element.placeholder !== marker)) continue
@@ -44,7 +45,7 @@ function caption(block: Record<string, unknown>, count: number): string {
 const fileKey = (file: string): string => process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file)
 
 export function codexUserMessage(turnId: string, item: Record<string, unknown>): { words: string; images: string[] } {
-  const content = list(item.content).map(rec), images: string[] = [], files = new Set<string>()
+  const content = list(item.content).map(codexFormat.read.input), images: string[] = [], files = new Set<string>()
   content.forEach((block, index) => {
     if (block.type !== 'localImage' && block.type !== 'image') return
     images.push(prefix + JSON.stringify([turnId, item.id, index]))
@@ -69,7 +70,7 @@ function rasterType(bytes: Buffer): string | undefined {
 }
 
 export async function readCodexPicture(input: unknown): Promise<{ type: string; data: string } | null> {
-  const block = rec(input)
+  const block = codexFormat.read.input(input)
   if (block.type === 'image') {
     const url = text(block.url)
     const header = /^data:(image\/(?:png|jpeg|gif|webp));base64,/i.exec(url)

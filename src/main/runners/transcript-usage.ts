@@ -2,12 +2,19 @@ import { createReadStream, promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { rec } from './jsonrpc'
+import { claudeFormat, claudeProjectDirectories, claudeRow, codexFormat, fieldPaths, formatPattern } from './session-formats'
 
 const HOUR = 3_600_000
 const WEEK = 7 * 24 * HOUR
-const uuid = '[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}'
-const claudeName = new RegExp('^(' + uuid + ')\\.jsonl$', 'i')
-const rolloutName = new RegExp('^rollout-.+-(' + uuid + ')\\.jsonl$', 'i')
+const claudeName = formatPattern(claudeFormat.storage.usageFile)
+const claudeHelper = formatPattern(claudeFormat.storage.helperFile)
+const rolloutName = formatPattern(codexFormat.storage.usageFile)
+const rolloutDirectory = formatPattern(codexFormat.storage.datedDirectory)
+const markers = {
+  claude: fieldPaths(claudeFormat.records.message.fields.usage).map(field => JSON.stringify(field.split('.').at(-1))),
+  codex: [...codexFormat.records.usageEvent.values.type.token_count, ...codexFormat.records.usageRow.values.type.session_meta]
+    .map(name => JSON.stringify(name))
+}
 const unavailable = { kind: 'unavailable', reason: 'unsupported' } as const
 
 interface UsageFile { file: string; id: string }
@@ -35,29 +42,28 @@ export async function codexUsageFiles(home: string): Promise<UsageFile[]> {
   async function walk(dir: string, depth: number): Promise<void> {
     for (const item of await entries(dir)) {
       const file = path.join(dir, item.name)
-      if (item.isDirectory() && depth && /^\d{2,4}$/.test(item.name)) await walk(file, depth - 1)
+      if (item.isDirectory() && depth && rolloutDirectory.test(item.name)) await walk(file, depth - 1)
       const id = item.isFile() && rolloutName.exec(item.name)?.[1]
       if (id) found.push({ file, id })
     }
   }
-  await Promise.all([walk(path.join(home, 'sessions'), 3), walk(path.join(home, 'archived_sessions'), 0)])
+  await Promise.all(codexFormat.storage.history.map(({ directory, depth }) => walk(path.join(home, directory), depth)))
   return found
 }
 
 export async function claudeUsageFiles(homes: string[]): Promise<UsageFile[]> {
   const found: UsageFile[] = []
-  for (const home of homes) {
-    const projects = path.join(home, 'projects')
+  for (const projects of homes.flatMap(claudeProjectDirectories)) {
     for (const project of await entries(projects)) {
       if (!project.isDirectory()) continue
       const dir = path.join(projects, project.name)
       for (const item of await entries(dir)) {
         const id = claudeName.exec(item.name)?.[1]
         if (id && item.isFile()) found.push({ file: path.join(dir, item.name), id })
-        if (!item.isDirectory() || !claudeName.test(item.name + '.jsonl')) continue
-        const helpers = path.join(dir, item.name, 'subagents')
+        if (!item.isDirectory() || !claudeName.test(item.name + claudeFormat.storage.extension)) continue
+        const helpers = path.join(dir, item.name, claudeFormat.storage.helperDirectory)
         for (const sub of await entries(helpers)) {
-          if (sub.isFile() && /^agent-[\w-]+\.jsonl$/i.test(sub.name)) found.push({ file: path.join(helpers, sub.name), id: item.name })
+          if (sub.isFile() && claudeHelper.test(sub.name)) found.push({ file: path.join(helpers, sub.name), id: item.name })
         }
       }
     }
@@ -80,15 +86,16 @@ export class TranscriptUsage {
   constructor(private readonly agent: 'codex' | 'claude', private readonly files: () => Promise<UsageFile[]>) {}
 
   private line(line: Buffer, id: string, counter: Counter): void {
-    if (this.agent === 'claude' ? !line.includes('"usage"') : !line.includes('"token_count"') && !line.includes('"session_meta"')) return
-    let row
-    try { row = rec(JSON.parse(line.toString('utf8'))) } catch { return }
+    if (!markers[this.agent].some(marker => line.includes(marker))) return
+    let raw: unknown
+    try { raw = JSON.parse(line.toString('utf8')) } catch { return }
+    const row = this.agent === 'claude' ? claudeRow(raw) : codexFormat.read.usageRow(raw)
     const at = Date.parse(String(row.timestamp))
     if (!Number.isFinite(at)) return
     if (this.agent === 'claude') {
       if (row.type !== 'assistant' || (row.sessionId && row.sessionId !== id)) return
       const message = rec(row.message)
-      const usage = rec(message.usage)
+      const usage = claudeFormat.read.usage(message.usage)
       if (typeof message.id !== 'string' || !message.id || message.model === '<synthetic>' || !count(usage.input_tokens) || !count(usage.output_tokens)) return
       const tokens = [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens]
         .reduce<number>((sum, value) => sum + (count(value) ? value : 0), 0)
@@ -96,16 +103,14 @@ export class TranscriptUsage {
       include(counter.calls, message.id, { at, tokens })
       return
     }
-    const payload = rec(row.payload)
+    const payload = codexFormat.read.usageEvent(row.payload)
     if (row.type === 'session_meta' && payload.id === id && payload.forked_from_id) {
       counter.forkedAt = Date.parse(String(payload.timestamp)) || at
       return
     }
     if (row.type !== 'event_msg' || payload.type !== 'token_count') return
-    const info = rec(payload.info)
-    const total = rec(info.total_token_usage).total_tokens
+    const { total, last } = codexFormat.read.usageInfo(payload.info)
     if (!count(total)) return
-    const last = rec(info.last_token_usage).total_tokens
     const delta = total - counter.previous
     counter.previous = total
     if (at < counter.forkedAt || delta <= 0) return

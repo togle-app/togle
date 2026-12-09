@@ -1,0 +1,232 @@
+{
+  "storage": {
+    "history": [
+      {
+        "directory": "sessions",
+        "depth": 3
+      },
+      {
+        "directory": "archived_sessions",
+        "depth": 0
+      }
+    ],
+    "datedDirectory": {
+      "source": "^\\d{2,4}$",
+      "flags": ""
+    },
+    "usageFile": {
+      "source": "^rollout-.+-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\\.jsonl$",
+      "flags": "i"
+    }
+  },
+  "listing": {
+    "sources": ["cli","vscode","exec","appServer"],
+    "waitingOnApproval": ["waitingOnApproval"],
+    "waitingOnQuestion": ["waitingOnUserInput"]
+  },
+  "records": {
+    "page": {
+      "fields": {
+        "data": "data",
+        "nextCursor": "nextCursor"
+      }
+    },
+    "thread": {
+      "fields": {
+        "id": "id",
+        "name": "name",
+        "preview": "preview",
+        "cwd": "cwd",
+        "environments": "environments",
+        "status": "status",
+        "updatedAt": "updatedAt",
+        "turns": "turns",
+        "model": "model",
+        "reasoningEffort": "reasoningEffort"
+      }
+    },
+    "threadReply": {
+      "fields": {
+        "thread": "thread",
+        "serviceTier": "serviceTier"
+      }
+    },
+    "turnItem": {
+      "fields": {
+        "turnId": "turnId",
+        "item": "item"
+      }
+    },
+    "turnReply": {
+      "fields": {
+        "turn": "turn"
+      }
+    },
+    "turnError": {
+      "fields": {
+        "message": "message"
+      }
+    },
+    "environment": {
+      "fields": {
+        "cwd": "cwd"
+      }
+    },
+    "threadStatus": {
+      "fields": {
+        "type": "type",
+        "activeFlags": "activeFlags"
+      },
+      "values": {
+        "type": {
+          "systemError": ["systemError"],
+          "active": ["active"],
+          "notLoaded": ["notLoaded"]
+        }
+      }
+    },
+    "turn": {
+      "fields": {
+        "id": "id",
+        "startedAt": "startedAt",
+        "items": "items",
+        "status": "status",
+        "error": "error"
+      },
+      "values": {
+        "status": {
+          "inProgress": ["inProgress"],
+          "interrupted": ["interrupted"],
+          "failed": ["failed"]
+        }
+      }
+    },
+    "item": {
+      "fields": {
+        "id": "id",
+        "type": "type",
+        "text": "text",
+        "content": "content",
+        "questions": "questions",
+        "durationMs": "durationMs",
+        "startedAtMs": "startedAtMs",
+        "completedAtMs": "completedAtMs",
+        "command": "command",
+        "exitCode": "exitCode",
+        "status": "status",
+        "aggregatedOutput": "aggregatedOutput",
+        "changes": "changes",
+        "summary": "summary",
+        "action": "action",
+        "query": "query",
+        "server": "server",
+        "tool": "tool",
+        "error": "error",
+        "path": "path"
+      },
+      "values": {
+        "type": {
+          "userMessage": ["userMessage"],
+          "agentMessage": ["agentMessage"],
+          "commandExecution": ["commandExecution"],
+          "fileChange": ["fileChange"],
+          "reasoning": ["reasoning"],
+          "webSearch": ["webSearch"],
+          "mcpToolCall": ["mcpToolCall"],
+          "imageView": ["imageView"]
+        },
+        "status": {
+          "inProgress": ["inProgress"],
+          "declined": ["declined"],
+          "failed": ["failed"],
+          "completed": ["completed"]
+        }
+      }
+    },
+    "question": {
+      "fields": {
+        "title": "title",
+        "options": "options"
+      }
+    },
+    "contentPart": {
+      "fields": {
+        "text": "text"
+      }
+    },
+    "commandAction": {
+      "fields": {
+        "url": "url",
+        "query": "query"
+      }
+    },
+    "change": {
+      "fields": {
+        "path": "path",
+        "diff": "diff",
+        "how": "kind.type"
+      }
+    },
+    "input": {
+      "fields": {
+        "type": "type",
+        "text": "text",
+        "path": "path",
+        "url": "url",
+        "textElements": ["text_elements","textElements"]
+      },
+      "values": {
+        "type": {
+          "text": ["text"],
+          "localImage": ["localImage"],
+          "image": ["image"]
+        }
+      }
+    },
+    "textElement": {
+      "fields": {
+        "placeholder": "placeholder",
+        "byteRange": ["byteRange","byte_range"]
+      }
+    },
+    "byteRange": {
+      "fields": {
+        "start": "start",
+        "end": "end"
+      }
+    },
+    "usageRow": {
+      "fields": {
+        "timestamp": "timestamp",
+        "type": "type",
+        "payload": "payload"
+      },
+      "values": {
+        "type": {
+          "session_meta": ["session_meta"],
+          "event_msg": ["event_msg"]
+        }
+      }
+    },
+    "usageEvent": {
+      "fields": {
+        "type": "type",
+        "id": "id",
+        "forked_from_id": "forked_from_id",
+        "timestamp": "timestamp",
+        "info": "info"
+      },
+      "values": {
+        "type": {
+          "token_count": ["token_count"]
+        }
+      }
+    },
+    "usageInfo": {
+      "fields": {
+        "total": "total_token_usage.total_tokens",
+        "last": "last_token_usage.total_tokens"
+      }
+    }
+  }
+}

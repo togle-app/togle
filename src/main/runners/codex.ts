@@ -22,12 +22,13 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo, TaskState } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
-import { askedLine } from './claude-sessions'
+import { askedLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './usage'
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
 import { daemonPid, daemonState, startDaemon } from './codex-daemon'
 import { codexEntries, pendingCodexQuestions, turnsOf } from './codex-history'
+import { codexFormat } from './session-formats'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
 import { detailOf, diffOf, isFileKey } from './step-detail'
 import { WsRpcPeer } from './codex-link'
@@ -108,16 +109,16 @@ const policy = (asks: boolean | undefined): Record<string, unknown> => (asks ? {
 const oneLine = (value: string, longest = 90): string => value.replace(/\s+/g, ' ').trim().slice(0, longest)
 
 /** The folder a thread works in: older Codex tells it as `cwd`, newer as the first of its `environments`. */
-const folderOf = (thread: Record<string, unknown>): string => text(thread.cwd) || text(rec(list(thread.environments)[0]).cwd)
+const folderOf = (thread: Record<string, unknown>): string => text(thread.cwd) || text(codexFormat.read.environment(list(thread.environments)[0]).cwd)
 
 const titleOf = (thread: Record<string, unknown>): string => text(thread.name).trim() || oneLine(text(thread.preview)) || 'Codex task'
 
 /** A thread's id is a UUID: anything else could be read as a flag by the program it is handed to. */
-const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 /** The state a thread's status stands for. A thread the server does not hold is `notLoaded`: not running there. */
 const stateOf = (status: unknown): TaskState => {
-  const s = rec(status)
+  const s = codexFormat.read.threadStatus(status)
   if (s.type === 'systemError') return 'failed'
   if (s.type === 'active') return list(s.activeFlags).length ? 'waiting' : 'working'
   return 'idle'
@@ -125,14 +126,14 @@ const stateOf = (status: unknown): TaskState => {
 
 /** What a thread that waits waits for, in words: the person is told on the thread's screen when Togle has no request of its own. */
 const waitingOf = (status: unknown): string | undefined => {
-  const flags = list(rec(status).activeFlags).map(text)
-  if (flags.includes('waitingOnApproval')) return 'approval'
-  if (flags.includes('waitingOnUserInput')) return 'an answer'
+  const flags = list(codexFormat.read.threadStatus(status).activeFlags).map(text)
+  if (codexFormat.listing.waitingOnApproval.some(flag => flags.includes(flag))) return 'approval'
+  if (codexFormat.listing.waitingOnQuestion.some(flag => flags.includes(flag))) return 'an answer'
   return flags.length ? 'you' : undefined
 }
 
 const infoOf = (thread: Record<string, unknown>, live: CodexTask | undefined, shared: boolean): TaskInfo => {
-  const loaded = rec(thread.status).type !== 'notLoaded'
+  const loaded = codexFormat.read.threadStatus(thread.status).type !== 'notLoaded'
   const state = live ? live.state : stateOf(thread.status)
   const title = live?.title || titleOf(thread)
   // Codex's preview of a thread is the start of what was asked first in it.
@@ -326,8 +327,8 @@ class CodexTask extends TaskBase implements ScreenSide {
     // what the app server said about it since is the later word.
     this.setBase('working')
     try {
-      const started = rec(await this.server.peer.request('turn/start', { threadId: this.id, input }))
-      const turnId = text(rec(started.turn).id) || null
+      const started = codexFormat.read.turnReply(await this.server.peer.request('turn/start', { threadId: this.id, input }))
+      const turnId = text(codexFormat.read.turn(started.turn).id) || null
       if (turnId !== this.lastEnded) this.turnId = turnId
     } catch (error) {
       this.setBase('idle')
@@ -384,7 +385,7 @@ class CodexTask extends TaskBase implements ScreenSide {
     const next = stateOf(status)
     if (next === 'idle' && this.stopped) return
     // `notLoaded` while a turn is known to run says the server let go of its copy of the thread, not that the work stopped.
-    if (rec(status).type === 'notLoaded' && this.turnId) return
+    if (codexFormat.read.threadStatus(status).type === 'notLoaded' && this.turnId) return
     this.setBase(next)
   }
 
@@ -403,7 +404,8 @@ class CodexTask extends TaskBase implements ScreenSide {
 
   turnCompleted(turn: Record<string, unknown>): void {
     const status = text(turn.status)
-    const error = Object.keys(rec(turn.error)).length ? text(rec(turn.error).message) || 'The turn failed.' : null
+    const failure = codexFormat.read.turnError(turn.error)
+    const error = Object.keys(failure).length ? text(failure.message) || 'The turn failed.' : null
     this.lastEnded = text(turn.id) || this.lastEnded
     this.turnId = null
     this.emit({ type: 'turn-ended', outcome: status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : 'completed', error })
@@ -417,7 +419,7 @@ class CodexTask extends TaskBase implements ScreenSide {
       this.running.set(id, text(item.command))
       this.emit({ type: 'command', command: unwrapShell(text(item.command)), status: 'started', exitCode: null })
     } else if (item.type === 'fileChange') {
-      this.edits.set(id, list(item.changes).map((change) => text(rec(change).path)).filter(Boolean))
+      this.edits.set(id, list(item.changes).map(change => text(codexFormat.read.change(change).path)).filter(Boolean))
     }
   }
 
@@ -438,7 +440,7 @@ class CodexTask extends TaskBase implements ScreenSide {
       if (message) this.emit({ type: 'message', text: message })
     } else if (item.type === 'fileChange') {
       this.edits.delete(id)
-      const paths = list(item.changes).map((change) => text(rec(change).path)).filter(Boolean)
+      const paths = list(item.changes).map(change => text(codexFormat.read.change(change).path)).filter(Boolean)
       if (paths.length && text(item.status) === 'completed') this.emit({ type: 'files', paths })
     }
   }
@@ -449,11 +451,12 @@ class CodexTask extends TaskBase implements ScreenSide {
    */
   async learn(): Promise<void> {
     if (this.turnId) return
-    const read = rec(await this.server.peer.request('thread/read', { threadId: this.id, includeTurns: true }).catch(() => ({})))
-    const open = [...list(rec(read.thread).turns).map(rec)].reverse().find((turn) => text(turn.status) === 'inProgress')
+    const read = codexFormat.read.threadReply(await this.server.peer.request('thread/read', { threadId: this.id, includeTurns: true }).catch(() => ({})))
+    const thread = codexFormat.read.thread(read.thread)
+    const open = list(thread.turns).map(codexFormat.read.turn).reverse().find(turn => turn.status === 'inProgress')
     if (!open) return
     this.turnId = text(open.id) || null
-    for (const item of list(open.items).map(rec)) if (text(item.status) === 'inProgress') this.itemStarted(item)
+    for (const item of list(open.items).map(codexFormat.read.item)) if (item.status === 'inProgress') this.itemStarted(item)
   }
 
   /** Answered on the screen, or by another client: the card goes, and nothing is sent for it. */
@@ -581,11 +584,12 @@ class CodexServer {
   }
 
   adopt(response: Record<string, unknown>): CodexTask {
-    const thread = rec(response.thread)
+    const reply = codexFormat.read.threadReply(response)
+    const thread = codexFormat.read.thread(reply.thread)
     const id = text(thread.id)
     const known = this.tasks.get(id)
     const task = known ?? new CodexTask(this, thread)
-    task.serviceTier(response.serviceTier)
+    task.serviceTier(reply.serviceTier)
     if (known) return task
     this.tasks.set(id, task)
     for (const early of this.early.get(id) ?? []) early.settle(task.asked(early.method, early.params, early.id))
@@ -625,16 +629,16 @@ class CodexServer {
         task.serviceTier(rec(params.threadSettings).serviceTier ?? null)
         break
       case 'turn/started':
-        task.turnStarted(rec(params.turn))
+        task.turnStarted(codexFormat.read.turn(codexFormat.read.turnReply(params).turn))
         break
       case 'turn/completed':
-        task.turnCompleted(rec(params.turn))
+        task.turnCompleted(codexFormat.read.turn(codexFormat.read.turnReply(params).turn))
         break
       case 'item/started':
-        task.itemStarted(rec(params.item))
+        task.itemStarted(codexFormat.read.item(codexFormat.read.turnItem(params).item))
         break
       case 'item/completed':
-        task.itemCompleted(rec(params.item))
+        task.itemCompleted(codexFormat.read.item(codexFormat.read.turnItem(params).item))
         break
       case 'serverRequest/resolved':
         task.resolvedElsewhere(params.requestId as Id)
@@ -664,7 +668,7 @@ interface Known {
 const KNOWN = 'threads.json'
 /** How long a thread the server calls `notLoaded` is still looked at again, in milliseconds. */
 const NOT_LOADED_MS = 30 * 60_000
-const SOURCES = ['cli', 'vscode', 'exec', 'appServer']
+const SOURCES = codexFormat.listing.sources
 /** The most threads that are remembered. */
 const KEEP_MOST = 60
 
@@ -836,9 +840,9 @@ export class CodexBackend implements Backend {
   async list(): Promise<TaskInfo[]> {
     const server = await this.listing()
     // A server that does not answer soon is left to the next look: one slow agent must not hold up the whole list.
-    const found = rec(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES }, 15_000))
+    const found = codexFormat.read.page(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES }, 15_000))
     const rows = list(found.data)
-      .map(rec)
+      .map(codexFormat.read.thread)
       .map((thread) => infoOf(thread, server.tasks.get(text(thread.id)), server.shared))
     // A thread the server lists only once its first message is saved: one Togle runs is shown from the start.
     for (const task of server.tasks.values()) {
@@ -904,8 +908,9 @@ export class CodexBackend implements Backend {
     try {
       const seen = new Set<string>()
       do {
-        const page = rec(await server.peer.request('thread/items/list', { threadId: id, turnId, limit: 12, sortDirection: 'asc', cursor }, 15_000))
-        const match = list(page.data).map(rec).filter(row => row.turnId === turnId).map(row => rec(row.item)).find(matches)
+        const page = codexFormat.read.page(await server.peer.request('thread/items/list', { threadId: id, turnId, limit: 12, sortDirection: 'asc', cursor }, 15_000))
+        const match = list(page.data).map(codexFormat.read.turnItem).filter(row => row.turnId === turnId)
+          .map(row => codexFormat.read.item(row.item)).find(matches)
         if (match) return match
         cursor = text(page.nextCursor)
         if (seen.has(cursor)) break
@@ -919,8 +924,8 @@ export class CodexBackend implements Backend {
     cursor = undefined
     for (let pageIndex = 0; pageIndex <= OLDER_PAGES; pageIndex++) {
       const page = turnsOf(await server.peer.request('thread/turns/list', { threadId: id, itemsView: 'summary', limit: 100, sortDirection: 'desc', cursor }, 15_000))
-      const turn = page.turns.map(rec).find(row => row.id === turnId)
-      if (turn) return list(turn.items).map(rec).find(matches)
+      const turn = page.turns.map(codexFormat.read.turn).find(row => row.id === turnId)
+      if (turn) return list(turn.items).map(codexFormat.read.item).find(matches)
       if (!page.next || page.next === cursor) break
       cursor = page.next
     }
@@ -939,7 +944,8 @@ export class CodexBackend implements Backend {
    */
   async modelOf(id: string): Promise<ModelInfo | null> {
     const server = await this.listing()
-    const thread = rec(rec(await server.peer.request('thread/read', { threadId: id, includeTurns: false }, 15_000).catch(() => ({}))).thread)
+    const reply = codexFormat.read.threadReply(await server.peer.request('thread/read', { threadId: id, includeTurns: false }, 15_000).catch(() => ({})))
+    const thread = codexFormat.read.thread(reply.thread)
     const model = text(thread.model)
     const effort = text(thread.reasoningEffort)
     const fast = server.tasks.get(id)?.fast
@@ -985,7 +991,8 @@ export class CodexBackend implements Backend {
     // The folder as the list told it, when the server does not say.
     if (!task.folder && options.folder) task.folder = options.folder
     // One that is at work now (a screen of the person's own started it): the turn is read, so that Stop can end it.
-    if (stateOf(rec(resumed.thread).status) !== 'idle') await task.learn()
+    const thread = codexFormat.read.thread(codexFormat.read.threadReply(resumed).thread)
+    if (stateOf(thread.status) !== 'idle') await task.learn()
     await this.remember(task)
     await task.show().catch(openFailed(task))
     return task
@@ -1019,14 +1026,15 @@ export class CodexBackend implements Backend {
       return false
     }
     try {
-      const rows = list(rec(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES })).data).map(rec)
+      const found = codexFormat.read.page(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES }))
+      const rows = list(found.data).map(codexFormat.read.thread)
       for (const known of [...this.known.values()]) {
         const row = rows.find((thread) => text(thread.id) === known.id)
         if (!row) continue
         // Idle: nothing waits for Togle, and the list shows it. Only what works or waits is taken up. `notLoaded` says only that
         // the server let go of its copy of the thread, which a turn may still be running: a thread Togle started lately is looked
         // at again, not forgotten.
-        const status = rec(row.status).type
+        const status = codexFormat.read.threadStatus(row.status).type
         if (status === 'notLoaded' && Date.now() - known.at < NOT_LOADED_MS) continue
         if (status !== 'active') {
           await this.dismiss(known)

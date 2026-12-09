@@ -21,7 +21,8 @@ import type { SessionHandoff } from '@shared/reach'
 import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessionListing, claudeStep, claudeWrittenAt } from './claude-sessions'
 import { HookServer, type HookTarget } from './claude-hooks'
 import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
-import { claudeConfigDir, withoutStoppedAliases, withShells } from './claude-registry'
+import { withoutStoppedAliases, withShells } from './claude-registry'
+import { claudeHome } from './session-formats'
 import { oneLine } from './claude-requests'
 import { list, rec } from './jsonrpc'
 import type { RunnerUsage } from '@shared/runner-usage'
@@ -329,7 +330,7 @@ export class ClaudeBackend implements Backend {
           const out = await exec(command[0], [...command.slice(1), 'agents', '--json', '--all'], { env: claudeEnv(this.options.env ?? process.env) })
           if (!out.ok) throw new Error(firstLine(out.text) || 'Claude Code did not list its sessions.')
           // What the list calls busy while only a command in the background runs is told apart by the program's own record (claude-registry.ts).
-          rows = await withShells(claudeConfigDir(this.options.env ?? process.env), list(JSON.parse(out.out) as unknown).map(rec).map(rowOf), this.options.jobsFolder)
+          rows = await withShells(claudeHome(this.options.env), list(JSON.parse(out.out) as unknown).map(rec).map(rowOf), this.options.jobsFolder)
         }
         // Claude Code registers the usage process while it runs, even with session persistence off.
         rows = rows.filter(row => row.sessionId !== this.usageSessionId)
@@ -355,7 +356,7 @@ export class ClaudeBackend implements Backend {
       ? { saved: await this.options.stored().catch(() => []), nonInteractive: undefined }
       : await claudeSessionListing(100, reportedIds).catch(() => ({ saved: [], nonInteractive: undefined }))
     const savedIds = new Set([...saved.map(session => session.id), ...(nonInteractive ?? [])])
-    const current = await withoutStoppedAliases(claudeConfigDir(this.options.env ?? process.env), reported, savedIds, this.options.jobsFolder)
+    const current = await withoutStoppedAliases(claudeHome(this.options.env), reported, savedIds, this.options.jobsFolder)
     const rows = current.filter(row => !row.sessionId || !nonInteractive?.has(row.sessionId))
     const found = new Map<string, TaskInfo>()
     for (const session of saved) found.set(session.id, { id: session.id, runner: 'claude', title: session.title, ...(session.asked ? { asked: session.asked } : {}), folder: session.cwd ?? '', state: 'idle', updatedAt: session.updatedAt })

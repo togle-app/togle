@@ -28,6 +28,7 @@ import type { TerminalSize } from '@shared/remote-terminal'
 import type { HookTarget, HookVerdict } from './claude-hooks'
 import { requestOf, verdictOf } from './claude-requests'
 import { rec, text } from './jsonrpc'
+import { claudeFormat } from './session-formats'
 import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type TerminalChunk } from './terminal'
 import { TaskBase } from './task-base'
 import type { ScreenSide, TerminalSide } from './types'
@@ -59,8 +60,9 @@ export type JobRow = AgentRow & { id: string }
 /** Whether a row is a session in the background, which has the id its screen is opened with. */
 export const isJob = (row: AgentRow): row is JobRow => row.kind === 'background' && /^[0-9a-f]{8}$/.test(row.id ?? '')
 
-/** A row as Claude Code gives it: the fields Togle uses, as they are. */
-export function rowOf(told: Record<string, unknown>): AgentRow {
+/** Reads the Claude Code job fields Togle uses. */
+export function rowOf(value: Record<string, unknown>): AgentRow {
+  const told = claudeFormat.read.agentRow(value)
   const pid = typeof told.pid === 'number' && told.pid > 0 ? told.pid : undefined
   return {
     ...(text(told.id) ? { id: text(told.id) } : {}),

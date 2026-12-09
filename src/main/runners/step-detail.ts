@@ -1,7 +1,7 @@
 // What opening a step of a task's conversation shows (what a command printed, the words of a thought, how a file changed), made
 // fit to show: it comes from an agent's own record, and goes to the window only, when the person opens the step.
 import type { StepDetail } from '@shared/runner'
-import { withoutSecrets } from './claude-sessions'
+import { withoutSecrets } from './session-text'
 import { cleanWords } from './terminal'
 
 // The most that is shown: of what was printed its end, which is where a command says how it went; of a change its start.
