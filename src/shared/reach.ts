@@ -97,6 +97,8 @@ export interface RemoteTask {
   /** The recipient can send text to, or stop, this managed session. */
   canSend?: boolean
   canStop?: boolean
+  canRefuse?: false
+  canEndCommands?: false
   updatedAt: number
 }
 
@@ -251,6 +253,7 @@ export interface ReachState {
   /** Whether this device is one of the person's devices, or was removed from them. */
   standing: 'alone' | 'member' | 'removed'
   canManageDevices?: boolean
+  canPairDevices?: boolean
   canReconnectDevices?: boolean
   /** One-time phone pairing invitation, while shown by the managing computer. */
   invite?: { code: string; expiresAt: number; joined: boolean }
@@ -270,6 +273,7 @@ export interface ReachState {
     alreadyPaired?: boolean
     canAllowControl?: boolean
     canAllowChat?: boolean
+    canShareAccess?: boolean
     message?: string
   }
   /** Other devices may act on this computer. */

@@ -43,7 +43,7 @@ export type Up =
   | { t: 'prove'; signature: string; account?: string; pairOnly?: boolean; activate?: GroupActivation; recover?: GroupRecovery }
   | { t: 'send'; id: string; box: Box; keep?: boolean }
   /** A computer adds a device to the account, once the person added it there. */
-  | { t: 'enroll'; id: string; device: string; sign: string; agree: string; kind: DeviceKind }
+  | { t: 'enroll'; id: string; device: string; sign: string; agree: string; kind: DeviceKind; room?: string; approvedBy?: string }
   /** A computer removes a device from the account. */
   | { t: 'forget'; id: string; device: string }
   /** Ask for the roster, or request one device by ID. Older relays can return the full list. */

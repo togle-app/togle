@@ -29,6 +29,8 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
       code: state.code, invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
+      canPairDevices: state.canPairDevices,
+      outgoingInvite: state.invite, adding: state.adding,
       ...(outbox?.queued.length ? { queuedReplies: outbox.queued } : {}),
       ...(outbox?.confirmations.length ? { replyConfirmations: outbox.confirmations } : {}),
       devices: state.standing === 'member' && !blocked ? state.devices.filter(device => !device.me && device.role !== 'phone').map(device => {
@@ -67,6 +69,15 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       if (generation === pairingGeneration) await phone.joinInvitation(invitation)
     },
     cancelPair() { pairingGeneration++; if (!closed) phone.cancelCode() },
+    async openInvite() {
+      await ready
+      if (closed) throw new Error('The device connection is closed.')
+      await phone.openInvite()
+    },
+    async confirmAdd(device) {
+      if (!closed) await phone.confirmAdd(device)
+    },
+    cancelAdd() { if (!closed) phone.cancelAdd() },
     queuesReports(device) { return !closed && phone.queuesPhoneReports(device) },
     async readReport(device, query, recent) {
       await ready

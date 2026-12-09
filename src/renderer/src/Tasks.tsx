@@ -2625,10 +2625,10 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           }}>
             {busy?.what === 'take-over' ? 'Opening…' : handoff.kind === 'saved' ? 'Continue' : 'Take control'}
           </button>}
-          {here && running && !canCompose && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'stop', task: task.key })}>
+          {here && running && !canCompose && task.canStop !== false && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'stop', task: task.key })}>
             {busy?.what === 'stop' ? 'Stopping…' : 'Stop'}
           </button>}
-          {here && task.commandsRunning && task.state === 'stopped' && (
+          {here && task.commandsRunning && task.state === 'stopped' && task.canEndCommands !== false && (
             <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'end-commands', task: task.key })} title="Stop ended the agent's turn. The command it started is still running.">
               {busy?.what === 'end-commands' ? 'Ending command…' : 'End the running command'}
             </button>
@@ -2713,7 +2713,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           && request.choices.length <= 10 && request.choices.every(label => typeof label === 'string' && label.trim() && label.length <= 200)
           ? request.choices : []
         const openInTerminal = canUseTerminal && !choices.length && !approval
-        const canRefuse = here && request.kind !== 'question'
+        const canRefuse = here && request.kind !== 'question' && task.canRefuse !== false
         return (
           <section key={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={connector ? 'Connector approval' : request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
             <h3 title={connector}>
@@ -2792,7 +2792,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
                   }
                 }}
               />
-              {running && !hasReply ? (
+              {running && !hasReply && task.canStop !== false ? (
                 <button type="button" className="reply-send stop" disabled={!canAct || !!busy} aria-label={busy?.what === 'stop' ? 'Stopping' : 'Stop'} onClick={() => void perform({ what: 'stop', task: task.key })}>
                   {busy?.what === 'stop' ? <i className="row-spin" /> : <Icon name="stop" size={12} />}
                 </button>

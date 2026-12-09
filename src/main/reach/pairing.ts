@@ -47,7 +47,7 @@ function read(data: string): Step | undefined {
 }
 const isB64 = (value: unknown, min: number, max: number): value is string => typeof value === 'string' && value.length >= min && value.length <= max && /^[A-Za-z0-9_-]+$/.test(value)
 
-function isCandidate(value: unknown): value is Candidate {
+export function isCandidate(value: unknown): value is Candidate {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>
   const presence = candidate.presence as Record<string, unknown> | undefined

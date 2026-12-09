@@ -52,6 +52,9 @@ export type PhoneState = {
   invitation?: 'waiting';
   needsInvitation?: boolean;
   waitingForRecovery?: boolean;
+  canPairDevices?: boolean;
+  outgoingInvite?: NonNullable<import('../../src/shared/reach').ReachState['invite']>;
+  adding?: NonNullable<import('../../src/shared/reach').ReachState['adding']>;
   problem?: string;
   devices: Device[];
   queuedReplies?: QueuedRemoteReply[];
@@ -81,6 +84,9 @@ export type PhoneClient = {
   pair(): Promise<void>;
   joinInvitation(invitation: string): Promise<void>;
   cancelPair(): void;
+  openInvite?(): Promise<void>;
+  confirmAdd?(device: string): Promise<void>;
+  cancelAdd?(): void;
   refreshSessions?(scheduled?: boolean): void;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;

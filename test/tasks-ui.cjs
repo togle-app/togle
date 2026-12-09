@@ -1654,9 +1654,10 @@ async function checkPhoneSharing(T, agent) {
     await ui.wait("!!document.querySelector('#settings-devices [aria-label=\"Device pairing invitation\"]')")
     await ui.evaluate("window.togle.reachAdd('W9GQ-4MAR')")
     await ui.wait(`!!document.querySelector('${approval}')`)
-    await ui.click(`${approval} button`, 'Add')
+    assert.match((await texts(ui, approval))[0], /Terminal access is separate/)
+    await ui.click(`${approval} button`, 'Add and share access')
     await ui.wait(`!!document.querySelector('${afterPairing} button')`)
-    assert.deepEqual((await ui.calls('reachConfirmAdd')).map(call => call.args), [['phone', false]])
+    assert.deepEqual((await ui.calls('reachConfirmAdd')).map(call => call.args), [['phone', false, true]])
 
     await ui.click(`${afterPairing} button`, 'Share sessions')
     await ui.wait(`document.querySelector('${sharing} .note')?.innerText.includes('Recent Togle and terminal conversations')`)

@@ -171,6 +171,21 @@ async function serve(shutdown: AbortController): Promise<void> {
         return statusOf(host)
       },
       'host-cancel-invitation': async () => { running().reach.cancelCode(); return {} },
+      'host-add-device': async () => {
+        const host = running().reach
+        await host.openInvite()
+        const invite = host.state().invite
+        if (!invite) throw new Error('The invitation closed. Try again.')
+        return invite
+      },
+      'host-add-device-status': async () => running().reach.state().adding ?? {},
+      'host-approve-device': async body => {
+        const { device } = request(body)
+        const host = running().reach
+        await host.confirmAdd(word(device, 'the device', 22))
+        return host.state().adding ?? {}
+      },
+      'host-cancel-add-device': async () => { running().reach.cancelAdd(); return {} },
       'host-pair': async () => {
         const host = running().reach
         if (host.state().standing === 'member') throw new Error('This computer is already paired.')

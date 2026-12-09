@@ -13,6 +13,7 @@ import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
 import type { DeviceNote } from '../../src/shared/device-note'
+import { PairingApproval } from '../../src/shared/pairing-approval'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import { isPhoneAccessLevel } from '../../src/shared/reach'
 import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
@@ -25,8 +26,8 @@ import { DeviceSessions, isSessionNote } from '../../src/shared/device-sessions'
 import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
 import { expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent, type PhoneQuery as WirePhoneQuery } from '../../src/shared/phone-report'
-import { issuePass, lock, makeIdentity, normalCode, pairKey, signedBy, signWith, unlock, type Identity, type Pass } from './crypto'
-import { Book, type BookData } from './book'
+import { issuePass, lock, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from './crypto'
+import { Book, isPass, type BookData } from './book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
 import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
@@ -42,7 +43,7 @@ import {
 } from '../../src/shared/task-delivery'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
-import { acceptRelayPass, readCloudflareInvite, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { acceptRelayPass, cloudflareInviteCode, readCloudflareInvite, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -155,6 +156,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private codeTries = 0
   /** A device being added here: its room, and the exchange once the room is joined. */
   private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; message?: string }
+  private outgoingInvite?: NonNullable<ReachState['invite']>
+  private readonly pairingApproval = new PairingApproval()
   private claimingOwner = false
   private started = false
   private stopped = false
@@ -254,6 +257,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   stop(): Promise<void> {
+    this.pairingApproval.cancel()
     this.actionReceipts.clear()
     this.receiptResumePeers.clear()
     this.stopped = true
@@ -300,7 +304,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       devices: devices.sort((a, b) => Number(b.me) - Number(a.me) || a.name.localeCompare(b.name)),
       ...(this.code ? { code: { code: this.code.joining.code, expiresAt: this.code.expiresAt, joined: this.code.joined, ...(this.code.problem ? { problem: this.code.problem } : {}) } } : {}),
       ...(this.invitation?.joining ? { invitation: 'waiting' as const } : {}),
-      ...(this.adding ? { adding: { stage: this.adding.stage, ...(this.adding.candidate ? { name: this.adding.candidate.name, role: this.adding.candidate.kind } : {}), ...(this.adding.message ? { message: this.adding.message } : {}) } } : {}),
+      ...(this.options.cloudflareOnly && this.standing === 'member' && me ? { canPairDevices: true } : {}),
+      ...(this.outgoingInvite && this.link?.state === 'member' ? { invite: this.outgoingInvite } : {}),
+      ...(this.adding ? { adding: { stage: this.adding.stage, ...(this.adding.candidate ? {
+        name: this.adding.candidate.name, role: this.adding.candidate.kind, device: this.adding.candidate.device
+      } : {}), ...(this.adding.message ? { message: this.adding.message } : {}) } } : {}),
       actOnThis: this.actOnThis,
       acted: this.acted.slice(0, 20),
       ...(this.problem ? { problem: this.problem } : {})
@@ -669,8 +677,44 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.emit('changed')
   }
 
+  async openInvite(): Promise<void> {
+    const { identity, book, link } = this
+    if (!this.options.cloudflareOnly || !identity || !book?.trusted(identity.device, this.now) ||
+        link?.state !== 'member' || link.welcome?.connection !== 'on') {
+      throw new Error('Connect this phone to Togle before creating an invitation.')
+    }
+    const owner = book.issuers()[0]
+    if (!owner || !this.online.has(owner.device) || this.deviceSessions?.updateRequired(owner.device))
+      throw new Error('Keep Togle open and up to date on your managing computer to add a device.')
+    if (this.adding && this.adding.stage !== 'added' && this.adding.stage !== 'failed' &&
+        (this.outgoingInvite?.expiresAt ?? Infinity) > this.now) throw new Error('A device is being added already.')
+    const session = randomBytes(16)
+    const secret = randomBytes(32).toString('hex').toUpperCase()
+    const pending: NonNullable<Reach['adding']> = { room: '', adding: new Adding(secret, session), stage: 'joining' }
+    this.adding = pending
+    this.outgoingInvite = undefined
+    this.emit('changed')
+    try {
+      const { room, expiresAt } = await link.request({ t: 'invite-open', session: session.toString('base64url') })
+      const code = room && cloudflareInviteCode(room, secret)
+      if (!room || !code || !expiresAt) throw new Error('Togle could not create a pairing invitation.')
+      if (link.state !== 'member' || this.link !== link || this.adding !== pending) {
+        link.say({ t: 'room-close', room })
+        return
+      }
+      pending.room = room
+      this.outgoingInvite = { code, expiresAt, joined: false }
+    } catch (error) {
+      if (this.adding === pending) this.adding = undefined
+      throw error
+    } finally {
+      this.emit('changed')
+    }
+  }
+
   /** The person said yes to the device the add screen showed. */
-  async confirmAdd(): Promise<void> {
+  async confirmAdd(device?: string): Promise<void> {
+    if (this.options.cloudflareOnly) return this.confirmDelegatedAdd(device)
     if (!this.identity || !this.book?.manages(this.identity.device)) throw new Error('Add devices on the computer that manages this group.')
     const current = this.adding
     if (!current?.adding || current.stage !== 'confirm' || !current.candidate) throw new Error('There is no device waiting to be added.')
@@ -697,12 +741,47 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   cancelAdd(): void {
+    this.pairingApproval.cancel()
     const current = this.adding
     if (current && current.stage !== 'added' && current.stage !== 'failed') {
       if (current.adding) this.link?.say({ t: 'room-say', room: current.room, data: current.adding.refuse() })
       this.link?.say({ t: 'room-close', room: current.room })
     }
     this.adding = undefined
+    this.outgoingInvite = undefined
+    this.emit('changed')
+  }
+
+  private async confirmDelegatedAdd(device: string | undefined): Promise<void> {
+    const { identity, book, link } = this
+    const current = this.adding
+    if (!current?.adding || current.stage !== 'confirm' || !current.candidate || current.candidate.device !== device)
+      throw new Error('Review the device shown before adding it.')
+    const owner = book?.issuers()[0]
+    if (!identity || !book?.trusted(identity.device, this.now) || !owner || link?.state !== 'member' || link.welcome?.connection !== 'on')
+      throw new Error('Connect this phone to Togle before approving a device.')
+    const { candidate, adding } = current
+    const admission = link.welcome
+    current.stage = 'adding'
+    this.emit('changed')
+    const stillAdding = () => this.adding === current && current.stage === 'adding' && this.book === book && this.link === link &&
+      link.state === 'member' && link.welcome === admission
+    try {
+      const welcome = await this.pairingApproval.request(current.room, () =>
+        this.send(owner.device, { kind: 'pair-approval', room: current.room, candidate })) as Welcome | undefined
+      if (!stillAdding()) return
+      const pass = welcome?.pass
+      if (!isPass(pass) || !isPass(welcome?.adder) || welcome.adder.device !== owner.device || pass.device !== candidate.device ||
+          pass.sign !== candidate.sign || pass.agree !== candidate.agree || pass.role !== candidate.kind ||
+          !passHolds(pass, [owner], this.now) || !acceptRelayPass(welcome.relayPass, owner, pass, this.now))
+        throw new Error('The managing computer could not verify this device. Try a new invitation.')
+      link.say({ t: 'room-say', room: current.room, data: adding.welcome(welcome) })
+    } catch (error) {
+      if (!stillAdding()) return
+      current.stage = 'failed'
+      current.message = (error as Error).message
+      link.say({ t: 'room-close', room: current.room })
+    }
     this.emit('changed')
   }
 
@@ -1024,6 +1103,12 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     link.on('state', state => {
       this.taskReadiness?.linkChanged(state)
       if (link.state !== 'member') {
+        this.pairingApproval.cancel()
+        this.outgoingInvite = undefined
+        if (this.options.cloudflareOnly && this.adding && ['joining', 'confirm', 'adding'].includes(this.adding.stage)) {
+          this.adding.stage = 'failed'
+          this.adding.message = 'The connection was interrupted. Create a new invitation.'
+        }
         this.online.clear()
         this.deviceSessions?.disconnect()
         this.taskDelivery.suspend()
@@ -1070,6 +1155,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     link.on('forgotten', () => { if (!this.options.cloudflareOnly) this.letGo() })
     link.on('room-peer', (room) => {
       if (this.code?.room === room) { this.code.joined = true; this.emit('changed') }
+      const current = this.adding
+      if (!this.outgoingInvite || this.outgoingInvite.joined || current?.room !== room || !current.adding) return
+      this.outgoingInvite = { ...this.outgoingInvite, joined: true }
+      link.say({ t: 'room-say', room, data: current.adding.open() })
+      this.emit('changed')
     })
     link.on('room-say', (room, data) => this.roomSaid(room, data))
     link.on('room-closed', (room, reason) => {
@@ -1081,6 +1171,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       }
       if (this.code?.room === room) return this.codeEnded(reason === 'expired' ? undefined : 'That code was used or closed. Here is a new one.')
       if (this.adding?.room === room && this.adding.stage !== 'added' && this.adding.stage !== 'failed') {
+        this.pairingApproval.cancel()
+        this.outgoingInvite = undefined
         this.adding.stage = 'failed'
         this.adding.message = reason === 'expired' ? 'The code ran out of time. Show a new one on the other device.' : 'The other device closed its code.'
         this.emit('changed')
@@ -1162,13 +1254,16 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const outcome = current.adding.receive(data)
     if (outcome.say) this.link?.say({ t: 'room-say', room, data: outcome.say })
     if (outcome.failed) {
+      this.outgoingInvite = undefined
       current.stage = 'failed'
       current.message = outcome.failed
       this.link?.say({ t: 'room-close', room })
     } else if (outcome.result === 'done') {
+      this.outgoingInvite = undefined
       current.stage = 'added'
       this.link?.say({ t: 'room-close', room })
     } else if (outcome.result) {
+      this.outgoingInvite = undefined
       current.candidate = outcome.result
       current.stage = 'confirm'
     }
@@ -1459,6 +1554,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       return
     }
     switch (note.kind) {
+      case 'pair-decision':
+        if (this.options.cloudflareOnly && book.manages(pass.device)) this.pairingApproval.receive(note)
+        return
       case 'book': {
         const newlyTrusted: string[] = []
         const changed = book.merge(note.book, this.now, newlyTrusted)

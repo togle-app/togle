@@ -64,6 +64,8 @@ function task(value: unknown): value is RemoteTask {
     (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&
     (value.waitingFor === undefined || text(value.waitingFor)) && background(value.monitors) && background(value.shells) &&
     [value.turnOver, value.terminal, value.canRead, value.remoteTerminal, value.canSend, value.canStop].every(flag) &&
+    (value.canRefuse === undefined || value.canRefuse === false) &&
+    (value.canEndCommands === undefined || value.canEndCommands === false) &&
     handoff(value.handoff) && token(value.takeOverToken) &&
     (yolo === undefined || (record(yolo) && typeof yolo.enabled === 'boolean' && token(yolo.token)))
 }

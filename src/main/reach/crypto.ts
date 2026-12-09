@@ -171,6 +171,8 @@ export interface Pass extends DeviceKeys {
   presence?: PresenceKey
   /** A phone may type to agents and start tasks only with this switched on when it was added. */
   starts?: boolean
+  /** The paired device whose host access can be shared with this member. */
+  pairedBy?: string
   issuedAt: number
   expiresAt: number
   /** The computer that signed it. */

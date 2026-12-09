@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -601,7 +602,7 @@ export function Workspace({
           : showPaste
           ? 'On your computer, choose Copy invitation below the QR code, then paste it here.'
           : config.cloudflareOnly
-          ? 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show invitation.'
+          ? 'On a paired device, open Togle and choose Add a device. Scan its QR code or paste the invitation here.'
           : 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show QR code under Add a device.'}
       </Text>
       {phone?.code && (
@@ -727,13 +728,18 @@ export function Workspace({
             devices={devices}
             active={tab === 'Agents' && !activeSession}
             loadReport={loadReport}
-            notice={queuedReplies.length && !activeSession ? (
+            notice={(
               <>
                 {notice}
-                <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
-                  deviceName={device => devices.find(item => item.device === device)?.name} />
+                {phone?.canPairDevices && chatClient && !phone.needsInvitation && !accessBlocked && (
+                  <PairDevices state={phone} client={chatClient} />
+                )}
+                {queuedReplies.length > 0 && !activeSession && (
+                  <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
+                    deviceName={device => devices.find(item => item.device === device)?.name} />
+                )}
               </>
-            ) : notice}
+            )}
             hint={permitted ? 'Your computers and servers' : undefined}
             kept={kept}
             onPeek={peek}
@@ -838,6 +844,63 @@ export function Workspace({
         </View>
       </View>
     </View>
+  );
+}
+
+function PairDevices({ state, client }: { state: PhoneState; client: PhoneClient }) {
+  const { s } = useTheme();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const { adding, outgoingInvite: invite } = state;
+  const disabled = working || state.link !== 'member' || state.connection !== 'on' || adding?.stage === 'adding';
+  const run = async (action: () => Promise<unknown>) => {
+    setWorking(true);
+    setError('');
+    try {
+      await action();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Try creating a new invitation.');
+    } finally {
+      setWorking(false);
+    }
+  };
+  if (!client.openInvite || !client.confirmAdd || !client.cancelAdd) return null;
+
+  const review = adding?.stage === 'confirm' || adding?.stage === 'adding';
+  return (
+    <Block>
+      {review && adding.device ? (
+        <>
+          <Text style={s.text}>{`Add ${adding.name}?`}</Text>
+          <Text style={s.text}>Share the sessions, Chat replies, and task controls this phone can use. Terminal access is separate.</Text>
+          <Button title={adding.stage === 'adding' ? 'Adding…' : 'Add and share access'} primary
+            disabled={disabled} onPress={() => { run(() => client.confirmAdd!(adding.device!)); }} />
+          <Button title="Cancel invitation" onPress={client.cancelAdd} />
+        </>
+      ) : invite ? (
+        <>
+          <Text style={s.text}>{invite.joined ? 'Checking the new device…' : 'Open Togle on the other device and paste this invitation.'}</Text>
+          {!invite.joined && (
+            <Button title="Share invitation" disabled={disabled} primary onPress={() => {
+              run(async () => {
+                if (invite.expiresAt <= Date.now()) {
+                  client.cancelAdd!();
+                  throw new Error('This invitation expired. Create a new one.');
+                }
+                await Share.share({ message: invite.code });
+              });
+            }} />
+          )}
+          <Button title="Cancel invitation" onPress={client.cancelAdd} />
+        </>
+      ) : (
+        <>
+          {adding?.stage === 'added' && <Text style={s.text} accessibilityLiveRegion="polite">{`${adding.name} was added.`}</Text>}
+          <Button title="Add a device" disabled={disabled} onPress={() => { run(client.openInvite!); }} />
+        </>
+      )}
+      <ErrorMessage message={error || adding?.message || ''} />
+    </Block>
   );
 }
 

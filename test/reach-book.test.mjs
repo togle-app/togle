@@ -26,8 +26,8 @@ test('only the original computer can sign membership or renew a paired device', 
   assert.ok(book.trusted(pc.device, now) && book.trusted(phone.device, now))
   const stranger = makeIdentity()
   assert.equal(book.add(issuePass(stranger, { ...publicKeys(stranger), name: 'Mine', role: 'computer' }, now), now), false, 'a device that signs its own pass is not added')
-  assert.equal(book.add(issuePass(phone, { ...publicKeys(stranger), name: 'Friend', role: 'phone' }, now), now), false, 'a phone adds nobody')
-  assert.equal(book.add(issuePass(server, { ...publicKeys(stranger), name: 'Friend', role: 'server' }, now), now), false, 'nor does a server')
+  assert.equal(book.add(issuePass(phone, { ...publicKeys(stranger), name: 'Friend', role: 'phone' }, now), now), false, 'a phone cannot sign a pass')
+  assert.equal(book.add(issuePass(server, { ...publicKeys(stranger), name: 'Friend', role: 'server' }, now), now), false, 'nor can a server')
   assert.equal(book.add(issuePass(laptop, { ...publicKeys(stranger), name: 'Extra', role: 'computer' }, now), now), false)
   assert.equal(book.bindOwner(laptop.device), false)
   assert.deepEqual(book.renew(laptop, now + 8 * DAY), [])
@@ -44,7 +44,7 @@ test('only the original computer can sign membership or renew a paired device', 
   assert.ok(old.trusted(laptop.device, later), 'the pinned computer can renew the group after a long absence')
 })
 
-test('a server is told about the devices that may act on it, never about the other servers', () => {
+test('a server receives the members who may act on it and their signed ancestors', () => {
   const { pc, book } = group()
   const other = makeIdentity()
   book.add(issuePass(pc, { ...publicKeys(other), name: 'gpu-box', role: 'server' }, now), now)
@@ -52,6 +52,23 @@ test('a server is told about the devices that may act on it, never about the oth
   assert.deepEqual(book.for(server).members.map((pass) => pass.name).sort(), ['MacBook', 'Phone', 'Windows PC', 'build-server'])
   const phone = book.list().find((pass) => pass.name === 'Phone')
   assert.equal(book.for(phone).members.length, 5, 'a phone sees every device')
+  const added = makeIdentity()
+  const approved = issuePass(pc, { ...publicKeys(added), name: 'Invited phone', role: 'phone', pairedBy: other.device }, now + DAY)
+  assert.ok(book.add(approved, now + DAY))
+  assert.equal(book.add({ ...approved, pairedBy: server.device }, now + DAY), false, 'the approval source is signed')
+  const roster = book.for(server)
+  assert.ok(roster.members.some(pass => pass.device === other.device), 'the host can verify the approver')
+  const copy = Book.joined(server.device, book.get(pc.device), roster, now + DAY)
+  const daySeven = now + 7 * DAY
+  assert.equal(copy.trusted(added.device, daySeven), undefined, 'access expires with the approver’s pass')
+  const renewed = issuePass(pc, { ...publicKeys(other), name: 'gpu-box', role: 'server' }, daySeven)
+  const reachable = []
+  assert.equal(copy.merge(book.data([renewed]), daySeven, reachable), true)
+  assert.deepEqual(reachable, [other.device, added.device], 'renewal also lets the host greet the inherited member')
+  assert.equal(copy.trusted(added.device, daySeven)?.pairedBy, other.device)
+  book.remove(pc, other.device, daySeven + 1000)
+  assert.equal(copy.merge(book.data([]), daySeven + 1000), true)
+  assert.equal(copy.trusted(added.device, daySeven + 1000), undefined, 'removing the approver ends inherited membership')
 })
 
 test('a book sent from another device is checked pass by pass; keys never change, and older passes lose', () => {

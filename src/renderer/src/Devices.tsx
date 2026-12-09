@@ -134,7 +134,7 @@ function JoinByInvitation({ reach, busy, run }: PartProps) {
       setInvitation('')
       void run('join', () => api.reachJoinInvitation(code))
     }}>
-      <Field name="Pairing invitation" note="Copy a new invitation from Settings → Devices on the managing computer.">
+      <Field name="Pairing invitation" note="Copy an invitation from a device already connected to your Togle account.">
         <input type="password" aria-label="Pairing invitation" spellCheck={false} autoComplete="off" maxLength={1200}
           value={invitation} onChange={event => setInvitation(event.target.value)} />
       </Field>
@@ -291,7 +291,7 @@ function Member({ reach, busy, run }: PartProps) {
         <HostPhoneControls key={host.device} host={host} reach={reach} busy={busy} run={run} />
       ))}
       <Toggle name="Other devices may act on this computer" note="Only devices you allow can act here. Turn this off to make shared sessions view-only for all devices." checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
-      {manages && <AddDevice reach={reach} busy={busy} run={run} />}
+      {(manages || reach.canPairDevices) && <AddDevice reach={reach} busy={busy} run={run} />}
       {manages && reach.account && <SaveRecoveryKey key={reach.me?.device} reach={reach} busy={busy} run={run} />}
       {!!reach.acted.length && (
         <Row label={false} name="Done here from other devices" note={
@@ -459,11 +459,19 @@ function PairingApproval({ reach, busy, run }: PartProps) {
   const [allowControl, setAllowControl] = useState(false)
   const adding = reach.adding!
   const disabled = !!busy || adding.stage === 'adding'
+  const confirm = (shareAccess = false) => void run('confirm', () => shareAccess
+    ? api.reachConfirmAdd(adding.device!, false, true)
+    : api.reachConfirmAdd(adding.device!, adding.canAllowControl && allowControl))
   return (
     <div className="setting stacked" role="group" aria-label="Add this device?">
       <span className="name">Add {adding.name}?</span>
       <span className="note">{adding.name} {JOINS_AS[adding.role ?? 'computer']}</span>
-      {adding.role !== 'server' && <span className="note">{adding.alreadyPaired ? 'It keeps its access on this computer.' : 'View only on this computer by default.'}</span>}
+      {adding.canShareAccess && (
+        <span className="note">Share the sessions, Chat replies, and task controls this device can use. Each host’s sharing settings apply. Terminal access is separate.</span>
+      )}
+      {!adding.canShareAccess && adding.role !== 'server' && (
+        <span className="note">{adding.alreadyPaired ? 'It keeps its current access.' : 'View only on this computer by default.'}</span>
+      )}
       {adding.canAllowControl && (
         <>
           <label className="reach-device-switch">
@@ -475,7 +483,12 @@ function PairingApproval({ reach, busy, run }: PartProps) {
         </>
       )}
       <span className="control row">
-        <button className="primary" disabled={disabled || !adding.device} onClick={() => void run('confirm', () => api.reachConfirmAdd(adding.device!, adding.canAllowControl && allowControl))}>{adding.stage === 'adding' ? 'Adding…' : 'Add'}</button>
+        <button className="primary" disabled={disabled || !adding.device} onClick={() => confirm(adding.canShareAccess)}>
+          {adding.stage === 'adding' ? 'Adding…' : adding.canShareAccess ? 'Add and share access' : 'Add'}
+        </button>
+        {adding.canShareAccess && reach.canManageDevices && (
+          <button className="ghost" disabled={disabled || !adding.device} onClick={() => confirm()}>Add with view only</button>
+        )}
         <button className="ghost" disabled={disabled} onClick={() => void run('cancel-add', () => api.reachCancelAdd())}>Cancel</button>
       </span>
     </div>
@@ -489,7 +502,7 @@ function AddDevice({ reach, busy, run }: PartProps) {
   if (adding?.stage === 'confirm' || adding?.stage === 'adding') {
     return <PairingApproval key={adding.device} reach={reach} busy={busy} run={run} />
   }
-  const shown = open || adding?.stage === 'joining'
+  const shown = !reach.cloudflareOnly && (open || adding?.stage === 'joining')
   const cancel = (): void => { setOpen(false); if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
   if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} cloudflare={reach.cloudflareOnly} />
   const shareAfterPairing = reach.hostedBeta && adding?.stage === 'added' && adding.role === 'phone' && !sharesRecentSessions(reach)

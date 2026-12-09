@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { version } from '../../../package.json'
+import type { ReachState } from '@shared/reach'
 import type { HostUpdateStatus } from '@shared/updates'
 import { askChannel, ChannelUnavailable } from '../channel/client'
 import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
@@ -291,6 +292,48 @@ async function setup(reconfigure = false): Promise<void> {
   }
 }
 
+async function addDevice(): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run togle-beta add-device in a terminal to review the new device.')
+  const interrupted = new AbortController()
+  let prompt: ReturnType<typeof createInterface> | undefined
+  const interrupt = () => { interrupted.abort(); prompt?.close() }
+  process.once('SIGINT', interrupt)
+  let opened = false
+  let added = false
+  try {
+    const invite = await request<Pairing>('host-add-device', {}, 30_000)
+    opened = true
+    say('Open Togle on the other device and paste this invitation.')
+    say(invite.code)
+    say('Waiting for the new device. Ctrl+C cancels the invitation.')
+    while (Date.now() < invite.expiresAt && !interrupted.signal.aborted) {
+      const pairing = await request<Partial<NonNullable<ReachState['adding']>>>('host-add-device-status')
+      if (pairing.stage === 'failed') throw new Error(pairing.message ?? 'The invitation closed.')
+      if (pairing.stage === 'added') { added = true; say('Device added.'); return }
+      if (pairing.stage === 'confirm' && pairing.name && pairing.device) {
+        prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
+        prompt.once('SIGINT', interrupt)
+        say('Share the sessions, Chat replies, and task controls this host can use. Terminal access is separate.')
+        process.stdout.write(`Add ${desktopName(pairing.name)} and share access? [y/N] `)
+        const answer = await prompt[Symbol.asyncIterator]().next()
+        prompt.close()
+        prompt = undefined
+        if (answer.done || interrupted.signal.aborted || !/^(yes|y)$/i.test(answer.value.trim())) return
+        const approved = await request<Partial<NonNullable<ReachState['adding']>>>('host-approve-device', { device: pairing.device }, 30_000)
+        if (approved.stage === 'failed') throw new Error(approved.message ?? 'The invitation closed.')
+      }
+      await wait(500, undefined, { signal: interrupted.signal })
+    }
+    if (!interrupted.signal.aborted) say('The invitation expired. Run togle-beta add-device to try again.')
+  } catch (error) {
+    if (!interrupted.signal.aborted) throw error
+  } finally {
+    prompt?.close()
+    process.off('SIGINT', interrupt)
+    if (opened && !added) await request('host-cancel-add-device').catch(() => undefined)
+  }
+}
+
 async function main([command, ...args]: string[]) {
   if (!command) return setup()
   if (command === 'setup' && !args.length) return setup(true)
@@ -331,6 +374,7 @@ async function main([command, ...args]: string[]) {
     say('On your managing computer, open Togle → Settings → Devices → Add a device → Enter a code.')
     return
   }
+  if (command === 'add-device' && !args.length) return addDevice()
   if (command === 'share' && args.length) {
     if (args.length === 1 && args[0] === '--off') return status(await request<HostStatus>('host-share', { folder: null }))
     const flags = new Set(args.slice(0, -1))
@@ -426,6 +470,7 @@ togle-beta update [--check|--when-idle]
                                    Check or install a signed host update
 togle-beta shutdown               Shut down the background host
 togle-beta pair                   Pair with your managing computer
+togle-beta add-device             Invite a device and share this host’s access
 togle-beta share <folder|--off>   Set the folder available to paired devices
 togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
                                    Include terminal summaries or conversations and choose whether to include subfolders

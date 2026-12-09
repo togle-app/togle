@@ -1,5 +1,6 @@
 // The group: which devices are this person's, what each may do, and which were removed. Every device keeps its own copy
 // and verifies passes and removals against the original managing computer’s pinned key.
+import { isDeviceId } from '@shared/courier-protocol'
 import { RENEW_WITHIN_MS } from '@shared/reach-time'
 import { recoveryAnchor, verifiesGroupRecovery, verifiesRecoveryNotice, type GroupRecoveryProof, type RecoveryAnchor } from '@shared/reach-recovery'
 import { deviceId, issuePass, passHolds, signWith, signedBy, type DeviceKeys, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
@@ -27,6 +28,7 @@ export function isPass(value: unknown): value is Pass {
   return pass.v === 1 && text(pass.device, 22) && text(pass.sign, 43) && text(pass.agree, 43) && text(pass.name, 80)
     && ROLES.includes(pass.role as Role) && typeof pass.issuedAt === 'number' && typeof pass.expiresAt === 'number'
     && text(pass.issuer, 22) && text(pass.signature, 200) && (pass.starts === undefined || typeof pass.starts === 'boolean')
+    && (pass.pairedBy === undefined || (isDeviceId(pass.pairedBy) && pass.pairedBy !== pass.device))
     && (presence === undefined || (!!presence && (presence.kind === 'ed25519' || presence.kind === 'rsa-pkcs1-sha256') && text(presence.key, 2048)))
 }
 
@@ -93,10 +95,17 @@ export class Book {
       ...(this.recovery ? { recovery: this.recovery } : {}), ...(this.recoveredFrom ? { recoveredFrom: this.recoveredFrom } : {}) }
   }
 
-  /** What a device is sent: a server gets its own pass and the devices that may act on it, never the other servers. */
+  /** Servers also need the signed ancestors of the peers allowed to connect to them. */
   for(recipient: Pass): BookData {
-    const members = [...this.members.values()].filter((pass) => recipient.role !== 'server' || pass.role !== 'server' || pass.device === recipient.device)
-    return this.data(members)
+    if (recipient.role !== 'server') return this.data()
+    const visible = new Map(this.list().filter(pass => pass.role !== 'server' || pass.device === recipient.device)
+      .map(pass => [pass.device, pass]))
+    for (const pass of visible.values()) {
+      if (!pass.pairedBy || visible.has(pass.pairedBy)) continue
+      const parent = this.get(pass.pairedBy)
+      if (parent) visible.set(parent.device, parent)
+    }
+    return this.data([...visible.values()])
   }
 
   pinRecovery(value: unknown): boolean {
@@ -134,8 +143,16 @@ export class Book {
 
   /** A device of the group whose pass holds now; undefined for any other. */
   trusted(device: string, now = Date.now()): Pass | undefined {
-    const pass = this.members.get(device)
-    return pass && !this.removed.has(device) && passHolds(pass, this.issuers(), now) ? pass : undefined
+    const issuers = this.issuers()
+    const member = this.get(device)
+    if (!member || this.removed.has(device) || !passHolds(member, issuers, now)) return
+    if (!member.pairedBy) return member
+    const seen = new Set([device])
+    for (let pass = this.get(member.pairedBy); pass; pass = pass.pairedBy ? this.get(pass.pairedBy) : undefined) {
+      if (seen.has(pass.device) || this.removed.has(pass.device) || !passHolds(pass, issuers, now)) return
+      if (!pass.pairedBy) return member
+      seen.add(pass.device)
+    }
   }
 
   /** A device this computer just added, with the pass it signed. A device removed before can be added again. */
@@ -199,6 +216,7 @@ export class Book {
       this.members.delete(removal.device)
       changed = true
     }
+    const updated = new Set<string>()
     for (const pass of incoming.members) {
       if (!isPass(pass)) continue
       const removal = this.removed.get(pass.device)
@@ -206,10 +224,24 @@ export class Book {
       const current = this.members.get(pass.device)
       if (current && (current.issuedAt >= pass.issuedAt || current.sign !== pass.sign || current.agree !== pass.agree)) continue
       if (!passHolds(pass, this.issuers(), now)) continue
-      if (newlyTrusted && !this.trusted(pass.device, now)) newlyTrusted.push(pass.device)
+      if (newlyTrusted && !this.trusted(pass.device, now)) updated.add(pass.device)
       if (removal) this.removed.delete(pass.device)
       this.members.set(pass.device, pass)
       changed = true
+    }
+    if (newlyTrusted && updated.size) {
+      const children = new Map<string, string[]>()
+      for (const pass of this.members.values()) {
+        if (!pass.pairedBy) continue
+        const direct = children.get(pass.pairedBy) ?? []
+        direct.push(pass.device)
+        children.set(pass.pairedBy, direct)
+      }
+      for (const device of updated) {
+        if (!this.trusted(device, now)) continue
+        newlyTrusted.push(device)
+        for (const child of children.get(device) ?? []) updated.add(child)
+      }
     }
     return changed
   }

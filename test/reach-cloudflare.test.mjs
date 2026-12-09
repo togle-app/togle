@@ -430,11 +430,12 @@ const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 const fixtureRecoveryGrant = `recovery.${'r'.repeat(86)}`
 
 async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
-  { restore, guest, recoveryConfigured, recover, decline, handoff } = {}) {
+  { restore, guest, recoveryConfigured, recover, decline, handoff, enroll } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
   const credentials = new Map()
+  const invitations = new Map()
   const attempted = []
   const serverRegistrations = []
   const setups = []
@@ -443,11 +444,21 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
   let holdServer = Promise.withResolvers()
   let origin
   const server = createServer(async (request, response) => {
-    if (request.method !== 'POST' || !['/v1/admission', '/v1/groups', '/v1/groups/recover', '/v1/groups/reconnect'].includes(request.url)) return response.writeHead(404).end()
+    if (request.method !== 'POST' || !['/v1/admission', '/v1/groups', '/v1/groups/recover', '/v1/groups/reconnect', '/v1/invitations/admission'].includes(request.url)) return response.writeHead(404).end()
     try {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
+      if (request.url === '/v1/invitations/admission' && enroll) {
+        const invite = invitations.get(body.invitation)
+        assert.ok(invite)
+        const { guest, at, signature } = body
+        assert.ok(signed(guest.sign, 'togle-courier-invitation-proof-v1\n' +
+          JSON.stringify({ origin, invitation: body.invitation, guest, at }), signature))
+        const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
+        credentials.set(token, { ...guest, owner: invite.owner, invitation: body.invitation })
+        return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ token, expiresAt: invite.expiresAt }))
+      }
       if (request.url === '/v1/groups/reconnect') {
         if (!handoff) return response.writeHead(404).end()
         const result = await handoff(body, request.headers.authorization, origin)
@@ -509,9 +520,9 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
   })
   server.on('upgrade', (request, socket, head) => {
     try {
-      assert.equal(request.url, '/v1?handshake=early')
       const member = credentials.get((request.headers.authorization ?? '').replace(/^Bearer /, ''))
       assert.ok(member)
+      assert.equal(request.url, member.invitation ? '/v1/pair?handshake=early' : '/v1?handshake=early')
       sockets.handleUpgrade(request, socket, head, ws => {
         const send = frame => ws.send(JSON.stringify(frame))
         const nonce = randomBytes(32).toString('base64url')
@@ -525,8 +536,8 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
               assert.equal(frame.t, 'prove')
               assert.ok(signed(member.sign, 'togle-courier-hello\n' + JSON.stringify({ device: member.device, nonce }), frame.signature))
               active = true
-              if (guest?.(member)) {
-                send({ t: 'welcome', member: false, online: [] })
+              if (member.invitation || guest?.(member)) {
+                send({ t: 'welcome', member: false, online: [], ...(member.invitation ? { owner: member.owner } : {}) })
                 return
               }
               send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()],
@@ -535,6 +546,50 @@ async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => {
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
               members.set(member.device, ws)
               memberKinds.set(member.device, member.kind)
+              return
+            }
+            if (enroll && frame.t === 'invite-open') {
+              const room = randomBytes(16).toString('base64url') + '.' + 's'.repeat(86)
+              const expiresAt = now() + 60_000
+              invitations.set(room, { opener: ws, inviter: member.device, owner: member.owner, session: frame.session, expiresAt })
+              send({ t: 'ok', id: frame.id, room, expiresAt })
+              return
+            }
+            if (enroll && frame.t === 'invite-join') {
+              assert.equal(member.invitation, frame.room)
+              const invite = invitations.get(frame.room)
+              assert.ok(invite)
+              invite.guest = ws
+              invite.candidate = member
+              send({ t: 'ok', id: frame.id, room: frame.room, session: invite.session, expiresAt: invite.expiresAt })
+              invite.opener.send(JSON.stringify({ t: 'room-peer', room: frame.room }))
+              return
+            }
+            if (enroll && frame.t === 'room-say') {
+              const invite = invitations.get(frame.room)
+              if (!invite) return
+              const target = ws === invite.opener ? invite.guest : invite.opener
+              target?.send(JSON.stringify({ t: 'room-say', room: frame.room, data: frame.data }))
+              return
+            }
+            if (enroll && frame.t === 'room-close') {
+              const invite = invitations.get(frame.room)
+              invitations.delete(frame.room)
+              const target = ws === invite?.opener ? invite?.guest : invite?.opener
+              if (target?.readyState === 1) target.send(JSON.stringify({ t: 'room-closed', room: frame.room, reason: 'closed' }))
+              return
+            }
+            if (enroll && frame.t === 'enroll') {
+              assert.equal(member.device, member.owner)
+              const invite = frame.room ? invitations.get(frame.room) : [...invitations.values()].find(candidate => candidate.opener === ws)
+              assert.equal(invite?.candidate?.device, frame.device)
+              if (frame.room) assert.equal(invite.inviter, frame.approvedBy)
+              enroll(frame, () => send({ t: 'ok', id: frame.id }))
+              return
+            }
+            if (enroll && frame.t === 'forget') {
+              members.get(frame.device)?.close()
+              send({ t: 'ok', id: frame.id })
               return
             }
             if (frame.t === 'devices') {
@@ -1658,6 +1713,154 @@ test('desktop and Android time the first accepted task list on connection and re
   relay.members.get(manager.device).terminate()
   relay.members.get(phoneIdentity.device).terminate()
   await check(2)
+  assert.deepEqual(relay.errors, [])
+})
+
+test('a shared-access invitation works across desktop, Android, and a Linux host', async t => {
+  const managerKeys = makeIdentity()
+  const desktopKeys = makeIdentity()
+  const hostKeys = makeIdentity()
+  const otherKeys = makeIdentity()
+  const book = Book.start(managerKeys, 'Managing desktop')
+  for (const [identity, role, name] of [[desktopKeys, 'computer', 'Paired desktop'],
+    [hostKeys, 'server', 'Shared host'], [otherKeys, 'server', 'View-only host']]) {
+    assert.ok(book.add(issuePass(managerKeys, { ...publicKeys(identity), role, name })))
+  }
+  const held = Promise.withResolvers()
+  const enrolled = []
+  const relay = await fastCourier(Date.now, undefined, false, false, {
+    enroll(frame, reply) {
+      enrolled.push(frame)
+      void held.promise.then(reply)
+    }
+  })
+  relay.allowServer()
+  const accountOptions = { who: () => ({ user: account }), token: async () => access }
+  const task = { key: 'codex:shared', id: 'shared', runner: 'codex', agent: 'Codex', title: 'Shared task', folder: os.tmpdir(),
+    state: 'working', mine: true, updatedAt: Date.now(), pending: [], commandsRunning: false, line: 'Working' }
+  const messages = []
+  const stopped = []
+  const devices = []
+  function client(identity, kind, name, paired = true) {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    if (paired) {
+      const pass = book.get(identity.device)
+      const sharingKey = 'fixture-sharing-scope'
+      store.values.set('reach-book', { standing: 'member', book: book.for(pass), account: kind === 'server' ? null : account,
+        deviceAccessScope: 'fixture-device-access-scope', ...(kind === 'server' ? { sharingKey } : {}),
+        relayPass: issueRelayPass(managerKeys, account, pass) })
+      if (kind === 'server') store.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
+    }
+    const Client = kind === 'phone' ? PhoneReach : Reach
+    const reach = new Client({
+      courier: relay.url, name: () => name, cloudflareOnly: true, kind, store, delays: [25, 50],
+      hostedBeta: true, ...(kind !== 'server' ? { account: accountOptions } : {
+        desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true,
+        tasks: {
+          list: async () => [task],
+          phoneMessage: async (...args) => { messages.push(args); return 'sent' },
+          stop: async key => { stopped.push(key) },
+          terminal: {},
+          phone: {
+            detail: async () => ({ task, log: [] }), history: async () => null,
+            model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+          }
+        }
+      })
+    })
+    devices.push(reach)
+    return { reach, store, device: identity.device }
+  }
+  const manager = client(managerKeys, 'computer', 'Managing desktop')
+  const source = client(desktopKeys, 'computer', 'Paired desktop')
+  const host = client(hostKeys, 'server', 'Shared host')
+  const other = client(otherKeys, 'server', 'View-only host')
+  const phone = client(makeIdentity(), 'phone', 'New phone', false)
+  const laptop = client(makeIdentity(), 'computer', 'New laptop', false)
+  const viaServer = client(makeIdentity(), 'computer', 'Invited by server', false)
+  t.after(async () => {
+    held.resolve()
+    await Promise.all(devices.map(device => device.stop()))
+    await relay.close()
+  })
+  await Promise.all(devices.map(device => device.start()))
+  await until(() => [manager, source, host, other].every(device => device.reach.state().link === 'member'), 'the existing members to connect')
+  await host.reach.setChatAccess(source.device, true)
+  await host.reach.setControlAccess(source.device, true)
+  await host.reach.setTerminalAccess(source.device, true)
+
+  const remote = (viewer, server = host) => viewer.reach.remoteTasks().find(device => device.device === server.device)
+  const accessOn = (server, viewer) => server.reach.state().devices.find(peer => peer.device === viewer.device)
+  async function reviewInvitation(from, next) {
+    await from.reach.openInvite()
+    const invitation = from.reach.state().invite
+    assert.ok(invitation)
+    await next.reach.joinInvitation(invitation.code)
+    await until(() => from.reach.state().adding?.stage === 'confirm', 'the invited device to be reviewed')
+    assert.equal(from.reach.state().adding.device, next.device)
+  }
+  await reviewInvitation(source, phone)
+  const approvePhone = source.reach.confirmAdd(phone.device)
+  await until(() => enrolled.length === 1, 'the managing desktop to request enrollment')
+  assert.equal(enrolled[0].approvedBy, source.device)
+  assert.equal(source.reach.state().adding.stage, 'adding')
+  assert.equal(phone.reach.state().standing, 'alone')
+  assert.equal(manager.store.values.get('reach-book').book.members.some(pass => pass.device === phone.device), false)
+  held.resolve()
+  await approvePhone
+  await until(() => remote(phone)?.tasks[0]?.canSend === true && remote(phone, other)?.tasks.length, 'the phone to see both hosts')
+  assert.equal(phone.store.values.get('reach-book').book.members.find(pass => pass.device === phone.device).pairedBy, source.device)
+  assert.equal(remote(phone, other).canAct, false)
+  source.reach.stop()
+  await until(() => accessOn(host, source)?.online === false, 'the approving desktop to go offline')
+  assert.equal(await phone.reach.sendReply(host.device, { what: 'send-message', task: task.key,
+    id: randomBytes(12).toString('hex'), text: 'Continue the task.' }), 'sent')
+  assert.equal(messages.length, 1)
+
+  await reviewInvitation(phone, laptop)
+  await phone.reach.confirmAdd(laptop.device)
+  await until(() => remote(laptop)?.tasks[0]?.canSend === true, 'the laptop to inherit through the phone')
+  assert.equal(enrolled[1].approvedBy, phone.device)
+  assert.ok(host.reach.state().terminalPeers.includes(source.device))
+  assert.equal(host.reach.state().terminalPeers.includes(laptop.device), false)
+  assert.equal(remote(laptop).start, undefined)
+  assert.equal(remote(laptop).tasks[0].canRefuse, false)
+  assert.equal(remote(laptop).tasks[0].canEndCommands, false)
+  await laptop.reach.act(host.device, { what: 'stop', task: task.key })
+  assert.deepEqual(stopped, [task.key])
+  await assert.rejects(laptop.reach.act(host.device, { what: 'end-commands', task: task.key }), /Ask the host/)
+
+  await host.reach.setActOnThis(false)
+  await until(() => remote(laptop)?.canAct === false, 'the host pause to apply')
+  await host.reach.setActOnThis(true)
+  await until(() => remote(laptop)?.tasks[0]?.canSend === true, 'the host to resume sharing')
+  await host.reach.setControlAccess(source.device, false)
+  await until(() => remote(laptop)?.canAct === false && remote(phone)?.canAct === false, 'source revocation to reach the invited devices')
+  assert.equal(remote(laptop).tasks.length, 1)
+  await host.reach.setControlAccess(source.device, true)
+  await until(() => remote(laptop)?.canAct === true, 'source permission to return')
+  await host.reach.setControlAccess(phone.device, false)
+  await until(() => remote(laptop)?.canAct === false && remote(phone)?.canAct === false, 'an explicit phone revocation to stop its inherited access')
+  await host.reach.setChatAccess(laptop.device, true)
+  await host.reach.setControlAccess(laptop.device, true)
+  await until(() => remote(laptop)?.tasks[0]?.canSend === true, 'an independent host grant to the laptop')
+
+  await reviewInvitation(host, viaServer)
+  await host.reach.confirmAdd(viaServer.device)
+  await until(() => remote(viaServer)?.tasks[0]?.canSend === true && remote(viaServer, other)?.at > 0, 'the server to share its own access')
+  assert.equal(remote(viaServer, other).tasks.length, 0)
+  assert.equal(enrolled[2].approvedBy, host.device)
+  assert.equal(accessOn(host, laptop).chatReplies, true)
+  assert.equal(relay.deliveries.some(box => [box.from, box.to].includes(host.device) &&
+    [box.from, box.to].includes(other.device)), false, 'server ancestors only travel in signed rosters')
+
+  await manager.reach.remove(source.device)
+  for (const device of [source, phone, laptop]) {
+    assert.equal(manager.reach.state().devices.some(peer => peer.device === device.device), false)
+  }
+  await until(() => !accessOn(host, laptop), 'the signed group removal to propagate')
+  assert.equal(remote(viaServer)?.tasks[0]?.canSend, true)
   assert.deepEqual(relay.errors, [])
 })
 

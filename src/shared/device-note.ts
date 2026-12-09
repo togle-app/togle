@@ -1,6 +1,7 @@
 import type { ChatFollowNote } from './chat-follow'
 import type { RelayPass } from './cloudflare-client'
 import type { PhoneQuery, PhoneReport } from './phone-report'
+import type { PairingApprovalNote } from './pairing-approval'
 import type { RemoteTerminalFrame, RemoteTerminalRequest } from './remote-terminal'
 import type { TaskListRequest, TaskSyncFeatures } from './task-changes'
 import type { TaskDeliveryAck, TaskDeliveryFeatures, TaskDeliveryNote } from './task-delivery'
@@ -13,6 +14,7 @@ export type DeviceNote<Book, Action, Result extends object> =
   | TaskDeliveryAck
   | TaskListRequest
   | ChatFollowNote
+  | PairingApprovalNote
   | { kind: 'host-update'; status: HostUpdateStatus; at: number }
   | { kind: 'act'; act: Action; n: string; at: number }
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & Result)

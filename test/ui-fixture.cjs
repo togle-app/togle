@@ -621,7 +621,7 @@ module.exports = function install(fixture) {
       }
     }
     if (fixture.phoneSharing) {
-      Object.assign(reach, { hostedBeta: true, cloudflareOnly: true, actOnThis: false })
+      Object.assign(reach, { hostedBeta: true, cloudflareOnly: true, actOnThis: false, canManageDevices: false, canPairDevices: true })
       api.reachShareFolder = async (choose, folder) => {
         record('reachShareFolder', folder ? [choose, folder] : [choose])
         const sharedFolder = choose === false ? undefined : folder || reach.sharedFolder || '/work/project'
@@ -827,14 +827,15 @@ module.exports = function install(fixture) {
     api.reachAdd = async code => {
       record('reachAdd', [code])
       const candidate = code === 'W9GQ-4MAR'
-        ? { device: 'phone', name: 'Travel phone', role: 'phone', canAllowControl: true, canAllowChat: true }
+        ? { device: 'phone', name: 'Travel phone', role: 'phone',
+          ...(fixture.phoneSharing ? { canShareAccess: true } : { canAllowControl: true, canAllowChat: true }) }
         : { device: 'gpu', name: 'gpu-box', role: 'server' }
       reach = { ...reach, adding: { stage: 'confirm', ...candidate } }
       reachChanged()
       return clone(reach)
     }
-    api.reachConfirmAdd = async (device, allowControl) => {
-      record('reachConfirmAdd', [device, allowControl])
+    api.reachConfirmAdd = async (device, allowControl, shareAccess) => {
+      record('reachConfirmAdd', shareAccess === undefined ? [device, allowControl] : [device, allowControl, shareAccess])
       const { name, role, canAllowControl, canAllowChat } = reach.adding
       const peer = { device, name, role, me: false, online: true }
       if (canAllowControl) peer.remoteControl = allowControl === true
