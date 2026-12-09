@@ -273,7 +273,7 @@ async function setup(reconfigure = false): Promise<void> {
       includeTerminalHistory = include
     }
     say('Remote control lets approved devices act on shared sessions managed by Togle.')
-    if (host.terminalSetup) say(`Enabling it here gives ${desktopName(host.terminalSetup.name)} remote control.`)
+    if (host.terminalSetup) say(`With remote control and Chat replies, ${desktopName(host.terminalSetup.name)} can manage phone access in Togle.`)
     const actions = await askYesNo('Enable remote control?', host.canAct)
     if (actions === undefined) return resumeSetup()
     let terminalAccess: { device: string; on: boolean } | undefined

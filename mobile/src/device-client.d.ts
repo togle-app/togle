@@ -1,7 +1,7 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { TasksReadyTiming } from '../../src/shared/task-readiness';
-import type { QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
+import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
 
@@ -37,6 +37,7 @@ export type Device = {
   canAct: boolean;
   phoneReports?: boolean;
   agentUsage?: boolean;
+  phoneAccessViaManager?: PhoneAccessLevel;
   chatFollow?: true;
   /** The device is online, but has not supplied this connection's first task list. */
   tasksPending?: boolean;

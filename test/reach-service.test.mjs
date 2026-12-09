@@ -104,7 +104,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-review-continue', 'review-continue'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-review-continue', 'review-continue'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates'], ['token-host-phone-access', 'host-phone-access']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -159,6 +159,103 @@ test('a paired Linux host offers signed updates only to the managing desktop wit
   await host.setControlAccess(manager.state().me.device, false)
   assert.equal(scheduled[0].allowed(), false, 'permission is checked again when the installer is ready')
   await until(() => reported(manager)?.canUpdate === false, 'the updated permission')
+})
+
+test('the managing computer can grant or revoke phone access on an authorized Linux host', async t => {
+  const manager = await device('Managing PC', 'computer', { account: signedIn('token-host-phone-access') })
+  await manager.connectAccount()
+  await until(() => manager.state().connection === 'on', 'the device group')
+  const managerId = manager.state().me.device
+  const other = await device('Paired laptop')
+  await add(manager, other)
+  const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'Paired phone', kind: 'phone' })
+  started.push(phone)
+  await phone.start()
+  await add(manager, phone)
+  const phoneId = phone.state().me.device
+  const second = await device('View-only phone', 'phone')
+  await add(manager, second)
+  const secondId = second.state().me.device
+
+  const tasks = new Tasks()
+  const task = tasks.tasks[0]
+  task.folder = path.resolve(task.folder)
+  tasks.phone = {}
+  tasks.terminal = async () => assert.fail('Phone access must leave Terminal off')
+  tasks.phoneMessage = async (key, text) => { tasks.done.push(['reply', key, text]); return 'sent' }
+  const store = memoryStore()
+  const host = await device('Linux host', 'server', {
+    hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true, tasks, store
+  })
+  await add(manager, host)
+  const hostId = host.state().me.device
+  await host.setSharedFolder(task.folder, { actOnThis: true })
+  await host.setControlAccess(other.state().me.device, true)
+  await host.setChatAccess(other.state().me.device, true)
+  const onDesktop = desktop => desktop.state().devices.find(item => item.device === hostId)?.phoneAccess
+  const onPhone = () => phone.remoteTasks().find(item => item.device === hostId)
+  const local = device => host.state().devices.find(item => item.device === device)
+  const act = { what: 'host-phone-access', phone: phoneId, allow: true }
+  await until(() => onPhone()?.phoneReports, 'the view-only session')
+  assert.equal(onDesktop(manager), undefined)
+  await assert.rejects(manager.act(hostId, act), /Phone access is unavailable/)
+  assert.equal(local(phoneId).remoteControl, false)
+
+  await host.setControlAccess(managerId, true)
+  await assert.rejects(manager.act(hostId, act), /Phone access is unavailable/)
+  await host.setChatAccess(managerId, true)
+  await until(() => onDesktop(manager)?.some(item => item.device === phoneId && item.access === 'view') &&
+    onPhone()?.phoneAccessViaManager === 'view', 'the managing computer to see the access settings')
+  assert.equal(onDesktop(other), undefined)
+  await assert.rejects(other.act(hostId, act), /Phone access is unavailable/)
+  await assert.rejects(manager.act(hostId, { ...act, phone: other.state().me.device }), /Phone access is unavailable/)
+  assert.equal(local(phoneId).chatReplies, false)
+
+  const checking = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  const confirm = host.link.confirmPeerOnline
+  host.link.confirmPeerOnline = async function (...args) {
+    checking.resolve()
+    await release.promise
+    return confirm.apply(this, args)
+  }
+  const rejected = assert.rejects(manager.setHostPhoneAccess(hostId, phoneId, true), /Phone access is unavailable/)
+  await checking.promise
+  try { await host.setActOnThis(false) } finally { release.resolve() }
+  await rejected
+  host.link.confirmPeerOnline = confirm
+  assert.equal(local(phoneId).remoteControl, false)
+  await until(() => onDesktop(manager) === undefined, 'the paused server to withdraw the controls')
+  await host.setActOnThis(true)
+  await until(() => onDesktop(manager)?.length === 2, 'the controls once remote actions resume')
+
+  const write = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-control-access' && value.devices.includes(phoneId)) throw new Error('Permission storage unavailable')
+    return write(name, value)
+  }
+  try {
+    await assert.rejects(manager.setHostPhoneAccess(hostId, phoneId, true), /Permission storage unavailable/)
+    assert.equal(local(phoneId).remoteControl, false)
+    assert.equal(local(phoneId).chatReplies, false)
+    assert.equal(onPhone().tasks[0].canSend, undefined)
+  } finally { store.write = write }
+
+  await manager.setHostPhoneAccess(hostId, phoneId, true)
+  await until(() => onDesktop(manager)?.some(item => item.device === phoneId && item.access === 'chat') &&
+    onPhone()?.phoneAccessViaManager === 'chat' && onPhone().tasks[0]?.canSend, 'the new phone permissions')
+  assert.equal(local(secondId).remoteControl, false)
+  assert.equal(local(secondId).chatReplies, false)
+  assert.deepEqual(host.state().terminalPeers, [])
+  const reply = { what: 'send-message', task: task.key, id: 'a'.repeat(24), createdAt: Date.now(), text: 'Reply from the phone' }
+  assert.equal(await phone.act(hostId, reply), 'sent')
+  assert.deepEqual(tasks.done, [['reply', task.key, reply.text]])
+  await manager.setHostPhoneAccess(hostId, phoneId, false)
+  await until(() => onPhone()?.phoneAccessViaManager === 'view' && !onPhone()?.tasks[0]?.canSend, 'the phone to return to view only')
+  await assert.rejects(phone.act(hostId, { ...reply, id: 'b'.repeat(24) }), /view-only access/)
+  assert.equal(local(phoneId).remoteControl, false)
+  assert.equal(local(managerId).remoteControl, true)
+  assert.match(host.state().acted[0].what, /Made Paired phone view only/)
 })
 
 test('new devices are view-only on a host that allows remote actions', async () => {

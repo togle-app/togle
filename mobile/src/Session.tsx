@@ -412,6 +412,7 @@ export function Session({
   const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
+  const managerCanEnableReplies = host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
   const canCompose = canSend || queueBeforeSend;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
@@ -1021,11 +1022,13 @@ export function Session({
             detail={`Continue this session on ${host.name}.`}
             side={side}
           />
-        ) : !canReply ? (
+        ) : !canReply || managerCanEnableReplies ? (
           <ReplyNotice
             icon="lock"
             title="Phone replies are off"
-            detail={`Allow Remote control and Chat replies for this phone on ${host.name}.`}
+            detail={managerCanEnableReplies
+              ? `On your managing PC or Mac, open Togle → Settings → Devices → Phone access on ${host.name}.`
+              : `Allow Remote control and Chat replies for this phone on ${host.name}.`}
             side={side}
           />
         ) : handBack ? null : (

@@ -128,6 +128,10 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     if (mode !== 'now' && mode !== 'when-idle') throw new Error('Choose how to update the host.')
     return reach.updateHost(text(device, 'The device', 40), text(version, 'The version', 80), mode)
   })
+  handle('reach:host-phone-access', (host, phone, allow) => {
+    if (typeof allow !== 'boolean') throw new Error('Choose whether this phone can reply and control tasks.')
+    return reach.setHostPhoneAccess(text(host, 'The server', 40), text(phone, 'The phone', 40), allow)
+  })
   handle('reach:remote-tasks', () => reach.remoteTasks())
   handle('reach:device-notifications', async (device, on) => {
     if (typeof on !== 'boolean') throw new Error('Choose whether to show notifications for this device.')

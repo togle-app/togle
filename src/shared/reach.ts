@@ -7,6 +7,13 @@ import type { TodoRef } from './todo'
 import type { FileOffer } from './remote-attachments'
 import type { HostUpdateStatus } from './updates'
 
+export type PhoneAccessLevel = 'view' | 'control' | 'chat'
+export type HostPhoneAccess = { device: string; access: PhoneAccessLevel }
+
+export function isPhoneAccessLevel(value: unknown): value is PhoneAccessLevel {
+  return value === 'view' || value === 'control' || value === 'chat'
+}
+
 /** A device of the person's, as Togle's settings list it. */
 export interface ReachDevice {
   device: string
@@ -19,6 +26,8 @@ export interface ReachDevice {
   updateRequired?: boolean
   /** The Linux host's own build and its signed update offer. */
   update?: HostUpdateStatus
+  /** Access to this server, reported only to its managing computer. */
+  phoneAccess?: HostPhoneAccess[]
   /** Whether this managing computer shows approval notifications for the paired host. */
   notifications?: boolean
   /** Whether this device can act when remote control is enabled on the host. */
@@ -166,6 +175,9 @@ export interface DeviceTasks {
   canAct?: boolean
   /** An opted-in host can send recent phone session activity and usage on request. */
   phoneReports?: boolean
+  phoneAccess?: HostPhoneAccess[]
+  /** This phone's access when the server lets the managing computer change it. */
+  phoneAccessViaManager?: PhoneAccessLevel
   /** The host can refresh the phone's recent Chat page by cursor. */
   phoneChatChanges?: true
   /** The host can send updates for an open Chat between reads. */

@@ -287,6 +287,9 @@ function Member({ reach, busy, run }: PartProps) {
           )}
         </Row>
       ))}
+      {manages && reach.devices.filter(device => device.role === 'server' && device.phoneAccess?.length).map(host => (
+        <HostPhoneControls key={host.device} host={host} reach={reach} busy={busy} run={run} />
+      ))}
       <Toggle name="Other devices may act on this computer" note="Only devices you allow can act here. Turn this off to make shared sessions view-only for all devices." checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
       {manages && <AddDevice reach={reach} busy={busy} run={run} />}
       {manages && reach.account && <SaveRecoveryKey key={reach.me?.device} reach={reach} busy={busy} run={run} />}
@@ -301,6 +304,30 @@ function Member({ reach, busy, run }: PartProps) {
         </Row>
       )}
     </>
+  )
+}
+
+function HostPhoneControls({ host, reach, busy, run }: PartProps & { host: ReachDevice }) {
+  const phones = host.phoneAccess?.flatMap(item => {
+    const phone = reach.devices.find(device => device.device === item.device && device.role === 'phone')
+    return phone ? [{ ...item, name: phone.name }] : []
+  })
+  if (!phones?.length) return null
+  return (
+    <details className="more reach-host-phone-access">
+      <summary>Phone access on {host.name}</summary>
+      {phones.map(({ device, name, access }) => (
+        <Row key={device} label={false} name={name}
+          note={access === 'chat' ? 'Can reply, answer questions and stop shared tasks.' : access === 'control' ? 'Task controls allowed.' : 'View only.'}>
+          <div className="row">
+            {access !== 'chat' && <button className="small" disabled={!!busy || !host.online}
+              onClick={() => void run('host-phone-access', () => api.reachHostPhoneAccess(host.device, device, true))}>Allow replies and task controls</button>}
+            {access !== 'view' && <button className="ghost small" disabled={!!busy || !host.online}
+              onClick={() => void run('host-phone-access', () => api.reachHostPhoneAccess(host.device, device, false))}>Make view only</button>}
+          </div>
+        </Row>
+      ))}
+    </details>
   )
 }
 

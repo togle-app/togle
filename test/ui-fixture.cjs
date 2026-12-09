@@ -609,6 +609,16 @@ module.exports = function install(fixture) {
     }
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
+    if (fixture.hostPhoneAccess) {
+      reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
+      const host = reach.devices.find(device => device.device === 'srv')
+      host.phoneAccess = [{ device: 'phone', access: 'view' }]
+      api.reachHostPhoneAccess = async (server, phone, allow) => {
+        record('reachHostPhoneAccess', [server, phone, allow])
+        host.phoneAccess = [{ device: phone, access: allow ? 'chat' : 'view' }]
+        reachChanged()
+      }
+    }
     if (fixture.phoneSharing) {
       Object.assign(reach, { hostedBeta: true, cloudflareOnly: true, actOnThis: false })
       api.reachShareFolder = async (choose, folder) => {

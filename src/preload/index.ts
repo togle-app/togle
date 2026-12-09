@@ -185,6 +185,7 @@ const api: TogleApi = {
   onTogleAccountChanged: cb => subscribe('togle-account:changed', () => cb()),
   reachState: () => ipcRenderer.invoke('reach:state'),
   reachHostUpdate: (device, version, mode) => ipcRenderer.invoke('reach:host-update', device, version, mode),
+  reachHostPhoneAccess: (host, phone, allow) => ipcRenderer.invoke('reach:host-phone-access', host, phone, allow),
   onReachChanged: cb => subscribe('reach:changed', () => cb()),
   reachRemoteTasks: () => ipcRenderer.invoke('reach:remote-tasks'),
   reachDeviceNotifications: (device, on) => ipcRenderer.invoke('reach:device-notifications', device, on),

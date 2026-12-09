@@ -1677,6 +1677,27 @@ async function checkPhoneSharing(T, agent) {
   }
 }
 
+async function checkHostPhoneAccess(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, hostPhoneAccess: true })
+  const controls = '#settings-devices .reach-host-phone-access'
+  try {
+    await ui.click('.shell-settings', 'Settings')
+    await ui.wait(`!!document.querySelector('${controls} summary')`)
+    await ui.click(`${controls} summary`, 'Phone access on build-server')
+    assert.match((await texts(ui, controls))[0], /Travel phone.*View only/)
+    await ui.click(`${controls} button`, 'Allow replies and task controls')
+    await ui.wait(`document.querySelector('${controls} button')?.textContent === 'Make view only'`)
+    await ui.click(`${controls} button`, 'Make view only')
+    await ui.wait(`document.querySelector('${controls} button')?.textContent === 'Allow replies and task controls'`)
+    assert.deepEqual((await ui.calls('reachHostPhoneAccess')).map(call => call.args), [
+      ['srv', 'phone', true], ['srv', 'phone', false]
+    ])
+    assert.deepEqual(await ui.calls('reachControlAccess'), [])
+    assert.deepEqual(await ui.calls('reachChatAccess'), [])
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
 async function checkQuit(T, agent) {
   const ui = await open(T, agent, 1024)
   const notice = () => ui.evaluate("document.querySelector('[aria-label=\"Confirm quit Togle\"] span')?.textContent ?? null")
@@ -5635,6 +5656,7 @@ app.whenReady().then(async () => {
     await go(checkAgentSettings)
     await go(checkReach)
     await go(checkPhoneSharing)
+    await go(checkHostPhoneAccess)
     await go(checkAgentSetup)
     await go(checkRemoteApproval)
     await go(checkRemoteConnectorApproval)

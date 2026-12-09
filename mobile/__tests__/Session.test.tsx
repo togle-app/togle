@@ -440,6 +440,20 @@ describe('a session this phone cannot answer or write to', () => {
     expect(words()).not.toContain('Phone replies are off');
     await Renderer.act(() => tree.unmount());
   });
+
+  test('directs phone reply approval to the managing computer for an eligible server', async () => {
+    const working: Task = { ...task, state: 'working' };
+    const { tree, words } = await open({
+      host: { ...host, role: 'server', phoneAccessViaManager: 'control', tasks: [working] },
+      task: working,
+    });
+    try {
+      expect(words()).toContain('Phone replies are off');
+      expect(words()).toContain('On your managing PC or Mac, open Togle → Settings → Devices → Phone access on Build server.');
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
 });
 
 describe('reading a conversation', () => {

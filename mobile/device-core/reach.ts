@@ -14,6 +14,7 @@ import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
 import type { DeviceNote } from '../../src/shared/device-note'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
+import { isPhoneAccessLevel } from '../../src/shared/reach'
 import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
 import { REPLACEMENT_INVITATION, verifiesGroupRecovery, type GroupRecoveryProof } from '../../src/shared/reach-recovery'
 import { handoffKey, RECOVERY_WAITING, RECOVERY_WINDOW_MS, recoveryScope, RecoveryWaiting, requestHandoff } from '../../src/shared/reach-handoff'
@@ -324,6 +325,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
         ...(shared?.phoneReports ? { phoneReports: true } : {}),
         ...(typeof shared?.agentUsage === 'boolean' ? { agentUsage: shared.agentUsage } : {}),
+        ...(shared?.phoneAccessViaManager ? { phoneAccessViaManager: shared.phoneAccessViaManager } : {}),
         ...(shared?.chatFollow ? { chatFollow: true } : {}),
       })
     }
@@ -1383,6 +1385,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
           ...(note.phoneReports === true && typeof note.agentUsage === 'boolean' ? { agentUsage: note.agentUsage } : {}),
+          ...(pass.role === 'server' && note.phoneReports === true && isPhoneAccessLevel(note.phoneAccessViaManager)
+            ? { phoneAccessViaManager: note.phoneAccessViaManager } : {}),
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
           ...(note.phoneReports === true && note.chatFollow === true ? { chatFollow: true } : {}),
         }, note.replyReceipts)

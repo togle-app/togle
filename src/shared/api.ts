@@ -288,6 +288,7 @@ export interface TogleApi {
   /** Reach, part of Togle Pro: this device among the person's devices. Only in development runs until reviewed. */
   reachState(): Promise<import('./reach').ReachState>
   reachHostUpdate(device: string, version: string, mode: import('./updates').HostUpdateMode): Promise<void>
+  reachHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<void>
   onReachChanged(cb: () => void): Unsubscribe
   /** The tasks the person's other devices share, by device. */
   reachRemoteTasks(): Promise<import('./reach').DeviceTasks[]>
