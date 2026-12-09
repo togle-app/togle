@@ -5,7 +5,7 @@ import { chatCursorToken } from '@shared/chat-cursor-token'
 import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
-import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, REMOTE_CHAT_REPLY_CHARS, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneReport, type PhoneUsage } from '@shared/phone-report'
+import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, chatTextLimits, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneUsage, type WirePhoneReport } from '@shared/phone-report'
 import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
@@ -121,7 +121,7 @@ function clipReply(words: string, limit: number): string {
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
 function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string): { entries: PhoneActivity[]; earlier?: string } {
   const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
-  const max = chat ? 6_000 : 800
+  const { message: max, reply: maxReply } = chatTextLimits(chat, longReplies)
   const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
     let attachments: ChatAttachment[] = []
     if (kind === 'you' && picture) {
@@ -138,7 +138,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
     }
     const words = hideSecrets(raw.trim())
     if (!words && !attachments.length) return
-    const message = chat && kind === 'agent' ? clipReply(words, longReplies ? REMOTE_CHAT_REPLY_CHARS : max)
+    const message = chat && kind === 'agent' ? clipReply(words, maxReply)
       : words.length > max ? words.slice(0, max - 1) + '…' : words
     return { kind, text: message,
       ...(attachments.length ? { attachments } : {}),
@@ -179,7 +179,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
   return { entries: shown.reverse(), ...(first && (more || index >= 0) ? { earlier: historyBoundary(first) } : {}) }
 }
 
-type BuiltReport = { report: PhoneReport; cursor?: ChatCursor & { token: string } }
+type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string } }
 
 export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
   if (query.kind === 'usage') {
@@ -252,7 +252,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
     }),
     ...(pending.note ? { note: text(pending.note, 220) } : {})
   }
-  const report: PhoneReport = { kind: 'session', task: task.key, activity: updates,
+  const report: WirePhoneReport = { kind: 'session', task: task.key, activity: updates,
     usage: compactChatUsage(measured, session, query.usageToken), ...(name ? { model: name } : {}),
     ...(livePreview ? { livePreview: true } : {}),
     ...(desktop ? { runner: text(task.runner, 80) } : {}),

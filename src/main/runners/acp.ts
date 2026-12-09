@@ -15,6 +15,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { TASK_WORDS, type AgentCommand, type AgentModel, type PendingRequest, type SignInChoice, type TaskInfo, type TaskOffers } from '@shared/runner'
 import { type Id, JsonRpcPeer, RpcError, list, rec, text } from './jsonrpc'
+import { compactLine } from './session-text'
 import { TaskBase } from './task-base'
 import { reportedCost, SessionCosts } from './usage'
 import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle } from './types'
@@ -95,7 +96,6 @@ export const forCmd = (word: string): string => (/[\s"&|<>^()%!]/.test(word) ? `
 const EDIT_KINDS = new Set(['edit', 'delete', 'move'])
 /** How long a switch of model may take: the agent checks the model over the network, and may ask the person first. */
 const MODEL_SWITCH_MS = 10 * 60_000
-const oneLine = (value: string, longest = 90): string => value.replace(/\s+/g, ' ').trim().slice(0, longest)
 
 /** The command a tool call runs: "$ <command>" in its content (as Hermes writes it), its raw input, else its title. */
 function commandOf(call: Record<string, unknown>): string {
@@ -260,7 +260,7 @@ class AcpTask extends TaskBase {
     this.open = Math.max(0, this.open - 1)
     const why = error instanceof RpcError ? error.message : error instanceof Error ? error.message : String(error)
     // An agent may tell why in words (a model that refused the request) before it answers with a plain error.
-    const message = spoke ? oneLine(spoke.split('\n')[0], 160) : why
+    const message = spoke ? compactLine(spoke.split('\n')[0], 160) : why
     if (!this.stopped) this.emit({ type: 'error', message })
     // What the program answered is the fault; the agent's words above are only what is shown.
     this.emit({ type: 'turn-ended', outcome: this.stopped ? 'interrupted' : 'failed', error: this.stopped ? null : message, ...(this.stopped ? {} : { fault: why }) })
@@ -276,7 +276,7 @@ class AcpTask extends TaskBase {
   modelsTold(models: Record<string, unknown>): void {
     this.modelList = list(models.availableModels).map(rec).flatMap((model): AgentModel[] => {
       const id = text(model.modelId)
-      return id ? [{ id, name: text(model.name) || id, description: oneLine(text(model.description), 120) }] : []
+      return id ? [{ id, name: text(model.name) || id, description: compactLine(text(model.description), 120) }] : []
     })
   }
 
@@ -286,7 +286,7 @@ class AcpTask extends TaskBase {
       this.commandList = list(update.availableCommands).map(rec).flatMap((command): AgentCommand[] => {
         const name = text(command.name).replace(/^\//, '')
         const hint = text(rec(command.input).hint).trim()
-        return name ? [{ name, description: oneLine(text(command.description), 200), ...(hint ? { hint: oneLine(hint, 120) } : {}) }] : []
+        return name ? [{ name, description: compactLine(text(command.description), 200), ...(hint ? { hint: compactLine(hint, 120) } : {}) }] : []
       })
       return
     }
@@ -304,7 +304,7 @@ class AcpTask extends TaskBase {
         break
       case 'session_info_update':
         // An agent may name a session by what was asked first: a name given here stays.
-        if (!this.title) this.setTitle(oneLine(text(update.title)))
+        if (!this.title) this.setTitle(compactLine(text(update.title)))
         break
       default:
         break
@@ -348,9 +348,10 @@ class AcpTask extends TaskBase {
     const command = commandOf(call)
     // The agent's own "always" option, in its own words (it decides how long it keeps the choice).
     const alwaysOption = options.find((o) => text(o.kind) === 'allow_always')
+    const files = edit ? filesOf(call) : []
     const request: PendingRequest = edit
-      ? { id: String(rpcId), kind: 'edit', folder: this.folder, files: filesOf(call).length ? filesOf(call) : [oneLine(text(call.title))], offersAlways: !!alwaysOption }
-      : { id: String(rpcId), kind: 'command', command, raw: command, folder: this.folder, offersAlways: !!alwaysOption, ...(alwaysOption ? { always: `${oneLine(text(alwaysOption.name)) || 'Always allow'} (${this.server.name} keeps it)` } : {}) }
+      ? { id: String(rpcId), kind: 'edit', folder: this.folder, files: files.length ? files : [compactLine(text(call.title))], offersAlways: !!alwaysOption }
+      : { id: String(rpcId), kind: 'command', command, raw: command, folder: this.folder, offersAlways: !!alwaysOption, ...(alwaysOption ? { always: `${compactLine(text(alwaysOption.name)) || 'Always allow'} (${this.server.name} keeps it)` } : {}) }
     const canAutoApprove = (edit || call.kind === 'execute') && options.some(option => option.kind === 'allow_once')
     const answer = await this.ask(request, { autoApprove: canAutoApprove })
     const choose = (kind: string): unknown => {
@@ -423,7 +424,7 @@ class AcpServer {
       this.resumes = 'resume' in sessions
       this.lists = 'list' in sessions
       this.signIns = list(init.authMethods).map(rec).flatMap((method): SignInChoice[] => {
-        const id = text(method.id), name = oneLine(text(method.name)), type = text(method.type)
+        const id = text(method.id), name = compactLine(text(method.name)), type = text(method.type)
         return id && name && id.length <= 100 && (!type || type === 'agent') ? [{ id, name: name.slice(0, 80) }] : []
       })
     } catch (error) {
@@ -532,7 +533,7 @@ export class AcpBackend implements Backend {
           // One a task of Togle's runs is that task, and not a second row.
           if (!id || server.tasks.has(id)) continue
           const folder = text(item.cwd)
-          const title = oneLine(text(item.title)) || (folder ? path.basename(folder.replace(/[\\/]+$/, '')) : '') || `${this.name} session`
+          const title = compactLine(text(item.title)) || (folder ? path.basename(folder.replace(/[\\/]+$/, '')) : '') || `${this.name} session`
           rows.push({ id, runner: this.runner, title, folder, state: 'idle', updatedAt: Date.parse(text(item.updatedAt)) || 0 })
         }
         cursor = text(found.nextCursor)
@@ -576,7 +577,7 @@ export class AcpBackend implements Backend {
     const created = rec(await server.peer.request('session/new', { cwd: options.folder, mcpServers: [] }, 120_000).catch((error: unknown) => { throw this.signInProblem(server, error) ?? error }))
     const id = text(created.sessionId)
     if (!id) throw new Error(`${this.name} did not start the task.`)
-    const task = await this.prepare(server, new AcpTask(server, id, options.folder, options.title ?? oneLine(options.prompt)), created, options.asks)
+    const task = await this.prepare(server, new AcpTask(server, id, options.folder, options.title ?? compactLine(options.prompt)), created, options.asks)
     await task.send(options.prompt)
     return task
   }

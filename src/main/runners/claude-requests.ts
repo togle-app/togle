@@ -3,23 +3,19 @@
 import { CONNECTOR_TOOL_NAME, type AgentQuestion, type PendingRequest } from '@shared/runner'
 import type { HookVerdict } from './claude-hooks'
 import { list, rec, text } from './jsonrpc'
+import { claudeFormat } from './session-formats/claude'
+import { compactLine } from './session-text'
 import type { Answer, ApprovalPolicy } from './task-base'
-
-export const oneLine = (value: string, longest = 90): string => value.replace(/\s+/g, ' ').trim().slice(0, longest)
 
 /** The two answers a plan has as buttons. Words of the person's own go back to Claude Code as what to change. */
 export const PLAN_APPROVE = 'Approve the plan'
 export const PLAN_REVISE = 'Keep planning'
 
-// What a tool is, for the person reading a request.
-const EDITS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
-const SHELL_PERMISSION_TOOLS = new Set(['Bash', 'PowerShell', 'Monitor'])
-const FILE_INSPECTION_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LSP'])
 const summary = (tool: string, input: Record<string, unknown>): string => {
   if (typeof input.command === 'string') return input.command
   if (typeof input.url === 'string') return `${tool} ${input.url}`
   if (typeof input.pattern === 'string') return `${tool} ${input.pattern}`
-  return oneLine(`${tool} ${JSON.stringify(input)}`, 200)
+  return compactLine(`${tool} ${JSON.stringify(input)}`, 200)
 }
 
 /** Where Claude Code saves a rule, as the words on the button say it. */
@@ -57,6 +53,7 @@ export function requestOf(id: string, event: Record<string, unknown>, fallbackFo
   policy?: ApprovalPolicy
 } {
   const tool = text(event.tool_name)
+  const group = claudeFormat.tool(tool)
   const input = rec(event.tool_input)
   const offersAlways = list(event.permission_suggestions).length > 0
   const folder = text(event.cwd) || fallbackFolder
@@ -75,27 +72,29 @@ export function requestOf(id: string, event: Record<string, unknown>, fallbackFo
     }))
     return { request: { id, kind: 'question', questions, offersAlways: false } }
   }
-  if (EDITS.has(tool)) {
+  if (group === 'edit') {
     const file = text(input.file_path) || text(input.notebook_path)
     return {
       request: { id, kind: 'edit', folder, files: file ? [file] : [], offersAlways },
       policy: { autoApprove: true, reviewRemotely: true }
     }
   }
-  const connector = input === event.tool_input && CONNECTOR_TOOL_NAME.test(tool)
-  const fileInspection = input === event.tool_input && FILE_INSPECTION_TOOLS.has(tool)
-  const structured = connector || fileInspection
+  const validInput = input === event.tool_input
+  const connector = validInput && CONNECTOR_TOOL_NAME.test(tool)
+  const fileInspection = validInput && (group === 'read' || group === 'search' || group === 'inspect')
+  const structured = connector || fileInspection || (validInput && group === 'web')
   // Chat approvals cover every argument. Other viewers see the usual short summary for file inspection.
   const raw = structured ? `${tool}\n${JSON.stringify(input)}` : summary(tool, input)
   const command = fileInspection ? summary(tool, input) : raw
   const always = alwaysRule(tool, command, folder, event)
   // A shell-backed Monitor can be reviewed like Bash. A WebSocket watch has no shell command.
-  const shell = SHELL_PERMISSION_TOOLS.has(tool) && typeof input.command === 'string' && !!input.command.trim()
+  const shell = group === 'run' && typeof input.command === 'string' && !!input.command.trim()
+  const eligible = shell || structured
   return {
     request: { id, kind: 'command', command, raw, folder, offersAlways,
       ...(connector ? { connector: tool } : {}), ...(always ? { always: always.words } : {}) },
     ...(always ? { rule: always.rule } : {}),
-    policy: { autoApprove: shell || connector || fileInspection, reviewRemotely: shell || structured }
+    policy: { autoApprove: eligible, reviewRemotely: eligible }
   }
 }
 

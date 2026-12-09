@@ -1,6 +1,6 @@
 import type { ChatFollowNote } from './chat-follow'
 import type { RelayPass } from './cloudflare-client'
-import type { PhoneQuery, PhoneReport } from './phone-report'
+import type { PhoneQuery, WirePhoneReport } from './phone-report'
 import type { PairingApprovalNote } from './pairing-approval'
 import type { RemoteTerminalFrame, RemoteTerminalRequest } from './remote-terminal'
 import type { TaskListRequest, TaskSyncFeatures } from './task-changes'
@@ -20,7 +20,7 @@ export type DeviceNote<Book, Action, Result extends object> =
   | ({ kind: 'acted'; n: string; ok: boolean; message?: string; at: number } & Result)
   | { kind: 'act-receipt'; n: string }
   | { kind: 'phone-read'; n: string; at: number; query: PhoneQuery }
-  | { kind: 'phone-report'; n: string; report?: PhoneReport; error?: 'request-time' }
+  | { kind: 'phone-report'; n: string; report?: WirePhoneReport; error?: 'request-time' }
   | { kind: 'terminal-request'; id: string; at: number; request: RemoteTerminalRequest }
   | { kind: 'terminal-response'; id: string; frame?: RemoteTerminalFrame; error?: string }
   | { kind: 'terminal-output'; frame: RemoteTerminalFrame }

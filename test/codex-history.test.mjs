@@ -130,9 +130,9 @@ test('Codex turns become a conversation: what was asked, what it said, commands 
   assert.equal(entries[7].at, 1793852300000, 'an item with no time of its own takes its turn')
   assert.equal(new Set(entries.map((e) => e.id)).size, entries.length)
   assert.deepEqual(T.codexEntries(turns).map((e) => e.id), entries.map((e) => e.id), 'the same item is the same id each time it is read')
-  assert.deepEqual(T.turnsOf({ data: [1, 2], nextCursor: 'x' }), { turns: [1, 2], next: 'x' })
-  assert.deepEqual(T.turnsOf({ data: [], nextCursor: null }), { turns: [], next: null })
-  assert.deepEqual(T.turnsOf(undefined), { turns: [], next: null })
+  assert.deepEqual(T.codexPage({ data: [1, 2], nextCursor: 'x' }), { items: [1, 2], next: 'x' })
+  assert.deepEqual(T.codexPage({ data: [], nextCursor: null }), { items: [], next: null })
+  assert.deepEqual(T.codexPage(undefined), { items: [], next: null })
 })
 
 test('Chat reads the original terminal pictures and removes only attachment markers from the caption', async t => {

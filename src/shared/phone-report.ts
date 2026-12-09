@@ -14,13 +14,20 @@ export type PhoneQuery =
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
 export const CHAT_PAGE_ENTRIES = 24
 
+export function chatTextLimits(chat: boolean, longReplies: boolean): { message: number; reply: number } {
+  const message = chat ? 6_000 : 800
+  return { message, reply: chat && longReplies ? REMOTE_CHAT_REPLY_CHARS : message }
+}
+
+export type PhoneReceipt = 'sent' | 'delivered'
+
 export type PhoneActivity = {
   kind: 'you' | 'agent' | 'work'
   text: string
   id?: number
   at?: number
   replyTo?: string
-  delivery?: 'sent' | 'delivered'
+  delivery?: PhoneReceipt
   attachments?: ChatAttachment[]
 }
 
@@ -67,8 +74,10 @@ export type PhoneUsageReport = {
   agents: { runner: string; name: string; usage: PhoneUsage }[]
 }
 
+export type PhoneReport = PhoneSessionReport | PhoneUsageReport
+
 /** The wire reply can refer to the queue identified by the reader's `queueToken`. */
-export type PhoneReport = (Omit<PhoneSessionReport<string | number>, 'queue'> & { queue?: PhoneQueue | 'unchanged' }) | PhoneUsageReport
+export type WirePhoneReport = (Omit<PhoneSessionReport<string | number>, 'queue'> & { queue?: PhoneQueue | 'unchanged' }) | PhoneUsageReport
 
 export function isPhoneQuery(value: unknown): value is PhoneQuery {
   if (!value || typeof value !== 'object') return false
@@ -101,6 +110,15 @@ export function isChatCursor(value: unknown): value is ChatCursor {
   return record(value) && historyId(value.session) && typeof value.recorded === 'boolean' && chatEntries(value.entries) &&
     (value.compact === undefined || value.compact === true) && (value.token === undefined || historyId(value.token)) &&
     (value.usageToken === undefined || value.usageToken === true || historyId(value.usageToken))
+}
+
+/** Use a cached page for a delta read only when its cursor describes every row. */
+export function recentChatCursor(recent?: PhoneSessionReport): ChatCursor | null {
+  const history = recent?.history
+  if (!recent || !history?.cursor || history.before !== undefined || history.cursor.length !== recent.activity.length) return null
+  const cursor: ChatCursor = { session: history.session, recorded: history.recorded, entries: history.cursor,
+    token: history.token, compact: true, usageToken: requestChatUsageToken(recent.usage) }
+  return isChatCursor(cursor) ? cursor : null
 }
 
 const words = (value: unknown, max: number): value is string =>
@@ -181,12 +199,11 @@ function sessionReport(value: unknown, task: string, since?: ChatCursor | null,
     !validChatUsageToken(value.usage, since) || !validLivePreview(value, since) ||
     !Array.isArray(value.activity) || value.activity.length > CHAT_PAGE_ENTRIES) return false
   if (phone && phone.view !== 'chat' && value.history !== undefined) return false
-  const maxMessage = phone && phone.view !== 'chat' ? 800 : 6_000
-  const maxReply = !phone || (phone.view === 'chat' && phone.longReplies) ? REMOTE_CHAT_REPLY_CHARS : maxMessage
+  const limits = chatTextLimits(!phone || phone.view === 'chat', !phone || phone.longReplies === true)
   return (value.model === undefined || words(value.model, 140)) && (value.runner === undefined || words(value.runner, 80)) &&
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
-      (words(entry.text, entry.kind === 'agent' ? maxReply : maxMessage) ||
+      (words(entry.text, entry.kind === 'agent' ? limits.reply : limits.message) ||
         (!phone && entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
       (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
       (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
@@ -201,18 +218,19 @@ export function isSessionReport(value: unknown, task: string, since?: ChatCursor
 }
 
 /** Phones and desktops read the same report, with the phone's requested page and limits. */
-export function isPhoneReport(value: unknown, query: PhoneQuery, since?: ChatCursor | null): value is PhoneSessionReport | PhoneUsageReport {
+export function isPhoneReport(value: unknown, query: PhoneQuery, since?: ChatCursor | null): value is PhoneReport {
   if (query.kind === 'usage') return isUsageReport(value)
-  if (!sessionReport(value, query.task, since, query)) return false
-  const { history } = value
-  const older = query.older
+  return sessionReport(value, query.task, since, query) && matchesHistoryPage(value, query.older)
+}
+
+export function matchesHistoryPage({ history }: PhoneSessionReport, older?: HistoryCursor): boolean {
   if (!older) return history?.before === undefined
   return history?.session === older.session && history.recorded === older.recorded &&
     history.before === older.before && history.earlier !== older.before
 }
 
-/** Expand compact references against the cursor sent with this read. */
-export function expandSessionCursor(value: unknown, since?: ChatCursor | null): Record<string, unknown> | undefined {
+/** Resolve a session reply's cursor entries and queue against the data sent with the read. */
+export function expandSessionReport(value: unknown, since?: ChatCursor | null, queue?: PhoneQueue): Record<string, unknown> | undefined {
   if (!record(value)) return
   let report = value
   const { history } = value
@@ -228,12 +246,18 @@ export function expandSessionCursor(value: unknown, since?: ChatCursor | null): 
     }
     report = { ...value, history: { ...history, cursor } }
   }
-  return report
+  if (report.queue !== 'unchanged') return report
+  if (queue) return { ...report, queue }
 }
 
 export function decodeSessionReport(value: unknown, task: string, since?: ChatCursor | null): PhoneSessionReport | undefined {
-  const report = expandSessionCursor(value, since)
+  const report = expandSessionReport(value, since)
   return isSessionReport(report, task, since) ? report : undefined
+}
+
+export function decodePhoneReport(value: unknown, query: PhoneQuery, since?: ChatCursor | null, queue?: PhoneQueue): PhoneReport | undefined {
+  const report = query.kind === 'session' ? expandSessionReport(value, since, queue) : value
+  return isPhoneReport(report, query, since) ? report : undefined
 }
 
 export const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionReport['history']): boolean =>

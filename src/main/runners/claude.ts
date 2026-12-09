@@ -18,19 +18,20 @@ import os from 'node:os'
 import path from 'node:path'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
 import type { SessionHandoff } from '@shared/reach'
-import { claudeChange, claudeConversation, claudeHasSession, claudeLastSaid, claudeModel, claudePicture, claudeSessionListing, claudeStep, claudeWrittenAt } from './claude-sessions'
+import { claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudePicture, claudeSessionCost, claudeSessionListing, claudeStep } from './claude-sessions'
+import { claudeHasSession, claudeHomes, claudeWrittenAt } from './claude-transcripts'
 import { HookServer, type HookTarget } from './claude-hooks'
 import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
 import { withoutStoppedAliases, withShells } from './claude-registry'
-import { claudeHome } from './session-formats'
-import { oneLine } from './claude-requests'
+import { claudeFormat, claudeHome } from './session-formats/claude'
+import { compactLine } from './session-text'
 import { list, rec } from './jsonrpc'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { claudePlan, SessionCosts } from './usage'
-import { claudeHomes, claudeSessionCost } from './claude-sessions'
 import { claudeUsageFiles, TranscriptUsage } from './transcript-usage'
 import { listProcesses } from './process-tree'
-import { detailOf, diffOf, isFileKey } from './step-detail'
+import { isFileKey } from './file-changes'
+import { detailOf, diffOf } from './step-detail'
 import { loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
 import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle, WrapRunnerCommand } from './types'
 
@@ -257,7 +258,10 @@ export class ClaudeBackend implements Backend {
     return /^(api[_-]?key|apiKeyHelper|console|bedrock|vertex|foundry|thirdParty)$/i.test(String(status.authMethod)) || /^(bedrock|vertex|foundry)$/i.test(String(status.apiProvider)) ? 'api' : 'unknown'
   }
 
-  private readonly tokens = new TranscriptUsage('claude', async () => claudeUsageFiles(this.options.env?.CLAUDE_CONFIG_DIR ? [this.options.env.CLAUDE_CONFIG_DIR] : await claudeHomes()))
+  private readonly tokens = new TranscriptUsage('claude', async () => {
+    const home = this.options.env?.[claudeFormat.storage.homeEnvironment]
+    return claudeUsageFiles(home ? [home] : await claudeHomes())
+  })
 
   async limits() {
     if (await this.billing() !== 'subscription') return []
@@ -406,7 +410,7 @@ export class ClaudeBackend implements Backend {
     await this.ready()
     const context = await this.context()
     const asks = options.asks ?? false
-    const title = options.title ?? oneLine(options.prompt)
+    const title = options.title ?? compactLine(options.prompt)
     const billing = this.billing(options.folder).catch(() => 'unknown')
     const hook = await this.hooks.attach(this.waiting(), asks)
     let job: string

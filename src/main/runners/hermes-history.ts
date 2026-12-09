@@ -4,7 +4,9 @@
 import type { LogEntry, ModelInfo, PlanItem } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
 import { list, rec, text } from './jsonrpc'
-import { formatPattern, hermesFormat } from './session-formats'
+import { addedLines, fileKey } from './file-changes'
+import { hermesFormat } from './session-formats/hermes'
+import { formatPattern } from './session-formats/reader'
 
 const WORDS_MOST = 20_000
 // A line the person typed while a turn worked is kept as a user message wrapped in marks (Hermes put it in the turn at its next tool, and did
@@ -81,8 +83,6 @@ interface Waiting {
 }
 
 /** A file's whole text as a change that added all of it: each line marked "+". */
-const addedLines = (whole: string): string => whole.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((line) => `+${line}`).join('\n')
-
 /**
  * The conversation in an export: what was asked, what Hermes said, the commands it ran with how each ended and how long it took,
  * the files it changed, and what else it did (files read, searches, the web, its checklist, its thinking, its other tools by
@@ -180,7 +180,7 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
           return
         }
         const how = typeof result.diff === 'string' && result.diff.trim() ? result.diff : held.written ? addedLines(held.written) : ''
-        const more = keep(`${text(row.tool_call_id)}#0`, how, true)
+        const more = keep(fileKey(text(row.tool_call_id), 0), how, true)
         if (more) entry.more = text(row.tool_call_id)
         return
       }

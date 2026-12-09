@@ -22,15 +22,16 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo, TaskState } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
-import { askedLine } from './session-text'
+import { askedLine, compactLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './usage'
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
 import { daemonPid, daemonState, startDaemon } from './codex-daemon'
-import { codexEntries, pendingCodexQuestions, turnsOf } from './codex-history'
-import { codexFormat } from './session-formats'
+import { codexEntries, pendingCodexQuestions } from './codex-history'
+import { codexFormat, codexItemReply, codexPage, codexThreadReply, codexTurnReply } from './session-formats/codex'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
-import { detailOf, diffOf, isFileKey } from './step-detail'
+import { isFileKey } from './file-changes'
+import { detailOf, diffOf } from './step-detail'
 import { WsRpcPeer } from './codex-link'
 import { type Id, JsonRpcPeer, NO_ANSWER, type PeerHandlers, RpcError, type RpcPeer, list, rec, text } from './jsonrpc'
 import { keepJson } from './keep'
@@ -106,12 +107,10 @@ export async function findCodex(wrapCommand?: WrapRunnerCommand): Promise<string
 
 const policy = (asks: boolean | undefined): Record<string, unknown> => (asks ? { approvalPolicy: 'untrusted', sandbox: 'workspace-write' } : {})
 
-const oneLine = (value: string, longest = 90): string => value.replace(/\s+/g, ' ').trim().slice(0, longest)
-
 /** The folder a thread works in: older Codex tells it as `cwd`, newer as the first of its `environments`. */
 const folderOf = (thread: Record<string, unknown>): string => text(thread.cwd) || text(codexFormat.read.environment(list(thread.environments)[0]).cwd)
 
-const titleOf = (thread: Record<string, unknown>): string => text(thread.name).trim() || oneLine(text(thread.preview)) || 'Codex task'
+const titleOf = (thread: Record<string, unknown>): string => text(thread.name).trim() || compactLine(text(thread.preview)) || 'Codex task'
 
 /** A thread's id is a UUID: anything else could be read as a flag by the program it is handed to. */
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
@@ -327,8 +326,8 @@ class CodexTask extends TaskBase implements ScreenSide {
     // what the app server said about it since is the later word.
     this.setBase('working')
     try {
-      const started = codexFormat.read.turnReply(await this.server.peer.request('turn/start', { threadId: this.id, input }))
-      const turnId = text(codexFormat.read.turn(started.turn).id) || null
+      const started = codexTurnReply(await this.server.peer.request('turn/start', { threadId: this.id, input }))
+      const turnId = text(started.id) || null
       if (turnId !== this.lastEnded) this.turnId = turnId
     } catch (error) {
       this.setBase('idle')
@@ -451,8 +450,7 @@ class CodexTask extends TaskBase implements ScreenSide {
    */
   async learn(): Promise<void> {
     if (this.turnId) return
-    const read = codexFormat.read.threadReply(await this.server.peer.request('thread/read', { threadId: this.id, includeTurns: true }).catch(() => ({})))
-    const thread = codexFormat.read.thread(read.thread)
+    const { thread } = codexThreadReply(await this.server.peer.request('thread/read', { threadId: this.id, includeTurns: true }).catch(() => ({})))
     const open = list(thread.turns).map(codexFormat.read.turn).reverse().find(turn => turn.status === 'inProgress')
     if (!open) return
     this.turnId = text(open.id) || null
@@ -583,13 +581,21 @@ class CodexServer {
     this.peer.notify('initialized')
   }
 
-  adopt(response: Record<string, unknown>): CodexTask {
-    const reply = codexFormat.read.threadReply(response)
-    const thread = codexFormat.read.thread(reply.thread)
+  async threads(timeout?: number): Promise<Record<string, unknown>[]> {
+    const { items } = codexPage(await this.peer.request('thread/list',
+      { limit: 100, sortKey: 'updated_at', sourceKinds: codexFormat.listing.sources }, timeout))
+    return items.map(codexFormat.read.thread)
+  }
+
+  async turns(threadId: string, limit: number, itemsView: 'full' | 'summary', cursor?: string) {
+    return codexPage(await this.peer.request('thread/turns/list', { threadId, limit, itemsView, sortDirection: 'desc', cursor }, 15_000))
+  }
+
+  adopt({ thread, serviceTier }: ReturnType<typeof codexThreadReply>): CodexTask {
     const id = text(thread.id)
     const known = this.tasks.get(id)
     const task = known ?? new CodexTask(this, thread)
-    task.serviceTier(reply.serviceTier)
+    task.serviceTier(serviceTier)
     if (known) return task
     this.tasks.set(id, task)
     for (const early of this.early.get(id) ?? []) early.settle(task.asked(early.method, early.params, early.id))
@@ -629,16 +635,16 @@ class CodexServer {
         task.serviceTier(rec(params.threadSettings).serviceTier ?? null)
         break
       case 'turn/started':
-        task.turnStarted(codexFormat.read.turn(codexFormat.read.turnReply(params).turn))
+        task.turnStarted(codexTurnReply(params))
         break
       case 'turn/completed':
-        task.turnCompleted(codexFormat.read.turn(codexFormat.read.turnReply(params).turn))
+        task.turnCompleted(codexTurnReply(params))
         break
       case 'item/started':
-        task.itemStarted(codexFormat.read.item(codexFormat.read.turnItem(params).item))
+        task.itemStarted(codexItemReply(params).item)
         break
       case 'item/completed':
-        task.itemCompleted(codexFormat.read.item(codexFormat.read.turnItem(params).item))
+        task.itemCompleted(codexItemReply(params).item)
         break
       case 'serverRequest/resolved':
         task.resolvedElsewhere(params.requestId as Id)
@@ -668,7 +674,6 @@ interface Known {
 const KNOWN = 'threads.json'
 /** How long a thread the server calls `notLoaded` is still looked at again, in milliseconds. */
 const NOT_LOADED_MS = 30 * 60_000
-const SOURCES = codexFormat.listing.sources
 /** The most threads that are remembered. */
 const KEEP_MOST = 60
 
@@ -840,9 +845,7 @@ export class CodexBackend implements Backend {
   async list(): Promise<TaskInfo[]> {
     const server = await this.listing()
     // A server that does not answer soon is left to the next look: one slow agent must not hold up the whole list.
-    const found = codexFormat.read.page(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES }, 15_000))
-    const rows = list(found.data)
-      .map(codexFormat.read.thread)
+    const rows = (await server.threads(15_000))
       .map((thread) => infoOf(thread, server.tasks.get(text(thread.id)), server.shared))
     // A thread the server lists only once its first message is saved: one Togle runs is shown from the start.
     for (const task of server.tasks.values()) {
@@ -858,16 +861,15 @@ export class CodexBackend implements Backend {
    */
   async history(id: string, all: boolean): Promise<TaskHistory | null> {
     const server = await this.listing()
-    const ask = (params: Record<string, unknown>): Promise<unknown> => server.peer.request('thread/turns/list', { threadId: id, sortDirection: 'desc', ...params }, 15_000)
-    let recent: { turns: unknown[]; next: string | null }
+    let recent: ReturnType<typeof codexPage>
     try {
-      recent = turnsOf(await ask({ limit: RECENT_TURNS, itemsView: 'full' }))
+      recent = await server.turns(id, RECENT_TURNS, 'full')
     } catch {
       return null
     }
     // What the steps of these turns hold to be opened, kept until the thread is read again (and for a few threads only).
     const details = new Map<string, string>()
-    let entries = codexEntries([...recent.turns].reverse(), details)
+    let entries = codexEntries([...recent.items].reverse(), details)
     this.details.delete(id)
     this.details.set(id, details)
     while (this.details.size > DETAILS_KEPT) this.details.delete(this.details.keys().next().value as string)
@@ -875,14 +877,14 @@ export class CodexBackend implements Backend {
     if (all) {
       const older: unknown[][] = []
       for (let pages = 0; next && pages < OLDER_PAGES; pages++) {
-        const page = turnsOf(await ask({ limit: 100, itemsView: 'summary', cursor: next }).catch(() => ({})))
-        older.unshift([...page.turns].reverse())
+        const page = await server.turns(id, 100, 'summary', next).catch(() => codexPage(undefined))
+        older.unshift([...page.items].reverse())
         next = page.next
-        if (!page.turns.length) break
+        if (!page.items.length) break
       }
       entries = [...codexEntries(older.flat()), ...entries]
     }
-    const questions = pendingCodexQuestions(recent.turns)
+    const questions = pendingCodexQuestions(recent.items)
     return { entries, more: !!next, ...(questions.length ? { questions } : {}) }
   }
 
@@ -908,12 +910,11 @@ export class CodexBackend implements Backend {
     try {
       const seen = new Set<string>()
       do {
-        const page = codexFormat.read.page(await server.peer.request('thread/items/list', { threadId: id, turnId, limit: 12, sortDirection: 'asc', cursor }, 15_000))
-        const match = list(page.data).map(codexFormat.read.turnItem).filter(row => row.turnId === turnId)
-          .map(row => codexFormat.read.item(row.item)).find(matches)
-        if (match) return match
-        cursor = text(page.nextCursor)
-        if (seen.has(cursor)) break
+        const page = codexPage(await server.peer.request('thread/items/list', { threadId: id, turnId, limit: 12, sortDirection: 'asc', cursor }, 15_000))
+        const match = page.items.map(codexItemReply).find(row => row.turnId === turnId && matches(row.item))
+        if (match) return match.item
+        cursor = page.next ?? undefined
+        if (!cursor || seen.has(cursor)) break
         seen.add(cursor)
       } while (cursor)
       return undefined
@@ -923,8 +924,8 @@ export class CodexBackend implements Backend {
     // Older servers expose the same messages in the turn summaries used by Chat.
     cursor = undefined
     for (let pageIndex = 0; pageIndex <= OLDER_PAGES; pageIndex++) {
-      const page = turnsOf(await server.peer.request('thread/turns/list', { threadId: id, itemsView: 'summary', limit: 100, sortDirection: 'desc', cursor }, 15_000))
-      const turn = page.turns.map(codexFormat.read.turn).find(row => row.id === turnId)
+      const page = await server.turns(id, 100, 'summary', cursor)
+      const turn = page.items.map(codexFormat.read.turn).find(row => row.id === turnId)
       if (turn) return list(turn.items).map(codexFormat.read.item).find(matches)
       if (!page.next || page.next === cursor) break
       cursor = page.next
@@ -944,8 +945,7 @@ export class CodexBackend implements Backend {
    */
   async modelOf(id: string): Promise<ModelInfo | null> {
     const server = await this.listing()
-    const reply = codexFormat.read.threadReply(await server.peer.request('thread/read', { threadId: id, includeTurns: false }, 15_000).catch(() => ({})))
-    const thread = codexFormat.read.thread(reply.thread)
+    const { thread } = codexThreadReply(await server.peer.request('thread/read', { threadId: id, includeTurns: false }, 15_000).catch(() => ({})))
     const model = text(thread.model)
     const effort = text(thread.reasoningEffort)
     const fast = server.tasks.get(id)?.fast
@@ -957,7 +957,7 @@ export class CodexBackend implements Backend {
   async start(options: StartOptions): Promise<TaskHandle> {
     const server = await this.join(true)
     options.checkAccess?.()
-    const started = rec(await server.peer.request('thread/start', {
+    const started = codexThreadReply(await server.peer.request('thread/start', {
       cwd: options.folder,
       ephemeral: false,
       ...policy(options.asks),
@@ -986,13 +986,12 @@ export class CodexBackend implements Backend {
       await running.show().catch(openFailed(running))
       return running
     }
-    const resumed = rec(await server.peer.request('thread/resume', { threadId: id, ...policy(options.asks) }))
+    const resumed = codexThreadReply(await server.peer.request('thread/resume', { threadId: id, ...policy(options.asks) }))
     const task = server.adopt(resumed)
     // The folder as the list told it, when the server does not say.
     if (!task.folder && options.folder) task.folder = options.folder
     // One that is at work now (a screen of the person's own started it): the turn is read, so that Stop can end it.
-    const thread = codexFormat.read.thread(codexFormat.read.threadReply(resumed).thread)
-    if (stateOf(thread.status) !== 'idle') await task.learn()
+    if (stateOf(resumed.thread.status) !== 'idle') await task.learn()
     await this.remember(task)
     await task.show().catch(openFailed(task))
     return task
@@ -1026,8 +1025,7 @@ export class CodexBackend implements Backend {
       return false
     }
     try {
-      const found = codexFormat.read.page(await server.peer.request('thread/list', { limit: 100, sortKey: 'updated_at', sourceKinds: SOURCES }))
-      const rows = list(found.data).map(codexFormat.read.thread)
+      const rows = await server.threads()
       for (const known of [...this.known.values()]) {
         const row = rows.find((thread) => text(thread.id) === known.id)
         if (!row) continue
@@ -1042,7 +1040,7 @@ export class CodexBackend implements Backend {
         }
         if (server.tasks.has(known.id)) continue
         try {
-          const resumed = rec(await server.peer.request('thread/resume', { threadId: known.id }))
+          const resumed = codexThreadReply(await server.peer.request('thread/resume', { threadId: known.id }))
           const task = server.adopt(resumed)
           if (!task.folder) task.folder = known.folder
           if (known.title) task.title = known.title

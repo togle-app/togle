@@ -89,6 +89,7 @@
     "edit": ["Edit","Write","MultiEdit","NotebookEdit"],
     "read": ["Read"],
     "search": ["Grep","Glob"],
+    "inspect": ["LSP"],
     "web": ["WebFetch","WebSearch"],
     "helper": ["Agent"],
     "createTask": ["TaskCreate"],

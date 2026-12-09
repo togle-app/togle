@@ -38,7 +38,9 @@ export interface RpcPeer {
 }
 
 /** A value of unknown shape, looked into: what the other side sent is not trusted to be what it should be. */
-export const rec = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
+export type JsonRecord = Record<string, unknown>
+export const isRecord = (value: unknown): value is JsonRecord => typeof value === 'object' && value !== null && !Array.isArray(value)
+export const rec = (value: unknown): JsonRecord => isRecord(value) ? value : {}
 export const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 export const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 

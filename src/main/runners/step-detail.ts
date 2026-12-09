@@ -35,12 +35,3 @@ export function diffOf(raw: string | null | undefined): StepDetail | null {
   const end = clean.lastIndexOf('\n', SHOWN_MOST)
   return { text: clean.slice(0, end > 0 ? end : SHOWN_MOST), cut: true, diff: true }
 }
-
-/** A file's whole text as a change that added all of it: each line marked "+". */
-export const addedLines = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((line) => `+${line}`).join('\n')
-
-/** The key of one file's change, of a change of several: the change's key and the file's place among its files. */
-export const fileKey = (more: string, index: number): string => `${more}#${index}`
-
-/** Whether a step's key names one file's change. */
-export const isFileKey = (more: string): boolean => /#\d+$/.test(more)

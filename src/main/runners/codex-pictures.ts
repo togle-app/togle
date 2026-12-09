@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { MAX_SHOW_PNG_BYTES, splitPictures, withFilePaths } from '@shared/pasted-pictures'
 import { list, text } from './jsonrpc'
-import { codexFormat } from './session-formats'
+import { codexFormat } from './session-formats/codex'
 
 /** A picture key identifies one block of a recorded user message. The renderer never supplies a file path to this reader. */
 const prefix = 'codex-image:'

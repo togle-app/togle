@@ -5,10 +5,11 @@
 import type { LogEntry } from '@shared/runner'
 import { codexQuestionReplies, type CodexQuestion } from '@shared/codex-questions'
 import { withQuote } from '@shared/quote'
+import { addedLines, fileKey } from './file-changes'
 import { list, text } from './jsonrpc'
 import { unwrapShell } from './process-tree'
 import { codexUserMessage } from './codex-pictures'
-import { codexFormat } from './session-formats'
+import { codexFormat } from './session-formats/codex'
 
 type Json = Record<string, unknown>
 
@@ -22,7 +23,6 @@ const READS_MOST = 60
 const THOUGHT_LEAST = 1_000
 
 /** A file's whole text as a change that added all of it: each line marked "+". */
-const addedLines = (whole: string): string => whole.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((line) => `+${line}`).join('\n')
 
 /** A number for an item that is the same each time it is read: the window keeps its place by it. */
 function stable(value: string): number {
@@ -127,7 +127,7 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
             const how = text(change.how)
             // A file made or removed is told as its whole text, without the marks of a change: each line is added, or taken out.
             const marked = /^(?:@@|---|diff )/.test(raw) || !raw ? raw : how === 'add' ? addedLines(raw) : how === 'delete' ? raw.replace(/\n$/, '').split('\n').map((line) => `-${line}`).join('\n') : raw
-            if (keep(`${key}#${index}`, marked, true)) opens = true
+            if (keep(fileKey(key, index), marked, true)) opens = true
           })
           entries.push({ id, at, kind: 'files', text: `Changed ${paths.length} file${paths.length === 1 ? '' : 's'}: ${paths.join(', ').slice(0, 160)}`, paths, ...(opens ? { more: key } : {}) })
           break
@@ -175,10 +175,4 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
     })
   }
   return entries
-}
-
-/** The turns of an answer to `thread/turns/list`, newest first as the server gives them, and where the older ones go on. */
-export function turnsOf(answer: unknown): { turns: unknown[]; next: string | null } {
-  const found = codexFormat.read.page(answer)
-  return { turns: list(found.data), next: text(found.nextCursor) || null }
 }

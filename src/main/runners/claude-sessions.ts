@@ -3,11 +3,14 @@
 // it goes, never its sign-in; only the start and the end of each file, for its id, folder, title and what was asked.
 // Keys and passwords in a title are taken out.
 import { createReadStream, promises as fs } from 'node:fs'
-import path from 'node:path'
 import type { LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
+import { claudeHomes, claudeTranscriptFiles, claudeTranscriptId, findClaudeTranscript } from './claude-transcripts'
+import { addedLines } from './file-changes'
 import { lastTurns } from './history-turns'
-import { claudeFormat, claudeHome, claudeProjectDirectories, claudeRow, escapePattern, formatPattern } from './session-formats'
+import { isRecord as isObject, text as str, type JsonRecord as Json } from './jsonrpc'
+import { claudeFormat, claudeRow } from './session-formats/claude'
+import { escapePattern, formatPattern } from './session-formats/reader'
 import { askedLine, oneLine, withoutSecrets } from './session-text'
 
 /**
@@ -36,14 +39,6 @@ const START_BYTES = 64 * 1048576
 const LONGEST_LINE = 24 * 1048576
 const TITLE_CHARS = 90
 
-const storage = claudeFormat.storage
-const sessionName = (file: string): string => path.basename(file).slice(0, -storage.extension.length)
-// The folders of its other accounts sit beside the one in use, named after it (~/.claude-work, ~/.claude_personal).
-const HOME_NAME = formatPattern(storage.otherHomes)
-
-type Json = Record<string, unknown>
-const isObject = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
-const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 // ---- Reading a session's lines ----
 
 const parse = (line: string): Json | null => {
@@ -211,11 +206,11 @@ const customTitle = (raw: string): string => lastTitle(raw, CUSTOM_TITLE)
 const titleIn = (raw: string): string => lastTitle(raw, GENERATED_TITLE) || lastTitle(raw, SUMMARY)
 
 const SDK_ENTRYPOINT = formatPattern(claudeFormat.text.sdkEntrypoint)
-const SESSION_FILE_ID = formatPattern(storage.sessionId)
+const SESSION_FILE_ID = formatPattern(claudeFormat.storage.sessionId)
 
 /** Which session it was, where it worked, and how its own first prompt was given. */
 function claudeStart(lines: string[], file: string) {
-  const name = sessionName(file)
+  const name = claudeTranscriptId(file)
   const named = SESSION_FILE_ID.test(name)
   const start = { id: name, cwd: undefined as string | undefined, first: '', entrypoint: '', sidechain: false, interactive: false }
   for (const line of lines) {
@@ -274,27 +269,12 @@ async function entryOf(file: string, size: number, mtime: number): Promise<Sessi
 // List entries by file, as long as the file is the same: a list asked for again reads only what changed.
 const entries = new Map<string, { stamp: string; entry: SessionEntry | null }>()
 
-async function filesIn(dir: string, depth: number): Promise<string[]> {
-  const items = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
-  const found: string[] = []
-  for (const item of items) {
-    const at = path.join(dir, item.name)
-    if (item.isDirectory() && depth > 0) found.push(...(await filesIn(at, depth - 1)))
-    else if (item.isFile() && item.name.toLowerCase().endsWith(storage.extension.toLowerCase())) found.push(at)
-  }
-  return found
-}
-
-async function sessionFilesIn(home: string): Promise<string[]> {
-  return (await Promise.all(claudeProjectDirectories(home).map(directory => filesIn(directory, 1)))).flat()
-}
-
 /** A stopped interactive job can leave a session file containing only its title and agent name. */
 export async function claudeTitleOnlySessions(home: string, ids: ReadonlySet<string>): Promise<Set<string>> {
   const titles = new Set<string>()
   const other = new Set<string>()
-  for (const file of await sessionFilesIn(home)) {
-    const id = sessionName(file)
+  for (const file of await claudeTranscriptFiles(home)) {
+    const id = claudeTranscriptId(file)
     if (!ids.has(id)) continue
     const stat = await fs.stat(file).catch(() => null)
     const transcript = stat && stat.size > 0 && stat.size <= HEAD_BYTES
@@ -310,65 +290,15 @@ export async function claudeTitleOnlySessions(home: string, ids: ReadonlySet<str
   return titles
 }
 
-/** A folder as it's compared: the same one however its path is written (case, on Windows; a link to it). */
-const pathKey = async (dir: string): Promise<string> => {
-  const real = await fs.realpath(dir).catch(() => path.resolve(dir))
-  return process.platform === 'win32' ? real.toLowerCase() : real
-}
-
-/**
- * The folders Claude Code keeps sessions in: the one in use (CLAUDE_CONFIG_DIR, else ~/.claude) first, then its other
- * accounts' folders beside it, those that hold sessions.
- */
-export async function claudeHomes(): Promise<string[]> {
-  const inUse = claudeHome()
-  const root = path.dirname(inUse)
-  const beside = (await fs.readdir(root).catch(() => [] as string[])).filter((name) => HOME_NAME.test(name)).sort().map((name) => path.join(root, name))
-  const found: { dir: string; key: string }[] = []
-  for (const dir of [inUse, ...beside]) {
-    const key = await pathKey(dir)
-    if (found.some((home) => home.key === key)) continue
-    const projects = await Promise.all(claudeProjectDirectories(dir).map(directory => fs.stat(directory).then(s => s.isDirectory(), () => false)))
-    if (projects.some(Boolean)) found.push({ dir, key })
-  }
-  return found.map((home) => home.dir)
-}
-
-/**
- * Whether Claude Code has kept a conversation under this session id. A session that has had no message has none, and
- * cannot be resumed: `claude --resume` stops at once.
- */
-export async function claudeHasSession(id: string): Promise<boolean> {
-  for (const home of await claudeHomes()) {
-    for (const file of await sessionFilesIn(home)) {
-      if (sessionName(file) !== id) continue
-      const stat = await fs.stat(file).catch(() => null)
-      if (stat && stat.size > 0) return true
-    }
-  }
-  return false
-}
-
-// Where each session's file was found, so that what a session said last is not looked for among all of them each time.
-const sessionFiles = new Map<string, string>()
-
 /**
  * What Claude Code said last in a session, in words: the text of the last answer it wrote (not a tool it used), for the
  * notice that a task finished. Read from the end of the session's file, with keys and passwords taken out. Empty when it
  * has said nothing, or the file is not there.
  */
 export async function claudeLastSaid(id: string): Promise<string> {
-  let file = sessionFiles.get(id)
-  if (file && !(await fs.stat(file).then((stat) => stat.size > 0, () => false))) file = undefined
-  if (!file) {
-    for (const home of await claudeHomes()) {
-      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
-      if (file) break
-    }
-    if (!file) return ''
-    sessionFiles.set(id, file)
-  }
-  const size = (await fs.stat(file).catch(() => null))?.size ?? 0
+  const found = await findClaudeTranscript(id)
+  if (!found) return ''
+  const { file, stat: { size } } = found
   for (const bytes of TAIL_BYTES) {
     const tail = await readEnd(file, size, 'tail', bytes).catch(() => null)
     if (!tail) return ''
@@ -412,7 +342,7 @@ function modelPicked(r: Json): ModelInfo | null {
 
 // What each session's file said last, with the size and the time of the file then: a file that has not changed since is not read again,
 // so that asking every few seconds while a task is idle costs a look at the file and nothing more.
-const modelsRead = new Map<string, { size: number; mtimeMs: number; info: ModelInfo | null }>()
+const modelsRead = new Map<string, { file: string; ino: number; size: number; mtimeMs: number; info: ModelInfo | null }>()
 
 /**
  * The model and the effort a session works with now. Claude Code writes both on each answer it gives (the record's `message.model`, and `effort`
@@ -424,24 +354,15 @@ const modelsRead = new Map<string, { size: number; mtimeMs: number; info: ModelI
  * session's length, and a file that has not changed since it was read is not read again.
  */
 export async function claudeModel(id: string): Promise<ModelInfo | null> {
-  let file = sessionFiles.get(id)
-  if (file && !(await fs.stat(file).then((stat) => stat.size > 0, () => false))) file = undefined
-  if (!file) {
-    for (const home of await claudeHomes()) {
-      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
-      if (file) break
-    }
-    if (!file) return null
-    sessionFiles.set(id, file)
-  }
-  const stat = await fs.stat(file).catch(() => null)
-  const size = stat?.size ?? 0
+  const found = await findClaudeTranscript(id)
+  if (!found) return null
+  const { file, stat: { ino, size, mtimeMs } } = found
   const before = modelsRead.get(id)
-  if (stat && before && before.size === size && before.mtimeMs === stat.mtimeMs) return before.info
+  if (before?.file === file && before.ino === ino && before.size === size && before.mtimeMs === mtimeMs) return before.info
   const info = await modelAtEnd(file, size)
-  if (stat && info !== undefined) {
+  if (info !== undefined) {
     modelsRead.delete(id)
-    modelsRead.set(id, { size, mtimeMs: stat.mtimeMs, info })
+    modelsRead.set(id, { file, ino, size, mtimeMs, info })
     while (modelsRead.size > 60) modelsRead.delete(modelsRead.keys().next().value as string)
   }
   return info ?? null
@@ -470,32 +391,13 @@ async function modelAtEnd(file: string, size: number): Promise<ModelInfo | null 
   return null
 }
 
-/**
- * When a session's file was last written, in milliseconds: the last time anything was said in it, which a restart of Togle does not
- * change. Undefined when it has no file (a session that has had no message yet).
- */
-export async function claudeWrittenAt(id: string): Promise<number | undefined> {
-  let file = sessionFiles.get(id)
-  if (file && !(await fs.stat(file).then((stat) => stat.isFile(), () => false))) file = undefined
-  if (!file) {
-    for (const home of await claudeHomes()) {
-      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
-      if (file) break
-    }
-    if (!file) return undefined
-    sessionFiles.set(id, file)
-  }
-  return (await fs.stat(file).catch(() => null))?.mtimeMs
-}
-
 const COST_MARKERS = claudeFormat.records.row.values.type['cost-state'].map(kind => JSON.stringify(kind))
 
 /** Claude's latest cost checkpoint is cumulative for this session. */
 export async function claudeSessionCost(id: string): Promise<import('./usage').ReportedCost | undefined> {
-  if (await claudeWrittenAt(id) === undefined) return
-  const file = sessionFiles.get(id)
-  if (!file) return
-  const { size } = await fs.stat(file)
+  const found = await findClaudeTranscript(id)
+  if (!found) return
+  const { file, stat: { size } } = found
   for (const bytes of TAIL_BYTES) {
     const tail = await readEnd(file, size, 'tail', bytes)
     for (const line of tail.lines.reverse()) {
@@ -889,34 +791,23 @@ async function readInto(file: string, size: number, state: Conversation): Promis
   state.offset = from + at
 }
 
-const conversations = new Map<string, { file: string; state: Conversation }>()
+const conversations = new Map<string, { file: string; ino: number; state: Conversation }>()
 // One look at a session's file at a time: two at once would read the same lines twice.
 const reading = new Map<string, Promise<unknown>>()
 
 async function readConversation(id: string, all: boolean): Promise<TaskHistory | null> {
-  let held = conversations.get(id)
-  let file = held?.file ?? sessionFiles.get(id)
-  if (file && !(await fs.stat(file).then((stat) => stat.isFile(), () => false))) {
-    file = undefined
-    held = undefined
+  const found = await findClaudeTranscript(id, { allowEmpty: true })
+  const held = conversations.get(id)
+  if (!found) {
     conversations.delete(id)
-    sessionFiles.delete(id)
+    return null
   }
-  if (!file) {
-    for (const home of await claudeHomes()) {
-      file = (await sessionFilesIn(home)).find(candidate => sessionName(candidate) === id)
-      if (file) break
-    }
-    if (!file) return null
-    sessionFiles.set(id, file)
-  }
-  const size = (await fs.stat(file).catch(() => null))?.size
-  if (size === undefined) return null
-  // A file that got shorter was written again: it is read from its start.
-  let state = held && held.file === file && size >= held.state.offset ? held.state : newConversation()
+  const { file, stat: { ino, size } } = found
+  // Re-read from the start when a transcript is replaced or shortened.
+  const state = held?.file === file && held.ino === ino && size >= held.state.offset ? held.state : newConversation()
   if (size > state.offset) await readInto(file, size, state)
   conversations.delete(id)
-  conversations.set(id, { file, state })
+  conversations.set(id, { file, ino, state })
   while (conversations.size > CONVERSATIONS_KEPT) conversations.delete(conversations.keys().next().value!)
   return snapshotConversation(state, all)
 }
@@ -996,7 +887,7 @@ export async function claudeChange(id: string, more: string): Promise<string | n
     const number = (value: unknown): number => (typeof value === 'number' ? value : 0)
     return patch.map((hunk) => [`@@ -${number(hunk.oldStart)},${number(hunk.oldLines)} +${number(hunk.newStart)},${number(hunk.newLines)} @@`, ...(Array.isArray(hunk.lines) ? hunk.lines.map(str) : [])].join('\n')).join('\n')
   }
-  if (str(result.type) === 'create' && str(result.content)) return str(result.content).replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((line) => `+${line}`).join('\n')
+  if (result.type === 'create' && str(result.content)) return addedLines(str(result.content))
   return null
 }
 
@@ -1031,7 +922,7 @@ export async function claudeStep(id: string, more: string): Promise<string | nul
  */
 export async function claudeSessionListing(limit = 100, reported?: ReadonlySet<string>) {
   const files: string[] = []
-  for (const home of await claudeHomes()) files.push(...(await sessionFilesIn(home)))
+  for (const home of await claudeHomes()) files.push(...await claudeTranscriptFiles(home))
   const stated = (
     await Promise.all(
       files.map(async (file) => {
@@ -1049,7 +940,7 @@ export async function claudeSessionListing(limit = 100, reported?: ReadonlySet<s
     const recent = index < SCANNED && found.length < limit
     if (!recent && !reported?.size) break
     // Classify live rows even when their transcripts fall outside the saved list.
-    if (!recent && !reported?.has(sessionName(c.file))) continue
+    if (!recent && !reported?.has(claudeTranscriptId(c.file))) continue
     const stamp = `${c.size}:${Math.round(c.mtime)}`
     let entry = entries.get(c.file)?.stamp === stamp ? entries.get(c.file)!.entry : undefined
     if (entry === undefined) {

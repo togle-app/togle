@@ -1,8 +1,11 @@
 import { createReadStream, promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { RunnerUsage } from '@shared/runner-usage'
+import { claudeProjectDirectories } from './claude-transcripts'
 import { rec } from './jsonrpc'
-import { claudeFormat, claudeProjectDirectories, claudeRow, codexFormat, fieldPaths, formatPattern } from './session-formats'
+import { claudeFormat, claudeRow } from './session-formats/claude'
+import { codexFormat } from './session-formats/codex'
+import { fieldPaths, formatPattern } from './session-formats/reader'
 
 const HOUR = 3_600_000
 const WEEK = 7 * 24 * HOUR

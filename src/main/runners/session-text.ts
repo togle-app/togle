@@ -1,7 +1,10 @@
 import os from 'node:os'
 
+const normalizeLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+export const compactLine = (text: string, max = 90): string => normalizeLine(text).slice(0, max)
+
 export const oneLine = (text: string, max: number): string => {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = normalizeLine(text)
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
@@ -23,7 +26,7 @@ function withoutHome(text: string): string {
  */
 export function askedLine(text: string, title: string): string | undefined {
   const asked = oneLine(withoutHome(withoutSecrets(text.slice(0, 4000).replace(CALL_LINE, ''))), ASKED_CHARS)
-  const plain = (line: string): string => line.replace(/…$/, '').replace(/\s+/g, ' ').trim().toLowerCase()
+  const plain = (line: string): string => normalizeLine(line.replace(/…$/, '')).toLowerCase()
   if (!asked || plain(title).startsWith(plain(asked)) || (plain(asked).startsWith(plain(title)) && asked.length <= title.length + 8)) return undefined
   return asked
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { fillRecentReport, requestChatUsageToken, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
+import { fillRecentReport, recentChatCursor, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -73,9 +73,7 @@ function readConversation(device: string, task: string, revision: number, maxAge
   if (reading.report && reading.revision === revision && Date.now() - (reading.readAt ?? 0) < maxAge)
     return Promise.resolve(reading.report)
   const recent = reading.recent
-  const cached = recent?.history
-  const since = cached?.cursor ? { session: cached.session, recorded: cached.recorded, entries: cached.cursor, token: cached.token,
-    usageToken: requestChatUsageToken(recent?.usage) } : null
+  const since = recentChatCursor(recent)
   const previous = reading.report
   reading.pending = window.togle.reachSession(device, task, undefined, since).then(({ report: reply, receivedAt }) => {
     if (readings.get(key) !== reading) throw new Error('The conversation is unavailable.')

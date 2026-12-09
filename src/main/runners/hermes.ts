@@ -31,14 +31,16 @@ import path from 'node:path'
 import type { LogEntry, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
 import { exists, lines } from './acp'
-import { askedLine } from './session-text'
+import { askedLine, compactLine } from './session-text'
 import { hermesEntries, hermesModel } from './hermes-history'
-import { escapePattern, hermesFormat } from './session-formats'
+import { hermesFormat } from './session-formats/hermes'
+import { escapePattern } from './session-formats/reader'
 import { lastTurns } from './history-turns'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
 import { hermesHistoryUsage, hermesPlan, hermesSessionUsage } from './usage'
 import { hermesMeterProviders, hermesMeters, hermesProviderName, hermesUsageDb, hermesUsageFile } from './hermes-usage'
-import { detailOf, diffOf, isFileKey } from './step-detail'
+import { isFileKey } from './file-changes'
+import { detailOf, diffOf } from './step-detail'
 import { keepJson } from './keep'
 import { TaskBase } from './task-base'
 import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type TerminalChunk } from './terminal'
@@ -941,7 +943,7 @@ export class HermesBackend implements Backend {
     options.checkAccess?.()
     // A name of its own: Hermes would open a session that already has the name instead of starting one.
     const name = `togle-${randomBytes(4).toString('hex')}`
-    const title = options.title?.trim() || options.prompt.replace(/\s+/g, ' ').trim().slice(0, 90)
+    const title = options.title?.trim() || compactLine(options.prompt)
     const task = new HermesTask(context, name, title, options.folder, { words: options.prompt })
     this.tasks.add(task)
     try {

@@ -14,11 +14,10 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { BackgroundShell } from '@shared/runner'
 import { isJob, type AgentRow } from './claude-job'
-import { oneLine } from './claude-requests'
 import { claudeTitleOnlySessions } from './claude-sessions'
-import { withoutSecrets } from './session-text'
+import { compactLine, withoutSecrets } from './session-text'
 import { list, text } from './jsonrpc'
-import { claudeFormat } from './session-formats'
+import { claudeFormat } from './session-formats/claude'
 
 async function readObject(file: string): Promise<Record<string, unknown> | null> {
   try {
@@ -53,7 +52,7 @@ function runningOf(state: Record<string, unknown> | null, kind: 'shell' | 'monit
     // One that has finished is not running: a finished item stays in the file with a doneAt (0 when its time is not told), and one still
     // running has none. Its command can hold a key or a password: it is shown without them, as every command of a task is.
     if (entry.kind !== kind || typeof entry.doneAt === 'number') return []
-    const label = oneLine(withoutSecrets(text(entry.label)), 300)
+    const label = compactLine(withoutSecrets(text(entry.label)), 300)
     const since = typeof entry.startedAt === 'number' && entry.startedAt > 0 ? entry.startedAt : undefined
     return [{ id: text(entry.id) || label, label, ...(since ? { since } : {}) }]
   })

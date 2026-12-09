@@ -55,11 +55,11 @@ async function withUpdatedFormats() {
         if (id === entry) return [
           ['claudeSessions, claudeConversation', '../src/main/runners/claude-sessions.ts'],
           ['claudeUsageFiles', '../src/main/runners/transcript-usage.ts'],
-          ['codexEntries, turnsOf', '../src/main/runners/codex-history.ts'],
+          ['codexEntries', '../src/main/runners/codex-history.ts'],
+          ['codexPage', '../src/main/runners/session-formats/codex.ts'],
           ['hermesEntries', '../src/main/runners/hermes-history.ts'],
           ['phoneReport', '../src/main/reach/phone-report.ts'],
-          ['decodeSessionReport', '../src/shared/phone-report.ts'],
-          ['isPhoneReport', '../mobile/src/phone-report.ts']
+          ['decodeSessionReport, decodePhoneReport', '../src/shared/phone-report.ts']
         ].map(([names, file]) => `export { ${names} } from ${JSON.stringify(source(file))}`).join('\n')
         const format = formats.get(id.replaceAll('\\', '/'))
         if (format) return { code: JSON.stringify(format), moduleType: 'json' }
@@ -118,12 +118,12 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
     { kind: 'you', text: 'Old Claude prompt' }, { kind: 'agent', text: 'New Claude answer' }
   ])
 
-  const page = client.turnsOf({ results: [{ id: 'turn', startedAt: at / 1000, events: [
+  const page = client.codexPage({ results: [{ id: 'turn', startedAt: at / 1000, events: [
     { id: 'you', type: 'userMessage', content: [{ type: 'text', text: 'Old Codex prompt' }] },
     { id: 'agent', kind: 'message_final', body: { content: 'New Codex answer' } }
   ] }], nextCursor: 'older' })
   assert.equal(page.next, 'older')
-  const codex = client.codexEntries(page.turns)
+  const codex = client.codexEntries(page.items)
   const hermes = client.hermesEntries({ items: [
     { id: 1, timestamp: at / 1000, role: 'user', content: 'Old Hermes prompt' },
     { id: 2, timestamp: at / 1000, actor: 'agent', content: 'New Hermes answer', tool_calls: [
@@ -151,7 +151,7 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
     const phone = (await client.phoneReport(source, [task], query)).report
     const desktop = (await client.phoneReport(source, [task], query, false, false, false, true)).report
     assert.equal(phone.history.recorded, true)
-    assert.equal(client.isPhoneReport(JSON.parse(JSON.stringify(phone)), query, null), true)
+    assert.deepEqual(client.decodePhoneReport(JSON.parse(JSON.stringify(phone)), query, null), phone)
     assert.ok(client.decodeSessionReport(desktop, task.key, null))
     assert.deepEqual(phone.activity, desktop.activity)
     assert.deepEqual(phone.activity.filter(row => row.kind !== 'work').map(row => [row.kind, row.text]),

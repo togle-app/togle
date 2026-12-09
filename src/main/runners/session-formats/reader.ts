@@ -1,15 +1,9 @@
-import os from 'node:os'
-import path from 'node:path'
-import { rec } from '../jsonrpc'
-import claude from './claude.json'
-import codex from './codex.json'
-import hermes from './hermes.json'
+import { rec, type JsonRecord } from '../jsonrpc'
 
 type Fields = Readonly<Record<string, string | readonly string[]>>
 type Names = Readonly<Record<string, readonly string[]>>
 type RecordFormat = { fields: Fields; values?: Readonly<Record<string, Names>> }
-type Json = Record<string, unknown>
-type RecordReader = (value: unknown) => Json
+type RecordReader = (value: unknown) => JsonRecord
 
 /** Ordered native paths for a field. Paths address own properties, including numeric array positions. */
 export const fieldPaths = (paths: string | readonly string[]): readonly string[] => typeof paths === 'string' ? [paths] : paths
@@ -17,12 +11,12 @@ export const fieldPaths = (paths: string | readonly string[]): readonly string[]
 function atPath(value: unknown, parts: string[]): unknown {
   for (const part of parts) {
     if (!value || typeof value !== 'object' || !Object.hasOwn(value, part)) return undefined
-    value = (value as Json)[part]
+    value = (value as JsonRecord)[part]
   }
   return value
 }
 
-function groupOf<Name extends string>(groups: Record<Name, readonly string[]>): (name: string) => Name | undefined {
+export function groupOf<Name extends string>(groups: Record<Name, readonly string[]>): (name: string) => Name | undefined {
   const names = new Map<string, Name>()
   for (const group of Object.keys(groups) as Name[]) {
     for (const native of groups[group]) {
@@ -34,7 +28,7 @@ function groupOf<Name extends string>(groups: Record<Name, readonly string[]>): 
 }
 
 /** Keep the provider's record and add canonical fields only when a mapped value actually differs. */
-export function recordReader(format: RecordFormat): RecordReader {
+function recordReader(format: RecordFormat): RecordReader {
   const fields = Object.entries(format.fields).filter(([key, paths]) => paths !== key)
     .map(([key, paths]) => ({ key, paths: fieldPaths(paths).map(path => path.split('.')) }))
   const values = Object.entries(format.values ?? {}).map(([key, groups]) => ({ key, nameOf: groupOf(groups) }))
@@ -62,7 +56,7 @@ export function recordReader(format: RecordFormat): RecordReader {
   }
 }
 
-function readers<Key extends string>(formats: Record<Key, RecordFormat>): Record<Key, RecordReader> {
+export function recordReaders<Key extends string>(formats: Record<Key, RecordFormat>): Record<Key, RecordReader> {
   return Object.fromEntries(Object.entries<RecordFormat>(formats).map(([key, spec]) => [key, recordReader(spec)])) as Record<Key, RecordReader>
 }
 
@@ -71,22 +65,3 @@ export function formatPattern({ source, flags }: { source: string; flags: string
 }
 
 export const escapePattern = (value: string): string => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')
-
-export const claudeFormat = { ...claude, read: readers(claude.records), tool: groupOf(claude.tools) }
-export const codexFormat = { ...codex, read: readers(codex.records) }
-export const hermesFormat = { ...hermes, read: readers(hermes.records), tool: groupOf(hermes.tools) }
-
-export function claudeHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env[claudeFormat.storage.homeEnvironment] || path.join(os.homedir(), claudeFormat.storage.homeDirectory)
-}
-
-export function claudeProjectDirectories(home: string): string[] {
-  return claudeFormat.storage.projectDirectories.map(directory => path.join(home, directory))
-}
-
-export function claudeRow(value: unknown): Json {
-  const row = claudeFormat.read.row(value)
-  if (!row.message || typeof row.message !== 'object' || Array.isArray(row.message)) return row
-  const message = claudeFormat.read.message(row.message)
-  return message === row.message ? row : { ...row, message }
-}

@@ -7,6 +7,8 @@
 import { promises as fs } from 'node:fs'
 import { KNOWN_AGENTS, type AddedAgent, type AgentCatalog, type AgentChoice } from '@shared/runner'
 import { commandIsAcp, whereIs as findProgram } from './acp'
+import { text } from './jsonrpc'
+import { compactLine } from './session-text'
 
 export const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
 
@@ -48,7 +50,6 @@ export interface RegistryEntry {
 const PACKAGE = /^(?:@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+(?:@[A-Za-z0-9._~+-]+)?$/
 const ARGUMENT = /^[A-Za-z0-9._=:@/+-]{1,80}$/
 const PROGRAM = /^[A-Za-z0-9._-]{1,60}$/
-const oneLine = (value: unknown, longest: number): string => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, longest) : '')
 const argsOf = (value: unknown): string[] | null => {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 8) return null
@@ -70,12 +71,12 @@ export function registryEntries(registry: unknown, platform = registryPlatform()
   const entries: RegistryEntry[] = []
   for (const item of agents) {
     const agent = (item ?? {}) as Record<string, unknown>
-    const id = oneLine(agent.id, 60)
-    const name = oneLine(agent.name, 40)
+    const id = compactLine(text(agent.id), 60)
+    const name = compactLine(text(agent.name), 40)
     if (!id || !name || seen.has(id) || FOUND_BY_TOGLE.has(id)) continue
     if (Object.values(KNOWN_AGENTS).some((known) => known.toLowerCase() === name.toLowerCase())) continue
     const distribution = (agent.distribution ?? {}) as Record<string, unknown>
-    const entry: RegistryEntry = { id, name, description: oneLine(agent.description, 110) }
+    const entry: RegistryEntry = { id, name, description: compactLine(text(agent.description), 110) }
     const npx = (distribution.npx ?? null) as { package?: unknown; args?: unknown } | null
     const args = npx ? argsOf(npx.args) : null
     if (npx && typeof npx.package === 'string' && PACKAGE.test(npx.package) && args) entry.npx = [npx.package, ...args]

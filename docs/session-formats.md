@@ -2,6 +2,8 @@
 
 Togle reads native session records on the machine running the agent. The reader turns them into Togle's `LogEntry` and `TaskHistory` types. Local Chat uses those entries. Remote desktop and mobile Chat receive the same Togle session report from the host.
 
+Each provider's TypeScript module sits next to its JSON file and uses the shared record reader. Claude's transcript discovery serves the session list, Chat, model and cost lookups. Desktop and mobile use the same Chat report limits and pagination rules.
+
 - [Claude Code](../src/main/runners/session-formats/claude.json) describes its JSONL files, live session records, message blocks, tool names, and usage readings.
 - [Codex](../src/main/runners/session-formats/codex.json) describes its saved thread and turn replies, live Chat items, attachments, and on-disk usage records.
 - [Hermes](../src/main/runners/session-formats/hermes.json) describes its session listing, exported messages, and the tools shown in Chat.

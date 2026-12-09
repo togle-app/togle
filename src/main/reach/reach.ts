@@ -24,7 +24,7 @@ import { approveHandoff, handoffKey, listHandoffs, RECOVERY_WAITING, RECOVERY_WI
 import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
-import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isUsageReport, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
+import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, matchesHistoryPage, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { isPhoneAccessLevel, type HostPhoneAccess, type PhoneAccessLevel } from '@shared/reach'
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
@@ -37,7 +37,7 @@ import { Book, isPass, type BookData } from './book'
 import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmission, type LinkOptions } from './link'
 import { formatRecoveryKey, makeRecoveryKey, parseRecoveryKey, recoveryPublicKey, signedRecoveryAnchor, type RecoveryKey } from './recovery'
 import { Adding, Joining, codeFor, isCandidate, isCode, roomOf, type Candidate, type Welcome } from './pairing'
-import { chatCursorToken } from '@shared/chat-cursor-token'
+import { chatReadOptions } from '@shared/chat-cursor-token'
 import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
 import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
@@ -2006,17 +2006,13 @@ export class Reach extends EventEmitter<{
     if (since !== undefined && (older !== undefined || (since !== null && !isChatCursor(since))))
       throw new Error('The recent conversation request is invalid.')
     const cursor: ChatCursor | null | undefined = since ? { ...since, compact: true } : since
-    const token = cursor?.token && chatCursorToken(cursor) === cursor.token ? cursor.token : undefined
     const n = randomBytes(12).toString('base64url')
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.finishSessionRead(n), older ? 60_000 : 15_000)
       timer.unref?.()
       this.sessionReads.set(n, { device, task, older, since: cursor, received, resolve, reject, timer })
       void this.send(device, { kind: 'phone-read', n, at: this.now,
-        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}),
-          ...(cursor !== undefined ? { since: token ? null : cursor && { ...cursor, usageToken: undefined }, cursorToken: token ?? true } : {}),
-          ...(cursor === null ? { livePreview: true } : {}),
-          ...(cursor?.usageToken ? { usageToken: cursor.usageToken } : {}) } })
+        query: { kind: 'session', task, view: 'chat', longReplies: true, ...(older ? { older } : {}), ...chatReadOptions(cursor) } })
         .catch(() => this.finishSessionRead(n))
     })
   }
@@ -2032,7 +2028,7 @@ export class Reach extends EventEmitter<{
   followChat(token: string, device: string, task: string, recent?: unknown): boolean {
     const allowed = () => !!this.options.cloudflareOnly && !this.accountPaused() && !this.legacyBinding &&
       this.remote.get(device)?.chatFollow === true && this.canReadSession(device, task)
-    const decode = (value: unknown, since?: ChatCursor | null) => decodeSessionReport(value, task, since)
+    const decode = (value: unknown, since?: ChatCursor | null) => isSessionReport(value, task, since) ? value : undefined
     return this.chatFollower.open({ token, device, task, allowed, decode,
       update: event => this.emit('chatUpdate', token, event) }, decode(recent))
   }
@@ -2085,8 +2081,7 @@ export class Reach extends EventEmitter<{
     clearTimeout(read.timer)
     const allowed = this.canReadSession(read.device, read.task)
     const decoded = allowed ? decodeSessionReport(report, read.task, read.since) : undefined
-    if (decoded && (read.older ? decoded.history?.before === read.older.before && decoded.history.session === read.older.session &&
-      decoded.history.recorded === read.older.recorded && decoded.history.earlier !== read.older.before : decoded.history?.before === undefined)) {
+    if (decoded && matchesHistoryPage(decoded, read.older)) {
       if (receivedAt !== undefined) read.received?.(receivedAt)
       read.resolve(decoded)
     }

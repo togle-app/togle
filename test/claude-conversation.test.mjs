@@ -4,7 +4,7 @@
 // did itself, of reminders or of results. It is read again as the file grows, and a line that is half written waits. What a step
 // holds (what a command printed, a thought's words) is not in the conversation: it is read again from the file when asked for.
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { workDir } from './helpers.mjs'
@@ -14,7 +14,7 @@ const claudeHome = path.join(dir, '.claude')
 process.env.CLAUDE_CONFIG_DIR = claudeHome
 
 const T = await import('./.build/togle.mjs')
-const { claudeChange, claudeConversation, claudeStep, detailOf, diffOf } = T
+const { claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudeStep, detailOf, diffOf } = T
 
 const file = (n) => path.join(claudeHome, 'projects', 'C--work-shop', `bbbb${n}111-2222-4333-8444-555566667777.jsonl`)
 const id = (n) => `bbbb${n}111-2222-4333-8444-555566667777`
@@ -99,6 +99,32 @@ test('it is read again as the file grows: earlier entries keep their ids, and a 
 test('a file that does not end with a newline is read to its end', async () => {
   write(3, line(asked(3, 'No newline at the end.')) + JSON.stringify(said(3, [{ type: 'text', text: 'Last line.' }])))
   assert.deepEqual((await claudeConversation(id(3))).entries.map((entry) => entry.text), ['No newline at the end.', 'Last line.'])
+})
+
+test('history, model, and last answer follow a transcript that moves to another Claude account folder', async () => {
+  const session = 'f'
+  const transcript = (reply, model) => {
+    const answer = said(session, [{ type: 'text', text: reply }])
+    return line(asked(session, 'Check this file.')) + line({ ...answer, message: { ...answer.message, model } })
+  }
+  const at = new Date('2026-11-16T10:00:05.000Z')
+  write(session, transcript('First reply.', 'model-a'))
+  utimesSync(file(session), at, at)
+  assert.equal((await claudeConversation(id(session))).entries.at(-1).text, 'First reply.')
+  assert.deepEqual(await claudeModel(id(session)), { model: 'model-a' })
+
+  // Equal size and modification time can occur when copying a transcript between accounts.
+  const moved = path.join(dir, '.claude-work', 'projects', 'shop', id(session) + '.jsonl')
+  mkdirSync(path.dirname(moved), { recursive: true })
+  writeFileSync(moved, transcript('Other reply.', 'model-b'))
+  utimesSync(moved, at, at)
+  unlinkSync(file(session))
+  const [conversation, model, last] = await Promise.all([
+    claudeConversation(id(session)), claudeModel(id(session)), claudeLastSaid(id(session))
+  ])
+  assert.equal(conversation.entries.at(-1).text, 'Other reply.')
+  assert.deepEqual(model, { model: 'model-b' })
+  assert.equal(last, 'Other reply.')
 })
 
 test('the last turns first: older ones are left out, and all of them can be asked for', async () => {

@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { phoneQueueToken } from './phone-queue-token'
 import {
-  expandSessionCursor, fillRecentReport, isChatCursor, requestChatUsageToken, type ChatCursor, type ChatFollowEvent, type PhoneQuery,
-  type PhoneReport, type PhoneSessionReport
+  expandSessionReport, fillRecentReport, recentChatCursor, requestChatUsageToken, type ChatCursor, type ChatFollowEvent, type PhoneQuery,
+  type PhoneSessionReport, type WirePhoneReport
 } from './phone-report'
 
 export type ChatFollowQuery = Extract<PhoneQuery, { kind: 'session' }>
-export type ChatUpdate = Extract<PhoneReport, { kind: 'session' }>
+export type ChatUpdate = Extract<WirePhoneReport, { kind: 'session' }>
 export type ChatFollowNote =
   | { kind: 'follow-chat'; id: string; at: number; query: ChatFollowQuery }
   | { kind: 'unfollow-chat'; id: string }
@@ -19,13 +19,6 @@ const CHAT_FOLLOW_RENEW_MS = 55_000
 const FIRST_REPORT_MS = 5_000
 
 export const isChatFollowId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value)
-
-function recentCursor(recent?: PhoneSessionReport): ChatCursor | null {
-  const history = recent?.history
-  const cursor = history?.cursor && { session: history.session, recorded: history.recorded, entries: history.cursor,
-    token: history.token, compact: true as const }
-  return isChatCursor(cursor) && cursor.entries.length === recent?.activity.length ? cursor : null
-}
 
 type View = {
   token: string
@@ -80,13 +73,11 @@ export class ChatFollower {
     const acknowledge = () => void this.send(device, { kind: 'chat-receipt', id: note.id, sequence: note.sequence }).catch(() => undefined)
     if (note.sequence === active.sequence) return acknowledge()
     if (note.sequence !== active.sequence + 1) return
-    const expanded = expandSessionCursor(note.report, active.since)
-    if (expanded?.queue === 'unchanged' && !active.recent?.queue) return this.fail(active)
-    const report = active.decode(expanded?.queue === 'unchanged' ? { ...expanded, queue: active.recent?.queue } : expanded, active.since)
+    const report = active.decode(expandSessionReport(note.report, active.since, active.recent?.queue), active.since)
     if (!report?.history?.cursor || report.history.before) return this.fail(active)
     let recent: PhoneSessionReport
     try { recent = fillRecentReport(report, active.recent) } catch { return this.fail(active) }
-    const since = recentCursor(recent)
+    const since = recentChatCursor(recent)
     if (!since) return this.fail(active)
     active.sequence = note.sequence
     active.previousId = undefined
@@ -106,9 +97,8 @@ export class ChatFollower {
     active.previousId = active.id || undefined
     const id = active.id = randomBytes(12).toString('base64url')
     active.sequence = 0
-    active.since = recentCursor(active.recent)
-    const usageToken = requestChatUsageToken(active.recent?.usage)
-    if (active.since && usageToken) active.since.usageToken = usageToken
+    active.since = recentChatCursor(active.recent)
+    const usageToken = active.since ? active.since.usageToken : requestChatUsageToken(active.recent?.usage)
     const queue = active.recent?.queue
     const query: ChatFollowQuery = { kind: 'session', task: active.task, view: 'chat', longReplies: true,
       since: active.since, cursorToken: true, ...(!active.since ? { livePreview: true } : {}), usageToken: usageToken ?? true,
