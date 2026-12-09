@@ -431,6 +431,26 @@ describe('a session this phone cannot answer or write to', () => {
     await Renderer.act(() => on.tree.unmount());
   });
 
+  test('continue uses the saved session offer and disables the button while the host opens it', async () => {
+    const token = 'c'.repeat(43);
+    const saved: Task = { ...task, mine: false, state: 'idle', canRead: true, handoff: { kind: 'saved', token } };
+    let finish!: () => void;
+    const chat = jest.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); }));
+    const { tree, words } = await open({ task: saved, onChat: chat });
+    try {
+      const button = tree.root.findAllByType(Button).find(item => item.props.title === 'Continue session');
+      expect(button).toBeDefined();
+      await Renderer.act(async () => { button!.props.onPress(); });
+      expect(chat).toHaveBeenCalledWith({ what: 'take-over', token });
+      expect(words()).toContain('Opening…');
+      expect(tree.root.findAllByType(Button).find(item => item.props.title === 'Opening…')?.props.disabled).toBe(true);
+      await Renderer.act(async () => { finish(); });
+      expect(chat).toHaveBeenCalledTimes(1);
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
   test('says that nothing can be sent while the computer is offline', async () => {
     const { tree, words } = await open({
       host: { ...host, online: false, canAct: false, tasks: [] },

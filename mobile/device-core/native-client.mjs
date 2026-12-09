@@ -1,4 +1,5 @@
 import { Reach } from './reach'
+import { canUsePhoneChat } from './task-summaries'
 
 const closingOutboxes = new Map()
 
@@ -106,9 +107,9 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       await ready
       const state = phone.state()
       const host = phone.remoteTasks().find(entry => entry.device === device && entry.online && entry.phoneReports === true)
-      const task = host?.tasks.find(item => item.key === key && item.mine)
+      const task = host?.tasks.find(item => item.key === key)
       if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' ||
-          host?.canAct !== true || task?.canSend !== true || (action.what === 'stop' && task.canStop !== true)) {
+          host?.canAct !== true || !canUsePhoneChat(task, action)) {
         if (!closed && cloudflareOnly && action.what === 'send-message' && phone.canQueueReply(device, key)) {
           await phone.queueReply(device, { ...action, task: key })
           return 'waiting'
@@ -121,6 +122,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       try {
         if (cloudflareOnly && action.what === 'send-message') return await phone.sendReply(device, { ...action, task: key })
         const delivery = await phone.act(device, { ...action, task: key })
+        if (action.what === 'take-over') void phone.refreshSessionSummaries()
         if (action.what === 'send-message' && delivery !== 'sent' && delivery !== 'queued') throw new Error('Check the conversation for your message.')
         return delivery
       } finally { chatPending.delete(pending) }

@@ -22,6 +22,7 @@ export type Task = {
   line: string;
   mine: boolean;
   canRead?: boolean;
+  handoff?: { kind: 'saved'; token: string };
   canSend?: boolean;
   canStop?: boolean;
   updatedAt?: number;
@@ -68,6 +69,7 @@ export type DeviceStore = {
 
 export type PhoneChatAction =
   | { what: 'send-message'; id: string; createdAt?: number; text: string }
+  | { what: 'take-over'; token: string }
   | {
       what: 'manage-queue';
       revision: string;

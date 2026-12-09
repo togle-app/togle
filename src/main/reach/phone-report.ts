@@ -6,7 +6,7 @@ import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
 import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, chatTextLimits, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneUsage, type WirePhoneReport } from '@shared/phone-report'
-import { stepsLine, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
+import { stepsLine, type AgentQueuedPrompt, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
 import type { PictureSource } from './attachments'
@@ -119,7 +119,8 @@ function clipReply(words: string, limit: number): string {
 }
 
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
-function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string): { entries: PhoneActivity[]; earlier?: string } {
+function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string,
+  queued?: AgentQueuedPrompt[]): { entries: PhoneActivity[]; earlier?: string } {
   const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
   const { message: max, reply: maxReply } = chatTextLimits(chat, longReplies)
   const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
@@ -146,6 +147,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
       ...(chat && from.at > 0 && from.at < 8.64e15 ? { at: from.at } : {}),
       ...(chat && kind === 'you' ? {
         delivery: from.delivery ?? 'delivered',
+        ...(from.queued ? { queued: true } : {}),
         ...(from.replyTo ? { replyTo: from.replyTo } : {})
       } : {})
     }
@@ -165,14 +167,26 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
   finishWork()
   const shown: PhoneActivity[] = []
   let bytes = 0
+  const limit = 115 * 1024 // Room for usage and the relay's encrypted envelope and encoding.
+  const sizeOf = (entry: PhoneActivity) => Buffer.byteLength(JSON.stringify(entry)) + 1
+  const latest = rows.at(-1)
+  const reserved = queued?.length && latest ? item(latest) : undefined
+  const reservedBytes = reserved ? sizeOf(reserved) : 0
+  for (const input of queued?.slice(-(CHAT_PAGE_ENTRIES - 1)).reverse() ?? []) {
+    const entry = item({ kind: 'you', raw: input.text, from: { ...input, kind: 'you', queued: true, delivery: 'sent' } })
+    if (!entry) continue
+    const size = sizeOf(entry)
+    if (bytes + size + reservedBytes > limit) break
+    shown.push(entry)
+    bytes += size
+  }
   let first: LogEntry | undefined
   let index = rows.length - 1
   for (; index >= 0 && shown.length < CHAT_PAGE_ENTRIES; index--) {
-    const entry = item(rows[index])
+    const entry = rows[index] === latest && reserved ? reserved : item(rows[index])
     if (!entry) continue
-    bytes += Buffer.byteLength(JSON.stringify(entry)) + 1
-    // Allow room for usage and the relay's encrypted envelope and encoding.
-    if (bytes > 115 * 1024) break
+    bytes += sizeOf(entry)
+    if (bytes > limit) break
     shown.push(entry)
     first = rows[index].from
   }
@@ -228,7 +242,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
   const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
-    query.longReplies === true, picture)
+    query.longReplies === true, picture, task.mine && !older && query.view === 'chat' ? history?.queued : undefined)
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
   const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined

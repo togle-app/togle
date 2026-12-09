@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { AGENT_INSTALLS, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
@@ -1451,7 +1451,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // with the ticks of how far it got, until the agent's record, its own queue or what Togle holds for it has it (shared/sent-messages.ts).
   const [sent, setSent] = useKeptState<SentMessage[]>(`sent:${task.key}`, NO_SENT)
   const held = task.held ?? NO_WORDS
-  const queuedByAgent = history?.queued ?? NO_WORDS
+  const queuedByAgent = useMemo(() => agentQueueWords(history) ?? NO_WORDS, [history])
   const placed = placeSent(sent, shown, queuedByAgent, held)
   const [sentClock, setSentClock] = useState(0)
   useEffect(() => {
@@ -1704,7 +1704,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // What waits to go in, and why it has not: it goes in by itself when the turn ends, unless the task stopped or it did not go in (`held`, above).
   // What the agent has in its own queue and has not taken in (it is the queue its screen shows: typed there or sent from here). Stop does not end it:
   // Claude Code starts what it holds as its next turns, as Esc does on its screen.
-  const inQueue = running ? history?.queued ?? [] : []
+  const inQueue = running ? queuedByAgent : NO_WORDS
   const queueLength = inQueue.length + held.length
   // What is in the agent's own queue (Claude Code's) can be taken back to change: all of it comes back to the box, as the Up arrow brings it back to
   // the prompt on its screen. What Togle holds has its own Edit and cross, a message at a time.

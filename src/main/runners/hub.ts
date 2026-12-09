@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import type { AgentSetupIssue } from '@shared/runner'
-import { canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
+import { agentQueueWords, canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { TerminalSize } from '@shared/remote-terminal'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
@@ -732,7 +732,7 @@ export class RunnerHub {
     if (!handle.takeBackQueue) throw new Error(`${this.nameOf(handle.runner)} has no queue of its own to take back.`)
     const words = await handle.takeBackQueue(async () => {
       const record = await this.history(key, false)
-      return { queued: record?.queued ?? [], said: (record?.entries ?? []).filter((entry) => entry.kind === 'you').map((entry) => entry.text) }
+      return { queued: agentQueueWords(record) ?? [], said: (record?.entries ?? []).filter((entry) => entry.kind === 'you').map((entry) => entry.text) }
     })
     this.touch(owned)
     this.fresh()

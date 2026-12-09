@@ -708,7 +708,7 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   host.tasksChanged()
   await until(() => desktopSnapshot()?.tasks.some(item => item.handoff?.token === token && item.handoff.interrupts && !item.takeOverToken), 'the managing computer’s working handoff offer')
   assert.ok(!phoneSnapshot()?.tasks.some(item => item.handoff))
-  await assert.rejects(phone.act(hostId, { what: 'take-over', task: former.key, token }), /only select/)
+  await assert.rejects(phone.act(hostId, { what: 'take-over', task: former.key, token }), /no longer available/)
   await assert.rejects(controller.act(hostId, { what: 'take-over', task: 'escaped', token }), /no longer available/)
   await assert.rejects(controller.act(hostId, { what: 'take-over', task: former.key, token: 's'.repeat(43) }), /session changed/)
   await assert.rejects(controller.act(hostId, { what: 'take-over', task: former.key, token }), /Confirm/)
@@ -1989,6 +1989,82 @@ test('continuing a saved Claude session offers its folder review to the requesti
   await owner.act(hostId, resume)
   assert.equal(resumed, 1)
   assert.equal(task.mine, true)
+})
+
+test('a phone can continue a saved Claude session and reply using the existing grants', async t => {
+  const relay = await fakeCourier({ tokens: new Map([['phone-continue', 'phone-continue']]) })
+  t.after(() => relay.close())
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-continue-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const task = { key: 'claude:saved', id: 'saved', runner: 'claude', agent: 'Claude Code', title: 'Saved conversation', folder,
+    state: 'idle', updatedAt: Date.now(), mine: false, commandsRunning: false, line: '', pending: [] }
+  const active = { ...task, key: 'claude:active', id: 'active', state: 'working' }
+  const tasks = new Tasks()
+  tasks.tasks = [task, active]
+  tasks.phone = { detail: async () => ({ task, log: [] }) }
+  tasks.phoneMessage = async (key, words) => { tasks.done.push([key, words]); return 'sent' }
+  const token = 'c'.repeat(43)
+  const activeToken = 'a'.repeat(43)
+  const checking = Promise.withResolvers(), release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  let pause = false
+  let folderTrusted = false
+  tasks.terminalHandoff = {
+    offer: item => item.mine ? undefined : item.key === active.key
+      ? { kind: 'terminal', token: activeToken, interrupts: true } : { kind: 'saved', token },
+    takeOver: async (item, received, allowed) => {
+      assert.equal(item.key, task.key)
+      assert.equal(received, token)
+      if (pause) {
+        checking.resolve()
+        await release.promise
+      }
+      if (!allowed()) throw new Error('Access changed')
+      if (!folderTrusted) throw new Error('Review this folder in Claude Code before starting the task.')
+      task.mine = true
+    }
+  }
+  const manager = await device('Managing PC', 'computer', { courier: relay.url, account: signedIn('phone-continue') })
+  await manager.connectAccount()
+  const host = await device('Linux host', 'server', {
+    courier: relay.url, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true
+  })
+  const phone = new PhoneReach({ courier: relay.url, store: memoryStore(), name: () => 'Phone', kind: 'phone' })
+  started.push(phone)
+  await phone.start()
+  await add(manager, host)
+  await add(manager, phone)
+  const hostId = host.state().me.device, phoneId = phone.state().me.device
+  const shared = key => phone.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === key)
+  const resume = { what: 'take-over', task: task.key, token }
+  const reply = { what: 'send-message', task: task.key, text: 'hi', id: 'b'.repeat(24) }
+  await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: true, includeTerminalHistory: true })
+  await host.setControlAccess(phoneId, true)
+  await until(() => shared(task.key)?.canRead, 'saved conversation for reading')
+  assert.equal(shared(task.key).handoff, undefined)
+  await assert.rejects(phone.act(hostId, resume), /no longer available/)
+  await host.setChatAccess(phoneId, true)
+  await until(() => shared(task.key)?.handoff?.token === token, 'saved session available to continue')
+  assert.equal(shared(active.key).handoff, undefined)
+  await assert.rejects(phone.act(hostId, { ...resume, task: active.key, token: activeToken, interrupt: true }), /Continue this session on its host/)
+  await assert.rejects(phone.act(hostId, reply), /Continue this conversation/)
+  await assert.rejects(phone.act(hostId, resume), /review the folder/)
+  assert.equal(task.mine, false)
+  folderTrusted = true
+  pause = true
+  const canceled = assert.rejects(phone.act(hostId, resume), /Access changed/)
+  await checking.promise
+  await host.setChatAccess(phoneId, false)
+  release.resolve()
+  await canceled
+  assert.equal(task.mine, false)
+  await until(() => !shared(task.key)?.handoff, 'the continuation offer to be removed')
+  await host.setChatAccess(phoneId, true)
+  await until(() => shared(task.key)?.handoff?.token === token, 'the restored continuation offer')
+  await phone.act(hostId, resume)
+  await until(() => shared(task.key)?.mine && shared(task.key)?.canSend, 'the reply composer on the same session')
+  assert.equal(await phone.act(hostId, reply), 'sent')
+  assert.deepEqual(tasks.done, [[task.key, 'hi']])
 })
 
 test('a paired desktop reads scoped pictures and sends actual file bytes to the agent on a headless host', async t => {

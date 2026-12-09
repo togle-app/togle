@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { deviceStore, tokenFor, type Plan } from './account';
+import { canUsePhoneChat } from '../device-core/task-summaries';
 import { Agents } from './Agents';
 import { EMPTY_DRAFT, QueuedReplies, type ChatDraft, type ChangeDraft } from './ChatDock';
 import type { Answer } from './ChatThread';
@@ -521,7 +522,7 @@ export function Workspace({
   async function chat(action: PhoneChatAction) {
     if (
       !chatClient || chatClient !== client.current || !selected ||
-      !key || !grant || grants.get(key) !== grant || !canReply || task?.canSend !== true
+      !key || !grant || grants.get(key) !== grant || !canReply || !canUsePhoneChat(task, action)
     )
       throw new Error('Continue this conversation on its computer.');
     return chatClient.chat(selected.host, selected.task, action);

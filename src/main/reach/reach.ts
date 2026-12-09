@@ -25,7 +25,7 @@ import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, matchesHistoryPage, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
-import { remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
+import { phoneContinueToken, remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { isPhoneAccessLevel, type HostPhoneAccess, type PhoneAccessLevel } from '@shared/reach'
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
@@ -3077,8 +3077,8 @@ export class Reach extends EventEmitter<{
     const allowAttachments = desktopReports && !!this.options.attachmentFolder && chatRole !== 'phone'
     const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.shareTerminalHistory ? recentTasks(list, this.now) : this.reportTasks(list), choices, canAct && this.phoneChatOn() && chatAllowed)
       : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices, desktopChat && chatAllowed, controls)
-    const terminalHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
-      ? this.options.tasks?.terminalHandoff : undefined
+    const desktopHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
+    const terminalHandoff = desktopHandoff || this.canContinueFromPhone(pass) ? this.options.tasks?.terminalHandoff : undefined
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
     const terminals = terminalAllowed
       ? new Set(list.filter(task => task.mine && (task.terminal ||
@@ -3097,6 +3097,11 @@ export class Reach extends EventEmitter<{
       if (this.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
       const local = localByKey?.get(task.key)
       const offer = local && terminalHandoff?.offer(local)
+      if (phone) {
+        const token = phoneContinueToken(offer)
+        if (token) task.handoff = { kind: 'saved', token }
+        continue
+      }
       if (offer?.needsTerminal && !terminalAllowed) continue
       if (offer) task.handoff = offer.kind === 'saved' && offer.token && local?.runner === 'claude' &&
         terminalAllowed && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
@@ -3249,6 +3254,12 @@ export class Reach extends EventEmitter<{
 
   private phoneChatOn(): boolean {
     return this.options.phoneMessages === true && this.canShareReports('phone') && this.pilotChoicesOn() && !!this.options.tasks?.phoneMessage
+  }
+
+  private canContinueFromPhone(pass: Pass): boolean {
+    return pass.role === 'phone' && this.options.kind === 'server' && this.shareTerminalSessions && this.shareTerminalHistory &&
+      this.phoneChatOn() && this.canViewSessionsFrom(pass) && this.canActFrom(pass.device) &&
+      this.deviceAllowed('chat', pass.device) && this.connectedDevice(pass.device, 'phone')
   }
 
   private acceptsChat(role: DeviceKind, what: RemoteAct['what']): boolean {
@@ -4044,7 +4055,8 @@ export class Reach extends EventEmitter<{
     const chatAct = act?.what === 'send-message' || act?.what === 'manage-queue' || (phoneControls && act?.what === 'stop')
     if (chatAct && (!this.acceptsChat(pass.role, act.what === 'stop' ? 'send-message' : act.what) || this.options.phoneMessages !== true))
       return answer(false, 'This device can only select an answer to a Codex question.')
-    if (phoneControls && act?.what !== 'reply-choice' && !chatAct) {
+    const phoneContinuation = pass.role === 'phone' && act?.what === 'take-over'
+    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !phoneContinuation) {
       return answer(false, pass.role === 'phone' ? 'A phone can only select an answer to a Codex question.' :
         'Ask the host to give this desktop permission to use this control.')
     }
@@ -4102,14 +4114,16 @@ export class Reach extends EventEmitter<{
         }
       } else if (act.what === 'take-over') {
         const handoff = tasks.terminalHandoff
-        const allowed = () => revision === this.sharingRevision && this.canActFrom(pass.device) && this.connectedDevice(pass.device, 'computer') &&
-          (this.canHostTerminal(pass.device) || this.book?.manages(pass.device) === true)
-        if (pass.role !== 'computer' || this.options.kind !== 'server' || !this.shareTerminalSessions ||
-          !this.phoneChatOn() || !this.canShareReports('computer') || !allowed() ||
-          !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
+        const allowed = () => revision === this.sharingRevision && (phoneContinuation ? this.canContinueFromPhone(pass) :
+          pass.role === 'computer' && this.options.kind === 'server' && this.shareTerminalSessions &&
+          this.phoneChatOn() && this.canShareReports('computer') && this.canActFrom(pass.device) &&
+          this.connectedDevice(pass.device, 'computer') && (this.canHostTerminal(pass.device) || this.book?.manages(pass.device) === true))
+        if (!allowed() || !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'This terminal session is no longer available for handoff.')
         const offer = handoff.offer(task)
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
+        if (phoneContinuation && (act.interrupt !== undefined || phoneContinueToken(offer) !== act.token))
+          return answer(false, 'Continue this session on its host.')
         const canOpen = () => allowed() && (!offer.needsTerminal || this.canHostTerminal(pass.device))
         if (!canOpen()) return answer(false, 'This session needs Terminal access on the host.')
         if (offer.interrupts && act.interrupt !== true)
@@ -4118,6 +4132,8 @@ export class Reach extends EventEmitter<{
         try {
           await handoff.takeOver(task, act.token, canOpen)
         } catch (error) {
+          if (phoneContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
+            throw new Error('Continue this session from your managing computer to review the folder, then reply here.')
           if (error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED && offer.kind === 'saved' &&
               task.runner === 'claude' && tasks.reviewFolder && this.canHostTerminal(pass.device) && canOpen()) {
             const root = this.sharingFolder()!
@@ -4134,7 +4150,7 @@ export class Reach extends EventEmitter<{
           throw error
         }
         this.folderReviews.delete(reviewKey)
-        what = `Took control of ${task.title}`
+        what = `${phoneContinuation ? 'Continued' : 'Took control of'} ${task.title}`
       } else if (act.what === 'reply-choice') {
         if (!this.pilotChoicesOn() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
           return answer(false, 'This computer is not accepting remote answers to Codex questions.')

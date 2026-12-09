@@ -16,7 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { CLAUDE_FOLDER_TRUST_REQUIRED, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
+import { agentQueueWords, CLAUDE_FOLDER_TRUST_REQUIRED, type ModelInfo, type StepDetail, type TaskHistory, type TaskInfo } from '@shared/runner'
 import type { SessionHandoff } from '@shared/reach'
 import { claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudePicture, claudeSessionCost, claudeSessionListing, claudeStep } from './claude-sessions'
 import { claudeHasSession, claudeHomes, claudeWrittenAt } from './claude-transcripts'
@@ -234,7 +234,7 @@ export class ClaudeBackend implements Backend {
       said: (session) => (this.options.said ?? claudeLastSaid)(session),
       input: this.options.input ?? (async session => {
         const history = await this.history(session, false)
-        return { queued: history?.queued ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
+        return { queued: agentQueueWords(history) ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
       }),
       over: (job) => void this.finished(job),
       beforeAttach: (task, checkAccess) => this.prepareAttach(task, checkAccess)

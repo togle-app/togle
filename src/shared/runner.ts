@@ -236,6 +236,8 @@ export interface LogEntry {
   replyTo?: string
   /** A live prompt is sent to this host first, then handed to its agent. */
   delivery?: 'sent' | 'delivered'
+  /** The agent accepted this prompt into its input queue. */
+  queued?: true
   /** A command's outcome, or a step's where its agent's record tells one. `stopped`: the person stopped it (Esc, Stop) while it ran. */
   status?: 'running' | 'finished' | 'declined' | 'failed' | 'stopped'
   /** The files a `files` step changed, or a `read` step read. */
@@ -451,8 +453,13 @@ export interface TaskHistory {
    * What the person typed that the agent has in its own queue and has not taken in yet (Claude Code's: typed on its screen or sent from
    * Chat, the same queue), oldest first. It is not in `entries` until the agent takes it in. Chat shows it as the queue the agent's screen shows.
    */
-  queued?: string[]
+  queued?: AgentQueuedPrompt[]
 }
+
+export type AgentQueuedPrompt = Pick<LogEntry, 'id' | 'at' | 'text'>
+
+export const agentQueueWords = (history?: TaskHistory | null): string[] | undefined =>
+  history?.queued?.map(entry => entry.text)
 
 /** A command an agent has for a task ("/model"), in the agent's own words: Togle only lists what the agent tells it. */
 export interface AgentCommand {

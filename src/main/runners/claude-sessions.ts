@@ -3,7 +3,7 @@
 // it goes, never its sign-in; only the start and the end of each file, for its id, folder, title and what was asked.
 // Keys and passwords in a title are taken out.
 import { createReadStream, promises as fs } from 'node:fs'
-import type { LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
+import type { AgentQueuedPrompt, LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
 import { claudeHomes, claudeTranscriptFiles, claudeTranscriptId, findClaudeTranscript } from './claude-transcripts'
 import { addedLines } from './file-changes'
@@ -451,12 +451,6 @@ interface ListedTask extends PlanItem {
   finished?: number
 }
 
-/** Their words that wait in Claude Code's queue, and when they were typed, until a line says what became of them. */
-interface Queued {
-  words: string
-  at: number
-}
-
 /** What is read of a session so far: its entries, and how far into its file. */
 export interface Conversation {
   entries: LogEntry[]
@@ -469,7 +463,8 @@ export interface Conversation {
   /** How many things on it were finished, in all: the order in which they were. */
   finishedCount: number
   /** What they typed while Claude Code worked, that it has not taken in yet (see feedConversation). Oldest first. */
-  queued: Queued[]
+  queued: AgentQueuedPrompt[]
+  nextQueued: number
   next: number
   /** Where in the file the next line starts. */
   offset: number
@@ -477,7 +472,7 @@ export interface Conversation {
   cut: boolean
 }
 
-export const newConversation = (): Conversation => ({ entries: [], tools: new Map(), places: new Map(), tasks: new Map(), finishedCount: 0, queued: [], next: 1, offset: 0, cut: false })
+export const newConversation = (): Conversation => ({ entries: [], tools: new Map(), places: new Map(), tasks: new Map(), finishedCount: 0, queued: [], nextQueued: 0, next: 1, offset: 0, cut: false })
 
 function push(state: Conversation, kind: LogEntry['kind'], text: string, at: number, more: Partial<LogEntry> = {}): LogEntry {
   const entry: LogEntry = { id: state.next++, at, kind, text, ...more }
@@ -502,8 +497,8 @@ const lastOf = (state: Conversation): LogEntry | undefined => state.entries[stat
 const QUEUED_MOST = 30
 
 /** The oldest of their queued words that are these, taken out of the queue. */
-function unqueue(state: Conversation, words: string): Queued | undefined {
-  const at = words ? state.queued.findIndex((item) => item.words === words) : -1
+function unqueue(state: Conversation, words: string): AgentQueuedPrompt | undefined {
+  const at = words ? state.queued.findIndex((item) => item.text === words) : -1
   return at < 0 ? undefined : state.queued.splice(at, 1)[0]
 }
 
@@ -690,7 +685,8 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
       if (r.operation === 'enqueue') {
         const words = theirWords(str(r.content))
         if (words) {
-          state.queued.push({ words, at })
+          // Queue entries have their own IDs so they never match a recorded prompt or shift another queued prompt.
+          state.queued.push({ id: Number.MAX_SAFE_INTEGER - state.nextQueued++, text: words, at })
           if (state.queued.length > QUEUED_MOST) state.queued.shift()
         }
       // They take it back: the Up arrow on the screen gives the queue back to the prompt, one "popAll" line for each message (measured on
@@ -704,7 +700,8 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
     const command = queuedCommand(r)
     if (command) {
       const waiting = unqueue(state, command.words)
-      if (command.theirs && command.words) push(state, 'you', command.words.slice(0, WORDS_MOST), waiting?.at ?? at)
+      if (command.theirs && command.words) push(state, 'you', command.words.slice(0, WORDS_MOST), waiting?.at ?? at,
+        waiting ? { id: waiting.id } : undefined)
       return
     }
     if (!isObject(r.message)) return
@@ -715,10 +712,12 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
       if (said(r)) {
         const words = theirWords(textOf(content))
         // Words that waited in the queue and then started this turn are this line.
-        unqueue(state, words)
+        const waiting = unqueue(state, words)
         // The pictures in it (one pasted, a screenshot), each read again from this line when the window shows it.
         const pictures = place ? blocks.flatMap((block, position) => (pictureSource(block) ? [`image:${place.offset}#${position}`] : [])) : []
-        push(state, 'you', words.slice(0, WORDS_MOST), at, pictures.length ? { images: pictures } : {})
+        push(state, 'you', words.slice(0, WORDS_MOST), at, {
+          ...(waiting ? { id: waiting.id } : {}), ...(pictures.length ? { images: pictures } : {})
+        })
         for (const picture of pictures) state.places.set(picture, place as Place)
         return
       }
@@ -749,7 +748,7 @@ export function feedConversation(state: Conversation, lines: string[], places?: 
 
 /** The last turns of what is read, or all of them (up to a limit). */
 export function snapshotConversation(state: Conversation, all: boolean): TaskHistory {
-  return { ...lastTurns(state.entries, all, state.cut), ...(state.queued.length ? { queued: state.queued.map((item) => item.words.slice(0, WORDS_MOST)) } : {}) }
+  return { ...lastTurns(state.entries, all, state.cut), ...(state.queued.length ? { queued: state.queued.map(entry => ({ ...entry, text: entry.text.slice(0, WORDS_MOST) })) } : {}) }
 }
 
 /** Reads what a session's file gained since `state.offset` (only whole lines: the last may be half written). */

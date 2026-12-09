@@ -138,11 +138,13 @@ export function ReplyNotice({
   icon,
   title,
   detail,
+  children,
   side = 14,
 }: {
   icon: 'laptop' | 'server' | 'lock';
   title: string;
   detail?: string;
+  children?: React.ReactNode;
   side?: number;
 }) {
   const { s, colors } = useTheme();
@@ -161,6 +163,7 @@ export function ReplyNotice({
           <View style={s.grow}>
             <Text style={s.label}>{title}</Text>
             {!!detail && <Text style={s.meta}>{detail}</Text>}
+            {children}
           </View>
         </View>
       </View>

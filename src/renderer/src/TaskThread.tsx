@@ -908,7 +908,7 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
         {at !== undefined && <When at={at} />}
         {/* Every message of the person's has its ticks: two in the accent when the agent took it in (all that its record holds), and while a
             message just sent is on its way, how far it got. */}
-        <Ticks state={delivery} label={deliveryLabel} />
+        {entry.queued ? <span className="you-label">Queued</span> : <Ticks state={delivery} label={deliveryLabel} />}
       </div>
       {(words || !hasFiles) && (
         <div
@@ -1052,7 +1052,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
 }) {
   const now = Date.now()
   const inTurn = state === 'working' || state === 'waiting'
-  const turnBegan = confirmedEntries.findLastIndex(entry => entry.kind === 'you')
+  const turnBegan = confirmedEntries.findLastIndex(entry => entry.kind === 'you' && !entry.queued)
   const prompt = confirmedEntries[turnBegan]
   const turnKey = prompt?.id ?? confirmedEntries[0]?.id
   const settledTurn = useRef<number | undefined>(undefined)
@@ -1060,12 +1060,13 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
     if (!inTurn) settledTurn.current = turnKey
   }, [inTurn, turnKey])
   const turns = turnsOf(entries.filter((entry) => !isPlan(entry)))
+  const lastTurn = turns.findLastIndex(turn => !turn.you?.queued)
   const working = active && state === 'working'
   const isNew = (id: number): boolean => !!known && !known.has(id)
   const blocks: ReactNode[] = []
   let day: number | undefined
   turns.forEach((turn, index) => {
-    const last = index === turns.length - 1
+    const last = index === lastTurn
     const live = last && inTurn && turn.key !== settledTurn.current
     const asked = turn.you && realTime(turn.you.at) ? turn.you.at : undefined
     // The day, where the conversation goes over one, and at its start when that was not today.

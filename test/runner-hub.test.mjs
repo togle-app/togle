@@ -418,7 +418,8 @@ test('Claude Code takes words while it works, its own queue holding them: they a
 test('Take back hands the agent what its record says (what waits, and what was said), returns the words it gives back, and tells what it could not', async () => {
   const claude = new FakeBackend('claude', { screens: true })
   const record = { entries: [{ id: 1, at: 1, kind: 'you', text: 'Fix it' }, { id: 2, at: 2, kind: 'agent', text: 'Working.' }], queued: ['Also the footer', 'And a test'] }
-  claude.history = async () => ({ entries: record.entries.map((entry) => ({ ...entry })), queued: [...record.queued] })
+  claude.history = async () => ({ entries: record.entries.map((entry) => ({ ...entry })),
+    queued: record.queued.map((text, index) => ({ text, id: 10 + index, at: 3 + index })) })
   const { hub } = hubOf([claude])
   const folder = scratch()
   try {

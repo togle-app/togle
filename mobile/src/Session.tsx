@@ -392,6 +392,8 @@ export function Session({
   // What goes to the computer goes one after the other, in the order of the presses: no press is lost to another.
   const outbox = useRef<Promise<unknown>>(Promise.resolve());
   const [stopping, setStopping] = useState(false);
+  const [opening, setOpening] = useState<string>();
+  const openingToken = useRef<string | undefined>(undefined);
   const stopPending = useRef<symbol | undefined>(undefined);
   const lastSentDraft = useRef<ChatDraft | undefined>(undefined);
   const sendingIds = useRef(new Set<string>()).current;
@@ -404,6 +406,7 @@ export function Session({
   const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
+  const continueToken = currentSnapshot && canReply && onChat && !task?.mine ? task?.handoff?.token : undefined;
   const managerCanEnableReplies = host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
   const remoteActionsPaused = host.phoneAccessViaManager === 'chat' && !canReply;
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
@@ -660,6 +663,22 @@ export function Session({
         );
       },
     );
+  }
+
+  function continueSession() {
+    if (!continueToken || openingToken.current === continueToken) return;
+    const token = continueToken;
+    openingToken.current = token;
+    setOpening(token);
+    setActionError('');
+    act({ what: 'take-over', token }).catch(failure => {
+      if (openingToken.current === token) setActionError(wordsOf(failure, 'The host could not continue this session.'));
+    }).finally(() => {
+      if (openingToken.current === token) {
+        openingToken.current = undefined;
+        setOpening(undefined);
+      }
+    });
   }
 
   function changeQueue(action: 'send' | 'remove', index?: number) {
@@ -995,7 +1014,13 @@ export function Session({
             detail={host.online ? `Waiting for ${host.name} to share this session.` : `${host.name} is offline.`}
             side={side}
           />
-        ) : !task ? null : !task.mine && task.canRead ? (
+        ) : !task ? null : continueToken ? (
+          <ReplyNotice icon={deviceIcon} title="Saved conversation" detail={`Continue this session on ${host.name} to reply here.`} side={side}>
+            {!!actionError && <ErrorMessage message={actionError} />}
+            <Button title={opening === continueToken ? 'Opening…' : 'Continue session'} disabled={opening === continueToken}
+              style={styles.continueButton} onPress={continueSession} />
+          </ReplyNotice>
+        ) : !task.mine && task.canRead ? (
           <ReplyNotice
             icon="lock"
             title="Read-only conversation"
@@ -1026,6 +1051,7 @@ export function Session({
 }
 
 const styles = StyleSheet.create({
+  continueButton: { alignSelf: 'flex-start', marginTop: 8 },
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
   headerBand: { borderBottomWidth: 1 },

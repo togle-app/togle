@@ -915,7 +915,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     if (!this.online.has(device)) throw new Error(`${pass.name} is offline. It can be answered once it is back.`)
     const n = randomBytes(12).toString('base64url')
     const answered = new Promise<ActResult>((resolve, reject) => {
-      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), 15_000)
+      const timeout = act.what === 'take-over' ? 60_000 : 15_000
+      const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), timeout)
       timer.unref?.()
       const receiptProbe = probeActionReceipt(act.what, () => {
         if (this.asked.has(n)) void this.send(device, { kind: 'act-receipt', n }).catch(() => undefined)

@@ -1,4 +1,5 @@
-import type { Request, Task } from '../src/device-client'
+import type { PhoneChatAction, Request, Task } from '../src/device-client'
+import { phoneContinueToken } from '../../src/shared/reach'
 import { isTaskList } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
@@ -37,16 +38,24 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
     const pending = item.pending.slice(0, 12).flatMap(request)
     const updatedAt = typeof item.updatedAt === 'number' && Number.isSafeInteger(item.updatedAt) &&
       item.updatedAt > 0 && item.updatedAt <= 8.64e15 ? item.updatedAt : 0
+    const continueToken = !item.mine && item.canRead === true ? phoneContinueToken(item.handoff) : undefined
     result.set(item.key, {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
       line: item.line, mine: item.mine, updatedAt, commandsRunning: item.commandsRunning === true,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
       ...(item.canRead === true ? { canRead: true } : {}),
+      ...(continueToken ? { handoff: { kind: 'saved', token: continueToken } } : {}),
       ...(item.canSend === true ? { canSend: true } : {}),
       ...(item.canSend === true && item.canStop === true ? { canStop: true } : {}),
     })
   }
   return [...result.values()].filter((item): item is Summary => !!item)
+}
+
+export function canUsePhoneChat(task: Task | undefined, action: PhoneChatAction): boolean {
+  if (!task) return false
+  if (action.what === 'take-over') return !task.mine && task.canRead === true && !!task.handoff?.token && task.handoff.token === action.token
+  return task.mine && task.canSend === true && (action.what !== 'stop' || task.canStop === true)
 }
 
 /** Keep the phone's bounded fields and check that it can reproduce the host's next timestamp sort. */

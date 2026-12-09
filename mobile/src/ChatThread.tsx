@@ -71,6 +71,7 @@ function YouCard({
   quote,
   at,
   delivery,
+  queued,
   attachments,
   openPicture,
   problem,
@@ -82,6 +83,7 @@ function YouCard({
   at?: number;
   /** A clock while it is on its way, one tick when the computer has it, two when the agent's record does. */
   delivery: PhoneReceipt | 'sending' | 'failed';
+  queued?: true;
   attachments?: ChatAttachment[];
   openPicture?: OpenPicture;
   problem?: string;
@@ -110,7 +112,7 @@ function YouCard({
               Delivery unconfirmed
             </Text>
           ) : (
-            <DeliveryTicks state={delivery} />
+            queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />
           )}
         </View>
       </View>
@@ -151,6 +153,7 @@ const Message = memo(function HostMessage({ entry, agent, openPicture }: { entry
         quote={quoted?.quote}
         at={entry.at}
         delivery={entry.delivery ?? 'sent'}
+        queued={entry.queued}
         attachments={entry.attachments}
         openPicture={openPicture}
       />

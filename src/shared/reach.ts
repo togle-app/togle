@@ -113,6 +113,14 @@ export type SessionHandoff = {
   token?: string
 }
 
+/** A phone can reopen a saved conversation with standard permissions, without taking a live terminal. */
+export function phoneContinueToken(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return
+  const { kind, token, needsTerminal, interrupts, reviewClaudeFolder } = value as Partial<SessionHandoff>
+  if (kind === 'saved' && needsTerminal === undefined && interrupts === undefined && reviewClaudeFolder === undefined &&
+      typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token)) return token
+}
+
 /** One device's tasks, as it last shared them. */
 export interface RemoteStartOffer {
   token: string

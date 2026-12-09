@@ -28,6 +28,7 @@ export type PhoneActivity = {
   at?: number
   replyTo?: string
   delivery?: PhoneReceipt
+  queued?: true
   attachments?: ChatAttachment[]
 }
 
@@ -209,6 +210,7 @@ function sessionReport(value: unknown, task: string, since?: ChatCursor | null,
       (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
       (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
       (entry.at === undefined || timestamp(entry.at)) &&
+      (entry.queued === undefined || (entry.kind === 'you' && entry.queued === true && entry.delivery === 'sent')) &&
       (entry.replyTo === undefined || (entry.kind === 'you' && words(entry.replyTo, 200))) &&
       (entry.delivery === undefined || (entry.kind === 'you' && (entry.delivery === 'sent' || entry.delivery === 'delivered'))))
 }

@@ -14,7 +14,7 @@ const claudeHome = path.join(dir, '.claude')
 process.env.CLAUDE_CONFIG_DIR = claudeHome
 
 const T = await import('./.build/togle.mjs')
-const { claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudeStep, detailOf, diffOf } = T
+const { agentQueueWords, claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudeStep, detailOf, diffOf, phoneReport } = T
 
 const file = (n) => path.join(claudeHome, 'projects', 'C--work-shop', `bbbb${n}111-2222-4333-8444-555566667777.jsonl`)
 const id = (n) => `bbbb${n}111-2222-4333-8444-555566667777`
@@ -355,14 +355,14 @@ test('what they type while Claude Code works is in its queue, as on its screen, 
   // Queued: not in the conversation yet, but in the queue, in the order typed.
   let history = await claudeConversation(id(14))
   assert.deepEqual(history.entries.map((entry) => [entry.kind, entry.text]), [['you', 'Rebuild the pricing page.'], ['command', 'npm test']])
-  assert.deepEqual(history.queued, ['Also make the table sortable.', 'And the footer.'])
+  assert.deepEqual(agentQueueWords(history), ['Also make the table sortable.', 'And the footer.'])
   // The turn works on, then takes the first in: it is in the conversation where the turn took it, with the time it was typed, and the queue is the one left.
   appendFileSync(file(14), line(result(14, 'w1', 'ok')) + line(said(14, [{ type: 'text', text: 'Tests pass.' }])) + line(remove(14, 'Also make the table sortable.', 9)) + line(takenIn(14, 'Also make the table sortable.', 3)) + line(said(14, [{ type: 'text', text: 'Done, and the table sorts.' }])))
   history = await claudeConversation(id(14))
   assert.deepEqual(history.entries.map((entry) => [entry.kind, entry.text]), [['you', 'Rebuild the pricing page.'], ['command', 'npm test'], ['agent', 'Tests pass.'], ['you', 'Also make the table sortable.'], ['agent', 'Done, and the table sorts.']])
   assert.equal(history.entries[3].at, Date.parse(stamp(3)), 'at the time they typed it')
   assert.equal(history.entries[1].status, 'finished', 'the command still ends where its result came')
-  assert.deepEqual(history.queued, ['And the footer.'], 'what is not taken in yet is still queued')
+  assert.deepEqual(agentQueueWords(history), ['And the footer.'], 'what is not taken in yet is still queued')
   // Taken back (the agent's screen pops it into the prompt box): it is in no queue and in no conversation.
   appendFileSync(file(14), line(remove(14, 'And the footer.', 12, 'popped')))
   history = await claudeConversation(id(14))
@@ -370,16 +370,54 @@ test('what they type while Claude Code works is in its queue, as on its screen, 
   assert.equal(history.entries.some((entry) => entry.text === 'And the footer.'), false, 'and it was not said')
 })
 
+test('a reply that reached Claude’s queue appears in both remote Chats and moves into recorded history once', async () => {
+  const n = 102
+  write(n, line(asked(n, 'hi')) + line(said(n, [{ type: 'text', text: 'Hi, I am working.' }])))
+  const task = { key: `claude:${id(n)}`, id: id(n), folder: dir, mine: true, runner: 'claude' }
+  const source = {
+    detail: async () => ({ task, log: [{ kind: 'you', text: 'hi', id: 11, at: Date.parse(stamp(3)) }] }),
+    history: (_key, all, session) => claudeConversation(session, all),
+    model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
+    limits: () => []
+  }
+  const query = { kind: 'session', task: task.key, view: 'chat', since: null, cursorToken: true }
+  const read = async (desktop, asking = query) => (await phoneReport(source, [task], asking, false, false, false, desktop)).report
+  const before = await read(false)
+  assert.equal(before.activity.filter(entry => entry.text === 'hi').length, 1)
+  // Terminal acceptance and the agent taking the next turn are separate writes.
+  appendFileSync(file(n), line(enqueue(n, 'hi', 3)) + line(enqueue(n, 'hi', 4)))
+  const waiting = await read(false)
+  assert.deepEqual((await read(true)).activity, waiting.activity)
+  const pending = waiting.activity.filter(entry => entry.queued)
+  assert.deepEqual(pending.map(({ text, delivery, at }) => ({ text, delivery, at })), [
+    { text: 'hi', delivery: 'sent', at: Date.parse(stamp(3)) },
+    { text: 'hi', delivery: 'sent', at: Date.parse(stamp(4)) }
+  ])
+  assert.notEqual(pending[0].id, pending[1].id)
+  appendFileSync(file(n), line(remove(n, 'hi', 7)) + line(takenIn(n, 'hi', 3)))
+  const current = await read(false)
+  assert.equal(current.activity.filter(entry => entry.text === 'hi' && !entry.queued).length, 2)
+  assert.equal(current.activity.find(entry => entry.id === pending[0].id)?.delivery, 'delivered')
+  assert.deepEqual(current.activity.filter(entry => entry.queued), [pending[1]])
+  const delta = await read(false, { ...query, cursorToken: waiting.history.token,
+    since: { session: waiting.history.session, recorded: true, entries: waiting.history.cursor, compact: true } })
+  const decoded = T.decodeSessionReport(delta, task.key, { session: waiting.history.session, recorded: true, entries: waiting.history.cursor, compact: true })
+  assert.deepEqual(T.fillRecentReport(decoded, waiting).activity, current.activity)
+  appendFileSync(file(n), line(popAll(n, 'hi', 8)))
+  assert.equal((await read(true)).activity.some(entry => entry.queued), false)
+})
+
 test('the queue pulled back to the prompt (the Up arrow: a popAll line for each message) is no queue, and queued again joined when they press Enter; Esc sends what is queued as the next turns', async () => {
   // Measured on Claude Code 2.1.328: Up gives each queued message back (popAll), Enter queues the prompt again as ONE message (the lines joined
   // by a line break), and Esc stops the turn and the queued messages start the next turns (a dequeue for each, then a message line from the queue).
   write(19, line(asked(19, 'Ping it.')) + line(enqueue(19, 'first queued', 3)) + line(enqueue(19, 'second queued', 4)))
-  assert.deepEqual((await claudeConversation(id(19))).queued, ['first queued', 'second queued'])
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(19))), ['first queued', 'second queued'])
   appendFileSync(file(19), line(popAll(19, 'first queued', 6)) + line(popAll(19, 'second queued', 6)))
   assert.equal((await claudeConversation(id(19))).queued, undefined, 'pulled back: not queued, and not said')
   const joined = 'first queued\nsecond queued'
   appendFileSync(file(19), line(enqueue(19, joined, 8)) + line(enqueue(19, 'third queued', 10)))
-  assert.deepEqual((await claudeConversation(id(19))).queued, [joined, 'third queued'], 'queued again, as one message and the next')
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(19))), [joined, 'third queued'], 'queued again, as one message and the next')
   appendFileSync(file(19), line({ type: 'queue-operation', operation: 'dequeue', timestamp: stamp(12), sessionId: id(19) }) + line({ type: 'queue-operation', operation: 'dequeue', timestamp: stamp(12), sessionId: id(19) }) + line(asked(19, joined)) + line(asked(19, 'third queued')))
   const history = await claudeConversation(id(19))
   assert.equal(history.queued, undefined, 'both started turns: the queue is empty')
@@ -431,8 +469,9 @@ test('a long reply typed from Chat, which Claude Code took as pasted text and cu
   assert.deepEqual(T.placeSent([message], history.entries, [], []).map((one) => one.place), ['thread'])
   // The same while it waits in Claude Code's queue, and when the turn takes it in from there.
   write(93, line(asked(93, 'Ping it.')) + line(enqueue(93, recorded, 3)))
-  assert.deepEqual((await claudeConversation(id(93))).queued, [typed])
-  assert.deepEqual(T.placeSent([message], (await claudeConversation(id(93))).entries, (await claudeConversation(id(93))).queued, []).map((one) => one.place), ['queued'])
+  const waiting = await claudeConversation(id(93))
+  assert.deepEqual(agentQueueWords(waiting), [typed])
+  assert.deepEqual(T.placeSent([message], waiting.entries, agentQueueWords(waiting), []).map((one) => one.place), ['queued'])
   appendFileSync(file(93), line(remove(93, recorded, 6)) + line(takenIn(93, recorded, 3)))
   assert.deepEqual(await saidIn(93), [['you', 'Ping it.'], ['you', typed]])
 })
@@ -445,8 +484,8 @@ test('a long reply handed to the screen as one paste is one block with its parag
   const message = { id: 1, text: sent, at: Date.now(), known: [], state: 'sent' }
   write(98, line(asked(98, 'Ping it.')) + line(enqueue(98, block, 3)))
   const waiting = await claudeConversation(id(98))
-  assert.deepEqual(waiting.queued, [sent], 'queued: the words as they were sent, paragraphs and all')
-  assert.deepEqual(T.placeSent([message], waiting.entries, waiting.queued, []).map((one) => one.place), ['queued'])
+  assert.deepEqual(agentQueueWords(waiting), [sent], 'queued: the words as they were sent, paragraphs and all')
+  assert.deepEqual(T.placeSent([message], waiting.entries, agentQueueWords(waiting), []).map((one) => one.place), ['queued'])
   appendFileSync(file(98), line(remove(98, block, 6)) + line(takenIn(98, block, 3)))
   const taken = await claudeConversation(id(98))
   assert.deepEqual(taken.entries.map((entry) => [entry.kind, entry.text]), [['you', 'Ping it.'], ['you', sent]])
@@ -476,7 +515,7 @@ test('Claude Code subagent messages are omitted from the queue and chat while pa
   appendFileSync(file(100), line(enqueue(100, example, 4)) + line(remove(100, report, 5)) +
     line(takenIn(100, report, 5, { origin: { kind: 'peer' }, humanTurn: undefined })) +
     line(asked(100, report, { origin: undefined })))
-  assert.deepEqual((await claudeConversation(id(100))).queued, [report])
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(100))), [report])
   assert.deepEqual(await saidIn(100), [['you', 'Check the file.']])
 
   appendFileSync(file(100), line(takenIn(100, example, 6)))
@@ -501,7 +540,7 @@ test('a helper agent\'s report that reaches an idle session starts a turn of its
   assert.deepEqual(await saidIn(101), [['you', 'Review the page.'], ['agent', 'A helper is reading it.'], ['agent', 'Two defects, both fixed.']])
   // Words of theirs typed meanwhile still wait, and still leave when their own turn begins.
   appendFileSync(file(101), line(enqueue(101, 'And the footer?', 8)) + line(enqueue(101, report, 9)))
-  assert.deepEqual((await claudeConversation(id(101))).queued, ['And the footer?'])
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(101))), ['And the footer?'])
   appendFileSync(file(101), line({ type: 'queue-operation', operation: 'dequeue', timestamp: stamp(10), sessionId: id(101) }) + line(asked(101, 'And the footer?')))
   assert.equal((await claudeConversation(id(101))).queued, undefined)
 })
@@ -526,7 +565,7 @@ test('a prompt that something else sent (a scheduled wakeup) and that started a 
   // wakeupSource "loop_wakeup") that is not the person's, and the Queued card showed it for days, as a message the person never typed.
   const prompt = 'Check the CI runs for the newest commit and report in plain words.'
   write(90, line(asked(90, 'Ping it.')) + line(said(90, [{ type: 'text', text: 'Pong.' }])) + line(enqueue(90, prompt, 4)))
-  assert.deepEqual((await claudeConversation(id(90))).queued, [prompt], 'it waits in the queue until its turn starts')
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(90))), [prompt], 'it waits in the queue until its turn starts')
   const system = asked(90, prompt, { isMeta: true, promptSource: 'system', wakeupSource: 'loop_wakeup', origin: undefined })
   appendFileSync(file(90), line({ type: 'queue-operation', operation: 'dequeue', timestamp: stamp(4), sessionId: id(90) }) + line(system) + line(said(90, [{ type: 'text', text: 'Checked.' }])))
   const history = await claudeConversation(id(90))
@@ -534,7 +573,7 @@ test('a prompt that something else sent (a scheduled wakeup) and that started a 
   assert.deepEqual(history.entries.map((entry) => [entry.kind, entry.text]), [['you', 'Ping it.'], ['agent', 'Pong.'], ['agent', 'Checked.']], 'and it is not shown as something the person said')
   // The person's own words that are the same as such a prompt are still theirs: queued, then said by their own message line.
   write(91, line(asked(91, 'Ping it.')) + line(enqueue(91, 'Then the footer.', 3)) + line(asked(91, 'Not that one.', { isMeta: true, promptSource: 'system', origin: undefined })))
-  assert.deepEqual((await claudeConversation(id(91))).queued, ['Then the footer.'], 'a system prompt with other words leaves their queue alone')
+  assert.deepEqual(agentQueueWords(await claudeConversation(id(91))), ['Then the footer.'], 'a system prompt with other words leaves their queue alone')
 })
 
 test('a command the person stopped with Esc is told as stopped, and one they refused as declined', async () => {
