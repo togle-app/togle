@@ -2661,9 +2661,11 @@ test('a phone reads the same saved Chat as a desktop, including long replies and
   const task = tasks.tasks[0]
   task.folder = path.resolve(task.folder)
   const long = 'Details from the saved conversation. '.repeat(200) + '\n\nNext steps are ready.'
+  const prose = 'File the token deletion as its own ticket. The npmDependencyConfiguration value stays the same.'
   const at = Date.now()
   const saved = Array.from({ length: 26 }, (_, index) => ({ id: index + 1, kind: 'agent', at, text: 'Saved message ' + (index + 1) }))
   saved[0].text = long + ' From earlier.'
+  saved[24].text = prose
   saved[25].text = long
   const start = Promise.withResolvers()
   const release = Promise.withResolvers()
@@ -2701,6 +2703,7 @@ test('a phone reads the same saved Chat as a desktop, including long replies and
     const [mobile, computer] = await Promise.all([phone.readPhoneReport(hostId, query), desktop.readSession(hostId, task.key)])
     assert.equal(mobile.history.recorded, true)
     assert.deepEqual(mobile.activity, computer.activity)
+    assert.equal(mobile.activity.find(entry => entry.id === saved[24].id)?.text, prose)
     assert.equal(mobile.activity.at(-1).text, long)
     const { session, recorded, earlier: before } = mobile.history
     const earlier = await phone.readPhoneReport(hostId, { ...query, older: { session, recorded, before } })

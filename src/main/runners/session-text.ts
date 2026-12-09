@@ -1,4 +1,5 @@
 import os from 'node:os'
+import { redactCredentialFormats } from '@shared/secret-redaction'
 
 const normalizeLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 export const compactLine = (text: string, max = 90): string => normalizeLine(text).slice(0, max)
@@ -49,35 +50,7 @@ function secretLike(value: string): boolean {
 }
 const unlessPlain = (keep: string) => (match: string, lead: string, value: string): string => (secretLike(value) ? `${lead}${keep}` : match)
 
-// Each takes time in proportion to the text's length (no pattern can backtrack over it).
-const SECRETS: [RegExp, string | ((...m: string[]) => string)][] = [
-  // A private key (PGP's too), or one cut off before its end line.
-  [
-    /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]{0,10000}?-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s]{0,10000})/g,
-    REMOVED
-  ],
-  [/\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}/g, REMOVED],
-  [/\bsk-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, REMOVED],
-  [/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, REMOVED],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, REMOVED],
-  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, REMOVED],
-  [/\bAIza[0-9A-Za-z_-]{35}/g, REMOVED],
-  [/\bnpm_[A-Za-z0-9]{36}/g, REMOVED],
-  [/\bwhsec_[A-Za-z0-9+/=]{20,}/g, REMOVED],
-  [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g, REMOVED],
-  [/\bGOCSPX-[A-Za-z0-9_-]{20,}/g, REMOVED],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, REMOVED],
-  // Webhooks, whose address is the key.
-  [/\b(https:\/\/hooks\.slack\.com\/services\/)[A-Za-z0-9/_-]{20,}/g, `$1${REMOVED}`],
-  [/\b(https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/)[A-Za-z0-9_-]{20,}/g, `$1${REMOVED}`],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{20,}/gi, `$1 ${REMOVED}`],
-  // An address with its password in it: a database's (postgresql+psycopg2://app:…@, redis://:…@), a registry's.
-  [/\b([a-z][a-z0-9+.-]{1,30}:\/\/[^:\s/@]{0,100}:)[^@\s/]{1,200}@/gi, `$1${REMOVED}@`],
-  // A connection string's key (Azure's AccountKey=…;), and passwords given to commands.
-  [/\b((?:Account|SharedAccess)Key=)[^;\s"']{10,200}/g, `$1${REMOVED}`],
-  [/(\bcurl\b[^\n]{0,200}?\s(?:-u|--user)\s+[^:\s]{1,100}:)\S{1,200}/g, `$1${REMOVED}`],
-  [/(\bmysql(?:dump|admin)?\b[^\n]{0,200}?\s-p)[^\s-]\S{0,200}/g, `$1${REMOVED}`],
-  [/(\bdocker\s+login\b[^\n]{0,200}?\s(?:-p|--password)[\s=]+)\S{1,200}/g, `$1${REMOVED}`],
+const DESCRIBED_CREDENTIALS: [RegExp, string | ((...m: string[]) => string)][] = [
   // A password in quotes, spaces and all; and one said in words ("the password is …").
   [/(\b(?:password|passwd|passphrase)["']?\s{0,3}[:=]\s{0,3})(["'])[^"'\n]{4,200}\2/gi, `$1$2${REMOVED}$2`],
   [/(\b(?:password|passcode|passphrase)\s+(?:is|was)\s+["']?)([^\s"',;]{4,100})/gi, unlessPlain(REMOVED)],
@@ -91,7 +64,7 @@ const SECRETS: [RegExp, string | ((...m: string[]) => string)][] = [
 
 /** A text with the keys, tokens and passwords in it taken out. */
 export function withoutSecrets(text: string): string {
-  let out = text
-  for (const [pattern, put] of SECRETS) out = typeof put === 'string' ? out.replace(pattern, put) : out.replace(pattern, put as (...m: string[]) => string)
+  let out = redactCredentialFormats(text, REMOVED, { keepAuthScheme: true })
+  for (const [pattern, put] of DESCRIBED_CREDENTIALS) out = typeof put === 'string' ? out.replace(pattern, put) : out.replace(pattern, put)
   return out
 }

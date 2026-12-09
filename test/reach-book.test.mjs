@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_CODE, codeFor, hideSecrets, isCode, issuePass, makeIdentity, normalCode, publicKeys, roomOf, sharePhoneTasks, shareTask
+  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_CODE, codeFor, hideSecrets, isCode, issuePass, makeIdentity, normalCode, publicKeys, roomOf, sharePhoneTasks, shareTask, withoutSecrets
 } = await import('./.build/togle.mjs')
 
 const DAY = 86_400_000
@@ -241,10 +241,21 @@ test('shared Chat preserves words about credentials and masks recognizable crede
     'A session token could expire before the next request.',
     'The password reset link expires tonight.',
     'The signing key remains on the server.',
-    'The refresh token was already used.'
+    'The refresh token was already used.',
+    'File the token deletion as its own ticket.',
+    'The npmDependencyConfiguration value controls package versions.'
   ].join('\n')
   assert.equal(hideSecrets(prose), prose)
+  assert.equal(withoutSecrets(prose), prose)
   assert.equal(hideSecrets('token: example-value --access-token example-value --password demo'), 'token: •••• --access-token •••• --password ••••')
   assert.equal(hideSecrets('token "quoted example" and token abcdefghijklmnop1234'), 'token •••• and token ••••')
   assert.equal(hideSecrets('{"refreshToken":"example-value"}'), '{"refreshToken":••••}')
+})
+
+test('shared and local text recognize the same credential formats', () => {
+  const token = 'npm_' + 'a'.repeat(36)
+  const address = 'redis://:' + ['sample-pass', 'cache.example.test/2'].join('@')
+  const maskedText = 'Use the registry credential ' + token + ' and ' + address
+  assert.equal(hideSecrets(maskedText), 'Use the registry credential •••• and redis://:••••@cache.example.test/2')
+  assert.equal(withoutSecrets(maskedText), 'Use the registry credential [secret removed] and redis://:[secret removed]@cache.example.test/2')
 })
