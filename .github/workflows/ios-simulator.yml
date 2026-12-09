@@ -11,6 +11,10 @@ on:
       - mobile/package.json
       - mobile/package-lock.json
       - mobile/scripts/bundle-ios.sh
+      - mobile/scripts/configure.mjs
+      - mobile/scripts/ios-update-plist.mjs
+      - mobile/updates/certificate.pem
+      - mobile/updates/config.json
   workflow_dispatch:
 
 permissions:
@@ -45,7 +49,7 @@ jobs:
         run: |
           xcodebuild -workspace Togle.xcworkspace -scheme Togle -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/togle-ios" build
+            -derivedDataPath "$RUNNER_TEMP/togle-ios" ARCHS="$(uname -m)" build
       - name: Launch Togle in the simulator
         run: |
           device=$(xcrun simctl list devices available --json | node -e '

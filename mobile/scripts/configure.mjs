@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { rolldown } from 'rolldown'
 import { pinnedReleaseKey } from '../../scripts/release-key.mjs'
+import { iosUpdatePlist } from './ios-update-plist.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const core = path.join(root, 'device-core')
@@ -58,3 +59,11 @@ try { await build.write({ file: path.join(output, 'device-client.js'), format: '
 finally { await build.close() }
 await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local, cloudflareOnly,
   releaseKey: development ? '' : pinnedReleaseKey() }) + ';\n')
+
+if (!outputDir) {
+  const channel = process.env.TOGLE_MOBILE_UPDATE_CHANNEL ?? 'beta'
+  const plistDir = path.join(root, 'ios', 'Togle', 'Supporting')
+  const plist = await iosUpdatePlist(channel, !development)
+  await mkdir(plistDir, { recursive: true })
+  await writeFile(path.join(plistDir, 'Expo.plist'), plist)
+}

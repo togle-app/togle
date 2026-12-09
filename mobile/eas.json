@@ -12,13 +12,17 @@
         "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "beta" }
       },
       "ios": {
-        "distribution": "store"
+        "distribution": "store",
+        "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "beta" }
       }
     },
     "production": {
       "environment": "production",
       "distribution": "store",
       "android": {
+        "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "production" }
+      },
+      "ios": {
         "env": { "TOGLE_MOBILE_UPDATE_CHANNEL": "production" }
       }
     }

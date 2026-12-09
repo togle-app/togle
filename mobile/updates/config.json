@@ -4,5 +4,9 @@
   "android": {
     "beta": "android-beta-1",
     "production": "android-production-1"
+  },
+  "ios": {
+    "beta": "ios-beta-1",
+    "production": "ios-production-1"
   }
 }

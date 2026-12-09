@@ -6,12 +6,16 @@ import { sign } from '../../scripts/release-key.mjs';
 import config from '../updates/config.json' with { type: 'json' };
 import { signedManifestPart } from '../updates/protocol.mjs';
 
-export async function prepareAndroidUpdate(channel, exportDir, output, signingKey) {
-  if (!Object.hasOwn(config.android, channel)) throw new Error('Choose beta or production.');
+export async function prepareUpdate({ platform, channel, exportDir, output, signingKey }) {
+  if (platform !== 'android' && platform !== 'ios') throw new Error('Choose android or ios.');
+  const runtimes = config[platform];
+  if (!Object.hasOwn(runtimes, channel)) throw new Error('Choose beta or production.');
   const root = await realpath(exportDir);
   const { fileMetadata } = JSON.parse(await readFile(path.join(root, 'metadata.json'), 'utf8'));
-  const android = fileMetadata?.android;
-  if (!android?.bundle || !Array.isArray(android.assets)) throw new Error('Export the Android bundle first.');
+  const platformExport = fileMetadata?.[platform];
+  if (!platformExport?.bundle || !Array.isArray(platformExport.assets)) {
+    throw new Error(`Export the ${platform} bundle first.`);
+  }
   await mkdir(output, { recursive: true });
 
   async function writeAsset(relative, extension, isLaunchAsset = false) {
@@ -34,12 +38,12 @@ export async function prepareAndroidUpdate(channel, exportDir, output, signingKe
     };
   }
 
-  const launch = await writeAsset(android.bundle, path.extname(android.bundle).slice(1), true);
-  const assets = await Promise.all(android.assets.map(async asset => ({
+  const launch = await writeAsset(platformExport.bundle, path.extname(platformExport.bundle).slice(1), true);
+  const assets = await Promise.all(platformExport.assets.map(async asset => ({
     ...await writeAsset(asset.path, asset.ext),
     fileExtension: `.${asset.ext}`,
   })));
-  const runtimeVersion = config.android[channel];
+  const runtimeVersion = runtimes[channel];
   const manifest = JSON.stringify({
     id: randomUUID(),
     createdAt: new Date().toISOString(),
@@ -55,15 +59,15 @@ export async function prepareAndroidUpdate(channel, exportDir, output, signingKe
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [channel, exportDir, output] = process.argv.slice(2);
+  const [channel, exportDir, output, platform = 'android'] = process.argv.slice(2);
   const keyFile = process.env.TOGLE_UPDATE_SIGNING_KEY_FILE;
   if (!channel || !exportDir || !output || !keyFile) {
-    throw new Error('Set TOGLE_UPDATE_SIGNING_KEY_FILE and run npm run update:prepare -- <beta|production> <expo-export> <output>.');
+    throw new Error('Set TOGLE_UPDATE_SIGNING_KEY_FILE and run npm run update:prepare -- <beta|production> <expo-export> <output> [android|ios].');
   }
   const cert = new X509Certificate(await readFile(new URL('../updates/certificate.pem', import.meta.url)));
   const key = createPrivateKey(await readFile(keyFile));
   if (!cert.checkPrivateKey(key)) throw new Error('The signing key does not match the certificate pinned in Togle.');
   const now = Date.now();
   if (now < Date.parse(cert.validFrom) || now >= Date.parse(cert.validTo)) throw new Error('The pinned update certificate is outside its validity period.');
-  console.log('Prepared signed update', await prepareAndroidUpdate(channel, exportDir, output, key));
+  console.log('Prepared signed update', await prepareUpdate({ platform, channel, exportDir, output, signingKey: key }));
 }

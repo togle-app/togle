@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { generate, verify } from '../../scripts/release-key.mjs';
-import { prepareAndroidUpdate } from '../scripts/prepare-update.mjs';
+import { iosUpdatePlist } from '../scripts/ios-update-plist.mjs';
+import { prepareUpdate } from '../scripts/prepare-update.mjs';
 import config from './config.json' with { type: 'json' };
 import { boundary, contentType } from './protocol.mjs';
 import worker from './worker.mjs';
@@ -40,6 +41,7 @@ test('the feed requires matching runtimes and a signature request', async t => {
   const requests = [
     updateRequest(config.android.production, { 'expo-runtime-version': beta }),
     updateRequest(beta, { 'expo-platform': 'ios' }),
+    updateRequest(config.ios.beta),
     updateRequest(beta, { accept: 'application/json' }),
   ];
   const unsigned = updateRequest();
@@ -47,6 +49,19 @@ test('the feed requires matching runtimes and a signature request', async t => {
   for (const request of [...requests, unsigned]) assert.equal((await worker.fetch(request)).status, 406);
   assert.equal((await worker.fetch(updateRequest('android-beta-99999999'))).status, 404);
   assert.equal(origin.mock.callCount(), 0);
+});
+
+test('the iOS beta reads its own signed manifest', async t => {
+  const signedManifest = 'iOS manifest bytes';
+  const origin = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.href, `${config.assets}${config.ios.beta}.multipart`);
+    return new Response(signedManifest);
+  });
+  const response = await worker.fetch(updateRequest(config.ios.beta, { 'expo-platform': 'ios' }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), contentType);
+  assert.equal(await response.text(), signedManifest);
+  assert.equal(origin.mock.callCount(), 1);
 });
 
 test('the Worker returns the signed manifest bytes and reports upstream errors', async t => {
@@ -60,32 +75,52 @@ test('the Worker returns the signed manifest bytes and reports upstream errors',
   assert.equal((await worker.fetch(updateRequest())).status, 503);
 });
 
+test('iOS build settings pin the release certificate and choose the matching feed', async () => {
+  const certificate = (await readFile(new URL('./certificate.pem', import.meta.url), 'utf8')).trim();
+  for (const channel of ['beta', 'production']) {
+    const plist = await iosUpdatePlist(channel, true);
+    const runtime = config.ios[channel];
+    assert.ok(plist.includes(`<key>EXUpdatesRuntimeVersion</key>\n  <string>${runtime}</string>`));
+    assert.ok(plist.includes(`<key>EXUpdatesURL</key>\n  <string>${config.origin}/updates/${runtime}</string>`));
+    assert.ok(plist.includes(`<key>EXUpdatesCodeSigningCertificate</key>\n  <string>${certificate}</string>`));
+    assert.match(plist, /<key>EXUpdatesEnabled<\/key>\s*<true\/>/);
+  }
+  assert.match(await iosUpdatePlist('beta', false), /<key>EXUpdatesEnabled<\/key>\s*<false\/>/);
+  await assert.rejects(iosUpdatePlist('invalid', true), /Choose beta or production/);
+});
+
 test('the update signature binds the runtime, launch bundle and content hashes', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'togle-update-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(path.join(dir, 'assets'));
-  await writeFile(path.join(dir, 'bundle.hbc'), 'fixture Android bundle');
+  await writeFile(path.join(dir, 'android.hbc'), 'fixture android bundle');
+  await writeFile(path.join(dir, 'ios.hbc'), 'fixture ios bundle');
   await writeFile(path.join(dir, 'assets', 'icon'), 'fixture image');
-  await writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ fileMetadata: { android: {
-    bundle: 'bundle.hbc', assets: [{ path: 'assets\\icon', ext: 'png' }],
-  } } }));
+  const assets = [{ path: 'assets\\icon', ext: 'png' }];
+  await writeFile(path.join(dir, 'metadata.json'), JSON.stringify({ fileMetadata: {
+    android: { bundle: 'android.hbc', assets },
+    ios: { bundle: 'ios.hbc', assets },
+  } }));
 
   const { key, pub } = generate();
   const output = path.join(dir, 'published');
-  const file = await prepareAndroidUpdate('beta', dir, output, key);
-  const envelope = await readFile(file, 'utf8');
-  const [headers, signed] = envelope.split('\r\n\r\n', 2);
-  const signatureHeader = headers.match(/Expo-Signature: sig="([A-Za-z0-9+/=]+)", keyid="root", alg="rsa-v1_5-sha256"/);
-  assert.ok(signatureHeader);
-  const signature = Buffer.from(signatureHeader[1], 'base64');
-  const body = signed.split(`\r\n--${boundary}--`, 1)[0];
-  const manifest = JSON.parse(body);
-  assert.equal(manifest.runtimeVersion, beta);
-  assert.equal(manifest.assets[0].key, 'icon');
-  for (const asset of [manifest.launchAsset, ...manifest.assets]) {
-    const contents = await readFile(path.join(output, path.basename(new URL(asset.url).pathname)));
-    assert.equal(asset.hash, createHash('sha256').update(contents).digest('base64url'));
+  for (const platform of ['android', 'ios']) {
+    const file = await prepareUpdate({ platform, channel: 'beta', exportDir: dir, output, signingKey: key });
+    const envelope = await readFile(file, 'utf8');
+    const [headers, signed] = envelope.split('\r\n\r\n', 2);
+    const signatureHeader = headers.match(/Expo-Signature: sig="([A-Za-z0-9+/=]+)", keyid="root", alg="rsa-v1_5-sha256"/);
+    assert.ok(signatureHeader);
+    const signature = Buffer.from(signatureHeader[1], 'base64');
+    const body = signed.split(`\r\n--${boundary}--`, 1)[0];
+    const manifest = JSON.parse(body);
+    assert.equal(manifest.runtimeVersion, config[platform].beta);
+    assert.equal(manifest.assets[0].key, 'icon');
+    assert.equal(manifest.launchAsset.hash, createHash('sha256').update(`fixture ${platform} bundle`).digest('base64url'));
+    for (const asset of [manifest.launchAsset, ...manifest.assets]) {
+      const contents = await readFile(path.join(output, path.basename(new URL(asset.url).pathname)));
+      assert.equal(asset.hash, createHash('sha256').update(contents).digest('base64url'));
+    }
+    assert.equal(verify(pub, Buffer.from(body), signature), true);
+    assert.equal(verify(pub, Buffer.from(body.replace(config[platform].beta, config[platform].production)), signature), false);
   }
-  assert.equal(verify(pub, Buffer.from(body), signature), true);
-  assert.equal(verify(pub, Buffer.from(body.replace(beta, config.android.production)), signature), false);
 });

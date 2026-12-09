@@ -1,17 +1,23 @@
 import config from './config.json' with { type: 'json' };
 import { contentType, responseHeaders } from './protocol.mjs';
 
+const platformsByRuntime = new Map([
+  ...Object.values(config.android).map(runtime => [runtime, 'android']),
+  ...Object.values(config.ios).map(runtime => [runtime, 'ios']),
+]);
+
 export default {
   async fetch(request) {
     const { pathname } = new URL(request.url);
     const runtime = pathname.startsWith('/updates/') ? pathname.slice('/updates/'.length) : '';
-    if (!Object.values(config.android).includes(runtime)) return new Response(null, { status: 404 });
+    const platform = platformsByRuntime.get(runtime);
+    if (!platform) return new Response(null, { status: 404 });
     if (request.method !== 'GET') {
       return new Response(null, { status: 405, headers: { allow: 'GET' } });
     }
 
     const headers = request.headers;
-    if (headers.get('expo-protocol-version') !== '1' || headers.get('expo-platform') !== 'android' ||
+    if (headers.get('expo-protocol-version') !== '1' || headers.get('expo-platform') !== platform ||
         headers.get('expo-runtime-version') !== runtime || !headers.has('expo-expect-signature') ||
         !/(?:multipart\/mixed|\*\/\*)/i.test(headers.get('accept') ?? '')) {
       return new Response(null, { status: 406, headers: responseHeaders });
