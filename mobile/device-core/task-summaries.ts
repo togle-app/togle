@@ -41,6 +41,7 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
       line: item.line, mine: item.mine, updatedAt, commandsRunning: item.commandsRunning === true,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
+      ...(item.canRead === true ? { canRead: true } : {}),
       ...(item.canSend === true ? { canSend: true } : {}),
       ...(item.canSend === true && item.canStop === true ? { canStop: true } : {}),
     })

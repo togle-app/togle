@@ -66,7 +66,7 @@ export function Agents({
       device,
       providers: [...new Set(device.tasks.map(task => agentName(task.agent)))],
     }))
-    .filter(group => group.providers.length);
+    .filter(group => group.providers.length || group.device.agentUsage !== undefined);
   const count = usage.reduce(
     (total, group) => total + group.providers.length,
     0,
@@ -135,7 +135,7 @@ export function Agents({
         )}
       </View>
       {notice}
-      {!!count && (
+      {!!usage.length && (
         <View style={[s.panel, styles.usage]}>
           <Pressable
             accessibilityRole="button"
@@ -267,6 +267,9 @@ function DeviceUsage({
     kept,
   );
   const agents = report?.kind === 'usage' ? report.agents : [];
+  const rows = report?.kind === 'usage'
+    ? agents.map(entry => ({ name: agentName(entry.name), key: entry.runner, entry }))
+    : providers.map(name => ({ name, key: name, entry: undefined }));
   return (
     <Appear rise={4} style={[s.divider, styles.usageGroup]}>
       <Text style={[s.label, styles.usageHost, { color: colors.muted }]}>
@@ -287,22 +290,25 @@ function DeviceUsage({
       {status === 'failed' ? null : status === 'off' || (report?.kind === 'usage' && !agents.length) ? (
         <Text style={[s.meta, styles.usageNote]}>
           {device.online
-            ? 'This device isn’t sharing agent usage.'
+            ? device.agentUsage === true
+              ? 'No agent usage reported yet.'
+              : device.agentUsage === false
+              ? 'Allow Agent usage for this phone on the host.'
+              : 'This device isn’t sharing agent usage.'
             : 'Usage is unavailable while this device is offline.'}
         </Text>
       ) : (
-        providers.map((name, index) => {
-          const entry = agents.find(agent => agentName(agent.name) === name);
+        rows.map(({ name, key: runner, entry }, index) => {
           const limits = entry?.usage.limits;
           const key = JSON.stringify([
             'limits',
             device.device,
-            entry?.runner ?? name,
+            runner,
           ]);
           const open = !!folded[key];
           return (
             <View
-              key={name}
+              key={runner}
               style={[styles.usageAgent, index > 0 && s.divider]}
             >
               <AgentMark agent={name} size={25} />
@@ -398,6 +404,8 @@ function DeviceCard({
   const server = device.role === 'server';
   const noSessions = server && !device.phoneReports
     ? 'Finish setup in the server terminal to share a project folder.'
+    : !server && device.phoneReports && device.agentUsage !== undefined
+    ? 'No recent sessions shared. On this computer, use Devices → Include terminal conversations to share sessions started outside Togle.'
     : 'No sessions shared right now.';
   const [ink, fill] = !device.online
     ? [colors.muted, colors.raised]

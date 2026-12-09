@@ -357,11 +357,11 @@ async function main([command, ...args]: string[]) {
     say(on ? 'Remote control is on. Run togle-beta control-access to see each device’s access.' : 'Shared tasks are read-only from other devices.')
     return
   }
-  if ((command === 'chat-access' || command === 'control-access') && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
+  if (['chat-access', 'control-access', 'usage-access'].includes(command) && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
     const peers = await request<Array<{ id: string; name: string; allowed: boolean }>>(`host-${command}`,
       args.length ? { on: args[0] === 'allow', device: args[1] } : {})
     for (const peer of peers) say(`${peer.allowed ? 'Allowed' : 'Off'} · ${desktopName(peer.name)} · ${peer.id}`)
-    if (!peers.length) say('Pair a desktop or phone to manage its access.')
+    if (!peers.length) say(command === 'usage-access' ? 'Pair a phone to share agent usage.' : 'Pair a desktop or phone to manage its access.')
     return
   }
   if (command === 'terminal-access' && (args.length === 0 || (args.length <= 2 && ['allow', 'revoke'].includes(args[0])))) {
@@ -436,6 +436,8 @@ togle-beta control-access allow|revoke <device ID>
 togle-beta chat-access            List which devices can send Chat replies when remote control is on
 togle-beta chat-access allow|revoke <device ID>
                                    Change Chat replies for a paired desktop or phone
+togle-beta usage-access [allow|revoke <device ID>]
+                                   Manage agent usage and account limits shown on paired phones
 togle-beta terminal-access [allow|revoke] [device ID]
                                    Manage full terminal access. Omit the ID to choose the managing desktop.
 togle-beta run codex <prompt>     Start an agent in the current folder

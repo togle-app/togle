@@ -323,6 +323,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         ...(updateRequired ? { updateRequired } : {}),
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
         ...(shared?.phoneReports ? { phoneReports: true } : {}),
+        ...(typeof shared?.agentUsage === 'boolean' ? { agentUsage: shared.agentUsage } : {}),
         ...(shared?.chatFollow ? { chatFollow: true } : {}),
       })
     }
@@ -869,7 +870,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     return this.receivedReports.has(device) && this.remote.get(device)?.phoneChatChanges === true
   }
 
-  async readPhoneReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
+  async readPhoneReport(device: string, input: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
+    const query: PhoneQuery = input.kind === 'session' && input.view === 'chat' ? { ...input, longReplies: true } : input
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
     const previous = query.kind === 'session' && !query.older && recent?.task === query.task ? recent : undefined
     const history = previous?.history
@@ -894,7 +896,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   followChat(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined {
-    const query = { kind: 'session', task, view: 'chat' } as const
+    const query = { kind: 'session', task, view: 'chat', longReplies: true } as const
     const token = randomBytes(12).toString('base64url')
     const allowed = () => !this.stopped && !!this.options.cloudflareOnly && this.remote.get(device)?.chatFollow === true && this.canReadPhoneReport(device, query)
     const decode = (value: unknown, since: ChatCursor | null) =>
@@ -909,7 +911,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return false
     const snapshot = this.remote.get(device)
     return !!snapshot?.phoneReports && (query.kind === 'usage' || snapshot.tasks.some(task =>
-      task.key === query.task && (task.mine || (role === 'server' && task.canRead === true))))
+      task.key === query.task && (task.mine || task.canRead === true)))
   }
 
   private finishPhoneRead(n: string, report?: PhoneReport, expired = false): void {
@@ -1380,6 +1382,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           ...(snapshot.deltaBase && taskReportTime(note.at) ? { deltaBase: true } : {}),
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
+          ...(note.phoneReports === true && typeof note.agentUsage === 'boolean' ? { agentUsage: note.agentUsage } : {}),
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
           ...(note.phoneReports === true && note.chatFollow === true ? { chatFollow: true } : {}),
         }, note.replyReceipts)

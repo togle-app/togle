@@ -34,7 +34,7 @@ const keystore = (): boolean => safeStorage.isEncryptionAvailable() && (process.
 
 const store: ReachStore = {
   read: async <T>(name: string) => (keystore() ? await readSecret<T>(`${name}.bin`,
-    name === DEVICE_ACCESS_FILES.chat || name === DEVICE_ACCESS_FILES.control || name === 'reach-phone-receipts' ||
+    Object.values(DEVICE_ACCESS_FILES).includes(name) || name === 'reach-phone-receipts' ||
     name === OUTBOX_FILE || name === START_RECEIPTS_FILE || name === DEVICE_SESSION_PEERS_FILE) : null),
   write: async (name, value) => {
     if (!keystore()) throw new Error('This computer has no keystore to keep Reach’s keys in, so Reach is off here.')
@@ -198,6 +198,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setControlAccess(text(device, 'The device', 40), allow)
     return reach.state()
   })
+  handle('reach:usage-access', async (device, allow) => {
+    if (typeof allow !== 'boolean') throw new Error('Choose whether to share agent usage.')
+    await reach.setUsageAccess(text(device, 'The phone', 40), allow)
+    return reach.state()
+  })
   handle('reach:terminal-access', async (device, allow) => {
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
@@ -234,6 +239,12 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     const folder = reach.state().sharedFolder
     if (typeof on !== 'boolean' || !folder) throw new Error('Choose a shared folder first.')
     await reach.setSharedFolder(folder, { includeSubfolders: on })
+    return reach.state()
+  })
+  handle('reach:share-terminal-history', async on => {
+    const { sharedFolder, shareSubfolders } = reach.state()
+    if (typeof on !== 'boolean' || !sharedFolder) throw new Error('Choose a shared folder first.')
+    await reach.setSharedFolder(sharedFolder, { includeSubfolders: shareSubfolders, includeTerminalHistory: on })
     return reach.state()
   })
   handle('reach:act', async (device, act) => {

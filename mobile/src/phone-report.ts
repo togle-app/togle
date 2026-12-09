@@ -1,8 +1,8 @@
-import { isSessionHistory, validChatUsageToken, validLivePreview, type ChatCursor, type ChatUsage, type HistoryCursor, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
+import { isSessionHistory, REMOTE_CHAT_REPLY_CHARS, validChatUsageToken, validLivePreview, type ChatCursor, type ChatUsage, type HistoryCursor, type PhoneSessionReport as SharedSessionReport } from '../../src/shared/phone-report';
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type PhoneQuery =
-  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor }
+  | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true }
   | { kind: 'usage' };
 
 export type PhoneActivity = {
@@ -134,7 +134,9 @@ export function isPhoneReport(
         (entry.kind === 'you' ||
           entry.kind === 'agent' ||
           entry.kind === 'work') &&
-        text(entry.text, query.view === 'chat' ? 6_000 : 800) &&
+        text(entry.text, query.view === 'chat'
+          ? entry.kind === 'agent' && query.longReplies ? REMOTE_CHAT_REPLY_CHARS : 6_000
+          : 800) &&
         (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
         (entry.replyTo === undefined ||
           (entry.kind === 'you' && text(entry.replyTo, 200))) &&

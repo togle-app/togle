@@ -529,7 +529,7 @@ test('a phone resumes current task lists and applies authenticated changes after
 test('a phone follows compact Chat updates once and releases the feed when it closes', async () => {
   const { phone, host, receive } = pairedPhone();
   const first = { kind: 'agent', text: 'Already read' };
-  const second = { kind: 'agent', text: 'Pushed from the host' };
+  const second = { kind: 'agent', text: 'Pushed from the host. '.repeat(330).trimEnd() };
   const history = { session: 's'.repeat(43), recorded: true, cursor: ['a'.repeat(43)] };
   const cached = { kind: 'session', task: task.key, activity: [first], usage: { readings: [], limits: [] }, history };
   const update = jest.fn();
@@ -539,7 +539,7 @@ test('a phone follows compact Chat updates once and releases the feed when it cl
     await receive({ kind: 'tasks', at: 11, tasks: [task], phoneReports: true, phoneChatChanges: true, chatFollow: true });
     const close = phone.followChat(host, task.key, cached, update);
     const [, request] = phone.send.mock.lastCall;
-    expect(request).toMatchObject({ kind: 'follow-chat', query: { task: task.key, since: { entries: history.cursor } } });
+    expect(request).toMatchObject({ kind: 'follow-chat', query: { task: task.key, longReplies: true, since: { entries: history.cursor } } });
     const pushed = { kind: 'chat-update', id: request.id, sequence: 1, report: { ...cached, activity: [second],
       history: { ...history, cursor: [0, 'b'.repeat(43)], delta: true } } };
     await receive(pushed);
@@ -573,7 +573,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     const initial = phone.readPhoneReport(host, query);
     void initial.catch(() => undefined);
     let request = phone.send.mock.lastCall[1];
-    expect(request.query).toEqual({ ...query, since: null, cursorToken: true, livePreview: true });
+    expect(request.query).toEqual({ ...query, longReplies: true, since: null, cursorToken: true, livePreview: true });
     await receive({ kind: 'phone-report', n: request.n, report: full });
     const cached = await initial;
 
@@ -589,7 +589,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     const refresh = phone.readPhoneReport(host, query, retained);
     void refresh.catch(() => undefined);
     request = phone.send.mock.lastCall[1];
-    expect(request.query).toEqual({ ...query, since: null, cursorToken: token });
+    expect(request.query).toEqual({ ...query, longReplies: true, since: null, cursorToken: token });
     const update = { kind: 'agent', text: 'I finished' };
     const nextCursor = [cursor[0], 'c'.repeat(43)];
     const queue = { revision: 'q'.repeat(43), messages: ['Follow up'], canSend: true };
@@ -656,7 +656,7 @@ test('phone Chat refreshes with a short cursor and restores the unchanged rows',
     const legacy = phone.readPhoneReport(host, query, refreshed);
     void legacy.catch(() => undefined);
     request = phone.send.mock.lastCall[1];
-    expect(request.query).toEqual(query);
+    expect(request.query).toEqual({ ...query, longReplies: true });
     const { history: _unused, ...legacyReport } = full;
     await receive({ kind: 'phone-report', n: request.n, report: legacyReport });
     await expect(legacy).resolves.toEqual(legacyReport);
@@ -677,7 +677,7 @@ test('a phone requests an earlier page without a live cursor and checks the repl
     await receive({ kind: 'tasks', at: 10, tasks: [task], phoneReports: true, phoneChatChanges: true });
     const requested = phone.readPhoneReport(host, query, recent);
     const request = phone.send.mock.lastCall[1];
-    expect(request.query).toEqual(query);
+    expect(request.query).toEqual({ ...query, longReplies: true });
     await receive({ kind: 'phone-report', n: request.n, report: page });
     await expect(requested).resolves.toEqual(page);
 

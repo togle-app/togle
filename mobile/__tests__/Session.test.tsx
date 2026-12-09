@@ -419,7 +419,7 @@ describe('a session this phone cannot answer or write to', () => {
     const off = await open({ task: working, canReply: false });
     expect(off.words()).toContain('Phone replies are off');
     expect(off.words()).toContain(
-      'Allow replies for this phone in Togle on Build server.',
+      'Allow Remote control and Chat replies for this phone on Build server.',
     );
     await Renderer.act(() => off.tree.unmount());
 
@@ -493,6 +493,45 @@ describe('reading a conversation', () => {
   const labelled = (tree: Renderer.ReactTestRenderer, label: string) =>
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
+
+  test('landscape keeps the title and a details toggle visible while Chat is scrolled', async () => {
+    const before = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+    const landscape = { width: 852, height: 450, scale: 1, fontScale: 1 };
+    await Renderer.act(() => Dimensions.set({ window: landscape, screen: landscape }));
+    const load = jest.fn().mockResolvedValue({
+      ...report, model: 'Sonnet · high', usage: { readings: ['123 tokens'], limits: [{ label: 'Weekly', usedPercent: 17 }] },
+    });
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(element(load)); });
+      const toggle = () => labelled(tree, 'Session details').find(node => typeof node.props.onPress === 'function')!;
+      const thread = tree.root.findByType(ScrollView);
+      const scrollToEnd = jest.spyOn(thread.instance, 'scrollToEnd');
+      expect(toggle().props.accessibilityState.expanded).toBe(false);
+      expect(wordsOf(tree)).toContain(task.title);
+      expect(wordsOf(tree)).not.toContain('Sonnet · high');
+      await Renderer.act(async () => {
+        thread.props.onScrollBeginDrag();
+        thread.props.onScroll({ nativeEvent: {
+          contentSize: { height: 1100 }, layoutMeasurement: { height: 210 }, contentOffset: { y: 220 },
+        } });
+        await toggle().props.onPress();
+      });
+      expect(toggle().props.accessibilityState.expanded).toBe(true);
+      expect(wordsOf(tree)).toContain('Sonnet · high');
+      expect(wordsOf(tree)).toContain('123 tokens');
+      expect(wordsOf(tree).flat(Infinity)).toContain('Weekly');
+      expect(tree.root.findAllByType(ScrollView)).toContain(thread);
+      expect(scrollToEnd).not.toHaveBeenCalled();
+      await Renderer.act(async () => toggle().props.onPress());
+      expect(toggle().props.accessibilityState.expanded).toBe(false);
+      expect(wordsOf(tree)).not.toContain('Sonnet · high');
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      await Renderer.act(() => Dimensions.set(before));
+    }
+  });
 
   test('shows a live preview and reads the saved conversation while Chat is open', async () => {
     const history = { session: 's'.repeat(43), recorded: false, cursor: ['a'.repeat(43)] };

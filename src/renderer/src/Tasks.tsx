@@ -2451,7 +2451,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const offline = useOfflineAfter(reachable)
   const here = task.mine && !task.terminal
   const canAct = connected && device.online && device.canAct !== false && here
-  const terminalHistory = device.role === 'server' && !task.mine && task.canRead === true
+  const terminalHistory = !task.mine && task.canRead === true
   const shared = sharesConversation(device, task)
   const canRead = connected && shared && device.online
   const canCompose = !device.updateRequired && shared && here && device.canAct === true && task.canSend === true

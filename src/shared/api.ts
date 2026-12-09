@@ -294,6 +294,7 @@ export interface TogleApi {
   reachDeviceNotifications(device: string, on: boolean): Promise<void>
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
   reachShareSubfolders(on: boolean): Promise<import('./reach').ReachState>
+  reachShareTerminalHistory(on: boolean): Promise<import('./reach').ReachState>
   /** Recent conversation shared by an opted-in computer. */
   reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor,
     since?: import('./phone-report').ChatCursor | null): Promise<import('./reach-timing').SessionReadResult>
@@ -331,6 +332,7 @@ export interface TogleApi {
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachChatAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
+  reachUsageAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */

@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, before, test } from 'node:test'
 import { fakeCourier } from './fake-courier.mjs'
+import { Reach as PhoneReach } from './.build/phone-reach.mjs'
 
 const { accountConfig, applyGroupChange, cleanGroups, codeFromDeviceLink, decodeSessionReport, deviceLinkStep, CourierLink, fillRecentReport, MAX_FRAME_BYTES, PhoneMessageNotDispatched, Reach, remoteWaitingNotices, ReportSessionChanged, StudioAccount, taskNotificationText, WRONG_CODE, makeIdentity, openReachNote, unlock } = await import('./.build/togle.mjs')
 
@@ -2502,6 +2503,126 @@ test('opening another remote Chat can finish while the previous conversation is 
       }
     })
   }
+})
+
+test('a phone reads the same saved Chat as a desktop, including long replies and earlier messages', async t => {
+  const tasks = new Tasks()
+  const task = tasks.tasks[0]
+  task.folder = path.resolve(task.folder)
+  const long = 'Details from the saved conversation. '.repeat(200) + '\n\nNext steps are ready.'
+  const at = Date.now()
+  const saved = Array.from({ length: 26 }, (_, index) => ({ id: index + 1, kind: 'agent', at, text: 'Saved message ' + (index + 1) }))
+  saved[0].text = long + ' From earlier.'
+  saved[25].text = long
+  const start = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  tasks.phone = {
+    detail: async () => ({ task, log: [{ id: 1, kind: 'agent', at, text: 'Short live copy' }] }),
+    history: async () => { start.resolve(); await release.promise; return { entries: saved } },
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
+    model: async () => null,
+    limits: () => [],
+  }
+  const host = await device('Chat history host', 'computer', {
+    account: signedIn('token-reports'), tasks, pilotFolder: task.folder,
+    phonePilot: true, phoneActivity: true, desktopActivity: true
+  })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the Chat history host')
+  const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'Android reader', kind: 'phone' })
+  started.push(phone)
+  await phone.start()
+  await add(host, phone)
+  const desktop = await device('Desktop reader')
+  await add(host, desktop)
+  const hostId = host.state().me.device
+  await until(() => phone.remoteTasks().find(peer => peer.device === hostId)?.phoneReports &&
+    desktop.remoteTasks().find(peer => peer.device === hostId)?.desktopReports, 'reports for both readers')
+
+  const query = { kind: 'session', task: task.key, view: 'chat' }
+  try {
+    const reading = phone.readPhoneReport(hostId, query)
+    await Promise.race([start.promise, reading.then(() => assert.fail('The phone skipped the saved conversation.'))])
+    const preview = await reading
+    assert.equal(preview.livePreview, true)
+    assert.equal(preview.activity[0].text, 'Short live copy')
+    release.resolve()
+    const [mobile, computer] = await Promise.all([phone.readPhoneReport(hostId, query), desktop.readSession(hostId, task.key)])
+    assert.equal(mobile.history.recorded, true)
+    assert.deepEqual(mobile.activity, computer.activity)
+    assert.equal(mobile.activity.at(-1).text, long)
+    const { session, recorded, earlier: before } = mobile.history
+    const earlier = await phone.readPhoneReport(hostId, { ...query, older: { session, recorded, before } })
+    assert.equal(earlier.activity[0].text, long + ' From earlier.')
+  } finally { release.resolve() }
+})
+
+test('desktop terminal history and agent usage are explicit read-only grants for phones', async t => {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-share-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[1], folder, pending: [] }
+  tasks.tasks = [task, { ...task, key: 'claude:outside', folder: path.dirname(folder) }]
+  const metering = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let hold = false
+  tasks.status = async () => [{ runner: 'codex', name: 'Codex', installed: true }]
+  tasks.phone = {
+    detail: async () => ({ task, log: [] }),
+    history: async () => ({ entries: [{ id: 1, at: Date.now(), kind: 'agent', text: 'Saved terminal reply' }] }),
+    model: async () => null,
+    usage: async (_runner, id) => {
+      if (!id && hold) { metering.resolve(); await release.promise }
+      return { kind: 'tokens', period: id ? 'session' : '7d', total: id ? 12 : 34 }
+    },
+    limits: () => [{ label: 'Weekly', usedPercent: 17 }],
+  }
+  const host = await device('Desktop sharing host', 'computer', {
+    account: signedIn('token-beta'), tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, desktopActivity: true
+  })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the desktop host')
+  await host.setSharedFolder(folder)
+  const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'View-only Android reader', kind: 'phone' })
+  started.push(phone)
+  await phone.start()
+  await add(host, phone)
+  const hostId = host.state().me.device
+  const phoneId = phone.state().me.device
+  const snapshot = () => phone.remoteTasks().find(peer => peer.device === hostId)
+  await until(() => snapshot()?.phoneReports, 'the scoped report')
+  assert.deepEqual(snapshot().tasks, [])
+  assert.equal(snapshot().agentUsage, false)
+  assert.deepEqual(await phone.readPhoneReport(hostId, { kind: 'usage' }), { kind: 'usage', agents: [] })
+  await host.setUsageAccess(phoneId, true)
+  await until(() => snapshot()?.agentUsage === true, 'the phone usage grant')
+  const report = await phone.readPhoneReport(hostId, { kind: 'usage' })
+  assert.deepEqual(report.agents.map(agent => agent.runner), ['codex'], 'usage includes the installed agent without shared sessions')
+  assert.equal(report.agents[0].usage.limits[0].usedPercent, 17)
+  assert.equal(snapshot().canAct, false)
+
+  hold = true
+  try {
+    const denied = assert.rejects(phone.readPhoneReport(hostId, { kind: 'usage' }), /report/i)
+    await metering.promise
+    await host.setUsageAccess(phoneId, false)
+    release.resolve()
+    await denied
+    await until(() => snapshot()?.agentUsage === false, 'the withdrawn usage grant')
+  } finally { release.resolve() }
+
+  await host.setSharedFolder(folder, { includeTerminalHistory: true })
+  const observed = await until(() => snapshot()?.tasks[0], 'the observed session')
+  assert.deepEqual(snapshot().tasks.map(item => item.key), [task.key])
+  assert.equal(observed.canRead, true)
+  assert.equal(observed.canSend, undefined)
+  const chat = await phone.readPhoneReport(hostId, { kind: 'session', task: task.key, view: 'chat' })
+  assert.equal(chat.activity[0].text, 'Saved terminal reply')
+  assert.deepEqual(chat.usage.readings, ['12 tokens'])
+  assert.deepEqual(chat.usage.limits, [])
+  await host.setSharedFolder(folder, { includeTerminalHistory: false })
+  await until(() => !snapshot()?.tasks.length, 'the withdrawn terminal conversation')
+  await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: task.key, view: 'chat' }), /unavailable/)
 })
 
 test('a paired desktop reads a shared conversation from its host with remote actions off', async t => {

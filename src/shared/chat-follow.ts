@@ -31,7 +31,6 @@ type View = {
   token: string
   device: string
   task: string
-  desktop?: boolean
   allowed: () => boolean
   decode: (report: unknown, since: ChatCursor | null) => PhoneSessionReport | undefined
   update: (event: ChatFollowEvent) => void
@@ -111,7 +110,7 @@ export class ChatFollower {
     const usageToken = requestChatUsageToken(active.recent?.usage)
     if (active.since && usageToken) active.since.usageToken = usageToken
     const queue = active.recent?.queue
-    const query: ChatFollowQuery = { kind: 'session', task: active.task, view: 'chat', ...(active.desktop ? { longReplies: true } : {}),
+    const query: ChatFollowQuery = { kind: 'session', task: active.task, view: 'chat', longReplies: true,
       since: active.since, cursorToken: true, ...(!active.since ? { livePreview: true } : {}), usageToken: usageToken ?? true,
       ...(queue ? { queueToken: phoneQueueToken(queue) } : {}) }
     active.timer = setTimeout(() => this.fail(active), FIRST_REPORT_MS)

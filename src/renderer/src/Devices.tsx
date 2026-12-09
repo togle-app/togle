@@ -178,6 +178,9 @@ function Member({ reach, busy, run }: PartProps) {
       {reach.hostedBeta && reach.sharedFolder && <Toggle name="Include subfolders"
         note="Share sessions in subfolders and let desktops with Terminal access choose or create folders inside this project."
         checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />}
+      {reach.hostedBeta && reach.sharedFolder && <Toggle name="Include terminal conversations"
+        note="Let paired devices read recent conversations started outside Togle in the shared folder."
+        checked={reach.shareTerminalHistory === true} disabled={!!busy} onChange={on => void run('terminal-history', () => api.reachShareTerminalHistory(on))} />}
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
           {device.role === 'server' && device.updateRequired &&
@@ -218,6 +221,16 @@ function Member({ reach, busy, run }: PartProps) {
                 checked={device.chatReplies} disabled={!!busy} onChange={event => {
                   const allow = event.target.checked
                   void run(`chat-${device.device}`, () => api.reachChatAccess(device.device, allow))
+                }} />
+            </label>
+          )}
+          {device.agentUsage !== undefined && (
+            <label className="reach-device-switch" title="Show this computer’s agent usage and account limits on this phone.">
+              <span>Agent usage</span>
+              <input type="checkbox" role="switch" className="switch" aria-label={`Share agent usage with ${device.name}`}
+                checked={device.agentUsage} disabled={!!busy} onChange={event => {
+                  const allow = event.target.checked
+                  void run(`usage-${device.device}`, () => api.reachUsageAccess(device.device, allow))
                 }} />
             </label>
           )}

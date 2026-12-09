@@ -24,7 +24,7 @@ const readings = new Map<string, Reading>()
 const readingKey = (device: string, task: string) => JSON.stringify([device, task])
 
 export const sharesConversation = (device: DeviceTasks, task: RemoteTask): boolean =>
-  device.desktopReports === true && (task.mine || (device.role === 'server' && task.canRead === true))
+  device.desktopReports === true && (task.mine || task.canRead === true)
 
 /** Keep private conversations in memory only, and drop them when the device stops sharing them. */
 export function pruneSharedConversations(devices: DeviceTasks[]): void {

@@ -36,6 +36,7 @@ export type Device = {
   updateRequired?: boolean;
   canAct: boolean;
   phoneReports?: boolean;
+  agentUsage?: boolean;
   chatFollow?: true;
   /** The device is online, but has not supplied this connection's first task list. */
   tasksPending?: boolean;

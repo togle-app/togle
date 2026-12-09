@@ -25,7 +25,7 @@ import {
 import { activityKey, ChatThread, type Answer } from './ChatThread';
 import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, RemoteReplyConfirmation, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
-import { Appear, Spin, useStill } from './motion';
+import { Appear, Spin, Turn, useStill } from './motion';
 import type {
   PhoneActivity,
   PhoneSessionReport,
@@ -129,13 +129,19 @@ export function StatusPill({
 function SessionNavigation({
   host,
   folder,
+  title,
+  detailsOpen,
   side,
   onBack,
+  onToggleDetails,
 }: {
   host: string;
   folder?: string;
+  title: string;
+  detailsOpen: boolean;
   side: number;
   onBack(): void;
+  onToggleDetails?(): void;
 }) {
   const { s, colors } = useTheme();
   return (
@@ -152,10 +158,31 @@ function SessionNavigation({
           <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
         </Pressable>
       </Rounded>
-      <Text numberOfLines={1} style={[s.meta, s.grow]}>
-        {host}
-        {folder ? '  /  ' + folder : ''}
-      </Text>
+      {onToggleDetails ? (
+        <>
+          <Text accessibilityRole="header" numberOfLines={1} style={[s.strong, s.grow]}>{title}</Text>
+          <Rounded radius={8}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Session details"
+              accessibilityState={{ expanded: detailsOpen }}
+              onPress={onToggleDetails}
+              android_ripple={{ color: colors.line }}
+              style={styles.back}
+            >
+              <Text style={[s.label, { color: colors.accent }]}>Details</Text>
+              <Turn open={detailsOpen}>
+                <Icon name="right" color={colors.accent} size={14} />
+              </Turn>
+            </Pressable>
+          </Rounded>
+        </>
+      ) : (
+        <Text numberOfLines={1} style={[s.meta, s.grow]}>
+          {host}
+          {folder ? '  /  ' + folder : ''}
+        </Text>
+      )}
     </View>
   );
 }
@@ -165,6 +192,7 @@ function SessionHeader({
   host,
   task,
   title,
+  compact,
   agent,
   details,
   updatedAt,
@@ -175,6 +203,7 @@ function SessionHeader({
   host: Device;
   task?: Task;
   title: string;
+  compact: boolean;
   agent: string;
   details?: PhoneSessionReport;
   updatedAt?: number;
@@ -184,7 +213,7 @@ function SessionHeader({
   const { s, colors } = useTheme();
   const { fontScale } = useWindowDimensions();
   const model = details?.model;
-  const limits = details?.usage.limits;
+  const limits = host.agentUsage === false ? undefined : details?.usage.limits;
   // Both captions take the room of the longer one, so the readings line up.
   const caption = { width: Math.round(104 * Math.min(fontScale, 1.6)) };
   return (
@@ -193,13 +222,14 @@ function SessionHeader({
       style={[styles.headerBand, { borderColor: colors.line }]}
     >
       <View style={[styles.header, { paddingHorizontal: side }]}>
-        <Text
-          accessibilityRole="header"
-          numberOfLines={2}
-          style={[s.h1, styles.title]}
-        >
-          {title}
-        </Text>
+        {compact ? (
+          <Text numberOfLines={1} style={s.meta}>
+            {host.name}
+            {task?.folder ? '  /  ' + task.folder : ''}
+          </Text>
+        ) : (
+          <Text accessibilityRole="header" numberOfLines={2} style={[s.h1, styles.title]}>{title}</Text>
+        )}
         <View testID="session-identity" style={styles.identity}>
           {task && <StatusPill state={task.state} setup={task.setup} active={active} />}
           <View style={styles.agent}>
@@ -313,10 +343,11 @@ export function Session({
   const still = useStill();
   const { width, height, fontScale } = useWindowDimensions();
   const [headerHeight, setHeaderHeight] = useState(0);
-  // The heading stays in place on a tall screen. On a short one, with large type, or while the keyboard takes half
-  // the screen, it scrolls away with the conversation, which needs the room more.
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const compactHeader = width > height || height < 620;
+  // Large type and the keyboard can leave too little space for a pinned heading.
   const fixedHeader =
-    height >= 620 &&
+    !compactHeader &&
     fontScale <= 1.35 &&
     keyboard.space === 0 &&
     headerHeight <= height / 3;
@@ -433,12 +464,14 @@ export function Session({
       changeSentHere(list => unplaced(list, activity, queue));
   }, [waitingSent, sentHere, changeSentHere, activity, queue]);
   const lastEntry = activity.at(-1);
+  const sessionTitle = task?.title ?? title;
   const header = (
     <SessionHeader
       active={active}
       host={host}
       task={task}
-      title={task?.title ?? title}
+      title={sessionTitle}
+      compact={compactHeader}
       agent={displayName}
       details={details}
       updatedAt={updatedAt}
@@ -700,10 +733,19 @@ export function Session({
         <SessionNavigation
           host={host.name}
           folder={task?.folder}
+          title={sessionTitle}
+          detailsOpen={detailsOpen}
           side={side}
           onBack={onBack}
+          onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
         />
         {fixedHeader && header}
+        {compactHeader && detailsOpen && (
+          <ScrollView style={[styles.detailsPanel, { maxHeight: Math.max(44, (height - keyboard.space) * 0.28) }]}
+            keyboardShouldPersistTaps="handled">
+            {header}
+          </ScrollView>
+        )}
         <View style={s.grow}>
           <ScrollView
             ref={scroll}
@@ -728,7 +770,7 @@ export function Session({
               positionThread();
             }}
           >
-            {!fixedHeader && header}
+            {!compactHeader && !fixedHeader && header}
             <View
               style={[styles.thread, { paddingHorizontal: side }]}
               testID="session-conversation"
@@ -972,11 +1014,18 @@ export function Session({
             detail={host.online ? `Waiting for ${host.name} to share this session.` : `${host.name} is offline.`}
             side={side}
           />
-        ) : !task ? null : !canReply ? (
+        ) : !task ? null : !task.mine && task.canRead ? (
+          <ReplyNotice
+            icon="lock"
+            title="Read-only conversation"
+            detail={`Continue this session on ${host.name}.`}
+            side={side}
+          />
+        ) : !canReply ? (
           <ReplyNotice
             icon="lock"
             title="Phone replies are off"
-            detail={`Allow replies for this phone in Togle on ${host.name}.`}
+            detail={`Allow Remote control and Chat replies for this phone on ${host.name}.`}
             side={side}
           />
         ) : handBack ? null : (
@@ -995,6 +1044,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
   headerBand: { borderBottomWidth: 1 },
+  detailsPanel: { flexGrow: 0 },
   header: { paddingBottom: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   back: {

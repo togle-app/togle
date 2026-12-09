@@ -83,8 +83,8 @@ function prune<T>(kept: Map<string, T>, devices: Device[], onUnconfirmed?: (valu
       host &&
       (unconfirmed ||
         (host.phoneReports === true &&
-          (!session || host.tasks.some(task =>
-            task.key === session && (task.mine || (host.role === 'server' && task.canRead === true))))));
+          (session ? host.tasks.some(task => task.key === session && (task.mine || task.canRead === true))
+            : host.agentUsage !== false)));
     if (!shared) kept.delete(key);
     else if (unconfirmed) onUnconfirmed?.(value, key);
   }
@@ -488,7 +488,7 @@ export function Workspace({
   const peek = useCallback(
     (device: Device, next: Task) => {
       if (!device.online || device.phoneReports !== true || (device.chatFollow && client.current?.followChat) ||
-        (!next.mine && !(device.role === 'server' && next.canRead === true))) return;
+        (!next.mine && next.canRead !== true)) return;
       const place = reportKey(device.device, next.key);
       if (kept.has(place) || prefetches.has(place)) return;
       const pendingRead = Symbol();

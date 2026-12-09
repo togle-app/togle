@@ -210,7 +210,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const session = createHash('sha256').update(sessionId).digest('base64url')
   const older = query.older
   if (older && older.session !== session) return
-  const saved = (older ? older.recorded : desktop || !task.mine || task.runner === 'hermes' || !detail.log.length)
+  const saved = (older ? older.recorded : query.view === 'chat' || !task.mine || task.runner === 'hermes' || !detail.log.length)
     ? source.history(task.key, !!older, sessionId).catch(error => {
       if (error instanceof ReportSessionChanged) throw error
       return null
@@ -228,7 +228,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
   const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
-    desktop && query.longReplies === true, picture)
+    query.longReplies === true, picture)
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
   const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined

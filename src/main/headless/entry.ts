@@ -227,6 +227,16 @@ async function serve(shutdown: AbortController): Promise<void> {
           id: peer.device, name: peer.name, allowed: peer.remoteControl
         }])
       },
+      'host-usage-access': async (body) => {
+        const { on, device } = request(body)
+        if (on !== undefined) {
+          if (typeof on !== 'boolean' || typeof device !== 'string') throw new Error('Choose a paired phone.')
+          await changeSetting(() => running().reach.setUsageAccess(device, on))
+        }
+        return running().reach.state().devices.flatMap(peer => peer.agentUsage === undefined ? [] : [{
+          id: peer.device, name: peer.name, allowed: peer.agentUsage
+        }])
+      },
       'host-terminal-access': async (body) => {
         const { on, device } = request(body)
         if (on !== undefined) {

@@ -179,6 +179,33 @@ test('usage distinguishes a failed read from a successful report and can be retr
   await Renderer.act(() => tree.unmount());
 });
 
+test('a host can show installed agent usage without sessions, and withdrawing access clears it', async () => {
+  const host = { ...device([]), phoneReports: true, agentUsage: false };
+  const load = jest.fn().mockResolvedValue({
+    kind: 'usage',
+    agents: [{
+      runner: 'codex',
+      name: 'Codex',
+      usage: { readings: ['123 tokens'], limits: [{ label: 'Weekly', usedPercent: 17 }] },
+    }],
+  });
+  const { tree, words, press, update } = await show([host], load);
+  try {
+    await press('Agent usage');
+    expect(words()).toContain('Allow Agent usage for this phone on the host.');
+    expect(load).not.toHaveBeenCalled();
+    await update([{ ...host, agentUsage: true }]);
+    expect(words()).toContain('123 tokens');
+    await press('Codex account limits on Work laptop');
+    expect(words().flat(Infinity)).toContain('Weekly');
+    await update([host]);
+    expect(words()).not.toContain('123 tokens');
+    expect(words().flat(Infinity)).not.toContain('Weekly');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
 test('a pause previews a conversation and a canceled touch leaves it unread', async () => {
   jest.useFakeTimers();
   const onPeek = jest.fn();

@@ -37,6 +37,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
         const canAct = online && state.connection === 'on' && mayAnswer(report)
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
         return { ...device, online, canAct, phoneReports,
+          ...(phoneReports && typeof report?.agentUsage === 'boolean' ? { agentUsage: report.agentUsage } : {}),
           ...(phoneReports && report?.chatFollow === true ? { chatFollow: true } : {}),
           ...(online && state.connection === 'on' && !report ? { tasksPending: true } : {}),
           tasks: online && state.connection === 'on' ? report?.tasks ?? [] : [] }

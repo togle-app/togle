@@ -103,8 +103,9 @@ export function usePhoneReportState(
   const previous = useRef(summary);
   const confirmed = host.online && !host.tasksPending;
   const revoked = confirmed && (host.phoneReports !== true ||
+    (session === undefined && host.agentUsage === false) ||
     (session !== undefined && !host.tasks.some(task =>
-      task.key === session && (task.mine || (host.role === 'server' && task.canRead === true)))));
+      task.key === session && (task.mine || task.canRead === true))));
   const share = confirmed && !revoked;
   const live = host.chatFollow === true && session !== undefined;
   const device = host.device;

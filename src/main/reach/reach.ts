@@ -188,11 +188,13 @@ type RunningStart = {
 }
 type FolderReview = { folder: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
-type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalPeers?: string[]; terminalOwner?: string }
+type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string }
 type DeviceAccess = { owner: string; devices: string[]; scope?: string }
-const DEVICE_ACCESS_KINDS = ['chat', 'control'] as const
+const DEVICE_ACCESS_KINDS = ['chat', 'control', 'usage'] as const
 type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
-export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = { chat: 'reach-chat-access', control: 'reach-control-access' }
+export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = {
+  chat: 'reach-chat-access', control: 'reach-control-access', usage: 'reach-usage-access'
+}
 const CHAT_REPLIES_OFF = 'This host has turned off Chat replies from this device.'
 const VIEW_ONLY = 'This device has view-only access on the host.'
 const RENEW_EVERY_MS = 6 * 3600_000
@@ -257,7 +259,8 @@ function withinFolder(workspace: string, folder: string): boolean {
 }
 
 async function tasksWithinFolder(workspace: string, tasks: TaskView[]): Promise<TaskView[]> {
-  if (await realpath(workspace).catch(() => undefined) !== workspace) return []
+  const root = await realpath(workspace).catch(() => undefined)
+  if (!root || path.relative(workspace, root) !== '') return []
   // Several sessions can use the same directory. Resolve it once per listing, never across listings.
   const checked = new Map<string, Promise<boolean>>()
   const included = await Promise.all(tasks.map(({ folder }) => {
@@ -301,7 +304,7 @@ export class Reach extends EventEmitter<{
   private sharedFolder?: string
   private shareSubfolders = false
   private shareTerminalSessions = false
-  private shareTerminalHistory = false
+  private terminalHistoryScope?: string | null
   private terminalPeers = new Set<string>()
   private terminalOwner?: string
   private readonly deviceAccess: Partial<Record<DeviceAccessKind, DeviceAccess>> = {}
@@ -490,7 +493,10 @@ export class Reach extends EventEmitter<{
       this.sharedFolder = settings.sharedFolder
       this.shareSubfolders = settings.shareSubfolders === true
       this.shareTerminalSessions = this.options.kind === 'server' && settings.shareTerminalSessions === true
-      this.shareTerminalHistory = this.shareTerminalSessions && settings.shareTerminalHistory === true
+      if (settings.shareTerminalHistory === true && (this.shareTerminalSessions ||
+        (this.options.kind === 'computer' && settings.terminalHistoryScope === this.deviceAccessScope))) {
+        this.terminalHistoryScope = this.deviceAccessScope
+      }
     }
     if (this.options.hostedBeta && this.options.kind === 'server' && !this.sharedFolder) this.actOnThis = false
     this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
@@ -583,7 +589,8 @@ export class Reach extends EventEmitter<{
       ...(pass.role === 'phone' ? { starts: !!pass.starts }
         : manages && pass.device !== me?.device ? { notifications: !this.mutedNotifications.has(pass.device) } : {}),
       ...(pass.device !== me?.device && this.canConfigureDeviceAccess('chat', pass.role) ? { chatReplies: this.deviceAllowed('chat', pass.device) } : {}),
-      ...(pass.device !== me?.device && this.canConfigureDeviceAccess('control', pass.role) ? { remoteControl: this.deviceAllowed('control', pass.device) } : {})
+      ...(pass.device !== me?.device && this.canConfigureDeviceAccess('control', pass.role) ? { remoteControl: this.deviceAllowed('control', pass.device) } : {}),
+      ...(this.canConfigureDeviceAccess('usage', pass.role) ? { agentUsage: this.phoneUsageFor(pass) } : {})
     }))
     const who = this.options.account?.who()
     return {
@@ -1347,6 +1354,10 @@ export class Reach extends EventEmitter<{
     return this.saveDeviceAccess('control', { device, on })
   }
 
+  setUsageAccess(device: string, on: boolean): Promise<void> {
+    return this.saveDeviceAccess('usage', { device, on })
+  }
+
   private async loadDeviceAccess(legacy: boolean): Promise<void> {
     const book = this.book
     const owner = this.managingDesktop()
@@ -1358,7 +1369,7 @@ export class Reach extends EventEmitter<{
       if (saved && saved.owner === owner && (saved.scope ?? null) === this.deviceAccessScope &&
         Array.isArray(saved.devices) && saved.devices.every(isDeviceId)) {
         this.deviceAccess[kind] = saved
-      } else if (legacy && saved === null) {
+      } else if (legacy && saved === null && kind !== 'usage') {
         // Freeze the permissions inherited by the old roster before connecting to the relay.
         const devices = book.list()
           .filter(peer => peer.device !== this.identity?.device && this.canConfigureDeviceAccess(kind, peer.role))
@@ -1438,7 +1449,8 @@ export class Reach extends EventEmitter<{
       sharedFolder: folder === null ? null : path.resolve(folder),
       shareSubfolders: folder !== null && options.includeSubfolders === true,
       shareTerminalSessions,
-      shareTerminalHistory: shareTerminalSessions && options.includeTerminalHistory === true,
+      shareTerminalHistory: this.options.kind === 'computer' ? options.includeTerminalHistory
+        : shareTerminalSessions && options.includeTerminalHistory === true,
       actOnThis: folder === null && this.options.kind === 'server' ? false : options.actOnThis,
       ...(options.managingTerminal ? { terminalAccess: { ...options.managingTerminal, managingOnly: true } } : {})
     })
@@ -1465,7 +1477,9 @@ export class Reach extends EventEmitter<{
       const sharedFolder = change.sharedFolder === undefined ? this.sharedFolder : change.sharedFolder ?? undefined
       const shareSubfolders = change.shareSubfolders ?? this.shareSubfolders
       const shareTerminalSessions = change.shareTerminalSessions ?? this.shareTerminalSessions
-      const shareTerminalHistory = shareTerminalSessions && (change.shareTerminalHistory ?? this.shareTerminalHistory)
+      const shareTerminalHistory = (this.options.kind === 'computer' ? !!sharedFolder : shareTerminalSessions) &&
+        (change.shareTerminalHistory ?? (sharedFolder === this.sharedFolder && this.shareTerminalHistory))
+      const terminalHistoryScope = shareTerminalHistory ? this.deviceAccessScope : undefined
       const owner = this.managingDesktop()
       const terminalPeers = new Set(change.sharedFolder === null || this.terminalOwner !== owner
         ? [] : [...this.terminalPeers].filter(device => !this.book?.wasRemoved(device)))
@@ -1483,6 +1497,7 @@ export class Reach extends EventEmitter<{
         ...(shareSubfolders ? { shareSubfolders } : {}),
         ...(shareTerminalSessions ? { shareTerminalSessions } : {}),
         ...(shareTerminalHistory ? { shareTerminalHistory } : {}),
+        ...(this.options.kind === 'computer' && terminalHistoryScope !== undefined ? { terminalHistoryScope } : {}),
         ...(terminalPeers.size ? { terminalPeers: [...terminalPeers], terminalOwner: owner } : {}),
         ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
       })
@@ -1491,7 +1506,7 @@ export class Reach extends EventEmitter<{
       this.sharedFolder = sharedFolder
       this.shareSubfolders = shareSubfolders
       this.shareTerminalSessions = shareTerminalSessions
-      this.shareTerminalHistory = shareTerminalHistory
+      this.terminalHistoryScope = terminalHistoryScope
       this.terminalPeers = terminalPeers
       this.terminalOwner = terminalPeers.size ? owner : undefined
       this.sharingRevision++
@@ -1818,14 +1833,14 @@ export class Reach extends EventEmitter<{
     if (this.options.kind !== 'computer' || (role !== 'computer' && role !== 'server') || !this.connectedDevice(device, role) ||
         !this.hasCurrentTaskReport(device)) return false
     const shared = this.remote.get(device)
-    return shared?.desktopReports === true && shared.tasks.some(item => item.key === task && (item.mine || (role === 'server' && item.canRead === true)))
+    return shared?.desktopReports === true && shared.tasks.some(item => item.key === task && (item.mine || item.canRead === true))
   }
 
   followChat(token: string, device: string, task: string, recent?: unknown): boolean {
     const allowed = () => !!this.options.cloudflareOnly && !this.accountPaused() && !this.legacyBinding &&
       this.remote.get(device)?.chatFollow === true && this.canReadSession(device, task)
     const decode = (value: unknown, since?: ChatCursor | null) => decodeSessionReport(value, task, since)
-    return this.chatFollower.open({ token, device, task, desktop: true, allowed, decode,
+    return this.chatFollower.open({ token, device, task, allowed, decode,
       update: event => this.emit('chatUpdate', token, event) }, decode(recent))
   }
 
@@ -2746,10 +2761,11 @@ export class Reach extends EventEmitter<{
     if (taskDelivery && this.options.cloudflareOnly && isTaskDeliveryNote(note)) {
       const revision = this.sharingRevision
       const owner = this.managingDesktop()
-      const { chat, control } = this.deviceAccess
+      const { chat, control, usage } = this.deviceAccess
       const allowed = () => this.book === book && this.identity === identity && this.sharingRevision === revision &&
         this.standing === 'member' && !this.accountPaused() && !this.legacyBinding && this.online.has(device) &&
-        this.deviceAccess.chat === chat && this.deviceAccess.control === control && this.managingDesktop() === owner &&
+        this.deviceAccess.chat === chat && this.deviceAccess.control === control && this.deviceAccess.usage === usage &&
+        this.managingDesktop() === owner &&
         book?.trusted(device, this.now)?.role === pass.role
       return this.taskDelivery.send(device, (delivery, previous) => seal(delivery ? { ...note, delivery } : note, previous),
         transmit, allowed, taskDelivery)
@@ -2908,7 +2924,7 @@ export class Reach extends EventEmitter<{
     const terminalAllowed = pass.role === 'computer' && this.canHostTerminal(pass.device)
     const controls = terminalAllowed ? { device: pass.device, revision, approve: !!this.options.tasks?.approve, yolo: !!this.options.tasks?.setYolo } : undefined
     const chatAllowed = this.deviceAllowed('chat', pass.device)
-    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions ? recentTasks(list, this.now) : this.reportTasks(list), choices, canAct && this.phoneChatOn() && chatAllowed)
+    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.shareTerminalHistory ? recentTasks(list, this.now) : this.reportTasks(list), choices, canAct && this.phoneChatOn() && chatAllowed)
       : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices, desktopChat && chatAllowed, controls)
     const terminalHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
       ? this.options.tasks?.terminalHandoff : undefined
@@ -2936,10 +2952,10 @@ export class Reach extends EventEmitter<{
     const root = this.sharingFolder()
     const groups = root && pass.role === 'computer' && this.options.tasks?.groups
       ? this.groupList(recentTasks(list, this.now), root).map(row => row.group) : undefined
-    const agentUsage = desktopReports && this.desktopUsageFor(pass)
+    const agentUsage = reports ? this.phoneUsageFor(pass) : desktopReports && this.desktopUsageFor(pass)
     const settings = { ...(reports ? { phoneReports: true, phoneChatChanges: true as const, canAct: choices } : phone ? {} : { canAct }),
       ...(this.options.cloudflareOnly && peer.chatFollow && (reports || desktopReports) ? { chatFollow: true as const } : {}),
-      ...(agentUsage ? { agentUsage: true } : {}),
+      ...(reports || agentUsage ? { agentUsage } : {}),
       ...(desktopReports && this.options.attachmentFolder ? { attachments: true } : {}),
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
@@ -3019,6 +3035,7 @@ export class Reach extends EventEmitter<{
   }
 
   private canConfigureDeviceAccess(kind: DeviceAccessKind, role: DeviceKind): boolean {
+    if (kind === 'usage') return role === 'phone' && this.options.hostedBeta === true && this.reportsEnabled('phone')
     if (kind === 'control') return !!this.options.tasks && this.options.kind !== 'phone' &&
       (role === 'computer' || (role === 'phone' && this.options.phonePilot === true))
     return this.options.phoneMessages === true && this.reportsEnabled('phone') && !!this.options.tasks?.phoneMessage &&
@@ -3047,12 +3064,21 @@ export class Reach extends EventEmitter<{
       !!this.options.tasks?.status
   }
 
+  private phoneUsageFor(pass: Pass): boolean {
+    return pass.role === 'phone' && (this.options.accountUsage === true || this.deviceAllowed('usage', pass.device))
+  }
+
   private reportTasks(tasks: TaskView[]): TaskView[] {
     return recentTasks(tasks.filter(task => task.mine), this.now)
   }
 
   private sharingFolder(): string | undefined {
     return this.options.hostedBeta ? this.sharedFolder : this.options.pilotFolder
+  }
+
+  private get shareTerminalHistory(): boolean {
+    return this.terminalHistoryScope !== undefined &&
+      (this.options.kind === 'server' || this.terminalHistoryScope === this.deviceAccessScope)
   }
 
   private async localTasks(view?: 'managed'): Promise<TaskView[]> {
@@ -3064,9 +3090,9 @@ export class Reach extends EventEmitter<{
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
     const eligible = tasks.filter(task => (!server || task.mine || this.shareTerminalSessions) && path.isAbsolute(task.folder))
-    const scoped = this.shareSubfolders
-      ? await tasksWithinFolder(workspace, eligible)
-      : eligible.filter(task => path.relative(workspace, task.folder) === '')
+    const inFolder = this.shareSubfolders ? eligible : eligible.filter(task => path.relative(workspace, task.folder) === '')
+    const scoped = this.shareSubfolders || (!server && this.shareTerminalHistory)
+      ? await tasksWithinFolder(workspace, inFolder) : inFolder
     // Terminal sessions contribute their title and status without output or pending requests.
     return server && this.shareTerminalSessions
       ? scoped.map(task => task.mine ? task : { ...task, line: '', pending: [], commandsRunning: false })
@@ -3418,9 +3444,11 @@ export class Reach extends EventEmitter<{
     const book = this.book
     const owner = this.managingDesktop()
     const { chat, control } = this.deviceAccess
+    const phoneUsage = this.phoneUsageFor(pass)
     const allowed = () => this.book === book && this.link?.welcome === welcome && !this.accountPaused() && !this.legacyBinding &&
       revision === this.sharingRevision && this.deviceAccess.chat === chat && this.deviceAccess.control === control &&
-      this.managingDesktop() === owner && this.canShareReports(pass.role) && this.connectedDevice(pass.device, pass.role)
+      phoneUsage === this.phoneUsageFor(pass) && this.managingDesktop() === owner &&
+      this.canShareReports(pass.role) && this.connectedDevice(pass.device, pass.role)
     const fresh = requestIsFresh(at, this.now, ACT_FRESH_MS)
     if (!fresh || !allowed()) {
       void this.send(pass.device, { kind: 'chat-ended', id, ...(!fresh ? { error: 'request-time' as const } : {}) }).catch(() => undefined)
@@ -3463,9 +3491,10 @@ export class Reach extends EventEmitter<{
   private async replyToReport(request: QueuedReport): Promise<void> {
     const { pass, n, query, revision, expires } = request
     const desktopUsage = this.desktopUsageFor(pass)
+    const phoneUsage = this.phoneUsageFor(pass)
     const connected = () => !this.legacyBinding && !this.accountPaused() && this.connectedDevice(pass.device, pass.role)
     const allowed = () => connected() && revision === this.sharingRevision && this.canShareReports(pass.role) &&
-      (!desktopUsage || this.desktopUsageFor(pass)) && this.now < expires
+      (!desktopUsage || this.desktopUsageFor(pass)) && phoneUsage === this.phoneUsageFor(pass) && this.now < expires
     const result = await this.readScopedReport(pass, query, revision, allowed)
     if (connected()) await this.send(pass.device, { kind: 'phone-report', n, report: allowed() ? result?.report : undefined })
   }
@@ -3473,7 +3502,12 @@ export class Reach extends EventEmitter<{
   private async readScopedReport(pass: Pass, query: PhoneQuery, revision: number, allowed: () => boolean,
     retry = true): ReturnType<typeof phoneReport> {
     const desktopUsage = this.desktopUsageFor(pass)
-    if (!allowed() || (pass.role === 'computer' && query.kind === 'usage' && !desktopUsage)) return
+    if (!allowed()) return
+    const accountUsage = desktopUsage || this.phoneUsageFor(pass)
+    if (query.kind === 'usage' && !accountUsage) {
+      if (pass.role === 'phone') return { report: { kind: 'usage', agents: [] } }
+      return
+    }
     const includeTerminalHistory = this.shareTerminalHistory && query.kind === 'session'
     const local = await this.localTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
     if (!allowed()) return
@@ -3481,8 +3515,8 @@ export class Reach extends EventEmitter<{
     const shareQueue = () => pass.role === 'phone' && this.options.phoneMessages === true &&
       this.deviceAllowed('control', pass.device) && this.deviceAllowed('chat', pass.device)
     const includeQueue = shareQueue()
-    const installed = desktopUsage && query.kind === 'usage' ? (await this.options.tasks!.status!()).filter(agent => agent.installed) : []
-    const accountUsage = desktopUsage || (pass.role === 'phone' && this.options.accountUsage === true)
+    const installed = accountUsage && query.kind === 'usage' && this.options.tasks?.status
+      ? (await this.options.tasks.status().catch(() => [])).filter(agent => agent.installed) : []
     const picture = query.kind === 'session' && pass.role === 'computer' && this.options.attachmentFolder
       ? (source: PictureSource) => this.offerPicture(pass.device, query.task, revision, source) : undefined
     const cacheKey = (task: string, token: string) => JSON.stringify([pass.device, task, revision, token])
@@ -3929,7 +3963,7 @@ export class Reach extends EventEmitter<{
     this.sharedFolder = undefined
     this.shareSubfolders = false
     this.shareTerminalSessions = false
-    this.shareTerminalHistory = false
+    this.terminalHistoryScope = undefined
     this.terminalPeers.clear()
     this.terminalHost.close()
     this.actOnThis = false

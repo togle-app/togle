@@ -4,7 +4,9 @@ Togle’s React Native app for following paired devices. Sign in with your Togle
 
 **Paste invitation** accepts the text from **Copy invitation** on the computer and works without camera access. The Android scanner uses Google Play services. On iOS the scanner uses VisionKit on supported devices and asks for camera access when you scan.
 
-Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. With activity sharing enabled on an online host, a session shows its recent conversation, work summaries, model and measured usage. With provider-wide usage enabled on the host, Agent usage shows the host's readings for each agent and expandable account limits, with reset countdowns where reported.
+Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. With activity sharing enabled on an online host, a session shows its recent conversation, work summaries, model and measured usage. In landscape, use **Details** to fold or unfold the model, status and usage.
+
+On a desktop host, use **Settings → Devices → Agent usage** beside the phone to share provider totals and account limits. On a Linux host, run `togle-beta usage-access` to find the phone's ID, then `togle-beta usage-access allow <device ID>`. With a shared folder on a desktop host, **Include terminal conversations** lets paired devices read recent sessions started outside Togle in that folder.
 
 When the host has an older page of the shared conversation, **Show earlier** loads it at the top of Chat. New messages keep arriving while you read.
 

@@ -25,6 +25,8 @@ export interface ReachDevice {
   remoteControl?: boolean
   /** Whether this host permits Chat replies from the paired device when remote control is enabled. */
   chatReplies?: boolean
+  /** Whether this host shares provider totals and limits with this phone. */
+  agentUsage?: boolean
   /** A phone may type to agents and start tasks (set when it was added). */
   starts?: boolean
 }
@@ -172,7 +174,7 @@ export interface DeviceTasks {
   desktopReports?: boolean
   attachments?: boolean
   fileActions?: boolean
-  /** This host shares provider-wide usage with the managing desktop. */
+  /** Whether this host shares provider-wide usage with this reader. */
   agentUsage?: boolean
   /** New work starts in the host's shared project, with a host-installed agent. */
   start?: RemoteStartOffer
