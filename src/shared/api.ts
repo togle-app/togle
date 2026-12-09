@@ -328,7 +328,7 @@ export interface TogleApi {
   reachRemove(device: string): Promise<import('./reach').ReachState>
   /** Whether other devices may act on this computer. */
   reachActOnThis(on: boolean): Promise<import('./reach').ReachState>
-  reachShareFolder(choose: boolean): Promise<import('./reach').ReachState>
+  reachShareFolder(choose: boolean | 'current', currentFolder?: string): Promise<import('./reach').ReachState>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachChatAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>

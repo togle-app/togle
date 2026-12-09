@@ -1462,14 +1462,28 @@ export class Reach extends EventEmitter<{
     }
   }
 
+  /** Explicitly share a project's recent conversations, including sessions started in a terminal. */
+  async shareRecentSessions(folder: string, useCurrent = false): Promise<void> {
+    if (this.options.kind !== 'computer' || !this.options.hostedBeta || !path.isAbsolute(folder))
+      throw new Error('Choose a local folder to share.')
+    if (useCurrent) {
+      await this.saveSharingSettings({ expectedFolder: folder, shareSubfolders: true, shareTerminalHistory: true })
+    } else {
+      await this.setSharedFolder(folder, { includeSubfolders: true, includeTerminalHistory: true })
+    }
+  }
+
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
     sharedFolder?: string | null
+    expectedFolder?: string
     terminalAccess?: { device: string; on: boolean; managingOnly?: true }
   }): Promise<void> {
     const book = this.book
     const scopedServer = this.options.hostedBeta && this.options.kind === 'server'
     const groupChanged = (): void => {
       if (scopedServer && book !== this.book) throw new Error('This server’s device group changed. Open setup again.')
+      if (change.expectedFolder !== undefined && (book !== this.book || this.sharedFolder !== change.expectedFolder))
+        throw new Error('The shared folder changed. Check it and try again.')
     }
     const save = this.savingSharing.then(async () => {
       groupChanged()

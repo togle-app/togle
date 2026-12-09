@@ -1641,6 +1641,42 @@ async function checkReach(T, agent) {
   ui.window.destroy()
 }
 
+async function checkPhoneSharing(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, phoneSharing: true })
+  const sharing = '#settings-devices .reach-sharing'
+  const approval = '#settings-devices [aria-label="Add this device?"]'
+  const afterPairing = '#settings-devices .reach-pairing-share'
+  try {
+    await ui.click('.shell-settings', 'Settings')
+    await ui.wait(`!!document.querySelector('${sharing}')`)
+    assert.deepEqual(await texts(ui, `${sharing} button`), ['Share sessions'])
+    await ui.click('#settings-devices button', 'Show invitation')
+    await ui.wait("!!document.querySelector('#settings-devices [aria-label=\"Device pairing invitation\"]')")
+    await ui.evaluate("window.togle.reachAdd('W9GQ-4MAR')")
+    await ui.wait(`!!document.querySelector('${approval}')`)
+    await ui.click(`${approval} button`, 'Add')
+    await ui.wait(`!!document.querySelector('${afterPairing} button')`)
+    assert.deepEqual((await ui.calls('reachConfirmAdd')).map(call => call.args), [['phone', false]])
+
+    await ui.click(`${afterPairing} button`, 'Share sessions')
+    await ui.wait(`document.querySelector('${sharing} .note')?.innerText.includes('Recent Togle and terminal conversations')`)
+    assert.deepEqual((await ui.calls('reachShareFolder')).map(call => call.args), [[true]])
+    assert.equal(await ui.evaluate(`!!document.querySelector('${afterPairing}')`), false)
+    assert.equal(await ui.evaluate("!!document.querySelector('#settings-devices details.more[open]')"), false)
+    await ui.click('#settings-devices details.more summary', 'Sharing options')
+    await ui.evaluate("[...document.querySelectorAll('#settings-devices details.more label')].find(row => row.querySelector('.name')?.textContent === 'Include terminal conversations').querySelector('input').click()")
+    await ui.wait(`document.querySelector('${sharing} .note')?.innerText.includes('Recent Togle-managed sessions')`)
+    await ui.click(`${sharing} button`, 'Share sessions')
+    await ui.wait(`document.querySelector('${sharing} .note')?.innerText.includes('Recent Togle and terminal conversations')`)
+    assert.deepEqual((await ui.calls('reachShareFolder')).map(call => call.args), [[true], ['current', '/work/project']])
+    await ui.click(`${sharing} button`, 'Stop sharing')
+    await ui.wait(`document.querySelector('${sharing} button')?.textContent.trim() === 'Share sessions'`)
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 async function checkQuit(T, agent) {
   const ui = await open(T, agent, 1024)
   const notice = () => ui.evaluate("document.querySelector('[aria-label=\"Confirm quit Togle\"] span')?.textContent ?? null")
@@ -5598,6 +5634,7 @@ app.whenReady().then(async () => {
     await go(checkTerminalTask)
     await go(checkAgentSettings)
     await go(checkReach)
+    await go(checkPhoneSharing)
     await go(checkAgentSetup)
     await go(checkRemoteApproval)
     await go(checkRemoteConnectorApproval)

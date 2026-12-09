@@ -224,14 +224,27 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     if (!terminalRequest(request)) throw new Error('Invalid terminal request.')
     return reach.remoteTerminal(text(device, 'The host', 40), request)
   })
-  handle('reach:share-folder', async (choose) => {
+  handle('reach:share-folder', async (choose, currentFolder) => {
     if (!config.hostedBeta) throw new Error('Choose a shared folder in Togle Beta.')
     if (choose === false) await reach.setSharedFolder(null)
+    else if (choose === 'current') {
+      if (typeof currentFolder !== 'string') throw new Error('Choose a shared folder first.')
+      await reach.shareRecentSessions(currentFolder, true)
+    }
     else {
-      const options = { title: 'Choose a folder to share with your paired devices', properties: ['openDirectory'] as ['openDirectory'] }
+      const { sharedFolder, shareSubfolders, shareTerminalHistory } = reach.state()
+      const options = {
+        title: 'Choose a project folder to share', buttonLabel: 'Share sessions',
+        ...(sharedFolder ? { defaultPath: sharedFolder } : {}),
+        properties: ['openDirectory'] as ['openDirectory']
+      }
       const parent = BrowserWindow.getFocusedWindow()
       const selected = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options))
-      if (!selected.canceled && selected.filePaths[0]) await reach.setSharedFolder(await realpath(selected.filePaths[0]))
+      if (!selected.canceled && selected.filePaths[0]) {
+        const folder = await realpath(selected.filePaths[0])
+        if (sharedFolder) await reach.setSharedFolder(folder, { includeSubfolders: shareSubfolders, includeTerminalHistory: shareTerminalHistory })
+        else await reach.shareRecentSessions(folder)
+      }
     }
     return reach.state()
   })

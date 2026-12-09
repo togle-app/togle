@@ -402,11 +402,11 @@ function DeviceCard({
     pendingPreview.current = { key, timer };
   };
   const server = device.role === 'server';
-  const noSessions = server && !device.phoneReports
-    ? 'Finish setup in the server terminal to share a project folder.'
-    : !server && device.phoneReports && device.agentUsage !== undefined
-    ? 'No recent sessions shared. On this computer, use Devices → Include terminal conversations to share sessions started outside Togle.'
-    : 'No sessions shared right now.';
+  const noSessions = server
+    ? device.phoneReports ? 'No recent sessions shared.' : 'Finish setup in the server terminal to share a project folder.'
+    : device.phoneReports
+    ? 'No recent sessions shared. Check the shared folder in Togle’s Devices settings on this computer.'
+    : 'On this computer, open Togle → Settings → Devices and share a project folder.';
   const [ink, fill] = !device.online
     ? [colors.muted, colors.raised]
     : server

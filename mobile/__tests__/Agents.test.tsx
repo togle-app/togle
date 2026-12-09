@@ -81,6 +81,18 @@ test('a computer with several folders keeps a fold for each', async () => {
   await Renderer.act(() => tree.unmount());
 });
 
+test('an empty computer gives the folder setup step or tells the reader to check the shared folder', async () => {
+  const host = device([]);
+  const { tree, words, update } = await show([host]);
+  try {
+    expect(words()).toContain('On this computer, open Togle → Settings → Devices and share a project folder.');
+    await update([{ ...host, phoneReports: true }]);
+    expect(words()).toContain('No recent sessions shared. Check the shared folder in Togle’s Devices settings on this computer.');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
 test('a session row shows its host update time and changes in place on a new snapshot', async () => {
   const at = Date.UTC(2026, 10, 28, 12, 34);
   const showDate = (time: number) => 'Updated ' + new Intl.DateTimeFormat(undefined, {

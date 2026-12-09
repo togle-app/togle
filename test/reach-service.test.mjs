@@ -2562,7 +2562,10 @@ test('desktop terminal history and agent usage are explicit read-only grants for
   t.after(() => rm(folder, { recursive: true, force: true }))
   const tasks = new Tasks()
   const task = { ...tasks.tasks[1], folder, pending: [] }
-  tasks.tasks = [task, { ...task, key: 'claude:outside', folder: path.dirname(folder) }]
+  const child = path.join(folder, 'part')
+  await mkdir(child)
+  const nested = { ...task, key: 'claude:nested', folder: child }
+  tasks.tasks = [task, nested, { ...task, key: 'claude:outside', folder: path.dirname(folder) }]
   const metering = Promise.withResolvers()
   const release = Promise.withResolvers()
   let hold = false
@@ -2582,7 +2585,10 @@ test('desktop terminal history and agent usage are explicit read-only grants for
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop host')
-  await host.setSharedFolder(folder)
+  await host.shareRecentSessions(folder)
+  assert.equal(host.state().shareSubfolders, true)
+  assert.equal(host.state().shareTerminalHistory, true)
+  await host.setSharedFolder(folder, { includeTerminalHistory: false })
   const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'View-only Android reader', kind: 'phone' })
   started.push(phone)
   await phone.start()
@@ -2611,9 +2617,12 @@ test('desktop terminal history and agent usage are explicit read-only grants for
     await until(() => snapshot()?.agentUsage === false, 'the withdrawn usage grant')
   } finally { release.resolve() }
 
-  await host.setSharedFolder(folder, { includeTerminalHistory: true })
+  await assert.rejects(host.shareRecentSessions(path.dirname(folder), true), /shared folder changed/)
+  assert.equal(host.state().sharedFolder, folder)
+  assert.deepEqual(snapshot().tasks, [])
+  await host.shareRecentSessions(folder, true)
   const observed = await until(() => snapshot()?.tasks[0], 'the observed session')
-  assert.deepEqual(snapshot().tasks.map(item => item.key), [task.key])
+  assert.deepEqual(snapshot().tasks.map(item => item.key), [task.key, nested.key])
   assert.equal(observed.canRead, true)
   assert.equal(observed.canSend, undefined)
   const chat = await phone.readPhoneReport(hostId, { kind: 'session', task: task.key, view: 'chat' })

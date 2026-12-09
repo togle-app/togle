@@ -609,6 +609,21 @@ module.exports = function install(fixture) {
     }
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
+    if (fixture.phoneSharing) {
+      Object.assign(reach, { hostedBeta: true, cloudflareOnly: true, actOnThis: false })
+      api.reachShareFolder = async (choose, folder) => {
+        record('reachShareFolder', folder ? [choose, folder] : [choose])
+        const sharedFolder = choose === false ? undefined : folder || reach.sharedFolder || '/work/project'
+        reach = { ...reach, sharedFolder, shareSubfolders: !!sharedFolder, shareTerminalHistory: !!sharedFolder }
+        reachChanged()
+        return clone(reach)
+      }
+      api.reachShareTerminalHistory = async on => {
+        reach = { ...reach, shareTerminalHistory: on }
+        reachChanged()
+        return clone(reach)
+      }
+    }
     let terminalLease = 'x'.repeat(22)
     const terminalStream = 's'.repeat(22)
     if (fixture.terminalFiles) {
@@ -813,7 +828,7 @@ module.exports = function install(fixture) {
       const peer = { device, name, role, me: false, online: true }
       if (canAllowControl) peer.remoteControl = allowControl === true
       if (canAllowChat) peer.chatReplies = allowControl === true
-      reach = { ...reach, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, peer] }
+      reach = { ...reach, invite: undefined, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, peer] }
       reachChanged()
       return clone(reach)
     }
