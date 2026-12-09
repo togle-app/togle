@@ -12,7 +12,9 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
-import type { DeviceNote } from '../../src/shared/device-note'
+import { readDeviceNote, type DeviceNote } from '../../src/shared/device-note'
+import { readChatPicture } from '../../src/shared/attachment-read'
+import { pictureId, type AttachmentAction, type PictureChunk } from '../../src/shared/remote-attachments'
 import { PairingApproval } from '../../src/shared/pairing-approval'
 import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import { isPhoneAccessLevel } from '../../src/shared/reach'
@@ -96,7 +98,9 @@ type PhoneRead = {
 }
 
 /** What passes between two devices, inside a locked box. */
-type Note = DeviceNote<BookData, RemoteAct, { delivery?: PhoneDelivery }>
+type PictureRead = Extract<AttachmentAction, { what: 'attachment-picture' }>
+type ActResult = { delivery?: PhoneDelivery; picture?: PictureChunk<string | Buffer> | null }
+type Note = DeviceNote<BookData, RemoteAct | PictureRead, ActResult>
 
 /** An act counts only this soon after it was made, and only once. */
 const ACT_FRESH_MS = 2 * 60_000
@@ -137,7 +141,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly actionReceipts = new ActionReceipts()
   private readonly receiptResumePeers = new Set<string>()
   private readonly asked = new Map<string, {
-    device: string; name: string; resolve: (delivery?: PhoneDelivery) => void; reject: (error: Error) => void
+    device: string; name: string; resolve: (result: ActResult) => void; reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>; receiptProbe?: ReturnType<typeof probeActionReceipt>
   }>()
   private readonly outbox: ReplyOutbox
@@ -684,8 +688,9 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       throw new Error('Connect this phone to Togle before creating an invitation.')
     }
     const owner = book.issuers()[0]
-    if (!owner || !this.online.has(owner.device) || this.deviceSessions?.updateRequired(owner.device))
-      throw new Error('Keep Togle open and up to date on your managing computer to add a device.')
+    if (!owner) throw new Error('Reconnect this phone to Togle to add a device.')
+    if (!this.online.has(owner.device)) throw new Error(`Open Togle on ${owner.name} to add a device.`)
+    if (this.deviceSessions?.updateRequired(owner.device)) throw new Error(`Update Togle on ${owner.name} to add a device.`)
     if (this.adding && this.adding.stage !== 'added' && this.adding.stage !== 'failed' &&
         (this.outgoingInvite?.expiresAt ?? Infinity) > this.now) throw new Error('A device is being added already.')
     const session = randomBytes(16)
@@ -888,12 +893,28 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Sends an action to the device that owns the task and waits for its receipt. */
   async act(device: string, act: RemoteAct): Promise<PhoneDelivery | undefined> {
+    return (await this.requestAct(device, act)).delivery
+  }
+
+  async readPicture(device: string, task: string, picture: string, signal?: AbortSignal): Promise<string | null> {
+    if (!pictureId(picture)) return null
+    const allowed = () => !this.stopped && !signal?.aborted && this.canReadPhoneReport(device, { kind: 'session', task, view: 'chat' })
+    return readChatPicture(allowed, async (offset, largeChunks, current) => {
+      if (!current()) return null
+      const binary = this.deviceSessions !== undefined
+      const reply = await this.requestAct(device, { what: 'attachment-picture', task, picture, offset,
+        ...(binary ? { binary: true, ...(largeChunks ? { largeChunks: true } : {}) } : {}) })
+      return reply.picture
+    })
+  }
+
+  private async requestAct(device: string, act: RemoteAct | PictureRead): Promise<ActResult> {
     if (this.standing !== 'member') throw new Error('This device is not one of your devices.')
     const pass = this.book?.trusted(device, this.now)
     if (!pass) throw new Error('That device is not one of yours now.')
     if (!this.online.has(device)) throw new Error(`${pass.name} is offline. It can be answered once it is back.`)
     const n = randomBytes(12).toString('base64url')
-    const answered = new Promise<PhoneDelivery | undefined>((resolve, reject) => {
+    const answered = new Promise<ActResult>((resolve, reject) => {
       const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), 15_000)
       timer.unref?.()
       const receiptProbe = probeActionReceipt(act.what, () => {
@@ -952,7 +973,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   async readPhoneReport(device: string, input: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport> {
-    const query: PhoneQuery = input.kind === 'session' && input.view === 'chat' ? { ...input, longReplies: true } : input
+    const query: PhoneQuery = input.kind === 'session' && input.view === 'chat' ? { ...input, longReplies: true, pictures: true } : input
     if (!this.canReadPhoneReport(device, query)) throw new Error('That report is unavailable.')
     const previous = query.kind === 'session' && !query.older && recent?.task === query.task ? recent : undefined
     const canRefresh = query.kind === 'session' && query.view === 'chat' && !query.older && this.remote.get(device)?.phoneChatChanges
@@ -975,7 +996,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const allowed = () => !this.stopped && !!this.options.cloudflareOnly && this.remote.get(device)?.chatFollow === true && this.canReadPhoneReport(device, query)
     const decode = (value: unknown, since: ChatCursor | null) =>
       isPhoneReport(value, query, since) && value.kind === 'session' ? value : undefined
-    if (this.chatFollower.open({ token, device, task, allowed, decode, update }, recent)) return () => this.chatFollower.close(token)
+    if (this.chatFollower.open({ token, device, task, pictures: true, allowed, decode, update }, recent)) return () => this.chatFollower.close(token)
   }
 
   private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
@@ -1523,7 +1544,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     try {
       const plain = trusted && this.deviceSessions?.open(box)
       protectedBySession = !!plain
-      note = plain ? JSON.parse(plain.toString('utf8')) as Note : unlock<Note>(this.keyFor(pass), box)
+      note = plain ? readDeviceNote<Note>(plain) : unlock<Note>(this.keyFor(pass), box)
     } catch { return }
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     if (isSessionNote(note)) {
@@ -1602,7 +1623,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.device !== pass.device) return
         this.takeActionReply(note.n)
-        if (note.ok) waiter.resolve(note.delivery); else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
+        if (note.ok) waiter.resolve({ delivery: note.delivery, picture: note.picture })
+        else waiter.reject(new RemoteReplyRefused(note.message ?? 'It wasn’t done.'))
         return
       }
       case 'chat-update':

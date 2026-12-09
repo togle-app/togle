@@ -3,6 +3,7 @@ export const ATTACHMENT_COUNT = 8
 export const ATTACHMENT_CHUNK = 96 * 1024
 /** With one Base64 encoding, this fits the frame budget of a legacy 96 KiB chunk. */
 export const LARGE_ATTACHMENT_CHUNK = 128 * 1024
+export const ATTACHMENT_REQUESTS_AT_ONCE = 3
 
 export type FileInput = { name: string; bytes: Uint8Array }
 export type FileOffer = { name: string; size: number; digest: string }

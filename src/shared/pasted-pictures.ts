@@ -14,6 +14,17 @@ const PATH = new RegExp('(?:' + [
 
 export const isChatPicture = (path: string): boolean => pictureEnd.test(path)
 export const isShowPicture = (path: string): boolean => showEnd.test(path)
+const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10]
+
+export function rasterType(bytes: Uint8Array): string | undefined {
+  if (pngSignature.every((byte, index) => bytes[index] === byte)) return 'image/png'
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  const header = String.fromCharCode(...bytes.subarray(0, 12))
+  if (/^GIF8[79]a/.test(header)) return 'image/gif'
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'image/webp'
+  return undefined
+}
+
 export function attachmentCount(paths: string[]): string {
   const noun = paths.every(file => /\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(file)) ? 'picture' : 'file'
   return paths.length === 1 ? `a ${noun}` : `${paths.length} ${noun}s`

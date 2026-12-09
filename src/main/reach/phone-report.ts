@@ -179,7 +179,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
   return { entries: shown.reverse(), ...(first && (more || index >= 0) ? { earlier: historyBoundary(first) } : {}) }
 }
 
-type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string } }
+type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string }; external?: true }
 
 export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
   if (query.kind === 'usage') {
@@ -260,5 +260,5 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
       ...(!livePreview && page.earlier ? { earlier: page.earlier } : {}), ...(older ? { before: older.before } : {}),
       ...(replyCursor ? { cursor: replyCursor } : {}), ...(delta ? { delta: true } : {}), ...(cached ? { token: cached.token } : {}) } } : {}),
     ...(queue ? { queue: query.queueToken && phoneQueueToken(queue) === query.queueToken ? 'unchanged' : queue } : {}) }
-  return { report, cursor: cached }
+  return { report, cursor: cached, ...(!task.mine ? { external: true } : {}) }
 }

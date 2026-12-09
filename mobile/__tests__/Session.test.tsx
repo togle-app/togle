@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Dimensions,
+  Image,
   Keyboard,
   ScrollView,
   StyleSheet,
@@ -15,6 +16,7 @@ import type { Device, Request, Task } from '../src/device-client';
 import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
 import { reportKey, type KeptReports } from '../src/ReportUsage';
 import { Session } from '../src/Session';
+import { Button } from '../src/ui';
 
 test('a remote setup problem names the host and keeps the original request in Chat', async () => {
   const task: Task = {
@@ -854,14 +856,13 @@ describe('reading a conversation', () => {
     await Renderer.act(() => tree.unmount());
   });
 
-  test('reopens a cached conversation at its reading position after native layout, and follows the end again after Latest', async () => {
+  test('opens the latest message after native layout even if the previous visit scrolled back', async () => {
     const load = jest.fn().mockResolvedValue(report);
     const kept = new Map();
-    const positions = new Map<string, number>();
     const open = async () => {
       let tree!: Renderer.ReactTestRenderer;
       await Renderer.act(async () => {
-        tree = Renderer.create(element(load, { kept, positions }));
+        tree = Renderer.create(element(load, { kept }));
       });
       const view = tree.root.findByType(ScrollView);
       const scrollTo = jest.spyOn(view.instance, 'scrollTo').mockClear();
@@ -886,28 +887,43 @@ describe('reading a conversation', () => {
       });
     });
     expect(first.scrollToEnd).toHaveBeenCalled();
+    expect(labelled(first.tree, 'Go to the latest').length).toBeGreaterThan(0);
     await Renderer.act(() => first.tree.unmount());
     const second = await open();
     await Renderer.act(async () => second.content(1800));
-    expect(second.scrollTo).not.toHaveBeenCalled();
+    expect(second.scrollToEnd).not.toHaveBeenCalled();
     await Renderer.act(async () => second.viewport());
-    expect(second.scrollTo).toHaveBeenCalledWith({ y: 290, animated: false });
-    const latest = second.tree.root.findAll(
-      node =>
-        node.props.accessibilityLabel === 'Go to the latest' &&
-        typeof node.props.onPress === 'function',
-    )[0];
-    await Renderer.act(async () => latest.props.onPress());
+    expect(second.scrollTo).not.toHaveBeenCalled();
+    expect(second.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    expect(labelled(second.tree, 'Go to the latest')).toHaveLength(0);
     await Renderer.act(() => second.tree.unmount());
-    expect(positions.size).toBe(0);
-    const third = await open();
+  });
+
+  test('read-only conversation pictures load when opened and cancel when dismissed', async () => {
+    const readOnly = { ...task, mine: false, canRead: true };
+    const picture = 'a'.repeat(43);
+    const uri = 'data:image/png;base64,iVBORw0KGgo=';
+    const read = jest.fn().mockResolvedValue({ ...report, activity: [{
+      kind: 'you', text: '', attachments: [{ name: 'Screenshot.png', picture }],
+    }] });
+    let finish!: (value: string) => void;
+    const loadPicture = jest.fn((_id: string, _signal: AbortSignal) => new Promise<string>(resolve => { finish = resolve; }));
+    let tree!: Renderer.ReactTestRenderer;
     await Renderer.act(async () => {
-      third.viewport();
-      third.content(1800);
+      tree = Renderer.create(element(read, { task: readOnly, host: { ...host, tasks: [readOnly] },
+        canReply: false, loadPicture }));
     });
-    expect(third.scrollToEnd).toHaveBeenCalled();
-    expect(third.scrollTo).not.toHaveBeenCalled();
-    await Renderer.act(() => third.tree.unmount());
+    expect(loadPicture).not.toHaveBeenCalled();
+    expect(wordsOf(tree)).toContain('Read-only conversation');
+    const press = (title: string) => tree.root.findAllByType(Button).find(node => node.props.title === title)!.props.onPress();
+    await Renderer.act(async () => press('View Screenshot.png'));
+    expect(loadPicture).toHaveBeenCalledWith(picture, expect.anything());
+    await Renderer.act(async () => finish(uri));
+    expect(tree.root.findAllByType(Image).some(image => image.props.source?.uri === uri)).toBe(true);
+    await Renderer.act(async () => press('Close'));
+    expect(loadPicture.mock.calls).toHaveLength(1);
+    expect(loadPicture.mock.calls[0][1].aborted).toBe(true);
+    await Renderer.act(() => tree.unmount());
   });
 
   test('keeps following through keyboard layout and queued receipts, while a drag, momentum or accessible scroll can read older messages', async () => {

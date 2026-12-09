@@ -22,7 +22,7 @@ import {
   type ChatDraft,
   type ChangeDraft,
 } from './ChatDock';
-import { activityKey, ChatThread, type Answer } from './ChatThread';
+import { activityKey, ChatThread, type Answer, type LoadPicture } from './ChatThread';
 import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, RemoteReplyConfirmation, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Spin, Turn, useStill } from './motion';
@@ -297,6 +297,7 @@ export function Session({
   canReply,
   active,
   loadReport,
+  loadPicture,
   onBack,
   onReply,
   draft = EMPTY_DRAFT,
@@ -304,7 +305,6 @@ export function Session({
   sent,
   changeSent,
   kept,
-  positions,
   onChat,
   queuedReplies = EMPTY_QUEUED,
   confirmation,
@@ -322,6 +322,7 @@ export function Session({
   canReply: boolean;
   active: boolean;
   loadReport: LoadReport;
+  loadPicture?: LoadPicture;
   onBack(): void;
   onReply(choice: number, after?: string): void;
   draft?: ChatDraft;
@@ -331,7 +332,6 @@ export function Session({
   changeSent?: ChangeSent;
   /** Conversations read before: this one opens with what was read last and is read again behind it. */
   kept?: KeptReports;
-  positions?: Map<string, number>;
   onChat?(action: PhoneChatAction): Promise<PhoneChatResult>;
   queuedReplies?: QueuedRemoteReply[];
   confirmation?: RemoteReplyConfirmation;
@@ -364,11 +364,6 @@ export function Session({
   useEffect(() => {
     if (currentSnapshot) previousUpdate.current = { place, at: task?.updatedAt };
   }, [currentSnapshot, place, task?.updatedAt]);
-  const [initialOffset] = useState(() =>
-    kept?.has(place) ? positions?.get(place) : undefined,
-  );
-  const restore = useRef(initialOffset);
-  const lastOffset = useRef(initialOffset);
   const measured = useRef({ content: 0, viewport: 0 });
   const previousScroll = useRef<{
     content: number;
@@ -376,20 +371,17 @@ export function Session({
     y: number;
   }>(undefined);
   const dragging = useRef(false);
-  const followsLatest = useRef(initialOffset === undefined);
-  const [away, setAway] = useState(initialOffset !== undefined);
-  useEffect(
-    () => () => {
-      if (!positions || !kept) return;
-      // An offset is meaningful only for a conversation still in this account's bounded report cache.
-      for (const item of positions.keys())
-        if (!kept.has(item)) positions.delete(item);
-      if (lastOffset.current === undefined || !kept.has(place))
-        positions.delete(place);
-      else positions.set(place, lastOffset.current);
-    },
-    [positions, kept, place],
-  );
+  const followsLatest = useRef(true);
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    dragging.current = false;
+    previousScroll.current = undefined;
+    followsLatest.current = true;
+    setAway(false);
+    if (measured.current.content && measured.current.viewport)
+      scroll.current?.scrollToEnd({ animated: false });
+  }, [active, place]);
   // What a session shows when it opens is simply there. A question or a hand-back that comes later settles in.
   const opened = useRef(false);
   useEffect(() => {
@@ -497,8 +489,7 @@ export function Session({
     nativeEvent,
   }: NativeSyntheticEvent<NativeScrollEvent>) {
     const { contentSize, layoutMeasurement, contentOffset } = nativeEvent;
-    if (!active || restore.current !== undefined || !layoutMeasurement.height)
-      return;
+    if (!active || !layoutMeasurement.height) return;
     const content = contentSize.height;
     const viewport = layoutMeasurement.height;
     const y = Math.max(0, Math.min(contentOffset.y, content - viewport));
@@ -517,7 +508,6 @@ export function Session({
           : y <= previous.y && following))
     )
       return;
-    lastOffset.current = following ? undefined : y;
     if (following === followsLatest.current) return;
     followsLatest.current = following;
     setAway(!following);
@@ -525,16 +515,7 @@ export function Session({
 
   function positionThread() {
     const { content, viewport } = measured.current;
-    if (!active || !content || !viewport) return;
-    if (restore.current !== undefined) {
-      const bottom = Math.max(0, content - viewport);
-      const y = Math.min(restore.current, bottom);
-      restore.current = undefined;
-      followsLatest.current = bottom - y < 64;
-      lastOffset.current = followsLatest.current ? undefined : y;
-      setAway(!followsLatest.current);
-      scroll.current?.scrollTo({ y, animated: false });
-    } else if (followsLatest.current && !dragging.current) {
+    if (active && content && viewport && followsLatest.current && !dragging.current) {
       scroll.current?.scrollToEnd({ animated: false });
     }
   }
@@ -554,8 +535,6 @@ export function Session({
   function latest() {
     dragging.current = false;
     previousScroll.current = undefined;
-    restore.current = undefined;
-    lastOffset.current = undefined;
     followsLatest.current = true;
     setAway(false);
     scroll.current?.scrollToEnd({ animated: !still });
@@ -564,7 +543,6 @@ export function Session({
   function showEarlier() {
     if (!loadEarlier || readingEarlier) return;
     followsLatest.current = false;
-    lastOffset.current = previousScroll.current?.y ?? lastOffset.current ?? 0;
     setAway(true);
     loadEarlier();
   }
@@ -796,6 +774,7 @@ export function Session({
                 answers={answers}
                 agent={displayName}
                 sent={visibleSent}
+                loadPicture={loadPicture}
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
@@ -1020,7 +999,7 @@ export function Session({
           <ReplyNotice
             icon="lock"
             title="Read-only conversation"
-            detail={`Continue this session on ${host.name}.`}
+            detail={`Togle is showing the saved history. Continue this session on ${host.name}.`}
             side={side}
           />
         ) : !canReply || managerCanEnableReplies ? (

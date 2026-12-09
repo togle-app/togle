@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createPublicKey, randomBytes, verify } from 'node:crypto'
 import { createServer } from 'node:http'
 import { EventEmitter, once } from 'node:events'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -2380,6 +2382,89 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
   assert.deepEqual(delivered, [message.text])
   assert.equal(desktop.replyOutbox().confirmations[0]?.id, message.id)
   assert.deepEqual(fast.errors, [])
+})
+
+test('a phone follows an external conversation and opens only its shared pictures', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-pictures-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const folder = path.join(root, 'project'), profile = path.join(root, 'profile')
+  const pasted = path.join(folder, 'pasted'), privatePastes = path.join(root, 'pasted')
+  await Promise.all([mkdir(pasted, { recursive: true }), mkdir(privatePastes), mkdir(profile)])
+  const shared = path.join(pasted, 'paste-share.png')
+  const outside = path.join(privatePastes, 'paste-private.png')
+  const invalid = path.join(pasted, 'paste-text.png')
+  const image = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), randomBytes(300_000)])
+  await Promise.all([writeFile(shared, image), writeFile(outside, image), writeFile(invalid, 'Not an image')])
+
+  const manager = makeIdentity(), viewer = makeIdentity()
+  const book = Book.start(manager, 'Desktop')
+  const phonePass = issuePass(manager, { ...publicKeys(viewer), name: 'Phone', role: 'phone' })
+  assert.ok(book.add(phonePass))
+  const relay = await fastCourier()
+  const options = (identity, pass) => {
+    const store = memoryStore()
+    store.values.set('reach-identity', identity)
+    store.values.set('reach-book', { standing: 'member', book: book.for(pass), account, relayPass: issueRelayPass(manager, account, pass) })
+    return { courier: relay.url, cloudflareOnly: true, hostedBeta: true, kind: pass.role, name: () => pass.name, store,
+      account: { who: () => ({ user: account }), token: async () => access } }
+  }
+  const task = { key: 'codex:external', id: 'external', runner: 'codex', agent: 'Codex', title: 'Read-only chat', folder,
+    state: 'idle', updatedAt: Date.now(), mine: false, pending: [], commandsRunning: false, line: '' }
+  const log = [{ kind: 'you', id: 1, at: Date.now(), text: `Screenshots "${shared}" "${outside}" "${invalid}"` }]
+  let historyReads = 0
+  const host = new Reach({ ...options(manager, book.get(manager.device)), phonePilot: true, phoneActivity: true, attachmentFolder: profile,
+    tasks: { list: async () => [task], phone: { detail: async () => ({ task, log: [] }),
+      history: async () => { historyReads++; return { entries: [...log] } }, model: async () => null,
+      usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] } } })
+  const phone = new PhoneReach(options(viewer, phonePass))
+  t.after(async () => { host.stop(); await phone.stop(); await relay.close() })
+  await host.start()
+  await host.shareRecentSessions(folder)
+  await phone.start()
+  const view = () => phone.remoteTasks().find(item => item.device === manager.device)
+  await until(() => view()?.chatFollow && view().tasks.some(row => row.key === task.key && row.canRead && !row.canSend), 'the read-only task')
+
+  const events = []
+  const close = phone.followChat(manager.device, task.key, undefined, event => { if (event.report) events.push(event.report) })
+  assert.ok(close)
+  await until(() => events.length > 0, 'the first Chat page')
+  const first = events[0].activity[0]
+  assert.equal(first.text, 'Screenshots')
+  assert.ok(!JSON.stringify(first).includes(root))
+  const [screenshot, unshared, disguised] = first.attachments
+  assert.equal(screenshot.name, 'paste-share.png')
+  assert.ok(await phone.readPicture(manager.device, task.key, screenshot.picture) === 'data:image/png;base64,' + image.toString('base64'))
+  assert.equal(await phone.readPicture(manager.device, task.key, unshared.picture), null)
+  assert.equal(await phone.readPicture(manager.device, task.key, disguised.picture), null)
+  assert.equal(await phone.readPicture(manager.device, 'codex:another', screenshot.picture), null)
+
+  const reads = historyReads
+  await until(() => historyReads > reads, 'the open transcript to be checked again')
+  assert.equal(events.length, 1, 'an unchanged transcript does not send another page')
+  log.push({ kind: 'agent', id: 2, at: Date.now(), text: 'An answer written outside Togle.' })
+  await until(() => events.at(-1)?.activity.at(-1)?.id === 2, 'an external message without a Togle task event')
+  assert.deepEqual(events.at(-1).activity.map(row => row.id), [1, 2])
+  close()
+  await until(() => !host.chatHost.viewers.has(viewer.device), 'the closed conversation to stop refreshing')
+
+  const firstChunk = Promise.withResolvers(), release = Promise.withResolvers()
+  const readChunk = host.pictureChunk.bind(host)
+  host.pictureChunk = async (pass, action) => {
+    const reply = await readChunk(pass, action)
+    firstChunk.resolve()
+    await release.promise
+    return reply
+  }
+  const loading = phone.readPicture(manager.device, task.key, screenshot.picture)
+  try {
+    await firstChunk.promise
+    await host.setSharedFolder(null)
+    await until(() => !view()?.tasks.some(row => row.key === task.key), 'the phone to lose view access')
+  } finally {
+    release.resolve()
+    await loading
+  }
+  assert.equal(await loading, null)
 })
 
 test('an open remote Chat follows only new rows and resumes its cursor after a socket drop', async t => {

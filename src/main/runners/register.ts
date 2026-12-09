@@ -209,7 +209,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       const hasPicture = (entries: readonly import('@shared/runner').LogEntry[]) => entries.some(entry => entry.kind === 'you' && splitPictures(entry.text).files.includes(source))
       const history = await hub.history(task, true).catch(() => null)
       if (!hasPicture(history?.entries ?? []) && !hasPicture((await hub.detail(task).catch(() => null))?.log ?? [])) return null
-      const file = await readAttachmentPicture(source, deps.keepIn, true)
+      const file = await readAttachmentPicture(source, deps.keepIn, { olderProfiles: true })
       return file ? `data:${file.type};base64,${file.bytes.toString('base64')}` : null
     }
     const found = await hub.picture(task, source.slice(0, 200))

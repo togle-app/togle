@@ -5,6 +5,8 @@ import { coalesceChatReads } from '@shared/reach-time'
 import type { phoneReport } from './phone-report'
 
 type Update = Extract<ChatFollowNote, { kind: 'chat-update' }>
+const EXTERNAL_CHAT_REFRESH_MS = 1_500
+
 type Watch = {
   device: string
   id: string
@@ -17,6 +19,8 @@ type Watch = {
   sequence: number
   revision?: string
   lease?: ReturnType<typeof setTimeout>
+  external?: true
+  externalRead?: ReturnType<typeof setTimeout>
   pending?: {
     sequence: number; next: ChatFollowQuery; revision: string
     retry: ReturnType<typeof setTimeout>; expire: ReturnType<typeof setTimeout>
@@ -48,6 +52,7 @@ export class ChatHost {
     this.viewers.delete(device)
     watch.changes.cancel()
     clearTimeout(watch.lease)
+    clearTimeout(watch.externalRead)
     clearTimeout(watch.pending?.retry)
     clearTimeout(watch.pending?.expire)
   }
@@ -77,6 +82,18 @@ export class ChatHost {
     watch.revision = pending.revision
     this.renew(watch)
     this.publish(watch)
+    this.checkExternalLater(watch)
+  }
+
+  /** External transcripts can change without an event from a Togle-managed session. */
+  private checkExternalLater(watch: Watch): void {
+    if (!watch.external || watch.busy || watch.pending || watch.dirty || watch.externalRead ||
+        this.viewers.get(watch.device) !== watch) return
+    watch.externalRead = setTimeout(() => {
+      watch.externalRead = undefined
+      watch.changes.request()
+    }, EXTERNAL_CHAT_REFRESH_MS)
+    watch.externalRead.unref?.()
   }
 
   private publish(watch: Watch): void {
@@ -84,6 +101,8 @@ export class ChatHost {
     if (!watch.allowed()) return this.end(watch)
     const reading = this.reading.get(watch.device) ?? 0
     if (reading >= 2) return
+    clearTimeout(watch.externalRead)
+    watch.externalRead = undefined
     this.reading.set(watch.device, reading + 1)
     watch.busy = true
     watch.dirty = false
@@ -93,7 +112,10 @@ export class ChatHost {
       if (remaining) this.reading.set(watch.device, remaining)
       else this.reading.delete(watch.device)
       const current = this.viewers.get(watch.device)
-      if (current) this.publish(current)
+      if (current) {
+        this.publish(current)
+        this.checkExternalLater(current)
+      }
     })
   }
 
@@ -102,6 +124,7 @@ export class ChatHost {
     const result = await watch.read(watch.query, current)
     if (this.viewers.get(watch.device) !== watch) return
     if (!watch.allowed() || result?.report.kind !== 'session' || !result.cursor) return this.end(watch)
+    watch.external = result.external
     const { report, cursor } = result
     const queueToken = report.queue === 'unchanged' ? watch.query.queueToken : report.queue && phoneQueueToken(report.queue)
     const revision = JSON.stringify([cursor.token, report.history?.earlier, report.livePreview, report.model, report.runner,

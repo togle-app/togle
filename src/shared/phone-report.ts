@@ -8,7 +8,7 @@ export type ChatCursor = { session: string; recorded: boolean; entries: string[]
 /** A null `since` requests the recent page. `cursorToken` asks the host to remember the page (`true`) or reuse a previous cursor. */
 export type PhoneQuery =
   | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null;
-      cursorToken?: string | true; queueToken?: string; usageToken?: string | true; livePreview?: true }
+      cursorToken?: string | true; queueToken?: string; usageToken?: string | true; livePreview?: true; pictures?: true }
   | { kind: 'usage' }
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
@@ -85,6 +85,7 @@ export function isPhoneQuery(value: unknown): value is PhoneQuery {
   return query.kind === 'usage' || (query.kind === 'session' && typeof query.task === 'string' &&
     query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
     (query.longReplies === undefined || (query.view === 'chat' && query.longReplies === true)) &&
+    (query.pictures === undefined || (query.view === 'chat' && query.pictures === true)) &&
     (query.since === undefined || (query.view === 'chat' && query.older === undefined && (query.since === null || isChatCursor(query.since)))) &&
     (query.cursorToken === undefined || (query.since !== undefined &&
       (query.cursorToken === true || (query.since === null && historyId(query.cursorToken))))) &&

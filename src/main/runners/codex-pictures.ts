@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { MAX_SHOW_PNG_BYTES, splitPictures, withFilePaths } from '@shared/pasted-pictures'
+import { MAX_SHOW_PNG_BYTES, rasterType, splitPictures, withFilePaths } from '@shared/pasted-pictures'
 import { list, text } from './jsonrpc'
 import { codexFormat } from './session-formats/codex'
 
@@ -59,14 +59,6 @@ export function codexUserMessage(turnId: string, item: Record<string, unknown>):
     if (remaining.length !== split.files.length) words = withFilePaths(split.words, remaining)
   }
   return { words, images }
-}
-
-function rasterType(bytes: Buffer): string | undefined {
-  if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png'
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
-  if (/^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6))) return 'image/gif'
-  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
-  return undefined
 }
 
 export async function readCodexPicture(input: unknown): Promise<{ type: string; data: string } | null> {

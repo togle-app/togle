@@ -132,7 +132,6 @@ export function Workspace({
   const [sent, setSent] = useState<Record<string, SentMessage[]>>({});
   // Conversations and usage read before, so that a place opens filled and is read again behind what it shows.
   const kept = useRef<KeptReports>(new Map()).current;
-  const positions = useRef(new Map<string, number>()).current;
   const prefetches = useRef(new Map<string, symbol>()).current;
   const grants = useRef(new Map<string, symbol>()).current;
   const inFlight = useRef(new Map<string, symbol>());
@@ -205,7 +204,6 @@ export function Workspace({
     const lastShared = new Map<string, Device>();
     function clearSessions() {
       grants.clear();
-      positions.clear();
       lastShared.clear();
       inFlight.current.clear();
       setSelected(undefined);
@@ -267,7 +265,6 @@ export function Workspace({
           for (const place of removed) {
             if (!stillListed.has(place)) grants.delete(place);
             inFlight.current.delete(place);
-            positions.delete(place);
           }
           const keep = (value?: Selection) => value && removed.has(sessionKey(value.host, value.task)) ? undefined : value;
           setSelected(keep);
@@ -297,9 +294,8 @@ export function Workspace({
       kept.clear();
       prefetches.clear();
       grants.clear();
-      positions.clear();
     };
-  }, [email, userId, permitted, retry, kept, prefetches, grants, positions]);
+  }, [email, userId, permitted, retry, kept, prefetches, grants]);
 
   // Hosts push session changes. Check again after suspension or a missed push without touching the current page.
   useEffect(() => {
@@ -525,6 +521,13 @@ export function Workspace({
   }, [peek]);
 
   const chatClient = client.current;
+  const pictureClient = activeSession && connected && host?.phoneReports && grant ? chatClient : undefined;
+  const loadPicture = useCallback(async (picture: string, signal: AbortSignal) => {
+    const current = () => !signal.aborted && pictureClient === client.current && !!key && grants.get(key) === grant;
+    if (!selected || !pictureClient?.readPicture || !current()) return null;
+    const result = await pictureClient.readPicture(selected.host, selected.task, picture, signal);
+    return current() ? result : null;
+  }, [pictureClient, selected, key, grants, grant]);
   const canQueue = useMemo(() => phone?.standing === 'member' && !accessBlocked &&
     !!selected && !!grant && !!chatClient?.queueReply && chatClient.canQueueReply?.(selected.host, selected.task) === true,
   [phone, accessBlocked, selected, grant, chatClient]);
@@ -768,6 +771,7 @@ export function Workspace({
               canReply={canReply}
               active={activeSession}
               loadReport={loadReport}
+              loadPicture={pictureClient?.readPicture ? loadPicture : undefined}
               onBack={closeSession}
               onReply={reply}
               draft={(key && drafts[key]) || EMPTY_DRAFT}
@@ -775,7 +779,6 @@ export function Workspace({
               sent={(key && sent[key]) || EMPTY_SENT}
               changeSent={changeSent}
               kept={kept}
-              positions={positions}
               onChat={chat}
               queuedReplies={sessionQueue}
               confirmation={replyConfirmations?.find(entry => entry.device === drawn.host && entry.task === drawn.task)}

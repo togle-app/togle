@@ -84,6 +84,10 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       if (closed) throw new Error('The device connection is closed.')
       return phone.readPhoneReport(device, query, recent)
     },
+    async readPicture(device, task, picture, signal) {
+      await ready
+      return closed ? null : phone.readPicture(device, task, picture, signal)
+    },
     followChat(device, task, recent, update) {
       if (!closed) return phone.followChat(device, task, recent, update)
     },

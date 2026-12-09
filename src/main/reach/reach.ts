@@ -14,7 +14,7 @@ import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, MAX_RESTORE_PASSES, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '@shared/action-receipts'
-import type { DeviceNote } from '@shared/device-note'
+import { ATTACHMENT_HEADER_BYTES, readDeviceNote, type DeviceNote } from '@shared/device-note'
 import { PairingApproval, type PairingApprovalNote } from '@shared/pairing-approval'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
@@ -30,7 +30,8 @@ import { isPhoneAccessLevel, type HostPhoneAccess, type PhoneAccessLevel } from 
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
-import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
+import { readChatPicture } from '@shared/attachment-read'
+import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, ATTACHMENT_REQUESTS_AT_ONCE, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
 import { deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, isPass, type BookData } from './book'
@@ -48,7 +49,7 @@ import { cloudflareInviteCode, isCloudflareInvite, publicDeviceKeys, readCloudfl
 import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
-import { AttachmentInbox, attachmentChunkBytes, fileDigest, readAttachmentPicture, type PictureData, type PictureSource, type StagedAttachments } from './attachments'
+import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource, type StagedAttachments } from './attachments'
 import { ReplyOutbox, RemoteActionUnconfirmed, RemoteReplyRefused } from '@shared/reply-outbox'
 import { isReplyReceiptChecks, replyReceiptDigest, type ReplyReceiptCheck, type ReplyReceiptMatch } from '@shared/reply-receipts'
 import { RemoteStartUnconfirmed, StartReceipts, startedTaskKey, type StartReceipt } from './start-receipts'
@@ -203,10 +204,8 @@ const VIEW_ONLY = 'This device has view-only access on the host.'
 const HOST_PHONE_ACCESS_UNAVAILABLE = 'Phone access is unavailable on this device.'
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
-const ATTACHMENT_REQUESTS_AT_ONCE = 3
 // Leave room on the relay for Chat, Terminal and other device messages.
 const ATTACHMENT_REQUESTS_PER_SECOND = 20
-const ATTACHMENT_HEADER_BYTES = 2_048
 
 const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted', muted: 'reach-muted-notifications' }
 
@@ -231,22 +230,7 @@ function reachNoteBytes(note: Note): Buffer {
 }
 
 export function openReachNote(key: Uint8Array, box: Box): Note {
-  return readReachNote(unlockBytes(key, box))
-}
-
-function readReachNote(plain: Buffer): Note {
-  if (plain[0] !== 0) return JSON.parse(plain.toString('utf8')) as Note
-  const end = plain.indexOf(0, 1)
-  const length = plain.length - end - 1
-  if (end <= 1 || end - 1 > ATTACHMENT_HEADER_BYTES || length <= 0 || length > LARGE_ATTACHMENT_CHUNK)
-    throw new Error('That attachment chunk is invalid.')
-  const note = JSON.parse(plain.toString('utf8', 1, end)) as Note
-  const bytes = plain.subarray(end + 1)
-  if (note?.kind === 'act' && note.act?.what === 'attachment-chunk' && note.act.data === undefined) note.act.data = bytes
-  else if (note?.kind === 'acted' && note.ok === true && note.picture && typeof note.picture === 'object' &&
-    !Array.isArray(note.picture) && note.picture.data === undefined) note.picture.data = bytes
-  else throw new Error('That attachment chunk is invalid.')
-  return note
+  return readDeviceNote<Note>(unlockBytes(key, box))
 }
 
 function startOfferValid(offer: RemoteStartOffer | undefined): offer is RemoteStartOffer {
@@ -1845,41 +1829,13 @@ export class Reach extends EventEmitter<{
   }
 
   async readPicture(device: string, task: string, picture: string): Promise<string | null> {
-    let failed = false
-    const allowed = () => !failed && this.canReadSession(device, task) && this.remote.get(device)?.attachments === true
-    if (!pictureId(picture) || !allowed()) return null
-    const read = async (offset: number, largeChunks: boolean) => {
+    if (!pictureId(picture)) return null
+    const allowed = () => this.canReadSession(device, task) && this.remote.get(device)?.attachments === true
+    return readChatPicture(allowed, async (offset, largeChunks, current) => {
       const reply = await this.requestAttachmentChunk(device, { what: 'attachment-picture', task, picture, offset, binary: true,
-        ...(largeChunks ? { largeChunks: true } : {}) }, allowed)
-      const chunk = reply?.picture
-      if (!allowed() || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
-          chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES || (chunk.largeChunks === true && (!largeChunks || !Buffer.isBuffer(chunk.data)))) return
-      const chunkSize = chunk.largeChunks === true ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
-      const bytes = attachmentChunkBytes(chunk.data)
-      if (bytes?.length === Math.min(chunkSize, chunk.size - offset)) return { type: chunk.type, size: chunk.size, bytes, chunkSize }
-    }
-    const first = await read(0, true)
-    if (!first) return null
-    const { size, type, chunkSize } = first
-    const largeChunks = chunkSize === LARGE_ATTACHMENT_CHUNK
-    const count = Math.ceil(size / chunkSize)
-    const parts = [first.bytes]
-    let next = 1
-    const receive = async (): Promise<void> => {
-      while (!failed && next < count) {
-        const index = next++
-        const chunk = await read(index * chunkSize, largeChunks)
-        if (!chunk || chunk.size !== size || chunk.type !== type || chunk.chunkSize !== chunkSize) { failed = true; return }
-        parts[index] = chunk.bytes
-      }
-    }
-    try {
-      await Promise.all(Array.from({ length: Math.min(ATTACHMENT_REQUESTS_AT_ONCE, count - 1) }, receive))
-    } catch (error) {
-      failed = true
-      throw error
-    }
-    return allowed() ? `data:${type};base64,${Buffer.concat(parts, size).toString('base64')}` : null
+        ...(largeChunks ? { largeChunks: true } : {}) }, current)
+      return reply?.picture
+    })
   }
 
   private async requestAttachmentChunk(device: string, act: Extract<AttachmentAction<AttachmentData>, { what: 'attachment-picture' | 'attachment-chunk' }>,
@@ -3515,7 +3471,7 @@ export class Reach extends EventEmitter<{
     try {
       const plain = trusted && this.deviceSessions?.open(box)
       protectedBySession = !!plain
-      note = plain ? readReachNote(plain) : openReachNote(this.keyFor(pass), box)
+      note = plain ? readDeviceNote<Note>(plain) : openReachNote(this.keyFor(pass), box)
     } catch { return }
     if (!note || typeof note !== 'object' || (!trusted && note.kind !== 'book')) return
     if (isSessionNote(note)) {
@@ -3765,7 +3721,8 @@ export class Reach extends EventEmitter<{
     const includeQueue = shareQueue()
     const installed = accountUsage && query.kind === 'usage' && this.options.tasks?.status
       ? (await this.options.tasks.status().catch(() => [])).filter(agent => agent.installed) : []
-    const picture = query.kind === 'session' && pass.role === 'computer' && this.options.attachmentFolder
+    const picture = query.kind === 'session' && query.view === 'chat' &&
+      (pass.role === 'computer' || (pass.role === 'phone' && query.pictures === true)) && this.options.attachmentFolder
       ? (source: PictureSource) => this.offerPicture(pass.device, query.task, revision, source) : undefined
     const cacheKey = (task: string, token: string) => JSON.stringify([pass.device, task, revision, token])
     const read = query.kind === 'session' && typeof query.cursorToken === 'string'
@@ -3800,17 +3757,20 @@ export class Reach extends EventEmitter<{
 
   private async pictureChunk(pass: Pass, act: Extract<AttachmentAction, { what: 'attachment-picture' }>): Promise<PictureChunk<AttachmentData> | null> {
     const profile = this.options.attachmentFolder
-    if (!profile || pass.role !== 'computer' || !this.canViewSessionsFrom(pass) || !this.canShareReports(pass.role) || !this.connectedDevice(pass.device, pass.role) ||
-        !pictureId(act.picture) || !Number.isSafeInteger(act.offset) || act.offset < 0 || act.offset >= ATTACHMENT_BYTES) return null
+    if (!profile || pass.role === 'server' || !pictureId(act.picture) ||
+        !Number.isSafeInteger(act.offset) || act.offset < 0 || act.offset >= ATTACHMENT_BYTES) return null
     const offered = this.sharedPictures.get(act.picture)
-    if (!offered || offered.device !== pass.device || offered.task !== act.task || offered.revision !== this.sharingRevision || offered.expires <= this.now) return null
+    if (!offered || offered.device !== pass.device || offered.task !== act.task) return null
+    const allowed = () => offered.revision === this.sharingRevision && offered.expires > this.now &&
+      this.canViewSessionsFrom(pass) && this.canShareReports(pass.role) && this.connectedDevice(pass.device, pass.role)
+    if (!allowed()) return null
     let reading = this.pictureBytes.get(act.picture)
     if (!reading) {
       // This grant represents a message in a recently reported, scoped conversation. Check its task again before reading the file.
       const task = (await this.localTasks()).find(item => item.key === act.task && (item.mine || this.shareTerminalHistory))
-      if (!task || offered.revision !== this.sharingRevision || !this.connectedDevice(pass.device, pass.role)) return null
+      if (!task || !allowed()) return null
       const source = offered.source
-      reading = source.kind === 'file' ? readAttachmentPicture(source.value, profile) :
+      reading = source.kind === 'file' ? readAttachmentPicture(source.value, profile, { conversationFolder: !task.mine ? task.folder : undefined }) :
         (this.options.tasks?.phone?.picture?.(task.key, source.value) ?? Promise.resolve(null)).then(found => {
           if (!found || !previewType(found.type) || found.data.length > Math.ceil(ATTACHMENT_BYTES / 3) * 4) return null
           const bytes = Buffer.from(found.data, 'base64')
@@ -3820,7 +3780,7 @@ export class Reach extends EventEmitter<{
       while (this.pictureBytes.size > 3) this.pictureBytes.delete(this.pictureBytes.keys().next().value!)
     }
     const found = await reading.catch(() => null)
-    if (!found || act.offset >= found.bytes.length || offered.revision !== this.sharingRevision || !this.connectedDevice(pass.device, pass.role)) return null
+    if (!found || act.offset >= found.bytes.length || !allowed()) return null
     const largeChunks = act.binary === true && act.largeChunks === true
     const chunkSize = largeChunks ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
     const bytes = found.bytes.subarray(act.offset, act.offset + chunkSize)

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { isChatPicture } from '@shared/pasted-pictures'
+import { isChatPicture, rasterType } from '@shared/pasted-pictures'
+import { attachmentChunkBytes } from '@shared/attachment-read'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, LARGE_ATTACHMENT_CHUNK, attachmentPictureType, type FileOffer } from '@shared/remote-attachments'
 
 export type PictureSource = { kind: 'record' | 'file'; value: string }
@@ -15,7 +16,7 @@ const inside = (root: string, file: string): boolean => {
 }
 
 /** Used only for a picture named by the actual conversation. Older local profiles may share the same agent history. */
-export async function readAttachmentPicture(file: string, profile: string, olderProfiles = false): Promise<PictureData | null> {
+export async function readAttachmentPicture(file: string, profile: string, options: { olderProfiles?: boolean; conversationFolder?: string } = {}): Promise<PictureData | null> {
   if (!path.isAbsolute(file)) return null
   const wanted = path.resolve(file)
   const type = attachmentPictureType(wanted)
@@ -23,14 +24,17 @@ export async function readAttachmentPicture(file: string, profile: string, older
   const received = path.join(profile, 'received-attachments')
   const picture = isChatPicture(wanted)
   const own = picture && !path.relative(profile, path.dirname(path.dirname(wanted)))
-  if (!own && !inside(received, wanted) && !(olderProfiles && picture && inside(os.homedir(), wanted))) return null
+  const known = own || inside(received, wanted) || (options.olderProfiles && picture && inside(os.homedir(), wanted))
+  // A recorded paste can be in a workspace outside the current Togle profile.
+  const folder = options.conversationFolder
+  if (!known && (!picture || !folder || !path.isAbsolute(folder) || /^[\\/]{2}/.test(wanted) || !inside(folder, wanted))) return null
   try {
     const real = await fs.realpath(wanted)
     if (path.relative(wanted, real)) return null
     const stat = await fs.lstat(real)
     if (!stat.isFile() || !stat.size || stat.size > ATTACHMENT_BYTES) return null
     const bytes = await fs.readFile(real)
-    return bytes.length && bytes.length <= ATTACHMENT_BYTES ? { type, bytes } : null
+    return bytes.length && bytes.length <= ATTACHMENT_BYTES && (known || rasterType(bytes) === type) ? { type, bytes } : null
   } catch { return null }
 }
 
@@ -83,14 +87,6 @@ async function writeFiles(root: string, files: UploadFile[]): Promise<boolean> {
   return wroteFile
 }
 
-/** Read a single chunk in either negotiated format. */
-export function attachmentChunkBytes(data: unknown): Buffer | undefined {
-  if (Buffer.isBuffer(data)) return data.length > 0 && data.length <= LARGE_ATTACHMENT_CHUNK ? data : undefined
-  if (typeof data !== 'string' || data.length > ATTACHMENT_CHUNK * 4 / 3 || !/^[A-Za-z0-9_-]+$/.test(data)) return
-  const bytes = Buffer.from(data, 'base64url')
-  if (bytes.length) return bytes
-}
-
 /** Publish a verified batch together so the agent only sees complete uploads. */
 export class AttachmentInbox {
   private readonly uploads = new Map<string, Upload>()
@@ -122,7 +118,7 @@ export class AttachmentInbox {
       throw new Error('The attachment transfer was interrupted. Try again.')
     const chunk = offset / chunkSize
     if (!file.received?.[chunk]) {
-      bytes.copy(file.bytes, offset)
+      file.bytes.set(bytes, offset)
       file.written += bytes.length
       if (file.received) file.received[chunk] = 1
     } else if (!file.bytes.subarray(offset, offset + length).equals(bytes)) {
