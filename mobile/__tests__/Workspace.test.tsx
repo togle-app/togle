@@ -1,7 +1,7 @@
 import React from 'react';
 import { AppState, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import Renderer from 'react-test-renderer';
-import { DataScanner } from 'react-native-data-scanner';
+import { CameraView } from 'expo-camera';
 import { Workspace } from '../src/Workspace';
 import { Session as SessionView } from '../src/Session';
 import { Agents as AgentsView } from '../src/Agents';
@@ -16,9 +16,6 @@ jest.mock('../src/config.generated', () => ({
   config: { relay: 'ws://test.invalid/v1' },
 }));
 jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
-jest.mock('react-native-data-scanner', () => ({
-  DataScanner: { scanBarcode: jest.fn() },
-}));
 
 const state: PhoneState = {
   standing: 'member',
@@ -770,9 +767,6 @@ test.each(['removed', 'ownership withdrawn', 'reports withdrawn'])(
 test('pairs with a scanned or pasted invitation and waits for computer approval', async () => {
   const guest: PhoneState = { standing: 'alone', link: 'off', devices: [] };
   const invitation = 'togle-pair:v1:' + 'A'.repeat(22) + ':' + 'F'.repeat(64);
-  const scanBarcode = jest.mocked(DataScanner.scanBarcode);
-  scanBarcode.mockResolvedValueOnce({ format: 'qr', value: invitation });
-  scanBarcode.mockRejectedValueOnce(new Error('Camera permission denied.'));
   let update!: (value: PhoneState) => void;
   const joinInvitation = jest.fn(async () => {
     update({ ...guest, link: 'guest', invitation: 'waiting' });
@@ -810,7 +804,7 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
   const press = (title: string) =>
     Renderer.act(async () => {
       const button = tree.root
-        .findAll(node => typeof node.props.onPress === 'function')
+        .findAll(node => typeof node.props.onPress === 'function' && !node.props.disabled)
         .find(node =>
           node
             .findAllByType(Text)
@@ -823,16 +817,27 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
     expect(shows('Connect this phone')).toBe(true);
     expect(shows('Work laptop')).toBe(false);
     await press('Scan QR code');
-    expect(scanBarcode).toHaveBeenCalledWith({ targetFormats: ['qr'] });
+    const camera = () => tree.root.findByType(CameraView);
+    expect(camera().props.barcodeScannerSettings).toEqual({ barcodeTypes: ['qr'] });
+    await Renderer.act(async () => camera().props.onBarcodeScanned({ data: 'https://example.test' }));
+    expect(shows('Scan the pairing invitation shown in Togle.')).toBe(true);
+    expect(joinInvitation).not.toHaveBeenCalled();
+    await Renderer.act(async () => {
+      const scan = camera().props.onBarcodeScanned;
+      scan({ data: invitation });
+      scan({ data: invitation });
+    });
+    expect(joinInvitation).toHaveBeenCalledTimes(1);
     expect(joinInvitation).toHaveBeenLastCalledWith(invitation);
     expect(shows('Approve this phone on your computer.')).toBe(true);
     expect(shows('Work laptop')).toBe(false);
     await press('Cancel pairing');
     expect(cancelPair).toHaveBeenCalledTimes(1);
     await press('Scan QR code');
+    await Renderer.act(async () => camera().props.onMountError({ message: 'Camera unavailable' }));
     expect(
       shows(
-        'Could not scan with the camera. Paste an invitation or show a pairing code instead.',
+        'The camera is unavailable. Paste the invitation to continue.',
       ),
     ).toBe(true);
     await press('Paste invitation');

@@ -30,6 +30,7 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
+import { PairingScanner } from './PairingScanner';
 import { refreshWhileVisible } from './refresh';
 import { shareReads } from './report-reads';
 import { arriving, leaving, motion, passing, useStill } from './motion';
@@ -53,7 +54,7 @@ import {
 } from './ui';
 
 type Tab = 'Agents' | 'To-do';
-type PairingAction = 'scan' | 'paste' | 'code';
+type PairingAction = 'join' | 'paste' | 'code';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
 const EMPTY_ANSWERS: Answer[] = [];
@@ -121,7 +122,7 @@ export function Workspace({
   const [linkError, setLinkError] = useState('');
   const [retry, setRetry] = useState(0);
   const [showingCode, setShowingCode] = useState(false);
-  const [pairingAction, setPairingAction] = useState<PairingAction | 'join'>();
+  const [pairingAction, setPairingAction] = useState<PairingAction | 'scan'>();
   const [showPaste, setShowPaste] = useState(false);
   const [invitation, setInvitation] = useState('');
   const [selected, setSelected] = useState<Selection>();
@@ -352,7 +353,13 @@ export function Workspace({
     cancelPair,
   ]);
 
-  async function startPairing(action: PairingAction) {
+  function pasteInvitation() {
+    setPairingAction(undefined);
+    setLinkError('');
+    setShowPaste(true);
+  }
+
+  async function startPairing(action: PairingAction, value = invitation) {
     const current = client.current;
     if (!current || showingCode || phone?.invitation || pairingClient.current)
       return;
@@ -367,28 +374,6 @@ export function Workspace({
         await current.pair();
         return;
       }
-      let value = invitation;
-      if (action === 'scan') {
-        try {
-          const { DataScanner } =
-            require('react-native-data-scanner') as typeof import('react-native-data-scanner');
-          const code = await DataScanner.scanBarcode({ targetFormats: ['qr'] });
-          value = code.value;
-        } catch (failure) {
-          if (current !== client.current) return;
-          if (
-            failure instanceof Error &&
-            failure.message.includes('Barcode scan was canceled.')
-          )
-            return;
-          setLinkError(
-            'Could not scan with the camera. Paste an invitation or show a pairing code instead.',
-          );
-          return;
-        }
-      }
-      if (current !== client.current) return;
-      if (action === 'scan') setPairingAction('join');
       await current.joinInvitation(value);
       if (current === client.current) {
         Keyboard.dismiss();
@@ -670,24 +655,18 @@ export function Workspace({
       ) : (
         <>
           <Button
-            title={
-              pairingAction === 'scan'
-                ? 'Opening scanner…'
-                : pairingAction === 'join'
-                ? 'Connecting…'
-                : 'Scan QR code'
-            }
+            title={pairingAction === 'join' ? 'Connecting…' : 'Scan QR code'}
             primary
             disabled={!!pairingAction}
-            onPress={() => startPairing('scan')}
+            onPress={() => {
+              setLinkError('');
+              setPairingAction('scan');
+            }}
           />
           <Button
             title="Paste invitation"
             disabled={!!pairingAction}
-            onPress={() => {
-              setLinkError('');
-              setShowPaste(true);
-            }}
+            onPress={pasteInvitation}
           />
           {!config.cloudflareOnly && <Button
             title="Show pairing code"
@@ -695,6 +674,14 @@ export function Workspace({
             disabled={!!pairingAction}
             onPress={() => startPairing('code')}
           />}
+          {pairingAction === 'scan' && (
+            <PairingScanner
+              cloudflareOnly={config.cloudflareOnly === true}
+              onRead={value => startPairing('join', value)}
+              onClose={() => setPairingAction(undefined)}
+              onPaste={pasteInvitation}
+            />
+          )}
         </>
       )}
     </Block>

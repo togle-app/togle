@@ -25,9 +25,6 @@ jest.mock('../src/config.generated', () => ({
   config: { relay: 'ws://test.invalid/v1' },
 }));
 jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
-jest.mock('react-native-data-scanner', () => ({
-  DataScanner: { scanBarcode: jest.fn() },
-}));
 
 type Told = (result: { finished: boolean }) => void;
 type Run = {

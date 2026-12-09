@@ -64,6 +64,18 @@ test('the iOS beta reads its own signed manifest', async t => {
   assert.equal(origin.mock.callCount(), 1);
 });
 
+test('older Android builds still get only their own update bundles', async t => {
+  const oldBeta = 'android-beta-1';
+  const origin = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.href, `${config.assets}${oldBeta}.multipart`);
+    return new Response('older native build manifest');
+  });
+  assert.notEqual(beta, oldBeta);
+  assert.equal(await (await worker.fetch(updateRequest(oldBeta))).text(), 'older native build manifest');
+  assert.equal((await worker.fetch(updateRequest(beta, { 'expo-runtime-version': oldBeta }))).status, 406);
+  assert.equal(origin.mock.callCount(), 1);
+});
+
 test('the Worker returns the signed manifest bytes and reports upstream errors', async t => {
   const body = 'unchanged manifest bytes';
   t.mock.method(globalThis, 'fetch', async () => new Response(body));

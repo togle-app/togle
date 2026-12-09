@@ -4,6 +4,16 @@
     "slug": "togle",
     "version": "0.1.0",
     "platforms": ["android", "ios"],
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Scan a pairing QR code shown in Togle on your computer.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
     "android": {
       "package": "app.togle.mobile"
     },

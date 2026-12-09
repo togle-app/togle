@@ -45,7 +45,8 @@ import {
 } from '../../src/shared/task-delivery'
 import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../src/shared/reply-outbox'
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
-import { acceptRelayPass, cloudflareInviteCode, readCloudflareInvite, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { acceptRelayPass, cloudflareInviteCode, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
+import { readPhoneInvitation } from '../../src/shared/reach-invitation'
 import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -403,8 +404,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   /** Join using the private invitation displayed on the managing computer. */
   async joinInvitation(value: string): Promise<void> {
-    const legacy = !this.options.cloudflareOnly && /^togle-pair:v1:([A-Za-z0-9_-]{22}):([0-9A-F]{64})$/.exec(value.trim())
-    const code = this.options.cloudflareOnly ? readCloudflareInvite(value) : legacy ? { room: legacy[1], secret: legacy[2] } : undefined
+    const code = readPhoneInvitation(value, this.options.cloudflareOnly === true)
     if (!code) throw new Error('Use the pairing invitation shown in Togle on your managing computer.')
     let { identity } = this
     if (!identity || !this.link) throw new Error('The device connection is closed.')

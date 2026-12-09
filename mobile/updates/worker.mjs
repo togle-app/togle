@@ -1,10 +1,8 @@
 import config from './config.json' with { type: 'json' };
 import { contentType, responseHeaders } from './protocol.mjs';
 
-const platformsByRuntime = new Map([
-  ...Object.values(config.android).map(runtime => [runtime, 'android']),
-  ...Object.values(config.ios).map(runtime => [runtime, 'ios']),
-]);
+const platformsByRuntime = new Map(['android', 'ios'].flatMap(platform =>
+  [...Object.values(config[platform]), ...config.previousRuntimes[platform]].map(runtime => [runtime, platform])));
 
 export default {
   async fetch(request) {

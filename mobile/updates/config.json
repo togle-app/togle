@@ -2,11 +2,15 @@
   "origin": "https://togle-mobile-updates.togle.app",
   "assets": "https://github.com/togle-app/togle/releases/download/mobile-ota/",
   "android": {
-    "beta": "android-beta-1",
-    "production": "android-production-1"
+    "beta": "android-beta-2",
+    "production": "android-production-2"
   },
   "ios": {
-    "beta": "ios-beta-1",
-    "production": "ios-production-1"
+    "beta": "ios-beta-2",
+    "production": "ios-production-2"
+  },
+  "previousRuntimes": {
+    "android": ["android-beta-1", "android-production-1"],
+    "ios": ["ios-beta-1", "ios-production-1"]
   }
 }
