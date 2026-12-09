@@ -1,6 +1,8 @@
 package app.togle.mobile
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -39,9 +41,11 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
   private val preferences = context.getSharedPreferences("togle-updates", 0)
   private val directory = File(context.cacheDir, "togle-updates")
   private val betaTag = Regex("v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+")
-  private val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+  private val installed = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
   private val current = installed.versionName.orEmpty()
-  private val supported = context.packageName == "app.togle.mobile.dev" && betaTag.matches("v$current")
+  private val supported = context.packageName in setOf("app.togle.mobile", "app.togle.mobile.dev") &&
+    betaTag.matches("v$current") &&
+    installed.requestedPermissions?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
   private var offer: Offer? = null
 
   private data class Offer(val tag: String, val file: File, val size: Long, val digest: String)

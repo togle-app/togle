@@ -137,6 +137,14 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        if (variant.buildType == 'development' || (variant.buildType == 'release' && updateChannel == 'beta')) {
+            variant.sources.manifests.addStaticManifestFile('src/apkUpdates/AndroidManifest.xml')
+        }
+    }
+}
+
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
