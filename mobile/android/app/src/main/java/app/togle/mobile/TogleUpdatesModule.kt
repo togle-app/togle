@@ -20,10 +20,8 @@ import com.facebook.react.uimanager.ViewManager
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
 import java.net.URL
 import java.security.KeyFactory
-import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
@@ -48,7 +46,9 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     installed.requestedPermissions?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
   private var offer: Offer? = null
 
-  private data class Offer(val tag: String, val file: File, val size: Long, val digest: String)
+  private data class Offer(val tag: String, val file: File, val size: Long, val digest: String) {
+    val part = File(file.parentFile, "togle-$digest.part")
+  }
 
   override fun getName() = "TogleUpdates"
   override fun getConstants() = mapOf("supported" to supported, "current" to current)
@@ -73,13 +73,14 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     }
     work.execute {
       try { promise.resolve(action()) }
+      catch (error: UpdateDownloadInterrupted) { promise.reject("update-interrupted", error.message) }
       catch (error: Exception) { promise.reject("update-failed", error.message ?: "Could not update Togle.") }
     }
   }
 
   private fun updateUrl(tag: String, name: String) = URL("https://github.com/togle-app/togle/releases/download/$tag/$name")
 
-  private fun <T> receive(start: URL, read: (InputStream) -> T): T {
+  private fun connect(start: URL, offset: Long? = null): HttpsURLConnection {
     var url = start
     repeat(5) {
       if (url.protocol != "https" || url.userInfo != null ||
@@ -91,28 +92,39 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         connection.instanceFollowRedirects = false
-        val status = connection.responseCode
-        if (status in 300..399) {
-          url = URL(url, connection.getHeaderField("Location") ?: error("The update download address is unavailable."))
-        } else {
-          if (status != 200) error("The update download answered $status.")
-          return connection.inputStream.use(read)
+        if (offset != null) {
+          connection.setRequestProperty("Accept-Encoding", "identity")
+          if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
         }
-      } finally { connection.disconnect() }
+        val status = connection.responseCode
+        if (status !in 300..399) return connection
+        url = URL(url, connection.getHeaderField("Location") ?: error("The update download address is unavailable."))
+      } catch (error: Exception) {
+        connection.disconnect()
+        throw error
+      }
+      connection.disconnect()
     }
     error("The update download address is unavailable.")
   }
 
-  private fun readSmall(url: URL, limit: Int): ByteArray = receive(url) { input ->
-    val contents = ByteArrayOutputStream()
-    val bytes = ByteArray(4096)
-    while (true) {
-      val read = input.read(bytes)
-      if (read < 0) break
-      if (contents.size() + read > limit) error("The release details are too large.")
-      contents.write(bytes, 0, read)
-    }
-    contents.toByteArray()
+  private fun readSmall(url: URL, limit: Int): ByteArray {
+    val connection = connect(url)
+    try {
+      val status = connection.responseCode
+      if (status != 200) error("The update download answered $status.")
+      return connection.inputStream.use { input ->
+        val contents = ByteArrayOutputStream()
+        val bytes = ByteArray(4096)
+        while (true) {
+          val read = input.read(bytes)
+          if (read < 0) break
+          if (contents.size() + read > limit) error("The release details are too large.")
+          contents.write(bytes, 0, read)
+        }
+        contents.toByteArray()
+      }
+    } finally { connection.disconnect() }
   }
 
   @ReactMethod
@@ -134,8 +146,9 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     }
     val next = Offer(tag, File(directory, name), size, digest)
     offer = next
-    directory.listFiles()?.filter { it != next.file && (it.name.endsWith(".apk") || it.name.endsWith(".part")) }?.forEach { it.delete() }
-    if (matchesFile(next)) "ready" else "available"
+    directory.listFiles()?.filter { it != next.file && it != next.part && (it.name.endsWith(".apk") || it.name.endsWith(".part")) }
+      ?.forEach { it.delete() }
+    if (UpdateDownload.matches(next.file, next.size, next.digest)) "ready" else "available"
   }
 
   private fun progress(offer: Offer, received: Long) {
@@ -148,60 +161,26 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit("TogleUpdateProgress", value)
   }
 
-  private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-
-  private fun matchesFile(expected: Offer): Boolean {
-    if (!expected.file.isFile || expected.file.length() != expected.size) return false
-    val hash = MessageDigest.getInstance("SHA-256")
-    expected.file.inputStream().use { input ->
-      val buffer = ByteArray(64 * 1024)
-      while (true) {
-        val length = input.read(buffer)
-        if (length < 0) break
-        hash.update(buffer, 0, length)
-      }
-    }
-    return hash.hex() == expected.digest
-  }
-
   @ReactMethod
   fun download(tag: String, promise: Promise) = background(promise) {
     val expected = offer?.takeIf { it.tag == tag } ?: error("Check for this update again.")
     if (!directory.isDirectory && !directory.mkdirs()) error("Could not open the update folder.")
-    val part = File.createTempFile("togle-", ".part", directory)
-    try {
-      val hash = MessageDigest.getInstance("SHA-256")
-      var length = 0L
-      var lastProgress = 0L
-      progress(expected, 0)
-      receive(updateUrl(tag, expected.file.name)) { input ->
-        part.outputStream().use { output ->
-          val bytes = ByteArray(64 * 1024)
-          while (true) {
-            val read = input.read(bytes)
-            if (read < 0) break
-            length += read
-            if (length > expected.size) error("The download does not match the signed release.")
-            hash.update(bytes, 0, read)
-            output.write(bytes, 0, read)
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now - lastProgress >= 200 || length == expected.size) {
-              progress(expected, length)
-              lastProgress = now
-            }
-          }
-        }
-      }
-      if (length != expected.size || hash.hex() != expected.digest) error("The download does not match the signed release.")
-      if (!part.renameTo(expected.file)) error("Could not save the verified update.")
-    } finally { part.delete() }
+    val url = updateUrl(tag, expected.file.name)
+    val verified = UpdateDownload.save(expected.part, expected.size, expected.digest, { offset -> connect(url, offset) }) {
+      received -> progress(expected, received)
+    }
+    if (!verified) {
+      expected.part.delete()
+      error("The download does not match the signed release.")
+    }
+    if (!expected.part.renameTo(expected.file)) error("Could not save the verified update.")
     null
   }
 
   @ReactMethod
   fun install(tag: String, promise: Promise) = background(promise) {
     val expected = offer?.takeIf { it.tag == tag } ?: error("Check for this update again.")
-    if (!matchesFile(expected)) {
+    if (!UpdateDownload.matches(expected.file, expected.size, expected.digest)) {
       expected.file.delete()
       error("Download the update again.")
     }

@@ -147,7 +147,7 @@ test('a staged update must match its signed version and digest', async t => {
   assert.equal(relabelled.updates.status().phase, 'refused')
   assert.deepEqual(fs.readdirSync(relabelled.folder), [])
   const changed = release(tag, files)
-  changed.files[name] = Buffer.from('different bytes')
+  changed.files[name] = Buffer.alloc(togle.length, 'x')
   const damaged = app(t, feed(changed).fetch)
   await damaged.updates.check()
   assert.equal(damaged.updates.status().phase, 'refused')
@@ -229,6 +229,80 @@ test('an installer download times out on a stall, with time to finish while byte
   assert.equal(updates.status().phase, 'failed')
   assert.equal(updates.status().version, '0.2.0')
   assert.match(updates.status().message, /download stopped responding/)
+  const [partial] = fs.readdirSync(folder)
+  assert.match(partial, /\.part$/)
+  assert.deepEqual(fs.readFileSync(path.join(folder, partial)), togle.subarray(0, 6))
+})
+
+test('an interrupted installer resumes from disk in a new updater', async t => {
+  const name = win('0.2.0')
+  const catalog = feed(release('v0.2.0', { [name]: togle }))
+  const prefix = togle.subarray(0, 8)
+  let first = true
+  const interrupted = app(t, async url => {
+    if (!url.endsWith(name)) return catalog.fetch(url)
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (first) {
+          first = false
+          controller.enqueue(prefix)
+        } else controller.error(new Error('Connection lost'))
+      }
+    }, { highWaterMark: 0 }))
+  })
+  await interrupted.updates.check()
+  assert.equal(interrupted.updates.status().phase, 'failed')
+  assert.equal(interrupted.updates.ready, undefined)
+
+  const requests = []
+  const next = app(t, async (url, init) => {
+    if (!url.endsWith(name)) return catalog.fetch(url)
+    requests.push(new Headers(init?.headers).get('Range'))
+    return new Response(togle.subarray(prefix.length), {
+      status: 206, headers: { 'Content-Range': `bytes ${prefix.length}-${togle.length - 1}/${togle.length}` }
+    })
+  }, { folder: interrupted.folder }).updates
+  await next.check()
+  assert.deepEqual(requests, [`bytes=${prefix.length}-`])
+  assert.equal(next.status().phase, 'ready')
+  assert.deepEqual(fs.readFileSync(next.ready), togle)
+  assert.deepEqual(fs.readdirSync(interrupted.folder), [name])
+})
+
+test('an interrupted installer retries automatically and handles a server ignoring Range', async t => {
+  const name = win('0.2.0')
+  const catalog = feed(release('v0.2.0', { [name]: togle }))
+  const requests = []
+  let now = 0
+  const { updates } = app(t, async (url, init) => {
+    if (!url.endsWith(name)) return catalog.fetch(url)
+    requests.push(new Headers(init?.headers).get('Range'))
+    return new Response(requests.length === 1 ? togle.subarray(0, 8) : togle)
+  }, { now: () => now })
+  await updates.check()
+  assert.equal(updates.status().phase, 'failed')
+  await updates.retryDownloadIfDue()
+  assert.deepEqual(requests, [null])
+  now += 60_000
+  await updates.retryDownloadIfDue()
+  assert.deepEqual(requests, [null, 'bytes=8-'])
+  assert.equal(updates.status().phase, 'ready', updates.status().message)
+  assert.deepEqual(fs.readFileSync(updates.ready), togle)
+})
+
+test('a resumed download verifies the saved prefix as part of the signed package', async t => {
+  const name = win('0.2.0')
+  const catalog = feed(release('v0.2.0', { [name]: togle }))
+  const { folder, updates } = app(t, async (url, init) => {
+    if (!url.endsWith(name)) return catalog.fetch(url)
+    assert.equal(new Headers(init?.headers).get('Range'), 'bytes=8-')
+    return new Response(togle.subarray(8), { status: 206, headers: { 'Content-Range': `bytes 8-${togle.length - 1}/${togle.length}` } })
+  })
+  const digest = createHash('sha256').update(togle).digest('hex')
+  fs.writeFileSync(path.join(folder, `.togle-update-${digest}.part`), Buffer.alloc(8, 'x'))
+  await updates.check()
+  assert.equal(updates.status().phase, 'refused')
+  assert.equal(updates.ready, undefined)
   assert.deepEqual(fs.readdirSync(folder), [])
 })
 

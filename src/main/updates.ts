@@ -1,5 +1,6 @@
 import { createHash, verify as verifySignature } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { UpdateChannel, UpdateState } from '@shared/updates'
 import { findUpdateRelease, signedAsset, UPDATE_MANIFEST, versionOf, type ReleaseAsset } from '@shared/update-release'
@@ -10,6 +11,32 @@ export { newer, releaseFeed, type ReleaseAsset } from '@shared/update-release'
 
 const digestOf = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
 const DOWNLOAD_STALL_MS = 60_000
+const DOWNLOAD_RETRY_MS = 60_000
+const SAVED_DOWNLOAD = /^\.togle-update-[a-f0-9]{64}\.part$/
+
+class DownloadInterrupted extends Error {
+  constructor(message = 'The download was interrupted. Togle can resume it on the next attempt.', cause?: unknown) {
+    super(message, { cause })
+  }
+}
+
+/** The exclusive end of the body in the signed file. */
+function downloadEnd(response: Response, start: number, total: number): number | undefined {
+  if (response.status === 200) return total
+  if (response.status !== 206) return
+  const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range')?.trim() ?? '')
+  if (!range) return
+  const last = Number(range[2])
+  if (Number(range[1]) === start && Number(range[3]) === total && last >= start && last < total) return last + 1
+}
+
+async function writeUpdateBytes(file: FileHandle, data: Uint8Array, start: number): Promise<void> {
+  for (let offset = 0; offset < data.byteLength; ) {
+    const { bytesWritten } = await file.write(data, offset, data.byteLength - offset, start + offset)
+    if (!bytesWritten) throw new Error('Could not save the update download.')
+    offset += bytesWritten
+  }
+}
 
 type Target = 'desktop' | 'host'
 
@@ -55,6 +82,7 @@ export class Updates {
   private state: Progress
   private staged?: Staged
   private checking?: Promise<void>
+  private retryDownloadAt = Infinity
   private installingAutomatically = false
   private failedAutomaticInstall?: Staged
   private readonly platform: NodeJS.Platform
@@ -90,8 +118,13 @@ export class Updates {
     return this.checking
   }
 
+  retryDownloadIfDue(): Promise<void> {
+    return (this.options.now ?? Date.now)() >= this.retryDownloadAt ? this.check() : Promise.resolve()
+  }
+
   private async look(): Promise<void> {
     const checkedAt = (this.options.now ?? Date.now)()
+    this.retryDownloadAt = Infinity
     this.set({ phase: 'checking', checkedAt })
     try {
       const { update, message } = await findUpdateRelease(this.options.fetch, this.channel, this.options.current, release => {
@@ -108,6 +141,11 @@ export class Updates {
       }
     } catch (error) {
       const version = this.state.phase === 'downloading' ? this.state.version : undefined
+      if (error instanceof DownloadInterrupted || (this.state.phase === 'checking' &&
+        (await fs.readdir(this.options.folder, { withFileTypes: true }).catch(() => []))
+          .some(file => file.isFile() && SAVED_DOWNLOAD.test(file.name)))) {
+        this.retryDownloadAt = (this.options.now ?? Date.now)() + DOWNLOAD_RETRY_MS
+      }
       this.set({ phase: 'failed', checkedAt, version, message: (error as Error).message })
     }
   }
@@ -129,43 +167,80 @@ export class Updates {
   }
 
   private async downloadInstaller(build: ReleaseAsset, staging: string, total: number, digest: string, progress: (received: number) => void): Promise<boolean> {
-    const file = await fs.open(staging, 'wx', 0o600)
+    const previous = await fs.lstat(staging).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (previous && (!previous.isFile() || previous.nlink !== 1 || previous.size > total)) await fs.rm(staging, { force: true })
+    const file = await fs.open(staging, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW ?? 0), 0o600)
+    try {
+      const { size } = await file.stat()
+      progress(size)
+      if (size < total && !await this.transferInstaller(build, file, size, total, progress)) return false
+      const hash = createHash('sha256')
+      for await (const bytes of file.createReadStream({ start: 0, autoClose: false })) hash.update(bytes)
+      return hash.digest('hex') === digest
+    } finally { await file.close() }
+  }
+
+  private async transferInstaller(build: ReleaseAsset, file: FileHandle, offset: number, total: number, progress: (received: number) => void): Promise<boolean> {
     const abort = new AbortController()
     const stalled = () => setTimeout(() => abort.abort(), DOWNLOAD_STALL_MS)
     let timer = stalled()
+    let response: Response | undefined
+    const request = (start: number) => this.options.fetch(build.browser_download_url, {
+      signal: abort.signal, headers: start ? { Range: `bytes=${start}-` } : undefined
+    }).catch(error => { throw new DownloadInterrupted(undefined, error) })
     try {
-      const response = await this.options.fetch(build.browser_download_url, { signal: abort.signal })
-      if (!response.ok) throw new Error(`The download answered ${response.status}.`)
+      let start = offset
+      response = await request(start)
+      if (start && (response.status === 416 || (response.status === 206 && downloadEnd(response, start, total) === undefined))) {
+        await response.body?.cancel().catch(() => undefined)
+        start = 0
+        clearTimeout(timer)
+        timer = stalled()
+        response = await request(start)
+      }
+      if (!response.ok) {
+        const message = `The download answered ${response.status}.`
+        if (response.status === 408 || response.status === 429 || response.status >= 500) throw new DownloadInterrupted(message)
+        throw new Error(message)
+      }
+      const end = downloadEnd(response, start, total)
+      if (end === undefined) return false
       if (!response.body) return false
+      if (response.status === 200) start = 0
+      if (start !== offset) {
+        await file.truncate(0)
+        progress(0)
+      }
       const reader = response.body.getReader()
-      const hash = createHash('sha256')
-      let received = 0
+      let received = start
       let reportedAt = -Infinity
       try {
         for (;;) {
-          const chunk = await reader.read()
+          const chunk = await reader.read().catch(error => { throw new DownloadInterrupted(undefined, error) })
           if (chunk.done) break
           if (chunk.value.byteLength === 0) continue
           clearTimeout(timer)
           timer = stalled()
+          if (chunk.value.byteLength > end - received) return false
+          await writeUpdateBytes(file, chunk.value, received)
           received += chunk.value.byteLength
-          if (received > total) return false
-          hash.update(chunk.value)
-          await file.writeFile(chunk.value)
           const now = performance.now()
           if (received === total || now - reportedAt >= 150) {
             progress(received)
             reportedAt = now
           }
         }
-        return received === total && hash.digest('hex') === digest
-      } finally { await reader.cancel().catch(() => undefined) }
+        if (received !== total) throw new DownloadInterrupted()
+        return true
+      } finally { reader.releaseLock() }
     } catch (error) {
-      if (abort.signal.aborted) throw new Error('The download stopped responding. Check your connection and try again.')
+      if (abort.signal.aborted) throw new DownloadInterrupted('The download stopped responding. Togle can resume it on the next attempt.')
       throw error
     } finally {
       clearTimeout(timer)
-      await file.close()
+      await response?.body?.cancel().catch(() => undefined)
     }
   }
 
@@ -191,18 +266,21 @@ export class Updates {
     }
     const total = entry.size
     const progress = (received: number) => this.set({ phase: 'downloading', version, checkedAt, download: { received, total } })
-    progress(0)
     await fs.mkdir(this.options.folder, { recursive: true, mode: 0o700 })
     const file = path.join(this.options.folder, build.name)
-    const staging = path.join(this.options.folder, '.togle-update.part')
-    await fs.rm(staging, { force: true })
-    try {
-      if (!await this.downloadInstaller(build, staging, total, entry.sha256, progress)) {
-        this.set({ phase: 'refused', version, checkedAt, message: 'The installer does not match the signed release.' })
-        return
+    const partial = `.togle-update-${entry.sha256}.part`
+    const staging = path.join(this.options.folder, partial)
+    for (const item of await fs.readdir(this.options.folder, { withFileTypes: true })) {
+      if (!item.isDirectory() && item.name !== partial && (item.name === '.togle-update.part' || SAVED_DOWNLOAD.test(item.name))) {
+        await fs.rm(path.join(this.options.folder, item.name), { force: true }).catch(() => undefined)
       }
-      await fs.rename(staging, file)
-    } finally { await fs.rm(staging, { force: true }).catch(() => undefined) }
+    }
+    if (!await this.downloadInstaller(build, staging, total, entry.sha256, progress)) {
+      await fs.rm(staging, { force: true })
+      this.set({ phase: 'refused', version, checkedAt, message: 'The installer does not match the signed release.' })
+      return
+    }
+    await fs.rename(staging, file)
     const previous = this.staged?.file
     this.staged = { file, version, digest: entry.sha256 }
     if (previous && previous !== file) await fs.rm(previous, { force: true }).catch(() => undefined)

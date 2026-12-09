@@ -2194,7 +2194,10 @@ if (process.argv.includes('--togle-hook')) {
     // Togle's own updates: a minute after starting, then once a day (only with a release key; see updates.ts).
     setTimeout(() => void updates.check(), app.isPackaged ? 60_000 : 2_000).unref()
     setInterval(() => void updates.check(), 24 * 3600_000).unref()
-    setInterval(() => void updates.installAutomatically(idleForUpdate, stillIdle => requestQuit(false, true, stillIdle)), 15_000).unref()
+    setInterval(() => {
+      if (net.isOnline()) void updates.retryDownloadIfDue()
+      void updates.installAutomatically(idleForUpdate, stillIdle => requestQuit(false, true, stillIdle))
+    }, 15_000).unref()
     setInterval(refreshCallStrip, 1000).unref()
     setupMediaAccess()
     registerIpc()

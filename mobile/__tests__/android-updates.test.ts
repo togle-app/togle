@@ -1,5 +1,26 @@
 import { AndroidUpdates, type AndroidUpdateBridge } from '../src/android-updates';
 
+test('an automatic Android update resumes on the next due foreground check', async () => {
+  let now = 0;
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const { updates, bridge, read } = updater();
+    bridge.autoDownload.mockResolvedValue(true);
+    bridge.download.mockRejectedValueOnce(Object.assign(new Error('Connection lost.'), { code: 'update-interrupted' }));
+    await updates.start();
+    expect(updates.status()).toMatchObject({ phase: 'available', automatic: true });
+    now += 59_999;
+    await updates.checkIfDue();
+    expect(bridge.download).toHaveBeenCalledTimes(1);
+
+    now++;
+    await updates.checkIfDue();
+    expect(bridge.download).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(updates.status()).toMatchObject({ phase: 'ready', tag: newest });
+  } finally { clock.mockRestore(); }
+});
+
 const current = '0.1.0-beta.22';
 const newest = 'v0.1.0-beta.24';
 const apk = (tag: string) => `Togle-Android-${tag.slice(1)}.apk`;

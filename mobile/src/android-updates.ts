@@ -20,11 +20,14 @@ export interface AndroidUpdateBridge {
 }
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+const CHECK_RETRY_MS = 5 * 60_000;
+const DOWNLOAD_RETRY_MS = 60_000;
 
 export class AndroidUpdates {
   private state: AndroidUpdateState;
   private pending?: Promise<void>;
   private lastCheck = -Infinity;
+  private retryDownloadAt = Infinity;
 
   constructor(private readonly bridge: AndroidUpdateBridge, private readonly publicKey: string,
     private readonly changed: (state: AndroidUpdateState) => void, private readonly read = fetch) {
@@ -45,12 +48,17 @@ export class AndroidUpdates {
   }
 
   checkIfDue(): Promise<void> {
-    return Date.now() - this.lastCheck >= CHECK_INTERVAL_MS ? this.check() : Promise.resolve();
+    const now = Date.now();
+    const interval = this.state.automatic && this.state.phase === 'failed' ? CHECK_RETRY_MS : CHECK_INTERVAL_MS;
+    if (now - this.lastCheck >= interval) return this.check();
+    if (this.state.automatic && now >= this.retryDownloadAt) return this.download();
+    return Promise.resolve();
   }
 
   check(): Promise<void> {
     if (this.pending) return this.pending;
     this.lastCheck = Date.now();
+    this.retryDownloadAt = Infinity;
     this.set({ phase: 'checking', tag: undefined, progress: undefined, message: undefined });
     this.pending = this.findRelease().finally(() => { this.pending = undefined; });
     return this.pending;
@@ -87,12 +95,15 @@ export class AndroidUpdates {
   }
 
   private async stage(tag: string) {
+    this.retryDownloadAt = Infinity;
     this.set({ phase: 'downloading', progress: undefined, message: undefined });
     try {
       await this.bridge.download(tag);
       this.set({ phase: 'ready', progress: undefined });
     } catch (error) {
-      this.set({ phase: 'available', progress: undefined, message: (error as Error).message || 'The download failed. Try again.' });
+      const failure = error as { code?: string; message?: string } | undefined;
+      if (failure?.code === 'update-interrupted') this.retryDownloadAt = Date.now() + DOWNLOAD_RETRY_MS;
+      this.set({ phase: 'available', progress: undefined, message: failure?.message || 'The download failed. Try again.' });
     }
   }
 
