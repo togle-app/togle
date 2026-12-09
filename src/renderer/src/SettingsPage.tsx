@@ -145,7 +145,7 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
     : phase === 'downloading' ? `${download && download.received === download.total ? 'Verifying' : 'Downloading'} ${version}…`
     : phase === 'ready' ? `${version} is ready to install`
     : phase === 'refused' ? 'Update could not be verified'
-    : phase === 'failed' ? 'Update check failed'
+    : phase === 'failed' ? (version ? 'Update download failed' : 'Update check failed')
     : state?.message ? 'No update available'
     : state?.checkedAt ? 'Up to date' : 'Checking begins automatically'
   return (

@@ -1,4 +1,4 @@
-import { releaseCandidates, releaseFeed, UPDATE_MANIFEST } from '../../src/shared/update-release';
+import { findUpdateRelease, UPDATE_MANIFEST } from '../../src/shared/update-release';
 
 export type AndroidUpdateState = {
   current: string;
@@ -57,26 +57,18 @@ export class AndroidUpdates {
   }
 
   private async findRelease() {
-    const abort = new AbortController();
-    const timeout = setTimeout(() => abort.abort(), 20_000);
     try {
-      const response = await this.read(releaseFeed('beta'), {
-        signal: abort.signal, headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!response.ok) throw new Error('Could not check for updates.');
-      const releases = releaseCandidates(await response.json(), 'beta', this.state.current);
-      const selected = releases.find(({ tag_name, assets }) => {
+      const { update: tag } = await findUpdateRelease(this.read, 'beta', this.state.current, ({ tag_name, assets }) => {
         const names = new Set(assets.map(asset => asset?.name));
-        return names.has(`Togle-Android-${tag_name.slice(1)}.apk`) && names.has(UPDATE_MANIFEST) && names.has(UPDATE_MANIFEST + '.sig');
+        if (names.has(`Togle-Android-${tag_name.slice(1)}.apk`) && names.has(UPDATE_MANIFEST) && names.has(UPDATE_MANIFEST + '.sig')) return tag_name;
       });
-      if (!selected) { this.set({ phase: 'none' }); return; }
-      const tag = selected.tag_name;
+      if (!tag) { this.set({ phase: 'none' }); return; }
       const phase = await this.bridge.verifyRelease(tag, this.publicKey);
       this.set({ tag, phase });
       if (phase === 'available' && this.state.automatic) await this.stage(tag);
     } catch (error) {
       this.set({ phase: 'failed', message: (error as Error).message || 'Could not check for updates.' });
-    } finally { clearTimeout(timeout); }
+    }
   }
 
   async automatic(on: boolean): Promise<void> {

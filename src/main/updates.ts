@@ -2,13 +2,14 @@ import { createHash, verify as verifySignature } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { UpdateChannel, UpdateState } from '@shared/updates'
-import { releaseCandidates, releaseFeed, signedAsset, UPDATE_MANIFEST, versionOf, type ReleaseAsset } from '@shared/update-release'
+import { findUpdateRelease, signedAsset, UPDATE_MANIFEST, versionOf, type ReleaseAsset } from '@shared/update-release'
 import { betaBuild } from './release-channel'
 
 export type { UpdateChannel, UpdatePhase, UpdateState } from '@shared/updates'
 export { newer, releaseFeed, type ReleaseAsset } from '@shared/update-release'
 
 const digestOf = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
+const DOWNLOAD_STALL_MS = 60_000
 
 type Target = 'desktop' | 'host'
 
@@ -93,40 +94,47 @@ export class Updates {
     const checkedAt = (this.options.now ?? Date.now)()
     this.set({ phase: 'checking', checkedAt })
     try {
-      const response = await this.options.fetch(this.options.releases ?? releaseFeed(this.channel), {
-        headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000)
-      })
-      if (response.status === 404 && this.channel === 'stable') {
-        this.set({ phase: 'none', checkedAt, message: 'No public release is available yet.' })
-        return
-      }
-      if (!response.ok) throw new Error(`The release list answered ${response.status}.`)
-      const candidates = releaseCandidates(await response.json(), this.channel, this.options.current)
-      for (const release of candidates) {
+      const { update, message } = await findUpdateRelease(this.options.fetch, this.channel, this.options.current, release => {
         const assets = release.assets.filter(asset => asset && typeof asset.name === 'string' && typeof asset.browser_download_url === 'string')
         const build = assetFor(this.platform, this.arch, assets, release.tag_name, this.options.target)
         const manifest = assets.find(asset => asset.name === UPDATE_MANIFEST)
         const signature = assets.find(asset => asset.name === UPDATE_MANIFEST + '.sig')
-        if (!build || !manifest || !signature) continue
-        await this.stage(release.tag_name, build, manifest, signature, checkedAt)
-        return
+        if (build && manifest && signature) return { tag: release.tag_name, build, manifest, signature }
+      }, this.options.releases)
+      if (update) {
+        await this.stage(update.tag, update.build, update.manifest, update.signature, checkedAt)
+      } else {
+        this.set({ phase: 'none', checkedAt, ...(message ? { message } : {}) })
       }
-      this.set({ phase: 'none', checkedAt, ...(candidates.length ? { message: 'The newer release has no signed update for this installation.' } : {}) })
     } catch (error) {
-      this.set({ phase: 'failed', checkedAt, message: (error as Error).message })
+      const version = this.state.phase === 'downloading' ? this.state.version : undefined
+      this.set({ phase: 'failed', checkedAt, version, message: (error as Error).message })
     }
   }
 
-  private async download(asset: ReleaseAsset, timeout: number): Promise<Buffer> {
-    const response = await this.options.fetch(asset.browser_download_url, { signal: AbortSignal.timeout(timeout) })
-    if (!response.ok) throw new Error(`The download answered ${response.status}.`)
-    return Buffer.from(await response.arrayBuffer())
+  private async downloadDetails(asset: ReleaseAsset): Promise<Buffer> {
+    for (let attempt = 0; ; attempt++) {
+      let response: Response
+      try {
+        response = await this.options.fetch(asset.browser_download_url, { signal: AbortSignal.timeout(30_000) })
+        if (response.ok) return Buffer.from(await response.arrayBuffer())
+      } catch (error) {
+        if (attempt === 0) continue
+        throw new Error('Could not download the signed release details. Try again.', { cause: error })
+      }
+      if (attempt !== 0 || (response.status !== 429 && response.status < 500)) {
+        throw new Error(`The signed release download answered ${response.status}.`)
+      }
+    }
   }
 
   private async downloadInstaller(build: ReleaseAsset, staging: string, total: number, digest: string, progress: (received: number) => void): Promise<boolean> {
     const file = await fs.open(staging, 'wx', 0o600)
+    const abort = new AbortController()
+    const stalled = () => setTimeout(() => abort.abort(), DOWNLOAD_STALL_MS)
+    let timer = stalled()
     try {
-      const response = await this.options.fetch(build.browser_download_url, { signal: AbortSignal.timeout(240_000) })
+      const response = await this.options.fetch(build.browser_download_url, { signal: abort.signal })
       if (!response.ok) throw new Error(`The download answered ${response.status}.`)
       if (!response.body) return false
       const reader = response.body.getReader()
@@ -137,6 +145,9 @@ export class Updates {
         for (;;) {
           const chunk = await reader.read()
           if (chunk.done) break
+          if (chunk.value.byteLength === 0) continue
+          clearTimeout(timer)
+          timer = stalled()
           received += chunk.value.byteLength
           if (received > total) return false
           hash.update(chunk.value)
@@ -149,12 +160,18 @@ export class Updates {
         }
         return received === total && hash.digest('hex') === digest
       } finally { await reader.cancel().catch(() => undefined) }
-    } finally { await file.close() }
+    } catch (error) {
+      if (abort.signal.aborted) throw new Error('The download stopped responding. Check your connection and try again.')
+      throw error
+    } finally {
+      clearTimeout(timer)
+      await file.close()
+    }
   }
 
   private async stage(tag: string, build: ReleaseAsset, manifest: ReleaseAsset, signature: ReleaseAsset, checkedAt: number): Promise<void> {
     const version = tag.slice(1)
-    const [metadata, proof] = await Promise.all([this.download(manifest, 20_000), this.download(signature, 20_000)])
+    const [metadata, proof] = await Promise.all([this.downloadDetails(manifest), this.downloadDetails(signature)])
     if (!verifySignature('sha256', metadata, this.options.key, proof)) {
       this.set({ phase: 'refused', version, checkedAt, message: 'Togle could not verify the release signature.' })
       return

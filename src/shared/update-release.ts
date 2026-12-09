@@ -1,6 +1,7 @@
 import type { HostUpdateStatus, UpdateChannel } from './updates'
 
 const RELEASES = 'https://api.github.com/repos/togle-app/togle/releases'
+const BETA_RELEASE = 'https://togle.app/beta/release.json'
 const VERSION = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/
 export const UPDATE_MANIFEST = 'togle-update.json'
 
@@ -40,6 +41,37 @@ export function releaseCandidates(document: unknown, channel: UpdateChannel, cur
   return (Array.isArray(document) ? document : [document])
     .filter((item): item is Release => published(item, channel) && newer(item.tag_name, current))
     .sort((a, b) => newer(a.tag_name, b.tag_name) ? -1 : newer(b.tag_name, a.tag_name) ? 1 : 0)
+}
+
+type ReadRelease = (url: string, init: RequestInit) => Promise<Response>
+
+export async function findUpdateRelease<T>(read: ReadRelease, channel: UpdateChannel, current: string,
+  select: (release: Release) => T | undefined, listing?: string): Promise<{ update?: T; message?: string }> {
+  const lookup = async (url: string, timeout: number): Promise<{ update?: T; message?: string }> => {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), timeout)
+    try {
+      const response = await read(url, { signal: abort.signal, headers: { Accept: 'application/vnd.github+json' } })
+      if (response.status === 404 && channel === 'stable') return { message: 'No public release is available yet.' }
+      if (!response.ok) throw new Error(`The release list answered ${response.status}.`)
+      const releases = releaseCandidates(await response.json(), channel, current)
+      for (const release of releases) {
+        const update = select(release)
+        if (update !== undefined) return { update }
+      }
+      return releases.length ? { message: 'The newer release has no signed update for this installation.' } : {}
+    } catch (error) {
+      if (abort.signal.aborted) throw new Error('The update server took too long to respond. Try again.')
+      throw error
+    } finally { clearTimeout(timer) }
+  }
+
+  if (channel === 'beta' && !listing) {
+    // The small website listing serves the current beta. GitHub also lists older platform builds and newly published releases.
+    const cached = await lookup(BETA_RELEASE, 5_000).catch(() => undefined)
+    if (cached?.update !== undefined) return cached
+  }
+  return lookup(listing ?? releaseFeed(channel), 30_000)
 }
 
 /** Call after verifying the signature over the original manifest bytes. */

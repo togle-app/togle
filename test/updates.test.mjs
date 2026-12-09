@@ -94,6 +94,48 @@ test('public and Beta updates stage separately and choose the latest build for t
   assert.equal(beta.status().version, '0.1.0-beta.21', 'a newer release supersedes an update still waiting to install')
 })
 
+test('Beta checks can use the website listing and retry interrupted signature downloads', async t => {
+  const releaseTag = 'v0.1.0-beta.38'
+  const published = release(releaseTag, { [win('0.1.0-beta.38')]: togle })
+  const catalog = feed(published)
+  const website = 'https://togle.app/beta/release.json'
+  let reads = 0
+  let signatureRequests = 0
+  const { updates } = app(t, async url => {
+    if (url === website) {
+      reads++
+      return new Response(JSON.stringify(published.listing))
+    }
+    if (url.endsWith('/togle-update.json.sig') && ++signatureRequests === 1) throw new Error('Connection interrupted.')
+    return catalog.fetch(url)
+  }, { channel: 'beta', current: '0.1.0-beta.36' })
+  await updates.check()
+  assert.equal(reads, 1)
+  assert.equal(signatureRequests, 2)
+  assert.equal(updates.status().phase, 'ready')
+  assert.equal(updates.status().version, '0.1.0-beta.38')
+  assert.ok(!catalog.calls.includes(releaseFeed('beta')))
+})
+
+test('Beta checks fall back to GitHub when the website listing stalls', { timeout: 5_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const published = release('v0.1.0-beta.38', { [win('0.1.0-beta.38')]: togle })
+  const catalog = feed(published)
+  const { updates } = app(t, (url, init) => {
+    if (url === 'https://togle.app/beta/release.json') {
+      return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
+    }
+    return catalog.fetch(url)
+  }, { channel: 'beta', current: '0.1.0-beta.36' })
+  const checking = updates.check()
+  t.mock.timers.tick(4_999)
+  assert.deepEqual(catalog.calls, [])
+  t.mock.timers.tick(1)
+  await checking
+  assert.equal(catalog.calls[0], releaseFeed('beta'))
+  assert.equal(updates.status().phase, 'ready')
+})
+
 test('a staged update must match its signed version and digest', async t => {
   const tag = 'v0.2.0', name = win('0.2.0'), files = { [name]: togle }
   const forged = app(t, feed(release(tag, files, { signer: generate().key })).fetch)
@@ -154,6 +196,40 @@ test('the update reports bytes received while the rest of the download is held b
   assert.equal(updates.status().download, undefined)
   assert.deepEqual(fs.readFileSync(updates.ready), togle)
   assert.deepEqual(fs.readdirSync(folder), [name])
+})
+
+test('an installer download times out on a stall, with time to finish while bytes arrive', { timeout: 5_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const name = win('0.2.0')
+  const catalog = feed(release('v0.2.0', { [name]: togle }))
+  const reads = Array.from({ length: 7 }, () => Promise.withResolvers())
+  let readIndex = 0
+  const { folder, updates } = app(t, async (url, init) => {
+    if (!url.endsWith(name)) return catalog.fetch(url)
+    return new Response(new ReadableStream({
+      start(controller) {
+        init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true })
+      },
+      pull(controller) { reads[readIndex++].resolve(controller) }
+    }, { highWaterMark: 0 }))
+  })
+
+  const checking = updates.check()
+  for (let index = 0; index < 6; index++) {
+    const controller = await reads[index].promise
+    t.mock.timers.tick(45_000)
+    assert.equal(updates.status().phase, 'downloading')
+    controller.enqueue(togle.subarray(index, index + 1))
+  }
+  await reads[6].promise
+  t.mock.timers.tick(59_999)
+  assert.equal(updates.status().phase, 'downloading')
+  t.mock.timers.tick(1)
+  await checking
+  assert.equal(updates.status().phase, 'failed')
+  assert.equal(updates.status().version, '0.2.0')
+  assert.match(updates.status().message, /download stopped responding/)
+  assert.deepEqual(fs.readdirSync(folder), [])
 })
 
 test('automatic installation waits for a verified update, opt-in and idle time', async t => {

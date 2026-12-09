@@ -41,6 +41,7 @@ test('a manual Android beta download reports progress and installs only on reque
   expect(bridge.download).not.toHaveBeenCalled();
   await updates.checkIfDue();
   expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith('https://togle.app/beta/release.json', expect.objectContaining({ signal: expect.anything() }));
 
   const downloading = updates.download();
   expect(updates.check()).toBe(downloading);
