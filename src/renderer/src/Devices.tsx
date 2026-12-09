@@ -287,7 +287,7 @@ function Member({ reach, busy, run }: PartProps) {
           )}
         </Row>
       ))}
-      {manages && reach.devices.filter(device => device.role === 'server' && device.phoneAccess?.length).map(host => (
+      {reach.devices.filter(device => (device.me || manages) && device.phoneAccess?.length).map(host => (
         <HostPhoneControls key={host.device} host={host} reach={reach} busy={busy} run={run} />
       ))}
       <Toggle name="Other devices may act on this computer" note="Only devices you allow can act here. Turn this off to make shared sessions view-only for all devices." checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
@@ -318,7 +318,9 @@ function HostPhoneControls({ host, reach, busy, run }: PartProps & { host: Reach
       <summary>Phone access on {host.name}</summary>
       {phones.map(({ device, name, access }) => (
         <Row key={device} label={false} name={name}
-          note={access === 'chat' ? 'Can reply, answer questions and stop shared tasks.' : access === 'control' ? 'Task controls allowed.' : 'View only.'}>
+          note={access === 'chat'
+            ? host.me && !reach.actOnThis ? 'Approved for Chat and task controls. Remote actions are paused here.' : 'Can reply, answer questions and stop shared tasks.'
+            : access === 'control' ? 'Task controls allowed.' : 'View only.'}>
           <div className="row">
             {access !== 'chat' && <button className="small" disabled={!!busy || !host.online}
               onClick={() => void run('host-phone-access', () => api.reachHostPhoneAccess(host.device, device, true))}>Allow replies and task controls</button>}

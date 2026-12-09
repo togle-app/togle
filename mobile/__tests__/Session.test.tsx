@@ -441,15 +441,30 @@ describe('a session this phone cannot answer or write to', () => {
     await Renderer.act(() => tree.unmount());
   });
 
-  test('directs phone reply approval to the managing computer for an eligible server', async () => {
+  test.each<Device['role']>(['computer', 'server'])('directs %s reply approval to the managing computer', async role => {
     const working: Task = { ...task, state: 'working' };
     const { tree, words } = await open({
-      host: { ...host, role: 'server', phoneAccessViaManager: 'control', tasks: [working] },
+      host: { ...host, role, phoneAccessViaManager: 'control', tasks: [working] },
       task: working,
     });
     try {
       expect(words()).toContain('Phone replies are off');
       expect(words()).toContain('On your managing PC or Mac, open Togle → Settings → Devices → Phone access on Build server.');
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('shows why the reply box is unavailable when an approved desktop pauses remote actions', async () => {
+    const working: Task = { ...task, state: 'working' };
+    const { tree, words } = await open({
+      host: { ...host, canAct: false, phoneAccessViaManager: 'chat', tasks: [working] },
+      task: working,
+      canReply: false,
+    });
+    try {
+      expect(words()).toContain('Remote actions are paused');
+      expect(words()).toContain('Turn on Other devices may act on this computer in Togle’s Devices settings on Build server.');
     } finally {
       await Renderer.act(() => tree.unmount());
     }

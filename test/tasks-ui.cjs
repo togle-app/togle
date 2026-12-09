@@ -1683,13 +1683,21 @@ async function checkHostPhoneAccess(T, agent) {
   try {
     await ui.click('.shell-settings', 'Settings')
     await ui.wait(`!!document.querySelector('${controls} summary')`)
-    await ui.click(`${controls} summary`, 'Phone access on build-server')
-    assert.match((await texts(ui, controls))[0], /Travel phone.*View only/)
-    await ui.click(`${controls} button`, 'Allow replies and task controls')
-    await ui.wait(`document.querySelector('${controls} button')?.textContent === 'Make view only'`)
-    await ui.click(`${controls} button`, 'Make view only')
-    await ui.wait(`document.querySelector('${controls} button')?.textContent === 'Allow replies and task controls'`)
+    const hosts = ['Windows PC', 'MacBook', 'build-server']
+    assert.deepEqual(await texts(ui, `${controls} summary`), hosts.map(name => `Phone access on ${name}`))
+    for (const name of hosts) {
+      await ui.click(`${controls} summary`, `Phone access on ${name}`)
+      const opened = `${controls}[open]`
+      assert.match((await texts(ui, opened))[0], /Travel phone.*View only/)
+      await ui.click(`${opened} button`, 'Allow replies and task controls')
+      await ui.wait(`document.querySelector('${opened} button')?.textContent === 'Make view only'`)
+      await ui.click(`${opened} button`, 'Make view only')
+      await ui.wait(`document.querySelector('${opened} button')?.textContent === 'Allow replies and task controls'`)
+      await ui.click(`${opened} summary`, `Phone access on ${name}`)
+    }
     assert.deepEqual((await ui.calls('reachHostPhoneAccess')).map(call => call.args), [
+      ['pc', 'phone', true], ['pc', 'phone', false],
+      ['mac', 'phone', true], ['mac', 'phone', false],
       ['srv', 'phone', true], ['srv', 'phone', false]
     ])
     assert.deepEqual(await ui.calls('reachControlAccess'), [])

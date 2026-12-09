@@ -413,6 +413,7 @@ export function Session({
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
   const managerCanEnableReplies = host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
+  const remoteActionsPaused = host.phoneAccessViaManager === 'chat' && !canReply;
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
   const canCompose = canSend || queueBeforeSend;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
@@ -1025,8 +1026,10 @@ export function Session({
         ) : !canReply || managerCanEnableReplies ? (
           <ReplyNotice
             icon="lock"
-            title="Phone replies are off"
-            detail={managerCanEnableReplies
+            title={remoteActionsPaused ? 'Remote actions are paused' : 'Phone replies are off'}
+            detail={remoteActionsPaused
+              ? `Turn on Other devices may act on this computer in Togle’s Devices settings on ${host.name}.`
+              : managerCanEnableReplies
               ? `On your managing PC or Mac, open Togle → Settings → Devices → Phone access on ${host.name}.`
               : `Allow Remote control and Chat replies for this phone on ${host.name}.`}
             side={side}

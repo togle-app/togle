@@ -130,7 +130,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   handle('reach:host-phone-access', (host, phone, allow) => {
     if (typeof allow !== 'boolean') throw new Error('Choose whether this phone can reply and control tasks.')
-    return reach.setHostPhoneAccess(text(host, 'The server', 40), text(phone, 'The phone', 40), allow)
+    return reach.setHostPhoneAccess(text(host, 'The host', 40), text(phone, 'The phone', 40), allow)
   })
   handle('reach:remote-tasks', () => reach.remoteTasks())
   handle('reach:device-notifications', async (device, on) => {

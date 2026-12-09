@@ -199,7 +199,7 @@ export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = {
 }
 const CHAT_REPLIES_OFF = 'This host has turned off Chat replies from this device.'
 const VIEW_ONLY = 'This device has view-only access on the host.'
-const HOST_PHONE_ACCESS_UNAVAILABLE = 'Phone access is unavailable on this server.'
+const HOST_PHONE_ACCESS_UNAVAILABLE = 'Phone access is unavailable on this device.'
 const RENEW_EVERY_MS = 6 * 3600_000
 const TASKS_WAIT_MS = 400
 const ATTACHMENT_REQUESTS_AT_ONCE = 3
@@ -591,7 +591,8 @@ export class Reach extends EventEmitter<{
     const me = this.identity && this.book?.get(this.identity.device)
     const manages = this.options.kind === 'computer' && !!me && this.book?.manages(me.device) === true
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => {
-      const phoneAccess = pass.role === 'server' && manages ? this.currentHostPhoneAccess(pass.device) : undefined
+      const phoneAccess = pass.device === me?.device && this.canManageLocalPhoneAccess()
+        ? this.phoneAccessRoster() : manages ? this.currentHostPhoneAccess(pass.device) : undefined
       return {
         device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
         online: pass.device === this.identity?.device ? this.link?.state === 'member' : this.online.has(pass.device),
@@ -674,7 +675,7 @@ export class Reach extends EventEmitter<{
   }
 
   private mayManageHost(controller: string): boolean {
-    return this.options.kind === 'server' && this.standing === 'member' && this.link?.welcome?.connection === 'on' &&
+    return this.options.kind !== 'phone' && this.standing === 'member' && this.link?.welcome?.connection === 'on' &&
       !this.accountPaused() && !this.legacyBinding && this.book?.trusted(controller, this.now)?.role === 'computer' &&
       this.book.manages(controller) && this.canActFrom(controller)
   }
@@ -684,19 +685,41 @@ export class Reach extends EventEmitter<{
       this.acceptsChat('computer', 'send-message') && this.deviceAllowed('chat', controller)
   }
 
+  private canManageLocalPhoneAccess(): boolean {
+    return this.options.kind === 'computer' && this.options.hostedBeta === true && this.canConfigureDeviceAccess('chat', 'phone')
+  }
+
   private phoneAccessLevel(device: string): PhoneAccessLevel {
     if (!this.deviceAllowed('control', device)) return 'view'
     return this.deviceAllowed('chat', device) ? 'chat' : 'control'
   }
 
   private currentHostPhoneAccess(host: string): HostPhoneAccess[] | undefined {
-    if (this.connectedDevice(host, 'server') && this.hasCurrentTaskReport(host)) return this.remote.get(host)?.phoneAccess
+    const role = this.book?.trusted(host, this.now)?.role
+    if ((role === 'computer' || role === 'server') && this.connectedDevice(host, role) && this.hasCurrentTaskReport(host))
+      return this.remote.get(host)?.phoneAccess
+  }
+
+  private phoneAccessRoster(): HostPhoneAccess[] {
+    const book = this.book
+    return (book?.list() ?? []).filter(peer => peer.role === 'phone' && book?.trusted(peer.device, this.now))
+      .slice(0, 60).map(peer => ({ device: peer.device, access: this.phoneAccessLevel(peer.device) }))
+  }
+
+  private changePhoneAccess(phone: string, allow: boolean, authorized?: () => boolean): Promise<void> {
+    // Control gates both capabilities, so a failed Chat write cannot grant task controls.
+    return this.saveDeviceAccess(allow ? ['chat', 'control'] : 'control', { device: phone, on: allow }, authorized)
   }
 
   async setHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<void> {
-    if (this.options.kind !== 'computer' || !this.identity || !this.book?.manages(this.identity.device) ||
-      this.book.trusted(phone, this.now)?.role !== 'phone' ||
-      !this.currentHostPhoneAccess(host)?.some(item => item.device === phone) || typeof allow !== 'boolean')
+    if (this.options.kind !== 'computer' || !this.identity || !this.book ||
+      this.book.trusted(phone, this.now)?.role !== 'phone' || typeof allow !== 'boolean')
+      throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
+    if (host === this.identity.device && this.canManageLocalPhoneAccess()) {
+      await this.changePhoneAccess(phone, allow)
+      return
+    }
+    if (!this.book.manages(this.identity.device) || !this.currentHostPhoneAccess(host)?.some(item => item.device === phone))
       throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
     await this.requestAct(host, { what: 'host-phone-access', phone, allow })
   }
@@ -3025,16 +3048,15 @@ export class Reach extends EventEmitter<{
     const groups = root && pass.role === 'computer' && this.options.tasks?.groups
       ? this.groupList(recentTasks(list, this.now), root).map(row => row.group) : undefined
     const agentUsage = reports ? this.phoneUsageFor(pass) : desktopReports && this.desktopUsageFor(pass)
-    const manager = this.options.kind === 'server' ? this.managingDesktop() : undefined
+    const manager = this.managingDesktop()
     const canManagePhones = !!manager && this.mayManagePhoneAccess(manager)
-    const phoneAccess = canManagePhones && pass.device === manager ? this.book!.list()
-      .filter(peer => peer.role === 'phone' && this.book?.trusted(peer.device, this.now))
-      .slice(0, 60).map(peer => ({ device: peer.device, access: this.phoneAccessLevel(peer.device) })) : undefined
+    const phoneAccess = canManagePhones && pass.device === manager ? this.phoneAccessRoster() : undefined
+    const managerIsHere = manager === this.identity?.device && this.canManageLocalPhoneAccess()
     const settings = { ...(reports ? { phoneReports: true, phoneChatChanges: true as const, canAct: choices } : phone ? {} : { canAct }),
       ...(this.options.cloudflareOnly && peer.chatFollow && (reports || desktopReports) ? { chatFollow: true as const } : {}),
       ...(reports || agentUsage ? { agentUsage } : {}),
       ...(phoneAccess ? { phoneAccess } : {}),
-      ...(reports && canManagePhones ? { phoneAccessViaManager: this.phoneAccessLevel(pass.device) } : {}),
+      ...(reports && (canManagePhones || managerIsHere) ? { phoneAccessViaManager: this.phoneAccessLevel(pass.device) } : {}),
       ...(desktopReports && this.options.attachmentFolder ? { attachments: true } : {}),
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
       ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
@@ -3291,7 +3313,7 @@ export class Reach extends EventEmitter<{
         if (note.at < minimum) return
         if (!isTaskList(note.tasks)) return this.recoverTaskReport(pass, previous?.at ?? 0)
         const groups = this.options.kind === 'computer' ? receivedGroups(note.groups) : undefined
-        const phoneAccess = pass.role === 'server' && this.options.kind === 'computer' && this.identity &&
+        const phoneAccess = this.options.kind === 'computer' && this.identity &&
           this.book?.manages(this.identity.device) ? readHostPhoneAccess(note.phoneAccess) : undefined
         this.acceptTaskReport({
           device: pass.device, name: pass.name, role: pass.role, online: true, tasks: note.tasks, at: note.at,
@@ -3837,7 +3859,7 @@ export class Reach extends EventEmitter<{
     }
     if (act?.what === 'update-host') {
       const updates = this.options.hostUpdates
-      const allowed = () => this.mayManageHost(pass.device)
+      const allowed = () => this.options.kind === 'server' && this.mayManageHost(pass.device)
       if (!updates || !allowed() || typeof act.version !== 'string' || !versionOf(act.version) ||
           (act.mode !== 'now' && act.mode !== 'when-idle')) return answer(false, 'That host update is unavailable.')
       try {
@@ -3853,9 +3875,7 @@ export class Reach extends EventEmitter<{
       if (!allowed()) return answer(false, HOST_PHONE_ACCESS_UNAVAILABLE)
       try {
         if (!await this.canDispatch(pass, note) || !allowed()) return answer(false, HOST_PHONE_ACCESS_UNAVAILABLE)
-        // Control gates both capabilities, so a failed Chat write cannot grant task controls.
-        await this.saveDeviceAccess(act.allow ? ['chat', 'control'] : 'control',
-          { device: act.phone, on: act.allow }, allowed)
+        await this.changePhoneAccess(act.phone, act.allow, allowed)
         const name = this.book?.get(act.phone)?.name ?? 'the phone'
         const { record, saved } = this.recordActivity(pass,
           act.allow ? `Allowed replies and task controls for ${name}` : `Made ${name} view only`)

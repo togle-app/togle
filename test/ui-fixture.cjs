@@ -611,10 +611,11 @@ module.exports = function install(fixture) {
     api.reachRemoteTasks = async () => clone(remote)
     if (fixture.hostPhoneAccess) {
       reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
-      const host = reach.devices.find(device => device.device === 'srv')
-      host.phoneAccess = [{ device: 'phone', access: 'view' }]
-      api.reachHostPhoneAccess = async (server, phone, allow) => {
-        record('reachHostPhoneAccess', [server, phone, allow])
+      const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
+      for (const host of hosts) host.phoneAccess = [{ device: 'phone', access: 'view' }]
+      api.reachHostPhoneAccess = async (device, phone, allow) => {
+        record('reachHostPhoneAccess', [device, phone, allow])
+        const host = hosts.find(host => host.device === device)
         host.phoneAccess = [{ device: phone, access: allow ? 'chat' : 'view' }]
         reachChanged()
       }

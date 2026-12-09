@@ -104,7 +104,7 @@ const device = async (name, kind = 'computer', extra = {}) => {
   return reach
 }
 
-before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-review-continue', 'review-continue'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates'], ['token-host-phone-access', 'host-phone-access']]) }) })
+before(async () => { courier = await fakeCourier({ tokens: new Map([['token-ana', 'ana'], ['token-pause', 'pause'], ['token-pilot', 'pilot'], ['token-reports', 'reports'], ['token-desktop-reports', 'desktop-reports'], ['token-beta', 'beta'], ['token-headless', 'headless'], ['token-terminal', 'terminal'], ['token-approval', 'approval'], ['token-presence', 'presence'], ['token-start', 'start'], ['token-folder-review', 'folder-review'], ['token-review-continue', 'review-continue'], ['token-attachments', 'attachments'], ['token-monitoring', 'monitoring'], ['token-chat-access', 'chat-access'], ['token-updates', 'updates'], ['token-host-phone-access', 'host-phone-access'], ['token-desktop-phone-access', 'desktop-phone-access']]) }) })
 after(async () => {
   for (const reach of started) reach.stop()
   await courier.close()
@@ -256,6 +256,60 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   assert.equal(local(phoneId).remoteControl, false)
   assert.equal(local(managerId).remoteControl, true)
   assert.match(host.state().acted[0].what, /Made Paired phone view only/)
+})
+
+test('the managing computer can approve phones for a paired desktop and its own sessions independently', async () => {
+  const tasks = new Tasks()
+  const task = tasks.tasks[0]
+  task.folder = path.resolve(task.folder)
+  tasks.phone = {}
+  tasks.phoneMessage = async () => 'sent'
+  const options = { hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true, tasks }
+  const manager = await device('Managing PC', 'computer', { ...options, account: signedIn('token-desktop-phone-access') })
+  await manager.connectAccount()
+  await until(() => manager.state().connection === 'on', 'the desktop group')
+  await manager.setSharedFolder(task.folder)
+  const managerId = manager.state().me.device
+  const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'Paired phone', kind: 'phone' })
+  started.push(phone)
+  await phone.start()
+  await add(manager, phone)
+  const phoneId = phone.state().me.device
+  const mac = await device('Paired Mac', 'computer', {
+    ...options,
+    hostUpdates: { status: () => ({ canUpdate: true }), request: () => assert.fail('The Linux update action cannot update desktops') }
+  })
+  await add(manager, mac)
+  const macId = mac.state().me.device
+  await mac.setSharedFolder(task.folder, { actOnThis: true })
+  await mac.setControlAccess(managerId, true)
+  await mac.setChatAccess(managerId, true)
+  const desktopMode = host => manager.state().devices.find(item => item.device === host)?.phoneAccess
+    ?.find(item => item.device === phoneId)?.access
+  const phoneHost = host => phone.remoteTasks().find(item => item.device === host)
+  const canReply = host => phoneHost(host)?.tasks[0]?.canSend === true
+  await until(() => desktopMode(macId) === 'view' && phoneHost(macId)?.phoneAccessViaManager === 'view' &&
+    phoneHost(managerId)?.phoneAccessViaManager === 'view', 'phone access settings on both desktops')
+  assert.equal(desktopMode(managerId), 'view')
+
+  await manager.setHostPhoneAccess(macId, phoneId, true)
+  await until(() => desktopMode(macId) === 'chat' && canReply(macId), 'phone replies on the paired Mac')
+  assert.equal(desktopMode(managerId), 'view')
+  assert.equal(canReply(managerId), false)
+  await assert.rejects(manager.act(macId, { what: 'update-host', version: '0.1.0-beta.37', mode: 'now' }), /host update is unavailable/)
+
+  await manager.setHostPhoneAccess(managerId, phoneId, true)
+  await until(() => phoneHost(managerId)?.phoneAccessViaManager === 'chat', 'phone permission on the managing PC')
+  assert.equal(desktopMode(managerId), 'chat')
+  assert.equal(manager.state().actOnThis, false)
+  assert.equal(canReply(managerId), false)
+  await manager.setActOnThis(true)
+  await until(() => canReply(managerId), 'phone replies while remote actions are on')
+
+  await manager.setHostPhoneAccess(macId, phoneId, false)
+  await until(() => phoneHost(macId)?.phoneAccessViaManager === 'view' && !canReply(macId), 'the Mac to revoke phone replies')
+  assert.equal(canReply(managerId), true)
+  assert.equal(desktopMode(managerId), 'chat')
 })
 
 test('new devices are view-only on a host that allows remote actions', async () => {

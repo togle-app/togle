@@ -1385,7 +1385,7 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
           ...(note.phoneReports === true && typeof note.agentUsage === 'boolean' ? { agentUsage: note.agentUsage } : {}),
-          ...(pass.role === 'server' && note.phoneReports === true && isPhoneAccessLevel(note.phoneAccessViaManager)
+          ...(note.phoneReports === true && isPhoneAccessLevel(note.phoneAccessViaManager)
             ? { phoneAccessViaManager: note.phoneAccessViaManager } : {}),
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
           ...(note.phoneReports === true && note.chatFollow === true ? { chatFollow: true } : {}),

@@ -26,7 +26,7 @@ export interface ReachDevice {
   updateRequired?: boolean
   /** The Linux host's own build and its signed update offer. */
   update?: HostUpdateStatus
-  /** Access to this server, reported only to its managing computer. */
+  /** Phone access on this host, available locally and to its authorized managing computer. */
   phoneAccess?: HostPhoneAccess[]
   /** Whether this managing computer shows approval notifications for the paired host. */
   notifications?: boolean
@@ -176,7 +176,7 @@ export interface DeviceTasks {
   /** An opted-in host can send recent phone session activity and usage on request. */
   phoneReports?: boolean
   phoneAccess?: HostPhoneAccess[]
-  /** This phone's access when the server lets the managing computer change it. */
+  /** This phone's access when the host lets the managing computer change it. */
   phoneAccessViaManager?: PhoneAccessLevel
   /** The host can refresh the phone's recent Chat page by cursor. */
   phoneChatChanges?: true
