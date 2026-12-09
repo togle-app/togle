@@ -1,0 +1,80 @@
+name: iOS Simulator
+
+on:
+  push:
+    branches: [build]
+    paths:
+      - .github/workflows/ios-simulator.yml
+      - .nvmrc
+      - mobile/Gemfile
+      - mobile/ios/**
+      - mobile/package.json
+      - mobile/package-lock.json
+      - mobile/scripts/bundle-ios.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Install CocoaPods and native dependencies
+        working-directory: mobile/ios
+        run: |
+          bundle config set --local path vendor/bundle
+          bundle install --jobs 4 --retry 2
+          bundle exec pod install
+      - name: Build the release app for iPhone Simulator
+        working-directory: mobile/ios
+        run: |
+          xcodebuild -workspace Togle.xcworkspace -scheme Togle -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/togle-ios" build
+      - name: Launch Togle in the simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | node -e '
+            const { devices } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            const phone = Object.entries(devices)
+              .filter(([runtime]) => runtime.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+              .flatMap(([, phones]) => phones)
+              .find(phone => phone.isAvailable && phone.name.startsWith("iPhone"))
+            if (!phone) throw new Error("No iPhone simulator is available.")
+            process.stdout.write(phone.udid)
+          ')
+          app="$RUNNER_TEMP/togle-ios/Build/Products/Release-iphonesimulator/Togle.app"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          launch=$(xcrun simctl launch "$device" app.togle.mobile)
+          printf '%s\n' "$launch"
+          sleep 5
+          if ! kill -0 "${launch##*: }"; then
+            xcrun simctl spawn "$device" log show --last 1m --style compact --predicate 'process == "Togle"'
+            exit 1
+          fi
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/togle-ios-launch.png"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Togle-iOS-Simulator.zip"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Togle-iOS-Simulator
+          path: |
+            ${{ runner.temp }}/Togle-iOS-Simulator.zip
+            ${{ runner.temp }}/togle-ios-launch.png
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
