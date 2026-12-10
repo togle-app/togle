@@ -94,7 +94,8 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
       assert.equal('name' in member, false)
       assert.equal('presence' in member, false)
       assert.ok(signed(owner.sign, 'togle-courier-roster-pass-v1\n' + payload, signature))
-      assert.ok(member.issuedAt <= now() && member.expiresAt > now(), 'the presented pass is current')
+      // As the Worker does: the clock that issued the pass may run up to a minute ahead of the relay's.
+      assert.ok(member.issuedAt <= now() + 60_000 && member.expiresAt > now(), 'the presented pass is current')
       attempted.push(member.kind)
       if (member.kind === 'server') {
         serverRegistrations.push(body.serverRegistration)

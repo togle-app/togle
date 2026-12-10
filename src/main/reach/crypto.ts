@@ -11,6 +11,7 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign as signData, timingSafeEqual, verify as verifyData, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto'
 import { ristretto255, ristretto255_hasher } from '@noble/curves/ed25519.js'
 import { canonical } from '@shared/canonical-json'
+import { CLOCK_AHEAD_MS } from '@shared/reach-time'
 
 export { canonical }
 
@@ -192,7 +193,7 @@ export function passHolds(pass: Pass, issuers: Pick<Pass, 'device' | 'sign' | 'r
   const issuer = issuers.find((entry) => entry.device === pass.issuer && entry.role === 'computer')
   return !!issuer && pass.v === 1 && Number.isFinite(pass.issuedAt) && Number.isFinite(pass.expiresAt)
     && pass.expiresAt > pass.issuedAt && pass.expiresAt <= pass.issuedAt + PASS_DAYS * 86_400_000
-    && now >= pass.issuedAt - 60_000 && now < pass.expiresAt
+    && now >= pass.issuedAt - CLOCK_AHEAD_MS && now < pass.expiresAt
     && pass.device === deviceId(pass.sign, pass.agree) && signedBy(issuer.sign, 'togle-reach-pass', body, signature)
 }
 

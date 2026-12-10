@@ -1,5 +1,6 @@
-// Adding a device by invitation over the Cloudflare test relay: a wrong secret adds nothing, and a connection that drops while the
-// managing computer is asked to approve a device dismisses that approval; the next invitation works.
+// Adding a device by invitation over the Cloudflare test relay: a wrong secret adds nothing, a connection that drops while the
+// managing computer is asked to approve a device dismisses that approval and the next invitation works, and clocks that differ by
+// seconds between the devices and the relay do not stop a device from being added or from keeping its place.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { WRONG_INVITATION } from './.build/togle.mjs'
@@ -47,4 +48,56 @@ test('a connection that drops while a device waits for approval dismisses the ap
   await until(() => managing.state().adding?.stage === 'confirm', 'the replacement approval prompt')
   await managing.confirmAdd(managing.state().adding.device)
   await until(() => host.state().standing === 'member', 'the host to join after approval')
+})
+
+// A person's devices and the relay never agree on the time to the second. A pass counts from a little before its issuer's clock
+// says it starts, in every place a pass is checked: the device's own pass, the relay pass that comes with it, and the relay.
+const DAY = 86_400_000
+
+async function groupWithClocks(t, { managing: managingClock = () => Date.now(), relay: relayClock = () => Date.now() } = {}) {
+  const world = await cloudflareWorld(t, { now: relayClock })
+  const managing = await world.device('Managing PC', 'computer', { account: signedIn('token-clocks'), now: managingClock })
+  await managing.connectAccount()
+  await until(() => managing.state().connection === 'on', 'the device group')
+  return { ...world, managing }
+}
+
+for (const [kind, label] of [['phone', 'a phone'], ['computer', 'a computer'], ['server', 'a Linux host']]) {
+  test(`${label} whose clock runs behind the managing computer’s is added and connects`, async t => {
+    const { device, add, managing } = await groupWithClocks(t)
+    const late = await device('Late clock', kind, { now: () => Date.now() - 30_000 })
+    await add(managing, late)
+    await until(() => late.state().link === 'member', 'the device to connect with its new pass')
+    assert.equal(late.state().needsInvitation ?? false, false)
+    assert.equal(late.state().problem, undefined)
+  })
+}
+
+test('a managing computer whose clock runs ahead of the relay’s starts its group and adds a device that connects', async t => {
+  const { device, add, managing } = await groupWithClocks(t, { managing: () => Date.now() + 20_000 })
+  const phone = await device('Phone', 'phone')
+  await add(managing, phone)
+  await until(() => phone.state().link === 'member', 'the phone to connect with a pass the relay sees as starting in 20 seconds')
+  assert.equal(phone.state().needsInvitation ?? false, false)
+})
+
+test('a renewed pass reaches a device whose clock runs behind, and the device keeps its place', async t => {
+  // Every clock moves on three days together, so the managing computer renews the passes. By then the phone's is 30 seconds behind.
+  let passed = 0, behind = 0
+  const { relay, device, add, managing } = await groupWithClocks(t, { managing: () => Date.now() + passed, relay: () => Date.now() + passed })
+  const phone = await device('Phone', 'phone', { now: () => Date.now() + passed - behind })
+  await add(managing, phone)
+  await until(() => phone.state().link === 'member' && managing.state().devices.some(peer => peer.name === 'Phone' && peer.online), 'the phone online')
+  const phoneId = phone.state().me.device
+  const before = managing.book.get(phoneId).issuedAt
+  passed = 3 * DAY
+  behind = 30_000
+  await managing.renew()
+  assert.ok(managing.book.get(phoneId).issuedAt > before, 'the managing computer renewed the phone’s pass')
+  await until(() => phone.book.get(phoneId).issuedAt > before, 'the renewed pass to reach the phone')
+  assert.equal(phone.state().needsInvitation ?? false, false, 'the phone still holds a relay pass that matches its pass')
+  // Its next connection is admitted with the renewed pass.
+  relay.dropAll()
+  await until(() => phone.state().link === 'member' && managing.state().devices.some(peer => peer.name === 'Phone' && peer.online), 'the phone to reconnect')
+  assert.equal(phone.state().needsInvitation ?? false, false)
 })

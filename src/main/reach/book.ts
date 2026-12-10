@@ -1,7 +1,7 @@
 // The group: which devices are this person's, what each may do, and which were removed. Every device keeps its own copy
 // and verifies passes and removals against the original managing computer’s pinned key.
 import { isDeviceId } from '@shared/courier-protocol'
-import { RENEW_WITHIN_MS } from '@shared/reach-time'
+import { CLOCK_AHEAD_MS, RENEW_WITHIN_MS } from '@shared/reach-time'
 import { recoveryAnchor, verifiesGroupRecovery, verifiesRecoveryNotice, type GroupRecoveryProof, type RecoveryAnchor } from '@shared/reach-recovery'
 import { deviceId, issuePass, passHolds, signWith, signedBy, type DeviceKeys, type Identity, type Pass, type PresenceKey, type Role } from './crypto'
 
@@ -204,7 +204,7 @@ export class Book {
       || !Array.isArray(incoming.members) || !Array.isArray(incoming.removed)) return false
     let changed = this.pinRecovery(incoming.recovery)
     for (const removal of incoming.removed) {
-      if (!isRemoval(removal) || !Number.isFinite(removal.at) || removal.at > now + 60_000 || now - removal.at > REMOVAL_KEEP_MS
+      if (!isRemoval(removal) || !Number.isFinite(removal.at) || removal.at > now + CLOCK_AHEAD_MS || now - removal.at > REMOVAL_KEEP_MS
         || !this.manages(removal.by) || this.manages(removal.device)) continue
       const known = this.removed.get(removal.device)
       if (known && known.at >= removal.at) continue

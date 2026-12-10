@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto'
 import { isDeviceId, isKey, type DeviceKind } from './courier-protocol'
+import { CLOCK_AHEAD_MS } from './reach-time'
 export { cloudflareInviteCode, isCloudflareInvite, readCloudflareInvite } from './reach-invitation'
 
 export const CLOUDFLARE_RELAY = 'wss://togle-courier.togle.app/v1'
@@ -37,7 +38,10 @@ export function issueRelayPass(identity: SigningDevice, account: string, member:
   return { account, pass: payload + '.' + signRelayText(identity, ROSTER_PURPOSE + '\n' + payload) }
 }
 
-/** Checks the relay pass received inside the encrypted book against the pinned owner and local device. */
+/**
+ * Checks the relay pass received inside the encrypted book against the pinned owner and local device. It carries the times of
+ * the device's own pass and holds from the same moment (passHolds).
+ */
 export function acceptRelayPass(value: unknown, owner: DeviceKeys, member: Member, now: number): RelayPass | undefined {
   if (!value || typeof value !== 'object') return
   const { account, pass } = value as Partial<RelayPass>
@@ -50,7 +54,7 @@ export function acceptRelayPass(value: unknown, owner: DeviceKeys, member: Membe
     const claim = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
     if (claim.account === account && claim.owner === owner.device && claim.device === member.device &&
         claim.sign === member.sign && claim.agree === member.agree && claim.kind === member.role &&
-        Number.isSafeInteger(claim.issuedAt) && claim.issuedAt <= now &&
+        Number.isSafeInteger(claim.issuedAt) && claim.issuedAt <= now + CLOCK_AHEAD_MS &&
         Number.isSafeInteger(claim.expiresAt) && claim.expiresAt > now &&
         claim.issuedAt === member.issuedAt && claim.expiresAt === member.expiresAt &&
         claim.expiresAt - claim.issuedAt <= 7 * 86_400_000) return { account, pass }

@@ -6,7 +6,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, openReachNote, pairKey, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
+  CLOCK_AHEAD_MS, Cpace, acceptRelayPass, actText, canonical, deviceId, issuePass, issueRelayPass, lock, lockBytes, makeIdentity, normalCode, openReachNote, pairKey, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
 } = await import('./.build/togle.mjs')
 
 test('each device makes its own keys, and its id follows from them', () => {
@@ -84,6 +84,22 @@ test('passes: signed by a computer of the group, for a week, for the keys they n
   const byServer = issuePass(server, { ...publicKeys(phone), name: 'Phone', role: 'phone' }, now)
   assert.equal(passHolds(byServer, issuers, now), false, 'a server never adds a device')
   assert.equal(passHolds(pass, [], now), false, 'an issuer this device does not trust signs nothing')
+})
+
+test('a pass and the relay pass that comes with it hold from the same moment, a minute before their issuer’s clock says', () => {
+  const computer = makeIdentity(), phone = makeIdentity()
+  const issuedAt = Date.UTC(2026, 10, 12, 18)
+  const owner = issuePass(computer, { ...publicKeys(computer), name: 'PC', role: 'computer' }, issuedAt)
+  const pass = issuePass(computer, { ...publicKeys(phone), name: 'Phone', role: 'phone' }, issuedAt)
+  const relayPass = issueRelayPass(computer, 'account', pass)
+  // The checking device's clock runs this far behind the clock that issued them.
+  for (const [behind, holds] of [[0, true], [5_000, true], [CLOCK_AHEAD_MS, true], [CLOCK_AHEAD_MS + 1, false], [3_600_000, false]]) {
+    const now = issuedAt - behind
+    assert.equal(passHolds(pass, [owner], now), holds, `the pass, ${behind} ms early`)
+    assert.equal(acceptRelayPass(relayPass, owner, pass, now) !== undefined, holds, `the relay pass, ${behind} ms early`)
+  }
+  assert.equal(acceptRelayPass(relayPass, owner, pass, pass.expiresAt), undefined, 'neither outlives the week')
+  assert.equal(passHolds(pass, [owner], pass.expiresAt), false)
 })
 
 test('proofs: an Allow from another device holds for that command, from that device, in the last minute', () => {

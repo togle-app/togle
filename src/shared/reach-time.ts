@@ -3,6 +3,12 @@ export const REQUEST_TIME_ERROR = 'This request arrived outside its time window.
 /** Renew a week-long pass early so a device has several days to receive the new pass. */
 export const RENEW_WITHIN_MS = 5 * 86_400_000
 
+/**
+ * How far ahead of this device's clock the clock that signed a pass or a removal may run. A person's devices and the relay
+ * differ by seconds, so what one of them signs now can look to another as if it starts in a moment.
+ */
+export const CLOCK_AHEAD_MS = 60_000
+
 export const RELAY_RETRY_DELAYS = [1_000, 2_000, 5_000, 10_000, 12_500]
 export const CLOUDFLARE_RETRY_DELAYS = [250, ...RELAY_RETRY_DELAYS.slice(1)]
 export const RELAY_HANDSHAKE_TIMEOUT_MS = 15_000
