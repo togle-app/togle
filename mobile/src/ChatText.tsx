@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { decodeHTML } from 'entities';
 import { Lexer, type Token, type Tokens } from 'marked';
+import { externalUrl } from '../../src/shared/links';
 import { useTheme } from './ui';
 
 function parseChat(text: string) {
@@ -19,13 +20,10 @@ function parseChat(text: string) {
   }
 }
 
+/** A web address the desktop would open too. Mail and file links remain text on the phone. */
 function webAddress(value: string) {
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'https:' || url.protocol === 'http:') return url.href;
-  } catch {
-    // File links remain text on the phone.
-  }
+  const url = externalUrl(value);
+  return url?.startsWith('http') ? url : undefined;
 }
 
 /** Use the desktop's Markdown grammar and render it as selectable native text. */

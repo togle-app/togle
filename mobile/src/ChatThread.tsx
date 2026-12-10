@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, StyleSheet, Text, View } from 'react-native';
+import { splitQuote } from '../../src/shared/quote';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
@@ -30,12 +31,6 @@ const clock = new Intl.DateTimeFormat(undefined, {
 
 function timeOf(at?: number): string {
   return at && at > 946_684_800_000 ? clock.format(at) : '';
-}
-
-function splitQuote(message: string) {
-  const quoted = /^Replying to “([^”]+)”:? ?([\s\S]*)$/.exec(message.trim());
-  const reply = quoted?.[2].trim();
-  return quoted && reply ? { quote: quoted[1], reply } : undefined;
 }
 
 function placeAnswers(activity: PhoneActivity[], answers: Answer[]) {

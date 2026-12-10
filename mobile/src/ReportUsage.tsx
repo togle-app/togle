@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
 import { sameHistory, shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
+import { resetCountdown } from '../../src/shared/runner-usage';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport, PhoneUsage } from './phone-report';
 import { isAppVisible, refreshWhileVisible } from './refresh';
@@ -270,16 +271,6 @@ export function usePhoneReportState(
     earlierProblem: share && (earlierState === 'request-time' ? REQUEST_TIME_ERROR :
       earlierState === 'unavailable' ? 'Could not load earlier messages.' : undefined),
   };
-}
-
-function resetCountdown(at: number, now = Date.now()): string {
-  const minutes = Math.ceil((at - now) / 60_000);
-  if (minutes <= 0) return 'reset due';
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-  if (days) return `resets in ${days}d ${hours % 24}h`;
-  if (hours) return `resets in ${hours}h ${minutes % 60}m`;
-  return `resets in ${minutes}m`;
 }
 
 export function UsageReadings({
