@@ -19,7 +19,7 @@ test('an invitation with a wrong secret adds nothing', async t => {
   await until(() => managing.state().adding?.stage === 'failed', 'the computer to give up')
   assert.equal(managing.state().adding.message, WRONG_CODE)
   assert.equal(phone.state().standing, 'alone')
-  assert.equal(phone.state().problem, 'Could not finish pairing. Show a new QR code on your computer.')
+  await until(() => phone.state().problem === 'Could not finish pairing. Show a new QR code on your computer.', 'the phone to say why')
   assert.equal(relay.members.has(phone.state().me.device), false, 'the relay never admitted it as a device of the group')
   assert.deepEqual(managing.state().devices.map(item => item.name), ['Pairing PC'])
   await assert.rejects(managing.confirmAdd(), /There is no device waiting/)
