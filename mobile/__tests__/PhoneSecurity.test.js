@@ -17,11 +17,11 @@ jest.mock('../device-core/link', () => ({
     constructor(code, message) { super(message); this.code = code; }
   },
 }));
-jest.mock('../device-core/crypto', () => ({
+jest.mock('../../src/main/reach/crypto', () => ({
   makeIdentity: () => ({ device: 'new' }), pairKey: () => new Uint8Array(),
   lock: (_key, from, to, note) => ({ from, to, note }), unlock: (_key, box) => box.note,
 }));
-jest.mock('../device-core/pairing', () => ({}));
+jest.mock('../../src/main/reach/pairing', () => ({}));
 
 test.each(['reach-identity', 'reach-acted'])('closing during the %s read prevents late initialization', async key => {
   const { Reach } = jest.requireActual('../device-core/reach');

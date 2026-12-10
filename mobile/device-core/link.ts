@@ -6,7 +6,7 @@ import WebSocket from 'ws'
 import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
 import { RecoveryWaiting } from '../../src/shared/reach-handoff'
-import { signWith, type Identity } from './crypto'
+import { signWith, type Identity } from '../../src/main/reach/crypto'
 import { watchConnection } from './connection-events.mjs'
 
 export type LinkState = 'off' | 'connecting' | 'guest' | 'member' | 'refused'

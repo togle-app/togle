@@ -36,7 +36,9 @@ const outputDir = process.argv.find(arg => arg.startsWith('--output-dir='))?.sli
 const output = outputDir ? path.resolve(outputDir) : path.join(root, 'src')
 await mkdir(output, { recursive: true })
 const aliases = {
-  '@shared/courier-protocol': path.join(root, '../src/shared/courier-protocol.ts'),
+  '@shared': path.join(root, '../src/shared'),
+  // The keys, device list and pairing come from the desktop's src/main/reach. They use the phone's copy of the curves.
+  '@noble/curves': path.join(root, 'node_modules/@noble/curves'),
   'node:crypto': path.join(core, 'native-crypto.mjs'),
   'node:events': path.join(core, 'platform.mjs'),
   'node:path': path.join(core, 'phone-path.mjs'),

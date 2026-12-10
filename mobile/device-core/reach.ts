@@ -28,10 +28,10 @@ import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
 import { decodePhoneReport, fillRecentReport, isPhoneReport, recentChatCursor, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent,
   type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../../src/shared/phone-report'
-import { issuePass, lock, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from './crypto'
-import { Book, isPass, type BookData } from './book'
+import { issuePass, lock, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from '../../src/main/reach/crypto'
+import { Book, isPass, type BookData } from '../../src/main/reach/book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
-import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from './pairing'
+import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from '../../src/main/reach/pairing'
 import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
 import { readTaskSnapshot } from './task-summaries'
 import {

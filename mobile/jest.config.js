@@ -5,7 +5,7 @@ module.exports = {
   testTimeout: 30000,
   setupFiles: ['<rootDir>/jest.setup.js'],
   moduleNameMapper: {
-    '^@shared/courier-protocol$': '<rootDir>/../src/shared/courier-protocol.ts',
+    '^@shared/(.*)$': '<rootDir>/../src/shared/$1',
   },
   transform: { '^.+\\.mjs$': 'babel-jest' },
   transformIgnorePatterns: [

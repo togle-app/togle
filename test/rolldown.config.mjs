@@ -1,10 +1,14 @@
 // Bundles the code under test for Node: the main-process modules (with a fake Electron), and the renderer's
 // voice activity detection and dictation capture.
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 const here = import.meta.dirname
 const shared = path.resolve(here, '../src/shared')
 const phone = path.resolve(here, '../mobile/device-core')
+// The phone build takes the curves from its own packages (mobile/scripts/configure.mjs). Where they are installed the
+// phone bundle under test does the same; elsewhere it uses the desktop's copy of the same version.
+const phoneCurves = path.resolve(here, '../mobile/node_modules/@noble/curves')
 
 export default [
   {
@@ -21,6 +25,7 @@ export default [
     external: ['ws'],
     resolve: { alias: {
       '@shared': shared,
+      ...(existsSync(phoneCurves) ? { '@noble/curves': phoneCurves } : {}),
       'node:crypto': path.join(phone, 'native-crypto.mjs'),
       './connection-events.mjs': path.join(here, 'phone-connection-events.mjs')
     } },

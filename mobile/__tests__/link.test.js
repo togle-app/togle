@@ -3,7 +3,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { AppState } from 'react-native';
 import { CourierLink } from '../device-core/link';
 
-jest.mock('../device-core/crypto', () => ({ signWith: () => 'signature' }));
+jest.mock('../../src/main/reach/crypto', () => ({ signWith: () => 'signature' }));
 jest.mock('@react-native-community/netinfo', () => ({ addEventListener: jest.fn() }));
 
 class Socket extends EventEmitter {
