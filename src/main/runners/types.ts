@@ -157,7 +157,7 @@ export interface Backend {
   reviewFolder?(folder: string, output?: (chunk: import('./terminal').TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle>
   /** Picks up a task that was started earlier, here or in the agent's own app. */
   resume(id: string, options?: ResumeOptions): Promise<TaskHandle>
-  takeOverSession?(info: TaskInfo, token: string, allowed: () => boolean): Promise<TaskHandle>
+  takeOverSession?(info: TaskInfo, token: string, allowed: () => boolean, fromPhone?: boolean): Promise<TaskHandle>
   /**
    * Picks up the tasks Togle ran before and that went on without it, and hands each to `adopt` as it appears: now, and later
    * whenever one of them asks something. Only for an agent whose tasks outlive Togle.

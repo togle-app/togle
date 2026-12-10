@@ -28,13 +28,17 @@ async function readObject(file: string): Promise<Record<string, unknown> | null>
   }
 }
 
+export function readClaudeJob(jobs: string, id: string): Promise<Record<string, unknown> | null> {
+  return readObject(path.join(jobs, id, claudeFormat.storage.jobStateFile))
+}
+
 /** Hide the old job record once its original conversation is available on its own. */
 export async function withoutStoppedAliases(home: string, rows: AgentRow[], saved: ReadonlySet<string>,
   jobs = path.join(home, claudeFormat.storage.jobDirectory)): Promise<AgentRow[]> {
   const running = new Set(rows.filter(row => row.pid).map(row => row.sessionId))
   const aliases = (await Promise.all(rows.map(async row => {
     if (row.pid || row.state !== 'stopped' || !row.sessionId || !isJob(row) || saved.has(row.sessionId) || running.has(row.sessionId)) return
-    const job = claudeFormat.read.job(await readObject(path.join(jobs, row.id, claudeFormat.storage.jobStateFile)))
+    const job = claudeFormat.read.job(await readClaudeJob(jobs, row.id))
     const resumed = text(job.resumeSessionId)
     if (job.state === 'stopped' && job.interactiveLineage === true && job.sessionId === row.sessionId &&
       resumed && resumed !== row.sessionId && (running.has(resumed) || saved.has(resumed))) return { row, session: row.sessionId }
@@ -79,7 +83,7 @@ export async function withShells(home: string, rows: AgentRow[], jobs = path.joi
       try {
         const native = row.status === 'busy' ? await readObject(path.join(home, claudeFormat.storage.registryDirectory, `${row.pid}.json`)) : null
         const registry = native && claudeFormat.read.registry(native)
-        const job = isJob(row) ? await readObject(path.join(jobs, row.id, claudeFormat.storage.jobStateFile)) : null
+        const job = isJob(row) ? await readClaudeJob(jobs, row.id) : null
         const tempo = text(claudeFormat.read.job(job).tempo)
         const shells = shellsOf(job)
         const monitors = monitorsOf(job)

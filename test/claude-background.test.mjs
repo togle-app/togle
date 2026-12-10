@@ -219,6 +219,8 @@ test('remote handoff resumes saved, idle and working background Claude sessions'
     const stoppedOffer = T.claudeHandoffOffer(stoppedTask)
     assert.equal(stoppedOffer.kind, 'saved')
     assert.equal(stoppedOffer.needsTerminal, true)
+    assert.deepEqual(await backend.handoffOffer(stoppedTask, true), stoppedOffer)
+    await assert.rejects(hub.takeOverFromDevice(stoppedTask, stoppedOffer.token, () => true, true), /session changed/)
     await hub.takeOverFromDevice(stoppedTask, stoppedOffer.token, () => true)
     assert.equal((await hub.detail(stoppedTask.key)).task.job, stopped.screen.job)
     await until(() => alive(job(home, stopped.screen.job).pid), 'the original stopped job to resume')
@@ -246,6 +248,76 @@ test('remote handoff resumes saved, idle and working background Claude sessions'
     assert.equal((await hub.detail(active.key)).task.mine, true)
     assert.equal(readdirSync(path.join(home, 'jobs')).length, 4, 'all handoffs kept the original session')
   } finally {
+    await hub.dispose()
+  }
+})
+
+test('phone continuation reopens a stopped Togle Claude job with its original settings and Chat', {
+  skip: process.platform !== 'linux', timeout: 45_000
+}, async () => {
+  const folder = scratch()
+  const saved = { id: '5ba73016-141f-4dab-9679-f72dfec697ab', title: 'Saved Togle conversation', cwd: folder, updatedAt: Date.now() }
+  const flags = ['--model', 'sonnet', '--permission-mode', 'default']
+  const first = claude({ backend: { stored: async () => [saved] } })
+  const original = await first.backend.resume(saved.id, { folder, asks: true, flags })
+  const jobId = original.screen.job
+  await connected(original)
+  await first.backend.close()
+  const { home, keep } = first
+  const settings = job(home, jobId).settings
+  execFileSync(process.execPath, [fakeBg, 'stop', jobId], { env: { ...process.env, FAKE_CLAUDE_HOME: home } })
+  await until(() => !alive(job(home, jobId).pid), 'the original worker to exit')
+
+  const jobsFolder = scratch()
+  const stateFile = path.join(jobsFolder, jobId, 'state.json')
+  mkdirSync(path.dirname(stateFile))
+  const writeState = options => writeFileSync(stateFile, JSON.stringify({
+    sessionId: saved.id, resumeSessionId: saved.id, cwd: folder, state: 'stopped', respawnFlags: ['--settings', settings, ...options]
+  }))
+  writeState(flags)
+  const checking = Promise.withResolvers(), release = Promise.withResolvers()
+  let pause = true
+  const { backend } = claude({ home, keep, env: { FAKE_CLAUDE_SAVED_OPTIONS: '1' }, backend: {
+    jobsFolder, stored: async () => [saved], written: async () => {
+      if (pause) {
+        checking.resolve()
+        await release.promise
+      }
+      return saved.updatedAt
+    }
+  } })
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  try {
+    const task = (await hub.list()).find(item => item.id === saved.id)
+    assert.equal(task.mine, false)
+    assert.equal(task.job, jobId)
+    const desktop = await backend.handoffOffer(task, false)
+    assert.equal(desktop.needsTerminal, true)
+    const phone = await backend.handoffOffer(task, true)
+    assert.deepEqual(phone, { kind: 'saved', token: desktop.token })
+    const resume = hub.takeOverFromDevice(task, phone.token, () => true, true)
+    const refused = assert.rejects(resume, /session changed/)
+    await Promise.race([checking.promise, resume])
+    writeState(['--permission-mode', 'bypassPermissions'])
+    release.resolve()
+    await refused
+    assert.equal(alive(job(home, jobId).pid), false)
+    assert.equal((await backend.handoffOffer(task, true)).needsTerminal, true)
+
+    pause = false
+    writeState(flags)
+    await hub.takeOverFromDevice(task, phone.token, () => true, true)
+    const continued = (await hub.detail(task.key)).task
+    assert.equal(continued.mine, true)
+    assert.equal(continued.id, task.id)
+    assert.equal(continued.job, jobId)
+    await until(() => alive(job(home, jobId).pid), 'the original worker to resume')
+    await hub.sendFromPhone(task.key, 'reply from the phone')
+    assert.ok(job(home, jobId).heard.includes('reply from the phone'))
+    assert.deepEqual(job(home, jobId).args.slice(-flags.length), flags)
+    assert.deepEqual(readdirSync(path.join(home, 'jobs')), [`${jobId}.json`])
+  } finally {
+    release.resolve()
     await hub.dispose()
   }
 })

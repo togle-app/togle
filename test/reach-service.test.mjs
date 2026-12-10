@@ -1991,13 +1991,13 @@ test('continuing a saved Claude session offers its folder review to the requesti
   assert.equal(task.mine, true)
 })
 
-test('a phone can continue a saved Claude session and reply using the existing grants', async t => {
+test('a phone can continue a saved Claude job through Chat using the existing grants', async t => {
   const relay = await fakeCourier({ tokens: new Map([['phone-continue', 'phone-continue']]) })
   t.after(() => relay.close())
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-continue-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const task = { key: 'claude:saved', id: 'saved', runner: 'claude', agent: 'Claude Code', title: 'Saved conversation', folder,
-    state: 'idle', updatedAt: Date.now(), mine: false, commandsRunning: false, line: '', pending: [] }
+    state: 'idle', job: 'f0a1c550', updatedAt: Date.now(), mine: false, commandsRunning: false, line: '', pending: [] }
   const active = { ...task, key: 'claude:active', id: 'active', state: 'working' }
   const tasks = new Tasks()
   tasks.tasks = [task, active]
@@ -2010,9 +2010,10 @@ test('a phone can continue a saved Claude session and reply using the existing g
   let pause = false
   let folderTrusted = false
   tasks.terminalHandoff = {
-    offer: item => item.mine ? undefined : item.key === active.key
-      ? { kind: 'terminal', token: activeToken, interrupts: true } : { kind: 'saved', token },
-    takeOver: async (item, received, allowed) => {
+    offer: async (item, fromPhone) => item.mine ? undefined : item.key === active.key
+      ? { kind: 'terminal', token: activeToken, interrupts: true } : { kind: 'saved', token, ...(!fromPhone && { needsTerminal: true }) },
+    takeOver: async (item, received, allowed, fromPhone) => {
+      assert.equal(fromPhone, true)
       assert.equal(item.key, task.key)
       assert.equal(received, token)
       if (pause) {
@@ -2045,6 +2046,8 @@ test('a phone can continue a saved Claude session and reply using the existing g
   await assert.rejects(phone.act(hostId, resume), /no longer available/)
   await host.setChatAccess(phoneId, true)
   await until(() => shared(task.key)?.handoff?.token === token, 'saved session available to continue')
+  assert.deepEqual(shared(task.key).handoff, { kind: 'saved', token })
+  assert.equal(shared(task.key).remoteTerminal, undefined)
   assert.equal(shared(active.key).handoff, undefined)
   await assert.rejects(phone.act(hostId, { ...resume, task: active.key, token: activeToken, interrupt: true }), /Continue this session on its host/)
   await assert.rejects(phone.act(hostId, reply), /Continue this conversation/)

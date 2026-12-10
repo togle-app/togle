@@ -22,7 +22,7 @@ import { claudeChange, claudeConversation, claudeLastSaid, claudeModel, claudePi
 import { claudeHasSession, claudeHomes, claudeWrittenAt } from './claude-transcripts'
 import { HookServer, type HookTarget } from './claude-hooks'
 import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRow, type JobContext, type JobRow } from './claude-job'
-import { withoutStoppedAliases, withShells } from './claude-registry'
+import { readClaudeJob, withoutStoppedAliases, withShells } from './claude-registry'
 import { claudeFormat, claudeHome } from './session-formats/claude'
 import { compactLine } from './session-text'
 import { list, rec } from './jsonrpc'
@@ -489,11 +489,39 @@ export class ClaudeBackend implements Backend {
     return kept ? undefined : 'This Claude Code has not had a message yet, so there is no conversation to open here. It was left as it is.'
   }
 
+  async handoffOffer(info: TaskInfo, fromPhone: boolean): Promise<SessionHandoff | undefined> {
+    const offer = claudeHandoffOffer(info)
+    if (fromPhone && offer?.needsTerminal && offer.kind === 'saved' && offer.token && await this.phoneJobKey(info)) {
+      return { kind: 'saved', token: offer.token }
+    }
+    return offer
+  }
+
+  /** A stopped job is safe for Chat if it will reopen with the host's approval hook and standard permissions. */
+  private async phoneJobKey(info: TaskInfo): Promise<string | undefined> {
+    const { keep, jobsFolder } = this.options
+    const known = info.job ? this.known.get(info.job) : undefined
+    if (!keep || !jobsFolder || info.state === 'failed' || !known?.key || !known.asks ||
+        known.id !== info.id || known.folder !== info.folder) return
+    const record = claudeFormat.read.job(await readClaudeJob(jobsFolder, known.job))
+    if (record.sessionId !== info.id || record.cwd !== info.folder ||
+        (record.resumeSessionId != null && record.resumeSessionId !== info.id)) return
+    const [flag, settings, ...options] = list(record.respawnFlags)
+    if (flag !== '--settings' || settings !== path.join(keep, 'hooks', known.key + '.json') || options.length % 2 !== 0) return
+    let standardMode = false
+    for (let i = 0; i < options.length; i += 2) {
+      const option = options[i], value = options[i + 1]
+      if (option === '--permission-mode' && value === 'default') standardMode = true
+      else if ((option !== '--model' && option !== '--effort') || typeof value !== 'string' || !/^\w[\w.:[\]-]*$/.test(value)) return
+    }
+    if (standardMode) return known.key
+  }
+
   /** A confirmed remote handoff or continuation of a shared Claude session. */
-  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean): Promise<TaskHandle> {
+  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean, fromPhone = false): Promise<TaskHandle> {
     const changed = () => new Error('This Claude session changed. Check it and confirm the handoff again.')
     const offer = claudeHandoffOffer(info)
-    if (offer?.token !== token || !allowed()) throw changed()
+    if (offer?.token !== token || !allowed() || (fromPhone && (offer.kind !== 'saved' || offer.interrupts))) throw changed()
     const folder = await fs.realpath(info.folder)
     await this.ready()
     const context = await this.context()
@@ -543,8 +571,13 @@ export class ClaudeBackend implements Backend {
       checkAccess()
       if (info.job) {
         const existing = original(remaining)
-        if (!existing || (expectedPid && existing.pid !== expectedPid)) throw changed()
+        if (!existing || (expectedPid && existing.pid !== expectedPid) ||
+            (fromPhone && (existing.pid || existing.waitingFor || existing.state === 'failed'))) throw changed()
         await this.prepareHook(existing.id)
+        if (fromPhone) {
+          const key = await this.phoneJobKey(info)
+          if (!key || this.listeningKey(existing) !== key) throw changed()
+        }
         checkAccess()
         const opened = this.jobs.get(existing.id)
         const task = opened ?? this.make(context, existing, { id: info.id, key: this.listeningKey(existing), title: info.title, folder })
@@ -724,8 +757,7 @@ export class ClaudeBackend implements Backend {
   private async recoverSavedJob(task: ClaudeJob, row: JobRow, checkAccess?: () => void): Promise<void> {
     const { jobsFolder, keep } = this.options
     if (!jobsFolder || !keep || !row.sessionId || !row.cwd) return
-    const record = rec(await fs.readFile(path.join(jobsFolder, row.id, 'state.json'), 'utf8')
-      .then(raw => JSON.parse(raw) as unknown).catch(() => undefined))
+    const record = claudeFormat.read.job(await readClaudeJob(jobsFolder, row.id))
     if (record.sessionId !== row.sessionId || record.cwd !== row.cwd) return
     const [flag, settings, ...mode] = list(record.respawnFlags)
     if (flag !== '--settings' || typeof settings !== 'string' ||

@@ -125,6 +125,10 @@
         "resumeSessionId": "resumeSessionId",
         "interactiveLineage": "interactiveLineage",
         "sessionId": "sessionId",
+        "cwd": "cwd",
+        "respawnFlags": "respawnFlags",
+        "inFlight": "inFlight",
+        "detail": "detail",
         "state": "state",
         "tempo": "tempo",
         "fan": "fan"

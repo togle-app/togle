@@ -89,8 +89,8 @@ export interface ReachTasks {
   phoneMessage?(key: string, text: string, quote?: string): Promise<PhoneDelivery>
   phoneQueue?(key: string, revision: string, action: 'send' | 'remove', index?: number): Promise<void>
   terminalHandoff?: {
-    offer(task: TaskView): SessionHandoff | undefined
-    takeOver(task: TaskView, token: string, allowed: () => boolean): Promise<void>
+    offer(task: TaskView, fromPhone: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
+    takeOver(task: TaskView, token: string, allowed: () => boolean, fromPhone: boolean): Promise<void>
   }
   terminal?(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal>
 }
@@ -3084,7 +3084,7 @@ export class Reach extends EventEmitter<{
       ? new Set(list.filter(task => task.mine && (task.terminal ||
         (task.screen && canOpenRemoteTaskScreen(task.runner, task.state, task.setup)))).map(task => task.key))
       : undefined
-    for (const task of tasks) {
+    await Promise.all(tasks.map(async task => {
       if (task.mine) {
         if (phoneControls) {
           task.canRefuse = false
@@ -3092,21 +3092,21 @@ export class Reach extends EventEmitter<{
           task.canStop = desktopChat && chatAllowed
         }
         if (terminals?.has(task.key)) task.remoteTerminal = true
-        continue
+        return
       }
       if (this.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
       const local = localByKey?.get(task.key)
-      const offer = local && terminalHandoff?.offer(local)
+      const offer = local && await terminalHandoff?.offer(local, phone)
       if (phone) {
         const token = phoneContinueToken(offer)
         if (token) task.handoff = { kind: 'saved', token }
-        continue
+        return
       }
-      if (offer?.needsTerminal && !terminalAllowed) continue
+      if (offer?.needsTerminal && !terminalAllowed) return
       if (offer) task.handoff = offer.kind === 'saved' && offer.token && local?.runner === 'claude' &&
         terminalAllowed && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
       if (offer?.kind === 'terminal' && offer.token && !offer.interrupts) task.takeOverToken = offer.token
-    }
+    }))
     const start = terminalAllowed ? await this.startOffer(pass.device) : undefined
     const receipts = receiptLookup && await receiptLookup
     if (!current() || canView !== this.canViewSessionsFrom(pass) || chatRole !== this.deviceAccessRole('chat', pass.device) ||
@@ -4120,7 +4120,7 @@ export class Reach extends EventEmitter<{
           this.connectedDevice(pass.device, 'computer') && (this.canHostTerminal(pass.device) || this.book?.manages(pass.device) === true))
         if (!allowed() || !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'This terminal session is no longer available for handoff.')
-        const offer = handoff.offer(task)
+        const offer = await handoff.offer(task, phoneContinuation)
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
         if (phoneContinuation && (act.interrupt !== undefined || phoneContinueToken(offer) !== act.token))
           return answer(false, 'Continue this session on its host.')
@@ -4130,7 +4130,7 @@ export class Reach extends EventEmitter<{
           return answer(false, 'Confirm that you want to stop the current turn and take control.')
         const reviewKey = `${pass.device}:${act.token}`
         try {
-          await handoff.takeOver(task, act.token, canOpen)
+          await handoff.takeOver(task, act.token, canOpen, phoneContinuation)
         } catch (error) {
           if (phoneContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
             throw new Error('Continue this session from your managing computer to review the folder, then reply here.')
