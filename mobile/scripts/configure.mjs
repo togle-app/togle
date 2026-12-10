@@ -21,9 +21,9 @@ function address(value, secure, plain, service) {
   return service === 'account' ? url.origin : url.href
 }
 const accountUrl = address(process.env.TOGLE_ACCOUNT_SUPABASE_URL, 'https:', 'http:', 'account')
-const cloudflareOnly = !development
-const relay = cloudflareOnly ? (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
-  : address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay')
+// Every build speaks the Cloudflare relay's protocol. A development build can name another relay that does.
+const cloudflareOnly = true
+const relay = development ? address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay') : (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
 const publishableKey = (process.env.TOGLE_ACCOUNT_SUPABASE_KEY || '').trim()
 if (!!accountUrl !== !!publishableKey) throw new Error('Set both account settings.')
 let publicKey = /^sb_publishable_[a-zA-Z0-9_-]+$/.test(publishableKey)

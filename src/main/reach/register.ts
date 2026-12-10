@@ -12,14 +12,14 @@ import { readSecret, writeSecret } from '../storage'
 import { DEVICE_ACCESS_FILES, Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
 import { betaBuild } from '../release-channel'
-import { cloudflareRelayUrl, hostedCloudflareRelay } from './cloudflare'
+import { hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
 import { OUTBOX_FILE } from '@shared/reply-outbox'
 import { DEVICE_SESSION_PEERS_FILE } from '@shared/device-sessions'
 import { START_RECEIPTS_FILE } from './start-receipts'
 
-export function reachConfig(): { courier: string; hostedBeta?: boolean } | undefined {
-  if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay, hostedBeta: true } : undefined
+export function reachConfig(): { courier: string } | undefined {
+  if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay } : undefined
   try {
     const url = new URL(process.env.TOGLE_COURIER ?? '')
     const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -97,16 +97,15 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   }
   const reach = new Reach({
     courier: config.courier,
-    cloudflareOnly: config.hostedBeta === true,
+    cloudflareOnly: true,
     timing: logReachTiming,
-    cloudflareRelay: config.hostedBeta ? undefined : cloudflareRelayUrl(process.env.TOGLE_CLOUDFLARE_RELAY ?? ''),
-    hostedBeta: config.hostedBeta,
+    hostedBeta: true,
     approveDeviceChange,
     store,
     kind: 'computer',
     attachmentFolder: app.getPath('userData'),
     // Two Togles tried on one computer would share its name: a development run can give each its own.
-    name: () => (!config.hostedBeta && process.env.TOGLE_DEVICE_NAME) || os.hostname(),
+    name: () => (!app.isPackaged && process.env.TOGLE_DEVICE_NAME) || os.hostname(),
     account,
     tasks: deps.tasks
   })
@@ -224,7 +223,6 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     return reach.remoteTerminal(text(device, 'The host', 40), request)
   })
   handle('reach:share-folder', async (choose, currentFolder) => {
-    if (!config.hostedBeta) throw new Error('Choose a shared folder in Togle Beta.')
     if (choose === false) await reach.setSharedFolder(null)
     else if (choose === 'current') {
       if (typeof currentFolder !== 'string') throw new Error('Choose a shared folder first.')

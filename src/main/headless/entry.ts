@@ -376,7 +376,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     })
     const host: Reach = reach = new Reach({
       courier,
-      cloudflareOnly: !localTest,
+      cloudflareOnly: true,
       timing: logReachTiming,
       name: () => os.hostname().slice(0, 60),
       store: storage,
