@@ -48,8 +48,8 @@ export function phoneChoices(request: PendingRequest): string[] | undefined {
   return options
 }
 
-/** The live question a paired controller can answer in the pilot. */
-export function pilotQuestion(task: TaskView): { id: string; kind: 'question'; question: string; choices: string[] } | undefined {
+/** The question a task waits on that another device can answer: one Codex question with choices that can be shown whole. */
+export function answerableQuestion(task: TaskView): { id: string; kind: 'question'; question: string; choices: string[] } | undefined {
   if (task.runner !== 'codex' || !task.mine || task.state !== 'waiting' || (task.terminal && !task.screen)) return
   for (const request of task.pending) {
     const choices = phoneChoices(request)
@@ -57,23 +57,9 @@ export function pilotQuestion(task: TaskView): { id: string; kind: 'question'; q
   }
 }
 
-/** A phone gets questions, with the existing task fields kept empty when they carry no phone information. */
-export function sharePhoneTasks(tasks: TaskView[]): RemoteTask[] {
-  return tasks
-    .flatMap((task): RemoteTask[] => {
-      const question = pilotQuestion(task)
-      if (!question) return []
-      return [{
-        key: task.key, title: clip(hideSecrets(task.title || 'A task'), 160), agent: 'Codex',
-        folder: '', state: 'waiting', line: '', pending: [question], mine: true, commandsRunning: false, updatedAt: 0
-      }]
-    })
-    .slice(0, 40)
-}
-
 /** A task as another device sees it. */
 export function shareTask(task: TaskView, offerChoices = false, chat = false, controls?: TerminalControls): RemoteTask {
-  const question = offerChoices ? pilotQuestion(task) : undefined
+  const question = offerChoices ? answerableQuestion(task) : undefined
   const managed = task.mine && (!task.terminal || task.screen)
   const yolo = managed ? task.yolo : undefined
   const line = task.pending.some(request => request.kind === 'command') ? hideCommandSecrets(task.line) : hideSecrets(task.line)
@@ -133,7 +119,7 @@ export function canMessageFromPhone(task: TaskView): boolean {
 
 export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = false): RemoteTask[] {
   return tasks.map(task => {
-    const question = choices ? pilotQuestion(task) : undefined
+    const question = choices ? answerableQuestion(task) : undefined
     return {
       key: task.key,
       title: clip(hideSecrets(task.title || 'A task'), 160),

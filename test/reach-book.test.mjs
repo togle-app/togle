@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_INVITATION, hideSecrets, issuePass, makeIdentity, publicKeys, sharePhoneTasks, shareTask, withoutSecrets
+  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_INVITATION, answerableQuestion, hideSecrets, issuePass, makeIdentity, publicKeys, shareTask, withoutSecrets
 } = await import('./.build/togle.mjs')
 
 const DAY = 86_400_000
@@ -211,17 +211,17 @@ test('adding by invitation: out of order or tampered, the exchange stops', () =>
   assert.throws(() => adding.welcome({}), /no device waiting/)
 })
 
-test('phone choices need an owned Codex request with one non-secret question and fully visible labels', () => {
+test('a question another device can answer is an owned Codex request with one non-secret question and fully visible labels', () => {
   const question = { id: 'color', text: 'Which color?', options: ['Blue', 'Green'], secret: false, free: true }
   const request = { id: '1', codexInputId: 'this-question', kind: 'question', questions: [question], offersAlways: false }
   const task = { key: 'codex:t1', runner: 'codex', title: 'Choose a color', folder: '/work/demo', state: 'waiting', mine: true, line: '', pending: [request] }
-  assert.deepEqual(sharePhoneTasks([task])[0].pending[0], { id: 'this-question', kind: 'question', question: question.text, choices: question.options })
+  assert.deepEqual(answerableQuestion(task), { id: 'this-question', kind: 'question', question: question.text, choices: question.options })
   for (const override of [{ runner: 'claude' }, { mine: false }, { terminal: true }, { state: 'stopped' }])
-    assert.deepEqual(sharePhoneTasks([{ ...task, ...override }]), [])
+    assert.equal(answerableQuestion({ ...task, ...override }), undefined)
   for (const override of [{ codexInputId: undefined }, { kind: 'command' }, { kind: 'edit' }, { questions: [question, question] },
     { questions: [{ ...question, secret: true }] }, { questions: [{ ...question, options: [] }] },
     { questions: [{ ...question, options: ['password: something-private'] }] }])
-    assert.deepEqual(sharePhoneTasks([{ ...task, pending: [{ ...request, ...override }] }]), [])
+    assert.equal(answerableQuestion({ ...task, pending: [{ ...request, ...override }] }), undefined)
 })
 
 test('what a computer shares about a task: the command whole, keys and passwords hidden elsewhere', () => {

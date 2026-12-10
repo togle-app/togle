@@ -43,7 +43,7 @@ import { chatReadOptions } from '@shared/chat-cursor-token'
 import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
 import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
-import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
+import { answerableQuestion, canMessageFromPhone, hideSecrets, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, isCloudflareInvite, publicDeviceKeys, readCloudflareInvite, readServerRegistration, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
@@ -2800,7 +2800,8 @@ export class Reach extends EventEmitter<{
     const desktopReports = pass.role === 'computer' && canView && this.access.sharesConversationsWith('computer')
     const desktopChat = canAct && desktopReports && this.access.takesChatFrom('computer', 'send-message') && this.access.takesReplies()
     const receiptLookup = replyChecks ? this.matchReplyReceipts(pass, replyChecks).catch(() => []) : undefined
-    const list = !canView || (phone && !choices && !reports) ? [] : await (updated ? updated() : this.localTasks())
+    // A phone is told the sessions of a host that shares conversations with phones, and nothing of any other.
+    const list = !canView || (phone && !reports) ? [] : await (updated ? updated() : this.localTasks())
     if (!current() || canView !== this.access.mayView(pass)) return
     const terminalAllowed = pass.role === 'computer' && this.access.mayUseTerminal(pass.device)
     const controls = terminalAllowed ? { device: pass.device, revision, approve: !!this.options.tasks?.approve, yolo: !!this.options.tasks?.setYolo } : undefined
@@ -2809,7 +2810,7 @@ export class Reach extends EventEmitter<{
     const phoneControls = pass.role === 'computer' && this.access.hasPhoneControls(pass)
     const allowAttachments = desktopReports && !!this.options.attachmentFolder && chatRole !== 'phone'
     const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recentTasks(list, this.now) : this.reportTasks(list), choices, canAct && this.access.takesReplies() && chatAllowed)
-      : phone ? sharePhoneTasks(list) : shareTasks(list, this.now, choices, desktopChat && chatAllowed, controls)
+      : phone ? [] : shareTasks(list, this.now, choices, desktopChat && chatAllowed, controls)
     const desktopHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
     const terminalHandoff = desktopHandoff || this.access.mayContinueFromPhone(pass) ? this.options.tasks?.terminalHandoff : undefined
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
@@ -3793,7 +3794,7 @@ export class Reach extends EventEmitter<{
       } else if (act.what === 'reply-choice') {
         if (!this.access.takesAnswers() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
           return answer(false, 'This computer is not accepting remote answers to Codex questions.')
-        const question = task && pilotQuestion(task)
+        const question = task && answerableQuestion(task)
         if (!task || !question || question.id !== act.request) return answer(false, 'That Codex question is no longer available.')
         if (!Number.isSafeInteger(act.choice) || act.choice < 0 || act.choice >= question.choices.length) return answer(false, 'Select one of the answers shown.')
         tasks.replyChoice(task.key, question.id, act.choice)
