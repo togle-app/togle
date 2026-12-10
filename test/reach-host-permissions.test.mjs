@@ -621,11 +621,11 @@ test('a removed Linux host is cut off, and the others stop listing it', async t 
   const { controller, host, hostId, snapshot, removed } = await sharingHost(t)
   removed.add(hostId)
   await controller.remove(hostId)
-  // The old relay told the removed device at once and it let go of its group (standing 'removed'). The Cloudflare relay cuts it
-  // off and refuses it when it comes back, so the host learns that it needs a new invitation and is no longer connected.
-  await until(() => /new invitation/.test(host.state().problem ?? ''), 'the server to be told to ask for a new invitation')
+  // The old relay told the removed device at once and it let go of its group (standing 'removed'). The hosted relay tells it on its
+  // open connection and closes it: the host is refused for good, shows why, and needs a new invitation.
+  await until(() => host.state().problem === 'The managing computer removed this device.' && host.state().link === 'refused', 'the server to be told it was removed')
   assert.equal(host.state().needsInvitation, true)
-  assert.equal(host.state().link, 'off')
+  assert.equal(host.state().link, 'refused')
   assert.equal(controller.state().devices.some(peer => peer.device === hostId), false)
   assert.equal(snapshot(), undefined)
   await assert.rejects(controller.act(hostId, { what: 'stop', task: 'codex:t1' }), /not one of yours/)
@@ -642,7 +642,7 @@ test('a Linux host that was removed and is invited again starts with no folder a
     const { add, device, controller, host, hostId, snapshot, removed, task, options } = await sharingHost(t)
     removed.add(hostId)
     await controller.remove(hostId)
-    await until(() => /new invitation/.test(host.state().problem ?? ''), 'the server to be told to ask for a new invitation')
+    await until(() => host.state().problem === 'The managing computer removed this device.' && host.state().link === 'refused', 'the server to be told it was removed')
     assert.equal(host.state().sharedFolder, undefined)
     host.stop()
     const restarted = await device('Linux VPS', 'server', options)

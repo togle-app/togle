@@ -127,8 +127,9 @@ test('a removed device is let go: the others stop listing it and the relay refus
   await until(() => !server.state().devices.some((item) => item.device === laptopId), 'the server to hear of it')
   assert.deepEqual(pc.state().devices.map((item) => item.name), ['Windows PC', 'build-server'])
   assert.equal(relay.members.has(laptopId), false)
-  // On the Cloudflare relay the removed device is cut off at once, before a note could tell it: it learns when the relay refuses it.
-  await until(() => /new invitation/.test(laptop.state().problem ?? ''), 'the laptop to be told to ask for a new invitation')
+  // The hosted relay tells the removed device on its open connection and closes it: the device is refused for good and shows why.
+  await until(() => laptop.state().problem === 'The managing computer removed this device.' && laptop.state().link === 'refused', 'the laptop to be told it was removed')
+  assert.equal(laptop.state().needsInvitation, true)
   await assert.rejects(server.remove(pc.state().me.device), /computer that is one of your devices/, 'a server removes nobody')
 })
 

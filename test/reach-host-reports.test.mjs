@@ -888,8 +888,8 @@ test('a paired desktop reads a shared conversation from its host with remote act
   await host.remove(readerId)
   assert.equal(host.state().devices.some(item => item.device === readerId), false)
   assert.equal(relay.members.has(readerId), false)
-  // Changed: on the Cloudflare relay the removed device is cut off at once, before a note could tell it, so it is not set to
-  // 'removed' by a note: it learns when the relay refuses it, and from then on it reads nothing.
-  await until(() => /new invitation/.test(other.state().problem ?? ''), 'the reader to be told to ask for a new invitation')
+  // Changed: the hosted relay tells the removed device on its open connection and closes it, so the reader is not set to 'removed'
+  // by a note: it is refused for good and shows why, and from then on it reads nothing.
+  await until(() => other.state().problem === 'The managing computer removed this device.' && other.state().link === 'refused', 'the reader to be told it was removed')
   await assert.rejects(other.readSession(hostId, task.key), /not sharing/)
 })

@@ -200,7 +200,10 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
               return
             }
             if (enroll && frame.t === 'forget') {
-              members.get(frame.device)?.close()
+              // As the hosted relay does: the removed device's open connection is told, then closed.
+              const removed = members.get(frame.device)
+              if (removed?.readyState === 1) removed.send(JSON.stringify({ t: 'refused', code: 'account', message: 'The managing computer removed this device.' }))
+              removed?.close()
               send({ t: 'ok', id: frame.id })
               return
             }
