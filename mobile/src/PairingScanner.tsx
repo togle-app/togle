@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Modal, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
-import { readPhoneInvitation } from '../../src/shared/reach-invitation';
+import { readCloudflareInvite } from '../../src/shared/reach-invitation';
 import { isAppVisible } from './refresh';
 import { Button, ErrorMessage, useInsets, useTheme } from './ui';
 
 const qrOnly = { barcodeTypes: ['qr'] as ['qr'] };
 
-export function PairingScanner({ cloudflareOnly, onRead, onClose, onPaste }: {
-  cloudflareOnly: boolean;
+export function PairingScanner({ onRead, onClose, onPaste }: {
   onRead(invitation: string): void;
   onClose(): void;
   onPaste(): void;
@@ -38,7 +37,7 @@ export function PairingScanner({ cloudflareOnly, onRead, onClose, onPaste }: {
 
   function scanned({ data }: BarcodeScanningResult) {
     if (read.current) return;
-    if (!readPhoneInvitation(data, cloudflareOnly)) {
+    if (!readCloudflareInvite(data)) {
       setProblem('Scan the pairing invitation shown in Togle.');
       return;
     }

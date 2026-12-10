@@ -49,7 +49,6 @@ export type PhoneState = {
   standing: 'alone' | 'member' | 'removed';
   link: 'off' | 'connecting' | 'guest' | 'member' | 'refused';
   connection?: 'on' | 'needs-pro' | 'off';
-  code?: { code: string; expiresAt: number; joined: boolean; problem?: string };
   invitation?: 'waiting';
   needsInvitation?: boolean;
   waitingForRecovery?: boolean;
@@ -83,7 +82,6 @@ export type PhoneChatResult = RemoteReplyResult | undefined;
 
 export type PhoneClient = {
   ready: Promise<void>;
-  pair(): Promise<void>;
   joinInvitation(invitation: string): Promise<void>;
   cancelPair(): void;
   openInvite?(): Promise<void>;
@@ -116,7 +114,6 @@ export function createPhoneClient(options: {
   name: string;
   email: string;
   userId?: string;
-  cloudflareOnly?: boolean;
   accessToken(): Promise<string | undefined>;
   store: DeviceStore;
   onChange(state: PhoneState): void;

@@ -57,7 +57,6 @@ test('opens a To-do reply in Agents and keeps the list filter and usage fold', a
     onChange(state);
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       answer,
@@ -120,7 +119,7 @@ test('reconciles sessions while visible and on resume, and stops when remote acc
     update = onChange;
     onChange(state);
     return {
-      ready: Promise.resolve(), refreshSessions, close: jest.fn(), pair: jest.fn(),
+      ready: Promise.resolve(), refreshSessions, close: jest.fn(),
       joinInvitation: jest.fn(), cancelPair: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport: jest.fn(),
     };
   });
@@ -172,7 +171,6 @@ test('refreshes an open usage group every three minutes and hides it when report
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       answer: jest.fn(),
@@ -250,7 +248,6 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       close: jest.fn(),
@@ -379,7 +376,7 @@ test.each(['already offline', 'disconnects during Send'])('a session that %s kee
     update = onChange;
     onChange({ ...state, devices: [host] });
     return {
-      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
       chat, answer: jest.fn(), close: jest.fn(), readReport,
       canQueueReply: () => true, queueReply, cancelQueuedReply,
     };
@@ -443,7 +440,6 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       close: jest.fn(),
@@ -556,7 +552,7 @@ test.each([
     update = onChange;
     onChange({ ...state, devices: [host] });
     return {
-      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
       close: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport,
     };
   });
@@ -595,7 +591,7 @@ test('queued reads follow the open chat through navigation and backgrounding', a
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     onChange({ ...state, devices: [host] });
     return {
-      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
       close: jest.fn(), answer: jest.fn(), chat: jest.fn(), queuesReports: () => true, readReport,
     };
   });
@@ -657,7 +653,6 @@ test('what a computer stops sharing is not kept for the next visit', async () =>
     onChange({ ...state, devices: [host] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       close: jest.fn(),
@@ -726,7 +721,7 @@ test.each(['removed', 'ownership withdrawn', 'reports withdrawn'])(
     update = onChange;
     onChange(online);
     return {
-      ready: Promise.resolve(), pair: jest.fn(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
+      ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(),
       chat: jest.fn(), answer, close: jest.fn(), readReport: jest.fn(() => new Promise(() => {})),
     };
   });
@@ -766,25 +761,17 @@ test.each(['removed', 'ownership withdrawn', 'reports withdrawn'])(
 
 test('pairs with a scanned or pasted invitation and waits for computer approval', async () => {
   const guest: PhoneState = { standing: 'alone', link: 'off', devices: [] };
-  const invitation = 'togle-pair:v1:' + 'A'.repeat(22) + ':' + 'F'.repeat(64);
+  const invitation = `togle-pair:v2:${'A'.repeat(220)}.${'B'.repeat(86)}:${'F'.repeat(64)}`;
   let update!: (value: PhoneState) => void;
   const joinInvitation = jest.fn(async () => {
     update({ ...guest, link: 'guest', invitation: 'waiting' });
   });
   const cancelPair = jest.fn(() => update(guest));
-  let receiveCode!: () => void;
-  const pair = jest.fn(() => new Promise<void>(resolve => {
-    receiveCode = () => {
-      update({ ...guest, code: { code: 'AB12-3456', expiresAt: Date.now() + 60_000, joined: false } });
-      resolve();
-    };
-  }));
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
     onChange(guest);
     return {
       ready: Promise.resolve(),
-      pair,
       joinInvitation,
       cancelPair,
       close: jest.fn(),
@@ -850,16 +837,6 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
     expect(shows('Scan QR code')).toBe(false);
     await press('Back');
     expect(shows('Scan QR code')).toBe(true);
-    let codeRequest!: Promise<void>;
-    await Renderer.act(async () => {
-      const button = tree.root.findAll(node => typeof node.props.onPress === 'function')
-        .find(node => node.findAllByType(Text).some(child => child.props.children === 'Show pairing code'));
-      codeRequest = button!.props.onPress();
-    });
-    expect(shows('Getting a pairing code…')).toBe(true);
-    await Renderer.act(async () => { receiveCode(); await codeRequest; });
-    expect(shows('AB12-3456')).toBe(true);
-    await press('Cancel pairing');
     await press('Paste invitation');
     await Renderer.act(async () => field().props.onChangeText(invitation));
     joinInvitation.mockRejectedValueOnce(new Error('Could not connect. Try again.'));

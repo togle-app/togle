@@ -55,7 +55,7 @@ import {
 } from './ui';
 
 type Tab = 'Agents' | 'To-do';
-type PairingAction = 'join' | 'paste' | 'code';
+type PairingAction = 'join' | 'paste';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
 const EMPTY_ANSWERS: Answer[] = [];
@@ -122,7 +122,6 @@ export function Workspace({
   const [phone, setPhone] = useState<PhoneState>();
   const [linkError, setLinkError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [showingCode, setShowingCode] = useState(false);
   const [pairingAction, setPairingAction] = useState<PairingAction | 'scan'>();
   const [showPaste, setShowPaste] = useState(false);
   const [invitation, setInvitation] = useState('');
@@ -217,14 +216,12 @@ export function Workspace({
     clearSessions();
     setPhone(undefined);
     if (!permitted || !config.relay) return;
-    setShowingCode(false);
     setPairingAction(undefined);
     setShowPaste(false);
     setInvitation('');
     let active = true;
     const phoneClient = createPhoneClient({
       relay: config.relay,
-      cloudflareOnly: config.cloudflareOnly,
       userId,
       name: Platform.OS === 'ios' ? 'iPhone' : 'Android phone',
       email,
@@ -278,7 +275,6 @@ export function Workspace({
         prune(kept, nextDevices, cached => { cached.lastRead = undefined; });
         prune(prefetches, nextDevices, (_pending, place) => { prefetches.delete(place); });
         setPhone({ ...state, devices: nextDevices });
-        setShowingCode(false);
         setInvitation('');
         setShowPaste(false);
       },
@@ -331,14 +327,13 @@ export function Workspace({
   }, []);
   const cancelPair = useCallback(() => {
     client.current?.cancelPair();
-    setShowingCode(false);
     setLinkError('');
   }, []);
   useEffect(() => {
     if (!permitted || tab !== 'Agents' || phone?.standing === 'member') return;
-    if (!showPaste && !showingCode && !phone?.invitation) return;
+    if (!showPaste && !phone?.invitation) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (showingCode || phone?.invitation) cancelPair();
+      if (phone?.invitation) cancelPair();
       else if (!pairingClient.current) closePaste();
       return true;
     });
@@ -348,7 +343,6 @@ export function Workspace({
     tab,
     phone?.standing,
     phone?.invitation,
-    showingCode,
     showPaste,
     closePaste,
     cancelPair,
@@ -362,19 +356,12 @@ export function Workspace({
 
   async function startPairing(action: PairingAction, value = invitation) {
     const current = client.current;
-    if (!current || showingCode || phone?.invitation || pairingClient.current)
+    if (!current || phone?.invitation || pairingClient.current)
       return;
     pairingClient.current = current;
     setLinkError('');
     setPairingAction(action);
     try {
-      if (action === 'code') {
-        setInvitation('');
-        setShowPaste(false);
-        setShowingCode(true);
-        await current.pair();
-        return;
-      }
       await current.joinInvitation(value);
       if (current === client.current) {
         Keyboard.dismiss();
@@ -383,8 +370,6 @@ export function Workspace({
       }
     } catch (failure) {
       if (current !== client.current) return;
-      if (action === 'code') current.cancelPair();
-      setShowingCode(false);
       setLinkError(
         failure instanceof Error
           ? failure.message
@@ -542,7 +527,6 @@ export function Workspace({
   const reconnect = () => {
     setPhone(undefined);
     setLinkError('');
-    setShowingCode(false);
     setPairingAction(undefined);
     setInvitation('');
     setShowPaste(false);
@@ -582,34 +566,18 @@ export function Workspace({
       <Text style={s.secondary} accessibilityLiveRegion="polite">
         {phone?.waitingForRecovery && !showPaste
           ? 'Open Settings → Devices on the replacement computer to approve this phone.'
-          : phone?.invitation === 'waiting' || phone?.code?.joined
+          : phone?.invitation === 'waiting'
           ? 'Approve this phone on your computer.'
-          : phone?.code
-          ? 'In Settings → Devices on your computer, choose Enter a code and type the code below.'
-          : showingCode && !phone?.problem && !linkError
-          ? 'Getting a pairing code…'
           : showPaste
           ? 'On your computer, choose Copy invitation below the QR code, then paste it here.'
-          : config.cloudflareOnly
-          ? 'On a paired device, open Togle and choose Add a device. Scan its QR code or paste the invitation here.'
-          : 'On your computer, open Togle → Settings → Devices. Enable remote access if needed, then choose Show QR code under Add a device.'}
+          : 'On a paired device, open Togle and choose Add a device. Scan its QR code or paste the invitation here.'}
       </Text>
-      {phone?.code && (
-        <Text
-          selectable
-          accessibilityLabel={'Pairing code ' + phone.code.code}
-          testID="pairing-code"
-          style={[s.h1, styles.code, { backgroundColor: colors.tint }]}
-        >
-          {phone.code.code}
-        </Text>
-      )}
       <ErrorMessage
-        message={linkError || phone?.code?.problem || (!phone?.waitingForRecovery && phone?.problem) || ''}
+        message={linkError || (!phone?.waitingForRecovery && phone?.problem) || ''}
       />
       {(phone?.link === 'refused' && !phone.needsInvitation) || !phone ? (
         <Button title="Try again" onPress={reconnect} />
-      ) : showingCode || phone.invitation ? (
+      ) : phone.invitation ? (
         <Button
           title="Cancel pairing"
           disabled={phone.link === 'member'}
@@ -669,15 +637,8 @@ export function Workspace({
             disabled={!!pairingAction}
             onPress={pasteInvitation}
           />
-          {!config.cloudflareOnly && <Button
-            title="Show pairing code"
-            link
-            disabled={!!pairingAction}
-            onPress={() => startPairing('code')}
-          />}
           {pairingAction === 'scan' && (
             <PairingScanner
-              cloudflareOnly={config.cloudflareOnly === true}
               onRead={value => startPairing('join', value)}
               onClose={() => setPairingAction(undefined)}
               onPaste={pasteInvitation}
@@ -1047,13 +1008,6 @@ function ListPage({ narrow, children }: {
 const styles = StyleSheet.create({
   page: { alignSelf: 'center', width: '100%' },
   wide: { maxWidth: 1040 },
-  code: {
-    alignSelf: 'flex-start',
-    fontSize: 25,
-    letterSpacing: 2,
-    borderRadius: 8,
-    padding: 12,
-  },
   tabBar: { borderTopWidth: 1 },
   tabs: {
     flexDirection: 'row',

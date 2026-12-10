@@ -22,7 +22,6 @@ function address(value, secure, plain, service) {
 }
 const accountUrl = address(process.env.TOGLE_ACCOUNT_SUPABASE_URL, 'https:', 'http:', 'account')
 // Every build speaks the Cloudflare relay's protocol. A development build can name another relay that does.
-const cloudflareOnly = true
 const relay = development ? address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay') : (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
 const publishableKey = (process.env.TOGLE_ACCOUNT_SUPABASE_KEY || '').trim()
 if (!!accountUrl !== !!publishableKey) throw new Error('Set both account settings.')
@@ -50,7 +49,7 @@ const build = await rolldown({
   platform: 'browser',
   external: ['react-native', '@react-native-community/netinfo'],
   resolve: { alias: aliases },
-  transform: { target: 'es2020', define: { __TOGLE_COURIER__: JSON.stringify(relay), __TOGLE_CLOUDFLARE_ONLY__: JSON.stringify(cloudflareOnly) },
+  transform: { target: 'es2020', define: { __TOGLE_COURIER__: JSON.stringify(relay) },
     inject: { Buffer: [path.join(core, 'bytes.mjs'), 'Bytes'] } },
   onwarn(warning, fallback) {
     if (warning.code === 'UNRESOLVED_IMPORT') throw new Error(warning.message)
@@ -59,7 +58,7 @@ const build = await rolldown({
 })
 try { await build.write({ file: path.join(output, 'device-client.js'), format: 'esm' }) }
 finally { await build.close() }
-await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local, cloudflareOnly,
+await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local,
   releaseKey: development ? '' : pinnedReleaseKey() }) + ';\n')
 
 if (!outputDir) {

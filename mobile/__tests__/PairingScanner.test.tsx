@@ -5,7 +5,7 @@ import Renderer from 'react-test-renderer';
 import { PairingScanner } from '../src/PairingScanner';
 import { Button } from '../src/ui';
 
-const props = { cloudflareOnly: true, onRead: jest.fn(), onClose: jest.fn(), onPaste: jest.fn() };
+const props = { onRead: jest.fn(), onClose: jest.fn(), onPaste: jest.fn() };
 const permission = (status: 'undetermined' | 'denied' | 'granted', canAskAgain = true) =>
   ({ status, granted: status === 'granted', canAskAgain, expires: 'never' }) as NonNullable<ReturnType<typeof useCameraPermissions>[0]>;
 

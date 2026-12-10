@@ -588,7 +588,6 @@ async function workspace() {
     onChange(state);
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       answer: jest.fn(),

@@ -288,7 +288,6 @@ test.each([
     onChange({ standing: 'alone', link: 'off', devices: [] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       answer: jest.fn(),
@@ -362,7 +361,6 @@ test('the app opens on the plan it knew last time and asks the account service b
     onChange({ standing: 'alone', link: 'off', devices: [] });
     return {
       ready: Promise.resolve(),
-      pair: jest.fn(),
       joinInvitation: jest.fn(),
       cancelPair: jest.fn(),
       answer: jest.fn(),

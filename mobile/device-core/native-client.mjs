@@ -11,9 +11,9 @@ function mayAnswer(host) {
     task.state === 'waiting' && task.pending.some(request => request.kind === 'question' && request.choices?.length))
 }
 
-export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, accessToken, store, onChange, timing }) {
+export function createPhoneClient({ relay, name, email, userId, accessToken, store, onChange, timing }) {
   const phone = new Reach({
-    kind: 'phone', courier: relay, cloudflareOnly, name: () => name, store, timing,
+    kind: 'phone', courier: relay, name: () => name, store, timing,
     account: { who: () => ({ email, user: userId }), token: accessToken }
   })
   let closed = false
@@ -26,10 +26,10 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     const state = phone.state()
     const reports = new Map(phone.remoteTasks().map(device => [device.device, device]))
     const blocked = state.link === 'refused' || state.connection === 'needs-pro' || state.connection === 'off'
-    const outbox = cloudflareOnly && !blocked && !state.needsInvitation ? phone.replyOutbox() : undefined
+    const outbox = !blocked && !state.needsInvitation ? phone.replyOutbox() : undefined
     onChange({
       standing: state.standing, link: state.link, connection: state.connection,
-      code: state.code, invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
+      invitation: state.invitation, needsInvitation: state.needsInvitation, problem: state.problem,
       canPairDevices: state.canPairDevices,
       outgoingInvite: state.invite, adding: state.adding,
       ...(outbox?.queued.length ? { queuedReplies: outbox.queued } : {}),
@@ -49,19 +49,13 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
     })
   }
   phone.on('changed', publish)
-  const queueAccount = cloudflareOnly ? userId : undefined
-  const closing = queueAccount && closingOutboxes.get(queueAccount)
+  const closing = userId && closingOutboxes.get(userId)
   const ready = closing ? closing.then(() => { if (!closed) return phone.start() }) : phone.start()
 
   return {
     ready,
     refreshSessions(scheduled) {
       if (!closed) void phone.refreshSessionSummaries(scheduled)
-    },
-    async pair() {
-      const generation = pairingGeneration
-      await ready
-      if (!closed && generation === pairingGeneration) await phone.showCode()
     },
     async joinInvitation(invitation) {
       const generation = pairingGeneration
@@ -110,7 +104,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       const task = host?.tasks.find(item => item.key === key)
       if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' ||
           host?.canAct !== true || !canUsePhoneChat(task, action)) {
-        if (!closed && cloudflareOnly && action.what === 'send-message' && phone.canQueueReply(device, key)) {
+        if (!closed && action.what === 'send-message' && phone.canQueueReply(device, key)) {
           await phone.queueReply(device, { ...action, task: key })
           return 'waiting'
         }
@@ -120,7 +114,7 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       if (chatPending.has(pending)) throw new Error('A chat action is already being sent.')
       chatPending.add(pending)
       try {
-        if (cloudflareOnly && action.what === 'send-message') return await phone.sendReply(device, { ...action, task: key })
+        if (action.what === 'send-message') return await phone.sendReply(device, { ...action, task: key })
         const delivery = await phone.act(device, { ...action, task: key })
         if (action.what === 'take-over') void phone.refreshSessionSummaries()
         if (action.what === 'send-message' && delivery !== 'sent' && delivery !== 'queued') throw new Error('Check the conversation for your message.')
@@ -152,12 +146,12 @@ export function createPhoneClient({ relay, name, email, userId, cloudflareOnly, 
       closed = true
       phone.removeAllListeners()
       const saved = phone.stop()
-      if (queueAccount) {
+      if (userId) {
         // A newer client must read the queue after this client's last write finishes.
-        const pending = Promise.all([closingOutboxes.get(queueAccount), saved])
-        closingOutboxes.set(queueAccount, pending)
+        const pending = Promise.all([closingOutboxes.get(userId), saved])
+        closingOutboxes.set(userId, pending)
         pending.then(() => {
-          if (closingOutboxes.get(queueAccount) === pending) closingOutboxes.delete(queueAccount)
+          if (closingOutboxes.get(userId) === pending) closingOutboxes.delete(userId)
         })
       }
     }

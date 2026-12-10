@@ -29,6 +29,5 @@ test('opens sign-in when the account has not been configured', async () => {
   expect(labels).toContain(
     'Togle account sign-in is unavailable in this build.',
   );
-  expect(labels).not.toContain('Show pairing code');
   await ReactTestRenderer.act(() => tree.unmount());
 });

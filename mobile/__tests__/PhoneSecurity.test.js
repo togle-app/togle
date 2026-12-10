@@ -55,7 +55,7 @@ const task = {
 
 function pairedPhone(options = {}, hostId = 'host') {
   const { Reach } = jest.requireActual('../device-core/reach');
-  const phone = new Reach({ kind: 'phone', cloudflareOnly: true, deviceSessions: false, ...options });
+  const phone = new Reach({ kind: 'phone', deviceSessions: false, ...options });
   const host = { device: hostId, name: 'Shared host', role: 'server' };
   const self = { device: 'phone', name: 'Phone', role: 'phone' };
   const book = { v: 1, members: [host, self], removed: [] };
@@ -122,73 +122,26 @@ test('the phone confirms only task reports that are current and usable as a chan
   }
 });
 
-test('a held relay reply does not delay sending the device book to other peers', async () => {
-  const { phone, host } = pairedPhone();
-  const laptop = { device: 'laptop', role: 'computer' };
-  const trusted = phone.book.trusted;
-  phone.book.trusted = id => id === laptop.device ? laptop : trusted(id);
-  phone.online.add(laptop.device);
-  let release;
-  phone.send.mockImplementation(id => id === host
-    ? new Promise(resolve => { release = resolve; })
-    : Promise.reject(new Error('Device went offline')));
-  const broadcast = phone.sendBookToAll();
-  try {
-    expect(phone.send.mock.calls.map(([id]) => id)).toEqual([host, laptop.device]);
-  } finally {
-    release();
-    await broadcast;
-    phone.stop();
-  }
-});
-
-test('canceling a signed-in phone stops its guest connection and promptly releases the pending code request', async () => {
-  jest.useFakeTimers();
-  try {
-    const { Reach } = jest.requireActual('../device-core/reach');
-    const phone = new Reach({ kind: 'phone', account: { who: () => ({ email: 'phone@example.test' }) } });
-    const link = { state: 'connecting', start: jest.fn(), stop: jest.fn(), request: jest.fn() };
-    phone.link = link;
-    const previous = phone.showCode();
-    phone.cancelCode();
-    expect(link.stop).toHaveBeenCalledTimes(1);
-    const next = phone.showCode();
-    await jest.advanceTimersByTimeAsync(60);
-    await previous;
-    expect(link.request).not.toHaveBeenCalled();
-    phone.cancelCode();
-    await jest.advanceTimersByTimeAsync(60);
-    await next;
-    expect(link.start).toHaveBeenCalledTimes(2);
-    expect(jest.getTimerCount()).toBe(0);
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
 test('canceling while secure storage opens cannot start a delayed pairing attempt', async () => {
   let release;
   mockReach = {
     start: () => new Promise(resolve => { release = resolve; }), on: jest.fn(),
-    showCode: jest.fn(), cancelCode: jest.fn(), joinInvitation: jest.fn(),
+    cancelCode: jest.fn(), joinInvitation: jest.fn(),
   };
   const phone = createPhoneClient({ onChange: jest.fn() });
-  const code = phone.pair();
-  phone.cancelPair();
   const invitation = phone.joinInvitation('private test invitation');
   phone.cancelPair();
   release();
-  await Promise.all([code, invitation]);
-  expect(mockReach.showCode).not.toHaveBeenCalled();
+  await invitation;
   expect(mockReach.joinInvitation).not.toHaveBeenCalled();
-  await phone.pair();
-  expect(mockReach.showCode).toHaveBeenCalledTimes(1);
+  await phone.joinInvitation('another test invitation');
+  expect(mockReach.joinInvitation).toHaveBeenCalledTimes(1);
 });
 
 test('reopening the same phone account waits for the previous queue write to finish', async () => {
   let release;
   const saving = new Promise(resolve => { release = resolve; });
-  const clientOptions = { cloudflareOnly: true, userId: 'queue-fixture', onChange: jest.fn() };
+  const clientOptions = { userId: 'queue-fixture', onChange: jest.fn() };
   mockReach = { start: async () => {}, stop: () => saving, on: jest.fn(), removeAllListeners: jest.fn() };
   const previous = createPhoneClient(clientOptions);
   await previous.ready;
@@ -237,6 +190,7 @@ test('device capabilities follow the current relay and signed host snapshot, inc
     on: (_event, listener) => { publish = listener; },
     state: () => ({ standing: 'member', link, connection, devices: [device()] }),
     remoteTasks: () => report ? [{ ...device(), ...report }] : [],
+    replyOutbox: () => ({ queued: [], confirmations: [] }),
     act: jest.fn(async () => {}),
   };
   const phone = createPhoneClient({ onChange });
@@ -279,7 +233,7 @@ test('a refreshed roster brings a paired host back and clears offline reports', 
   const members = [self, old, returned];
   const find = id => members.find(member => member.device === id);
   phone.identity = self;
-  phone.book = { list: () => members, get: find, trusted: find };
+  phone.book = { list: () => members, get: find, trusted: find, issuers: () => [], manages: () => false };
   phone.link = link;
   phone.standing = 'member';
   phone.online.add(old.device);
@@ -871,7 +825,7 @@ test.each(['offline before sending', 'disconnected after sending', 'no receipt',
     phone.start = () => phone.outbox.load();
     mockReach = phone;
     const onChange = jest.fn();
-    const client = createPhoneClient({ cloudflareOnly: true, userId: 'send-fixture', onChange });
+    const client = createPhoneClient({ userId: 'send-fixture', onChange });
     const message = { what: 'send-message', id: 'c'.repeat(24), createdAt: now, text: 'Continue the review' };
     const summary = at => ({ kind: 'tasks', at, canAct: true, phoneReports: true, tasks: [{ ...task, canSend: true }] });
     const sends = () => phone.send.mock.calls.map(([, note]) => note).filter(note => note.kind === 'act');
@@ -926,7 +880,10 @@ test('paired Linux hosts expose only their explicitly enabled live chat controls
     start: async () => {}, stop: jest.fn(), removeAllListeners: jest.fn(), on: jest.fn(),
     state: () => ({ standing: 'member', link: 'member', connection: 'on', devices: [host] }),
     remoteTasks: () => [host],
-    act: jest.fn(async (_device, action) => action.what === 'send-message' ? 'sent' : undefined),
+    replyOutbox: () => ({ queued: [], confirmations: [] }),
+    canQueueReply: () => false,
+    sendReply: jest.fn(async () => 'sent'),
+    act: jest.fn(async () => undefined),
   };
   const phone = createPhoneClient({ onChange: jest.fn() });
   await phone.ready;
@@ -938,9 +895,7 @@ test('paired Linux hosts expose only their explicitly enabled live chat controls
   await expect(phone.chat('vps', 'task', message)).resolves.toBe('sent');
   host.tasks[0].canStop = true;
   await phone.chat('vps', 'task', { what: 'stop' });
-  expect(mockReach.act.mock.calls).toEqual([
-    ['vps', { ...message, task: 'task' }],
-    ['vps', { what: 'stop', task: 'task' }],
-  ]);
+  expect(mockReach.sendReply.mock.calls).toEqual([['vps', { ...message, task: 'task' }]]);
+  expect(mockReach.act.mock.calls).toEqual([['vps', { what: 'stop', task: 'task' }]]);
   phone.close();
 });
