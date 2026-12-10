@@ -2238,7 +2238,7 @@ if (process.argv.includes('--togle-hook')) {
     void todo.watch()
     runners = registerRunners({
       backends: standIns,
-      pilotInputTool: !app.isPackaged && process.env.TOGLE_PHONE_PILOT === '1' && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
+      pilotInputTool: !app.isPackaged && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
       // What Claude Code's tasks need to go on while Togle is closed: its address, each task's settings and the list of tasks.
       keep: path.join(app.getPath('userData'), 'claude'),
       // The same for Codex, and for Hermes the names of its sessions: a folder of each one's name in Togle's own.

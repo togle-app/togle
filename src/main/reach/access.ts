@@ -30,17 +30,11 @@ export type DeviceAccess = { owner: string; devices: string[]; blocked?: string[
 export const DEVICE_ACCESS_KINDS = ['chat', 'control', 'usage'] as const
 export type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
 
-/** What this install is and which parts of device access its build has switched on. */
+/** What this install is. Device access is part of the beta build (hostedBeta); anywhere else a host shares nothing. */
 export interface AccessOptions {
   kind: DeviceKind
   hostedBeta?: boolean
   cloudflareOnly?: boolean
-  phonePilot?: boolean
-  phoneActivity?: boolean
-  accountUsage?: boolean
-  desktopActivity?: boolean
-  phoneMessages?: boolean
-  pilotFolder?: string
   tasks?: { phone?: unknown; phoneMessage?: unknown; status?: unknown; terminal?: unknown }
 }
 
@@ -70,9 +64,9 @@ export class HostAccess {
 
   // ---- What this host shares at all -----------------------------------------------------------------------------------
 
-  /** The folder whose sessions are shared: the one chosen in a beta build, the pilot folder in a run from source. */
+  /** The folder whose sessions are shared: the one chosen in Devices. */
   sharingFolder(): string | undefined {
-    return this.options.hostedBeta ? this.host.sharedFolder : this.options.pilotFolder
+    return this.options.hostedBeta ? this.host.sharedFolder : undefined
   }
 
   private sharesFolder(): boolean {
@@ -85,11 +79,9 @@ export class HostAccess {
       (this.options.kind === 'server' || this.host.terminalHistoryScope === this.host.deviceAccessScope)
   }
 
-  /** This build shares conversations with a device of that kind, and the agents here can report them. Never with a server. */
+  /** This host shares conversations with a device of that kind, and its agents can report them. Never with a server. */
   private conversationsOn(role: DeviceKind): boolean {
-    const enabled = role === 'computer' ? this.options.desktopActivity === true
-      : role === 'phone' && this.options.phonePilot === true && this.options.phoneActivity === true
-    return enabled && this.options.kind !== 'phone' && !!this.options.tasks?.phone
+    return this.options.hostedBeta === true && (role === 'computer' || role === 'phone') && this.options.kind !== 'phone' && !!this.options.tasks?.phone
   }
 
   /** Conversations of the shared folder go to devices of that kind. */
@@ -99,23 +91,17 @@ export class HostAccess {
 
   /** This host takes an answer to an agent's question from another device. */
   takesAnswers(): boolean {
-    return this.options.kind !== 'phone' && this.options.phonePilot === true && this.host.actOnThis && this.sharesFolder()
+    return this.options.kind !== 'phone' && this.host.actOnThis && this.sharesFolder()
   }
 
   /** This host takes messages into its sessions from another device. */
   takesReplies(): boolean {
-    return this.options.phoneMessages === true && this.sharesConversationsWith('phone') && this.takesAnswers() && !!this.options.tasks?.phoneMessage
-  }
-
-  /** A computer's messages are taken by a server, and by a computer in a beta build. */
-  private chatFromComputers(): boolean {
-    return this.options.kind === 'server' || this.options.hostedBeta === true
+    return this.sharesConversationsWith('phone') && this.takesAnswers() && !!this.options.tasks?.phoneMessage
   }
 
   /** Which Chat action a device of that kind may send at all: a phone each of them, a computer a message. */
   takesChatFrom(role: DeviceKind, what: RemoteAct['what']): boolean {
-    return role === 'phone' || (role === 'computer' && what === 'send-message' &&
-      this.chatFromComputers() && this.sharesConversationsWith('computer'))
+    return role === 'phone' || (role === 'computer' && what === 'send-message' && this.sharesConversationsWith('computer'))
   }
 
   // ---- What a device holds here -----------------------------------------------------------------------------------------
@@ -123,10 +109,9 @@ export class HostAccess {
   /** This host has that grant to give to a device of that kind: Devices shows the switch for it. */
   offers(kind: DeviceAccessKind, role: DeviceKind): boolean {
     if (kind === 'usage') return role === 'phone' && this.options.hostedBeta === true && this.conversationsOn('phone')
-    if (kind === 'control') return !!this.options.tasks && this.options.kind !== 'phone' &&
-      (role === 'computer' || (role === 'phone' && this.options.phonePilot === true))
-    return this.options.phoneMessages === true && this.conversationsOn('phone') && !!this.options.tasks?.phoneMessage &&
-      (role === 'phone' || (role === 'computer' && this.chatFromComputers() && this.conversationsOn('computer')))
+    if (kind === 'control') return !!this.options.tasks && this.options.kind !== 'phone' && (role === 'computer' || role === 'phone')
+    return this.conversationsOn('phone') && !!this.options.tasks?.phoneMessage &&
+      (role === 'phone' || (role === 'computer' && this.conversationsOn('computer')))
   }
 
   /** The saved list for a grant, as long as it was made under the present managing computer and pairing. */
@@ -231,9 +216,9 @@ export class HostAccess {
       !!this.options.tasks?.status
   }
 
-  /** A phone sees usage with the Usage grant. In a pilot run with account usage on, so does a phone the managing computer added. */
+  /** A phone sees usage with the Usage grant. */
   phoneSeesUsage(pass: Pass): boolean {
-    return pass.role === 'phone' && ((!pass.pairedBy && this.options.accountUsage === true) || this.holds('usage', pass.device))
+    return pass.role === 'phone' && this.holds('usage', pass.device)
   }
 
   // ---- The managing computer ----------------------------------------------------------------------------------------------

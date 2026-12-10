@@ -383,10 +383,6 @@ async function serve(shutdown: AbortController): Promise<void> {
       kind: 'server',
       hostedBeta: true,
       attachmentFolder: dataFolder,
-      phonePilot: true,
-      phoneActivity: true,
-      phoneMessages: true,
-      desktopActivity: true,
       hostUpdates: updates,
       tasks: {
         groups,

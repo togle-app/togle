@@ -6,8 +6,8 @@ import { test } from 'node:test'
 
 const { HostAccess } = await import('./.build/togle.mjs')
 
-/** The switches of an installed beta build. A run from source sets them one by one. */
-const BETA = { hostedBeta: true, cloudflareOnly: true, phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true }
+/** An installed beta build: the only one that shares anything. */
+const BETA = { hostedBeta: true, cloudflareOnly: true }
 /** What the agents' side of a computer or a server can do for Reach. */
 const TASKS = { phone: {}, phoneMessage() {}, status() {}, terminal() {} }
 
@@ -105,8 +105,6 @@ const UNGRANTED = { manager: 'view read usage', server: 'nothing' }
 const VIEWER = 'view read'
 const EVERYTHING = { control: ['manager', 'laptop', 'phone'], chat: ['manager', 'laptop', 'phone'], terminal: ['laptop'] }
 const NEW_PHONE = { device: 'new-phone', role: 'phone', pairedBy: 'desktop' }
-/** The pilot switches of a run from source, with the folder that stands in for the shared one. */
-const PILOT = { phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true, pilotFolder: '/work/pilot' }
 
 // Each row: the situation, how it differs from the usual host, what the host then offers, and the devices that get
 // something else than with nothing granted.
@@ -331,8 +329,8 @@ const ROWS = [
     'laptop-phone': 'view',
     'phone-guest': 'view'
   }],
-  // A run from source. Its switches are set one by one, and a pilot folder stands in for the shared one.
-  ['a run from source against the old relay: grants count by name only and are not passed on', { control: ['manager', 'laptop'], chat: ['manager', 'laptop'], terminal: ['laptop'], build: {} },
+  // A host that is not a beta build.
+  ['a host that is not a beta build shares nothing, and grants count by name only', { control: ['manager', 'laptop'], chat: ['manager', 'laptop'], terminal: ['laptop'], build: {} },
     'nothing', {
     manager: 'view control manage',
     laptop: 'view control',
@@ -340,41 +338,6 @@ const ROWS = [
     'laptop-guest': 'view',
     'laptop-phone': 'view',
     'phone-guest': 'view'
-  }],
-  ['a run from source with the pilot switches and a pilot folder', { ...EVERYTHING, build: PILOT },
-    'folder conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read control manage',
-    laptop: 'view read control terminal',
-    phone: 'view read control reply as-phone'
-  }],
-  ['the same without a pilot folder', { ...EVERYTHING, build: { ...PILOT, pilotFolder: undefined } },
-    'nothing', {
-    manager: 'view control manage',
-    laptop: 'view control',
-    phone: 'view control as-phone',
-    'laptop-guest': 'view',
-    'laptop-phone': 'view',
-    'phone-guest': 'view'
-  }],
-  ['the pilot without conversations for computers', { ...EVERYTHING, build: { ...PILOT, desktopActivity: false } },
-    'folder conversations-to-phones answers replies', {
-    manager: 'view control manage',
-    laptop: 'view control terminal',
-    phone: 'view read control reply as-phone',
-    'laptop-guest': 'view',
-    'phone-guest': 'view'
-  }],
-  ['the pilot without conversations for phones', { ...EVERYTHING, build: { ...PILOT, phoneActivity: false } },
-    'folder conversations-to-computers answers', {
-    manager: 'view read control manage',
-    laptop: 'view read control terminal',
-    phone: 'view control as-phone',
-    'laptop-phone': 'view'
-  }],
-  ['the pilot with account usage: for a phone the managing computer added, not for one another device added', { build: { ...PILOT, accountUsage: true } },
-    'folder conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read',
-    phone: 'view read usage'
   }]
 ]
 
@@ -401,17 +364,11 @@ test('access: which grants a host has to give, by the kind of device', () => {
   assert.equal(switches(host({ me: 'server' })), beta)
   assert.equal(switches(host({ folder: false, acts: false })), beta, 'the switches do not depend on what is shared now')
   assert.equal(switches(host({ me: 'phone', tasks: false })), 'none')
+  assert.equal(switches(host({ me: 'phone' })), 'none', 'a phone gives nothing, whatever it is given')
+  assert.equal(host().access.sharesConversationsWith('server'), false, 'conversations are never shared with a server')
   assert.equal(switches(host({ tasks: false })), 'none', 'a computer without agents has nothing to control')
   assert.equal(switches(host({ tasks: {} })), 'control: computer phone')
-  assert.equal(switches(host({ build: {} })), 'control: computer', 'a run from source: no phone controls without the pilot')
-  assert.equal(switches(host({ build: { phonePilot: true } })), 'control: computer phone')
-  assert.equal(switches(host({ build: { phonePilot: true, phoneActivity: true, phoneMessages: true } })), 'control: computer phone, chat: phone')
-  assert.equal(switches(host({ build: { phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true } })),
-    'control: computer phone, chat: phone', 'Chat from a computer is for a beta build or a server')
-  assert.equal(switches(host({ me: 'server', build: { phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true } })),
-    'control: computer phone, chat: computer phone')
-  assert.equal(switches(host({ me: 'server', build: { phonePilot: true, phoneActivity: true, phoneMessages: true } })),
-    'control: computer phone, chat: phone', 'no Chat for a computer that is shown no conversations')
+  assert.equal(switches(host({ build: {} })), 'control: computer phone', 'outside a beta build: Control, and nothing that needs conversations')
 })
 
 test('access: the phones of the group and what each may do here, as the managing computer is told', () => {
@@ -427,7 +384,7 @@ test('access: the phones of the group and what each may do here, as the managing
   assert.deepEqual(host().access.phoneAccessRoster().map(item => item.access), ['view', 'view'])
   assert.equal(host().access.setsPhoneAccessHere(), true)
   assert.equal(host({ me: 'server' }).access.setsPhoneAccessHere(), false, 'a server\'s phones are set from the managing computer')
-  assert.equal(host({ build: { phonePilot: true, phoneActivity: true, phoneMessages: true } }).access.setsPhoneAccessHere(), false)
+  assert.equal(host({ build: {} }).access.setsPhoneAccessHere(), false, 'outside a beta build the person sets no phone access')
 })
 
 test('access: the Terminal grant by itself, which a YOLO change checks again', () => {

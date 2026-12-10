@@ -112,18 +112,6 @@ export interface ReachOptions {
   tasks?: ReachTasks
   hostUpdates?: { status(): HostUpdateStatus; request(version: string, mode: HostUpdateMode, allowed: () => boolean): void }
   attachmentFolder?: string
-  /** Opt-in for listed Codex answers from paired controllers in the private pilot. */
-  phonePilot?: boolean
-  /** Independent opt-in to share scoped session activity and provider usage with a paired phone. */
-  phoneActivity?: boolean
-  /** Also share this host’s provider-wide totals and limits outside the shared folder. */
-  accountUsage?: boolean
-  /** Shares scoped conversations with paired computers in the development pilot. */
-  desktopActivity?: boolean
-  /** Opt-in to typed replies and their controls in a development host's shared folder. */
-  phoneMessages?: boolean
-  /** When supplied in the pilot, only this exact absolute workspace is shared or acted upon. */
-  pilotFolder?: string
   now?: () => number
   open?: LinkOptions['open']
   delays?: number[]
@@ -626,7 +614,6 @@ export class Reach extends EventEmitter<{
       ...(this.shareTerminalSessions ? { shareTerminalSessions: true } : {}),
       ...(this.access.shareTerminalHistory ? { shareTerminalHistory: true } : {}),
       ...(this.options.tasks?.terminal ? { terminalPeers: [...this.terminalPeers] } : {}),
-      ...(this.options.phonePilot && this.options.kind === 'computer' ? { phonePilot: true } : {}),
       ...(who ? { account: { email: who.email } } : {}),
       link: this.link?.state ?? 'off',
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
@@ -1493,7 +1480,6 @@ export class Reach extends EventEmitter<{
     const owner = this.managingDesktop()
     if (!book || !owner) return
     await Promise.all(DEVICE_ACCESS_KINDS.map(async kind => {
-      if (kind === 'chat' && !this.options.phoneMessages) return
       const file = DEVICE_ACCESS_FILES[kind]
       const saved = await this.options.store.read<DeviceAccess>(file).catch(() => undefined)
       if (saved && saved.owner === owner && (saved.scope ?? null) === this.deviceAccessScope &&
@@ -1658,7 +1644,7 @@ export class Reach extends EventEmitter<{
         throw new Error('The managing desktop changed. Run setup again to confirm Terminal access.')
       if (access?.on) {
         if (!owner || book !== this.book || this.standing !== 'member' || this.book?.trusted(access.device, this.now)?.role !== 'computer' ||
-          !actOnThis || !(this.options.hostedBeta ? sharedFolder : this.options.pilotFolder)) throw new Error('Remote terminal access is unavailable.')
+          !actOnThis || !(this.options.hostedBeta && sharedFolder)) throw new Error('Remote terminal access is unavailable.')
         terminalPeers.add(access.device)
       } else if (access) terminalPeers.delete(access.device)
       if (scopedServer && (actOnThis || sharedFolder) && this.standing !== 'member') throw new Error('Approve this server on your managing computer first.')
@@ -3178,7 +3164,7 @@ export class Reach extends EventEmitter<{
     const server = this.options.kind === 'server'
     if ((this.options.hostedBeta || server) && !folder) return []
     const tasks = await this.options.tasks!.list(view)
-    if ((!server && !this.options.phonePilot && !this.options.desktopActivity) || folder === undefined) return tasks
+    if (folder === undefined) return tasks
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
     const eligible = tasks.filter(task => (!server || task.mine || this.shareTerminalSessions) && path.isAbsolute(task.folder))
@@ -3611,7 +3597,7 @@ export class Reach extends EventEmitter<{
     const local = await this.localTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
     if (!allowed()) return
     const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
-    const shareQueue = () => pass.role === 'phone' && this.options.phoneMessages === true &&
+    const shareQueue = () => pass.role === 'phone' &&
       this.access.holds('control', pass.device) && this.access.holds('chat', pass.device)
     const includeQueue = shareQueue()
     const installed = accountUsage && query.kind === 'usage' && this.options.tasks?.status
@@ -3936,7 +3922,7 @@ export class Reach extends EventEmitter<{
     }
     const phoneControls = this.access.hasPhoneControls(pass)
     const chatAct = act?.what === 'send-message' || act?.what === 'manage-queue' || (phoneControls && act?.what === 'stop')
-    if (chatAct && (!this.access.takesChatFrom(pass.role, act.what === 'stop' ? 'send-message' : act.what) || this.options.phoneMessages !== true))
+    if (chatAct && (!this.access.takesChatFrom(pass.role, act.what === 'stop' ? 'send-message' : act.what)))
       return answer(false, 'This device can only select an answer to a Codex question.')
     const phoneContinuation = pass.role === 'phone' && act?.what === 'take-over'
     if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !phoneContinuation) {

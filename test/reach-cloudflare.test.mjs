@@ -709,11 +709,11 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     folder: os.tmpdir(), state: 'working', mine: true, updatedAt: Date.now(), commandsRunning: false, pending: [], line: 'Working' }
   const desktopOptions = { ...options(manager, book.get(manager.device)), hostedBeta: true }
   let desktop = new Reach(desktopOptions)
-  const host = new Reach({ ...options(hostId, hostPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
+  const host = new Reach({ ...options(hostId, hostPass),
     tasks: { list: async () => [{ ...sample }], replyChoice: (...args) => choices.push(args), stop: async key => { stopped.push(key) },
       phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } })
   const phone = new PhoneReach(options(phoneId, phonePass))
-  const olderOptions = { ...options(oldId, oldPass), phonePilot: true, phoneActivity: true, desktopActivity: true,
+  const olderOptions = { ...options(oldId, oldPass),
     tasks: { list: async () => [{ ...sample, title: 'Updated host task' }], phone: { detail: async () => ({ task: { ...sample }, log: [] }) } } }
   let oldHost = new Reach({ ...olderOptions, deviceSessions: false })
   t.after(async () => { desktop.stop(); host.stop(); oldHost.stop(); await phone.stop(); await relay.close() })
@@ -1686,7 +1686,7 @@ test('desktop and Android time the first accepted task list on connection and re
   const phone = new PhoneReach(options(phoneIdentity, phonePass, sample => phoneTimings.push(sample)))
   const task = { key: 'codex:timing', id: 'timing', runner: 'codex', agent: 'Codex', title: 'Ready', folder: os.tmpdir(),
     state: 'working', mine: true, updatedAt: Date.now(), pending: [], commandsRunning: false, line: 'Working' }
-  const host = new Reach({ ...options(server, serverPass), account: undefined, phonePilot: true, phoneActivity: true,
+  const host = new Reach({ ...options(server, serverPass), account: undefined,
     tasks: { list: async () => [task] } })
   t.after(async () => { desktop.stop(); host.stop(); await phone.stop(); await relay.close() })
   relay.allowServer()
@@ -1758,7 +1758,6 @@ test('a shared-access invitation works across desktop, Android, and a Linux host
     const reach = new Client({
       courier: relay.url, name: () => name, cloudflareOnly: true, kind, store, delays: [25, 50],
       hostedBeta: true, ...(kind !== 'server' ? { account: accountOptions } : {
-        desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true,
         tasks: {
           list: async () => [task],
           phoneMessage: async (...args) => { messages.push(args); return 'sent' },
@@ -2360,7 +2359,7 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
   const delivered = []
   const hostOptions = { courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true, desktopActivity: true, phoneActivity: true, phonePilot: true, phoneMessages: true,
+    hostedBeta: true,
     tasks: { list: async () => [task], phone: {}, phoneMessage: async (_task, text) => { delivered.push(text); return 'sent' } } }
   let host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
@@ -2412,7 +2411,7 @@ test('a phone follows an external conversation and opens only its shared picture
     state: 'idle', updatedAt: Date.now(), mine: false, pending: [], commandsRunning: false, line: '' }
   const log = [{ kind: 'you', id: 1, at: Date.now(), text: `Screenshots "${shared}" "${outside}" "${invalid}"` }]
   let historyReads = 0
-  const host = new Reach({ ...options(manager, book.get(manager.device)), phonePilot: true, phoneActivity: true, attachmentFolder: profile,
+  const host = new Reach({ ...options(manager, book.get(manager.device)), attachmentFolder: profile,
     tasks: { list: async () => [task], phone: { detail: async () => ({ task, log: [] }),
       history: async () => { historyReads++; return { entries: [...log] } }, model: async () => null,
       usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] } } })
@@ -2511,7 +2510,7 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
   const log = [{ kind: 'agent', id: 1, at: Date.now(), text: 'First message' }]
   const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true, desktopActivity: true, tasks: { list: async () => [{ ...task }], phone: {
+    hostedBeta: true, tasks: { list: async () => [{ ...task }], phone: {
       detail: async () => {
         if (heldRead) { reading.resolve(); await heldRead.promise }
         return { task: { ...task }, log: [...log] }
@@ -2589,7 +2588,6 @@ test('the paired PC and headless client admit, send updates through Cloudflare, 
   const dispatched = []
   const hostOptions = {
     courier: legacy.url, cloudflareRelay: fast.url, name: () => 'Linux host', kind: 'server', hostedBeta: true, store, delays: [50, 100],
-    desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true,
     tasks: {
       list: async () => { await reportGate; return [{ ...task }] },
       answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,

@@ -251,8 +251,6 @@ export interface ReachState {
   shareTerminalSessions?: boolean
   shareTerminalHistory?: boolean
   terminalPeers?: string[]
-  /** This development host allows paired phones and computers to answer eligible Codex questions. */
-  phonePilot?: boolean
   /** Signed in to Togle Studio on this computer. */
   account?: { email: string }
   link: 'off' | 'connecting' | 'guest' | 'member' | 'refused'

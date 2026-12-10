@@ -185,7 +185,7 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   tasks.phoneMessage = async (key, text) => { tasks.done.push(['reply', key, text]); return 'sent' }
   const store = memoryStore()
   const host = await device('Linux host', 'server', {
-    hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true, tasks, store
+    hostedBeta: true, tasks, store
   })
   await add(manager, host)
   const hostId = host.state().me.device
@@ -264,7 +264,7 @@ test('the managing computer can approve phones for a paired desktop and its own 
   task.folder = path.resolve(task.folder)
   tasks.phone = {}
   tasks.phoneMessage = async () => 'sent'
-  const options = { hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true, tasks }
+  const options = { hostedBeta: true, tasks }
   const manager = await device('Managing PC', 'computer', { ...options, account: signedIn('token-desktop-phone-access') })
   await manager.connectAccount()
   await until(() => manager.state().connection === 'on', 'the desktop group')
@@ -320,7 +320,7 @@ test('new devices are view-only on a host that allows remote actions', async () 
   tasks.tasks.push({ ...tasks.tasks[0], key: 'nested', folder: path.join(tasks.tasks[0].folder, 'nested') })
   const store = memoryStore()
   const options = {
-    account: signedIn('token-beta'), tasks, store, hostedBeta: true, phonePilot: true, desktopActivity: true
+    account: signedIn('token-beta'), tasks, store, hostedBeta: true,
   }
   let host = await device('Beta PC', 'computer', options)
   await host.connectAccount()
@@ -393,7 +393,7 @@ test('legacy permissions survive upgrade and per-device revocation blocks pendin
     active: () => true, read: () => ({ text: 'prompt> ', end: 8 }), write() {}, resize() {}, close() { closed++ }
   })
   const store = memoryStore()
-  const options = { store, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
+  const options = { store, tasks, hostedBeta: true }
   let host = await device('Chat host', 'server', options)
   await add(controller, host)
   const hostId = host.state().me.device, phoneId = phone.state().me.device, controllerId = controller.state().me.device
@@ -484,8 +484,14 @@ test('legacy permissions survive upgrade and per-device revocation blocks pendin
   assert.deepEqual(tasks.done, ['Allowed reply', 'New grant', 'Other device still allowed'])
 })
 
+/** A beta build with a folder to share: it shares that folder, and takes actions from the devices that hold the grants. */
+const share = async (reach, folder) => {
+  await reach.setSharedFolder(folder)
+  await reach.setActOnThis(true)
+}
+
 test('paired controllers read and steer only the opted-in Linux host sessions', async t => {
-  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, desktopActivity: true, timing: () => {} })
+  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, timing: () => {} })
   await controller.connectAccount()
   await until(() => controller.state().standing === 'member', 'the managing computer')
   const phone = await device('Headless group phone', 'phone')
@@ -532,7 +538,7 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
   const store = memoryStore()
   const host = await device('Linux VPS', 'server', {
-    store, tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true
+    store, tasks, hostedBeta: true,
   })
   await host.showCode()
   await controller.addByCode(host.state().code.code, 'server')
@@ -751,7 +757,7 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   await until(() => host.state().standing === 'removed', 'the server to lose its device group')
   assert.equal(host.state().sharedFolder, undefined)
   host.stop()
-  const resetHost = await device('Linux VPS', 'server', { store, tasks, hostedBeta: true, desktopActivity: true })
+  const resetHost = await device('Linux VPS', 'server', { store, tasks, hostedBeta: true })
   assert.equal(resetHost.state().sharedFolder, undefined)
   await assert.rejects(resetHost.setSharedFolder(task.folder), /approve this server/i)
   await add(controller, resetHost)
@@ -799,7 +805,7 @@ test('task sharing keeps the desktop up to date during a slow phone delivery', {
   const controller = await device('Task reader', 'computer', { courier: relay.url, account: signedIn('token-fast-tasks'), hostedBeta: true })
   await controller.connectAccount()
   const host = await device('Task host', 'server', {
-    courier: relay.url, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true
+    courier: relay.url, tasks, hostedBeta: true,
   })
   await add(controller, host)
   const phone = await device('Task phone', 'phone', { courier: relay.url })
@@ -1002,7 +1008,7 @@ test('a phone receives task changes and can refresh against its current list', {
   tasks.tasks = [first, second]
   tasks.phone = { detail: async () => ({ task: first, log: [] }), history: async () => null, model: async () => null,
     usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => [] }
-  const host = await device('Shared host', 'server', { courier: relay.url, tasks, hostedBeta: true, phonePilot: true, phoneActivity: true })
+  const host = await device('Shared host', 'server', { courier: relay.url, tasks, hostedBeta: true })
   const phone = await device('Phone', 'phone', { courier: relay.url })
   t.after(async () => { owner.stop(); host.stop(); phone.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
   await owner.connectAccount()
@@ -1250,7 +1256,7 @@ test('a clock difference rejects remote controls and reads promptly and they wor
     detail: async () => { reads++; return { task, log: [] } }, history: async () => null, model: async () => null,
     usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
   }
-  const host = await device('Host with a clock', 'server', { courier: relay.url, tasks, hostedBeta: true, desktopActivity: true })
+  const host = await device('Host with a clock', 'server', { courier: relay.url, tasks, hostedBeta: true })
   t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
   await owner.connectAccount()
   await add(owner, host)
@@ -1636,7 +1642,7 @@ test('only Terminal access can start a new task on the host, in its current shar
   const managerStore = memoryStore()
   const owner = await device('Starting desktop', 'computer', { account: signedIn('token-start'), hostedBeta: true, store: managerStore })
   await owner.connectAccount()
-  const host = await device('Start host', 'computer', { tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true })
+  const host = await device('Start host', 'computer', { tasks, hostedBeta: true })
   tasks.phone = {
     usage: async () => ({ kind: 'tokens', period: '7d', total: 1234 }),
     limits: () => [{ label: 'weekly', provider: 'OpenAI', usedPercent: 29 }]
@@ -1949,7 +1955,7 @@ test('continuing a saved Claude session offers its folder review to the requesti
   }
   const owner = await device('Managing desktop', 'computer', { account: signedIn('token-review-continue'), hostedBeta: true })
   await owner.connectAccount()
-  const host = await device('Claude host', 'server', { hostedBeta: true, tasks, phonePilot: true, phoneActivity: true, desktopActivity: true, phoneMessages: true })
+  const host = await device('Claude host', 'server', { hostedBeta: true, tasks })
   const other = await device('Other desktop')
   await add(owner, host)
   await add(owner, other)
@@ -2028,7 +2034,7 @@ test('a phone can continue a saved Claude job through Chat using the existing gr
   const manager = await device('Managing PC', 'computer', { courier: relay.url, account: signedIn('phone-continue') })
   await manager.connectAccount()
   const host = await device('Linux host', 'server', {
-    courier: relay.url, tasks, hostedBeta: true, desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true
+    courier: relay.url, tasks, hostedBeta: true,
   })
   const phone = new PhoneReach({ courier: relay.url, store: memoryStore(), name: () => 'Phone', kind: 'phone' })
   started.push(phone)
@@ -2103,7 +2109,7 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
   const owner = await device('Attachment desktop', 'computer', { account: signedIn('token-attachments'), hostedBeta: true })
   await owner.connectAccount()
   const host = await device('Attachment host', 'server', { tasks, hostedBeta: true, attachmentFolder: profile,
-    phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true })
+     })
   await add(owner, host)
   const id = host.state().me.device
   const ownerId = owner.state().me.device
@@ -2308,11 +2314,13 @@ test('paired computers control each other and phones can answer a current Codex 
   const otherQuestion = { ...question, codexInputId: 'other-live-question' }
   otherTask.pending = [otherQuestion]
   otherTasks.replyChoice = (...args) => answerChoice(otherTasks, ...args)
-  const host = await device('Pilot PC', 'computer', { account: signedIn('token-pilot'), tasks, phonePilot: true, pilotFolder: path.resolve(task.folder) })
+  const host = await device('Pilot PC', 'computer', { account: signedIn('token-pilot'), tasks, hostedBeta: true })
   await host.connectAccount()
+  await share(host, path.resolve(task.folder))
   await until(() => host.state().standing === 'member', 'the pilot host')
-  const other = await device('Other PC', 'computer', { tasks: otherTasks, phonePilot: true, pilotFolder: path.resolve(otherTask.folder) })
-  const spare = await device('Spare PC', 'computer', { phonePilot: true })
+  const other = await device('Other PC', 'computer', { tasks: otherTasks, hostedBeta: true })
+  await share(other, path.resolve(otherTask.folder))
+  const spare = await device('Spare PC', 'computer', { hostedBeta: true })
   const phone = await device('Pilot phone', 'phone')
   await add(host, other, true)
   await add(host, spare)
@@ -2331,7 +2339,8 @@ test('paired computers control each other and phones can answer a current Codex 
     pending: [request], mine: true, commandsRunning: false, updatedAt: 0
   }])
   for (const what of ['refuse', 'stop', 'end-commands', 'allow']) {
-    await assert.rejects(phone.act(hostId, { what, task: task.key, request: command.id }), /only select an answer/)
+    // Stop is a Chat control of a phone, so it needs the Chat grant that this phone was not given.
+    await assert.rejects(phone.act(hostId, { what, task: task.key, request: command.id }), what === 'stop' ? /turned off Chat replies/ : /only select an answer/)
   }
   assert.deepEqual(await until(() => requestOn(other, hostId)?.choices && requestOn(other, hostId), 'listed choices on the other computer'), request)
   assert.deepEqual(await until(() => requestOn(host, otherId)?.choices && requestOn(host, otherId), 'the first computer sees the other one’s question'), { ...request, id: otherQuestion.codexInputId })
@@ -2444,12 +2453,12 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   }
   const store = memoryStore()
   const hostOptions = {
-    account: signedIn('token-reports'), tasks, phonePilot: true,
-    phoneActivity: true, phoneMessages: true, accountUsage: true, pilotFolder: task.folder, store
+    account: signedIn('token-reports'), tasks, hostedBeta: true, store
   }
   const host = await device('Reports computer', 'computer', hostOptions)
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the reports host')
+  await host.setSharedFolder(task.folder)
   await host.setActOnThis(false)
   const phone = await device('Reports phone', 'phone')
   const laptop = await device('Reports laptop', 'computer')
@@ -2469,7 +2478,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
       .some(item => item.key === task.key && item.updatedAt === changedAt), 'session updates during continuous output', 3500)
   } finally { clearInterval(streaming) }
   assert.equal(laptop.remoteTasks().find(peer => peer.device === hostId)?.phoneReports, undefined)
-  await assert.rejects(laptop.readSession(hostId, task.key), /not sharing/)
+  assert.equal(laptop.remoteTasks().find(peer => peer.device === hostId)?.desktopReports, true, 'a beta host shares its conversations with computers too')
   const replies = new Map()
   phone.link.on('box', box => {
     if (box.from !== hostId) return
@@ -2493,6 +2502,8 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
     { kind: 'agent', text: 'A session token could expire. DB_PASSWORD=•••• REGION=eu' },
   ])
   assert.deepEqual(result.usage.readings, ['123 tokens'])
+  assert.deepEqual((await read('no-usage-grant', { kind: 'usage' })).agents, [], 'a phone reads usage only with its Usage grant')
+  await host.setUsageAccess(phone.state().me.device, true)
   const measured = await read('usage', { kind: 'usage' })
   assert.deepEqual(measured.agents.map(agent => agent.runner), ['codex', 'hermes'])
   assert.deepEqual(measured.agents[0].usage.readings, ['567 tokens · Last 7 days'])
@@ -2663,11 +2674,11 @@ test('opening another remote Chat can finish while the previous conversation is 
     limits: () => []
   }
   const host = await device('Chat host', 'computer', {
-    courier: relay.url, account: signedIn('token-chat-reads'), tasks, pilotFolder: earlier.folder,
-    desktopActivity: true, phonePilot: true, phoneActivity: true
+    courier: relay.url, account: signedIn('token-chat-reads'), tasks, hostedBeta: true
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the Chat host')
+  await share(host, earlier.folder)
   const hostId = host.state().me.device
 
   for (const role of ['computer', 'phone']) {
@@ -2756,11 +2767,11 @@ test('a phone reads the same saved Chat as a desktop, including long replies and
     limits: () => [],
   }
   const host = await device('Chat history host', 'computer', {
-    account: signedIn('token-reports'), tasks, pilotFolder: task.folder,
-    phonePilot: true, phoneActivity: true, desktopActivity: true
+    account: signedIn('token-reports'), tasks, hostedBeta: true
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the Chat history host')
+  await share(host, task.folder)
   const phone = new PhoneReach({ courier: courier.url, store: memoryStore(), name: () => 'Android reader', kind: 'phone' })
   started.push(phone)
   await phone.start()
@@ -2814,7 +2825,7 @@ test('desktop terminal history and agent usage are explicit read-only grants for
     limits: () => [{ label: 'Weekly', usedPercent: 17 }],
   }
   const host = await device('Desktop sharing host', 'computer', {
-    account: signedIn('token-beta'), tasks, hostedBeta: true, phonePilot: true, phoneActivity: true, desktopActivity: true
+    account: signedIn('token-beta'), tasks, hostedBeta: true,
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop host')
@@ -2889,10 +2900,11 @@ test('a paired desktop reads a shared conversation from its host with remote act
     limits: () => [{ label: 'weekly', usedPercent: 92 }]
   }
   const host = await device('Desktop reports host', 'computer', {
-    account: signedIn('token-desktop-reports'), tasks, desktopActivity: true, pilotFolder: task.folder
+    account: signedIn('token-desktop-reports'), tasks, hostedBeta: true
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop report host')
+  await host.setSharedFolder(task.folder)
   await host.setActOnThis(false)
   const other = await device('Desktop report reader', 'computer', { timing: () => {} })
   const phone = await device('Phone without reports', 'phone')
@@ -3277,7 +3289,7 @@ test('a disconnect saves an unconfirmed desktop reply and its retry uses the hos
     courier: relay.url, account: signedIn('token-action-reconnect'), hostedBeta: true
   })
   const hostOptions = { courier: relay.url, tasks, store, hostedBeta: true,
-    desktopActivity: true, phonePilot: true, phoneActivity: true, phoneMessages: true }
+     }
   const host = await device('Action server', 'server', hostOptions)
   t.after(async () => { owner.stop(); host.stop(); await relay.close(); await rm(folder, { recursive: true, force: true }) })
   await owner.connectAccount()

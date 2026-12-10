@@ -51,35 +51,9 @@ Use **Chat replies** to choose which devices with remote control may send messag
 
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
-## Private device control pilot
+## Running from source
 
-Run the desktop host from source with a fresh Togle profile, a local development courier and an account with pilot access. Configure these variables before starting Electron.
-
-| Variable | Value |
-| --- | --- |
-| `TOGLE_COURIER` | Local pilot courier WebSocket URL |
-| `TOGLE_ACCOUNT_SUPABASE_URL`, `TOGLE_ACCOUNT_SUPABASE_KEY` | Local pilot account URL and public client key |
-| `TOGLE_PHONE_PILOT` | `1` to let a paired computer or phone select a listed Codex answer |
-| `TOGLE_PHONE_PILOT_FOLDER` | Full path to a new temporary demo folder. Start the test task in this exact folder to share it. |
-| `TOGLE_PHONE_PILOT_ACTIVITY` | `1` to let a paired pilot phone open recent activity and usage for managed sessions in the configured folder |
-| `TOGLE_PILOT_ACCOUNT_USAGE` | `1` to also share provider-wide totals and account limits with paired controllers |
-| `TOGLE_PHONE_PILOT_MESSAGES` | `1` to enable the phone’s composer, queue controls and Stop for eligible sessions in that folder |
-| `TOGLE_DESKTOP_PILOT_ACTIVITY` | `1` to share the latest conversation, model and session usage from that folder with paired computers |
-| `TOGLE_GENUINE_QUESTION_SMOKE` | `1` to enable the Codex input tool on new threads for this test |
-
-Sign in under **Settings → Accounts → Togle account**. In **Settings → Devices**, choose **Enable remote access** and confirm on the computer. Choose **Show QR code** and scan it from the phone after signing in there. Confirm the phone’s name and role on the computer. Enable **Other devices may act on this computer**.
-
-Start a Codex task in the demo folder. Ask it to offer **Which color should I print?** with **Blue** and **Green**, then print the chosen color. Open the task from **Agents** on another paired computer, or open the question on the paired Android pilot. Select **Green** and verify the result on the host. Each computer can host and answer in the same group. To try the reverse direction, configure the same development pilot settings on the second computer and start a task there.
-
-Both controllers send the option index, task key and current request ID in an encrypted action. The host checks the caller, its permissions and the live request before accepting an answer. A question gets a fresh ID on each occurrence and accepts a single answer. Android receives the eligible question and its title from the configured workspace. Desktop also sees shared task status and supported controls.
-
-With activity sharing enabled, the phone lists recent managed sessions in the configured folder and fetches their model, messages, work counts and session usage as you open them. The report leaves out separate command and file entries and hides common secret patterns from conversation text. With `TOGLE_PILOT_ACCOUNT_USAGE=1`, Agent usage also shows the host's provider totals and account limits across folders. The host can continue sharing these read-only reports with remote actions turned off.
-
-Enable message sharing alongside activity sharing to try the composer. The desktop records messages in the same task conversation. When the task is waiting for an answer or the agent needs to finish its turn, the message goes into the desktop’s queue. The phone can remove queued messages and send them when the task is ready. The desktop’s remote-actions setting governs these controls.
-
-With desktop activity enabled on a host, open one of its managed tasks under **Agents** on a paired computer. The conversation opens with its model and session usage. Account-wide limits follow the host’s account-usage setting. It refreshes while it is open. The view is available when remote actions are turned off on the host. Enable desktop activity on each pilot computer that should share its conversation.
-
-When the receiving device is offline, desktop and Android can keep a Chat reply on the sending device. They check the current session and permissions again before delivery. Task lists and open conversations catch up when the connection returns. Terminal input and remote approvals apply to a live session. If both devices support receipt recovery, a reconnect can confirm a forwarded action by its original ID without running it again.
+Only an installed beta build shares sessions, takes actions from other devices or opens Chat and Terminal across devices. A run from source (`npm run dev`) pairs and lists devices but shares nothing. To try a change to sharing, Chat, Terminal or phone access, install a beta build on each device. `TOGLE_GENUINE_QUESTION_SMOKE=1` still enables the Codex input tool on new threads in a run from source, for tests that need a live question.
 
 ## How it works
 
