@@ -32,7 +32,7 @@ import { claudeUsageFiles, TranscriptUsage } from './transcript-usage'
 import { listProcesses } from './process-tree'
 import { isFileKey } from './file-changes'
 import { detailOf, diffOf } from './step-detail'
-import { loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
+import { cleanWords, loadPty, openTerminal, TerminalTask, type TerminalChunk } from './terminal'
 import type { Backend, Detected, ResumeOptions, StartOptions, TaskHandle, WrapRunnerCommand } from './types'
 
 /** A session Claude Code kept on this computer. */
@@ -403,6 +403,7 @@ export class ClaudeBackend implements Backend {
   // ---- Starting and opening ----
 
   async start(options: StartOptions): Promise<TaskHandle> {
+    if (options.review && (options.checkAccess || options.folder !== this.folderNeedingReview)) throw new Error('Start a Claude Code task in this folder first.')
     const problem = await this.cannotRunInBackground()
     if (problem) throw new Error(problem)
     // The words go in the command that starts it, and a command line is only so long.
@@ -413,10 +414,12 @@ export class ClaudeBackend implements Backend {
     const title = options.title ?? compactLine(options.prompt)
     const billing = this.billing(options.folder).catch(() => 'unknown')
     const hook = await this.hooks.attach(this.waiting(), asks)
+    const sessionId = options.review ? randomUUID() : undefined
     let job: string
     try {
       options.checkAccess?.()
-      job = (await this.backgrounded(context, ['--bg', '--settings', hook.settings, ...(title ? [`--name=${title}`] : []), ...(options.prompt ? ['--', options.prompt] : [])], options.folder)).job
+      job = (await this.backgrounded(context, ['--bg', '--settings', hook.settings, ...(title ? [`--name=${title}`] : []),
+        ...(sessionId ? ['--session-id', sessionId] : []), ...(options.prompt ? ['--', options.prompt] : [])], options.folder, options.review)).job
     } catch (error) {
       await this.hooks.forget(hook.key)
       if (!options.checkAccess && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
@@ -426,6 +429,10 @@ export class ClaudeBackend implements Backend {
     }
     if (this.folderNeedingReview === options.folder) this.folderNeedingReview = undefined
     const row = await this.appears(job)
+    if (sessionId && row.sessionId !== sessionId) {
+      await this.hooks.forget(hook.key)
+      throw new Error('Claude Code reported a different session. Check Agents before trying again.')
+    }
     const task = this.make(context, row, { key: hook.key, title, folder: options.folder })
     this.hooks.retarget(hook.key, task)
     await this.remember({ job, id: task.id as string, key: hook.key, folder: options.folder, title, asks })
@@ -619,12 +626,28 @@ export class ClaudeBackend implements Backend {
   }
 
   /** Runs `claude --bg ...` and says which session it made. Claude Code's refusal is told in words. */
-  private async backgrounded(context: JobContext, args: string[], folder: string): Promise<{ job: string; copy: boolean }> {
-    const out = await context.run(args, folder)
+  private async backgrounded(context: JobContext, args: string[], folder: string, review?: StartOptions['review']): Promise<{ job: string; copy: boolean }> {
+    const out = await (review ? this.backgroundWithApproval(context, args, folder, review) : context.run(args, folder))
     const job = BACKGROUNDED.exec(out.text)?.[1]
+    if (review && !job) throw new Error('Claude Code did not start this task. Your draft is saved.')
     if (!out.ok || !job) throw new Error(refusal(out.text))
     const copy = COPY.exec(out.text)?.[1]
     return { job: copy ?? job, copy: !!copy }
+  }
+
+  private async backgroundWithApproval(context: JobContext, args: string[], folder: string, review: NonNullable<StartOptions['review']>): Promise<{ ok: boolean; text: string }> {
+    const pty = await loadPty()
+    if (!pty) throw new Error('Togle cannot open the Claude Code terminal on this computer.')
+    const [program, ...prefix] = context.command
+    const terminal = openTerminal(pty, program, [...prefix, ...args], folder, screenEnv(context.env))
+    const screen = new TerminalTask('claude', randomUUID(), 'Review folder trust', folder, 'Claude Code', terminal, undefined,
+      review.output ?? (() => undefined), () => undefined)
+    const finished = new Promise<{ ok: boolean; text: string }>(resolve => {
+      terminal.onExit(({ exitCode, signal }) => resolve({ ok: exitCode === 0 && !signal, text: cleanWords(screen.read().text) }))
+    })
+    try { review.opened(screen) }
+    catch (error) { await screen.close(); throw error }
+    return finished
   }
 
   /** A session Claude Code started appears in its list a moment later. */

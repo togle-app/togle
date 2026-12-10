@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-const { AttachmentInbox, fileDigest } = await import('./.build/togle.mjs')
+const { AttachmentInbox, fileDigest, readAttachmentPicture } = await import('./.build/togle.mjs')
 const device = 'd'.repeat(22)
 const id = 'a'.repeat(24)
 const task = 'codex:fixture'
@@ -14,6 +14,17 @@ async function makeProfile(t) {
   t.after(() => fs.rm(profile, { recursive: true, force: true }))
   return profile
 }
+
+test('ordinary attached PNGs can be previewed locally with file type validation', async t => {
+  const profile = await makeProfile(t)
+  const selected = path.join(profile, 'Screenshot of settings.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  await fs.writeFile(selected, bytes)
+  assert.deepEqual(await readAttachmentPicture(selected, profile, { localReply: true }), { type: 'image/png', bytes })
+  assert.equal(await readAttachmentPicture(selected, profile, { conversationFolder: profile }), null)
+  await fs.writeFile(selected, 'not an image')
+  assert.equal(await readAttachmentPicture(selected, profile, { localReply: true }), null)
+})
 
 test('a failed attachment batch leaves no partial files in the received folder', async t => {
   const profile = await makeProfile(t)

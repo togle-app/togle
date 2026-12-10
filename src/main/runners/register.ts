@@ -169,7 +169,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:step', (key, more) => hub.step(word(key, 'The task'), word(more, 'The step').slice(0, 300)))
   handle('runners:groups', () => deps.groups?.get() ?? NO_GROUPS)
   handle('runners:groups-change', (change) => (deps.groups ? deps.groups.change(change as GroupChange) : NO_GROUPS))
-  handle('runners:start', (request) => {
+  const startRequest = (request: unknown): StartRequest => {
     const given = (request ?? {}) as Record<string, unknown>
     const runner = given.runner as RunnerKind
     if (typeof runner !== 'string' || !hub.has(runner)) throw new Error('Pick an agent.')
@@ -177,8 +177,9 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     const group = typeof given.group === 'string' && given.group !== 'scheduled' ? word(given.group, 'The group') : undefined
     const arrangement = deps.groups?.get()
     if (group?.startsWith('made:') && !arrangement?.made.some(item => `made:${item.id}` === group)) throw new Error('That group is gone.')
-    return hub.start({ runner, folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(group ? { group } : {}), ...(given.asks === true ? { asks: true } : {}) })
-  })
+    return { runner, folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(group ? { group } : {}), ...(given.asks === true ? { asks: true } : {}) }
+  }
+  handle('runners:start', request => hub.start(startRequest(request)))
   handle('runners:open', (key) => hub.open(word(key, 'The task')))
   handle('runners:give', async (key, text, item): Promise<{ todoProblem?: string }> => {
     const task = word(key, 'The task')
@@ -209,7 +210,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       const hasPicture = (entries: readonly import('@shared/runner').LogEntry[]) => entries.some(entry => entry.kind === 'you' && splitPictures(entry.text).files.includes(source))
       const history = await hub.history(task, true).catch(() => null)
       if (!hasPicture(history?.entries ?? []) && !hasPicture((await hub.detail(task).catch(() => null))?.log ?? [])) return null
-      const file = await readAttachmentPicture(source, deps.keepIn, { olderProfiles: true })
+      const file = await readAttachmentPicture(source, deps.keepIn, { olderProfiles: true, localReply: true })
       return file ? `data:${file.type};base64,${file.bytes.toString('base64')}` : null
     }
     const found = await hub.picture(task, source.slice(0, 200))
@@ -227,7 +228,8 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:end-commands', (key) => hub.endCommands(word(key, 'The task')))
   handle('runners:close', (key) => hub.close(word(key, 'The task')))
   handle('runners:pick-folder', () => deps.pickFolder())
-  handle('runners:review-claude-folder', folder => hub.reviewClaudeFolder(word(folder, 'The folder'), deps.folderReviewOutput))
+  handle('runners:review-claude-folder', request => hub.reviewClaudeFolder(startRequest(request), deps.folderReviewOutput))
+  handle('runners:reviewed-claude-start', key => hub.reviewedClaudeStart(word(key, 'The review')))
   handle('runners:close-folder-review', key => hub.closeFolderReview(word(key, 'The review')))
   // A task in a terminal of Togle's own: what it printed, the keys the person types, its size, and its words typed in.
   handle('runners:terminal-read', (key) => hub.terminalRead(word(key, 'The task')))

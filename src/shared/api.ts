@@ -222,7 +222,8 @@ export interface TogleApi {
   runnerDetail(key: string): Promise<TaskDetail>
   /** Starts a task. It asks before every command and edit. */
   startRunnerTask(request: StartRequest): Promise<TaskView>
-  reviewClaudeFolder(folder: string): Promise<string>
+  reviewClaudeFolder(request: StartRequest): Promise<string>
+  reviewedClaudeStart(key: string): Promise<TaskView>
   closeFolderReview(key: string): Promise<void>
   /** Sends to this conversation and links the originating to-do after delivery is accepted. */
   giveToRunnerTask(key: string, text: string, item?: TodoRef): Promise<{ todoProblem?: string }>

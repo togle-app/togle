@@ -4546,13 +4546,29 @@ async function checkTaskBoxFolderTrust(T, agent) {
 
   await ui.click('.taskbox-signin button', 'Review folder')
   await ui.wait("!!document.querySelector('.taskbox-trust-terminal .xterm-helper-textarea')")
+  assert.deepEqual(await texts(ui, '.taskbox-trust-actions button'), ['Back to draft'])
   await ui.evaluate("window.togle.terminalWrite('claude:fixture-folder-review', 'y')")
-  await ui.click('.taskbox-trust-actions button', 'Start task')
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'closeTaskBox')")
   const starts = (await ui.calls('startRunnerTask')).map(call => call.args[0])
-  assert.equal(starts.length, 2)
-  assert.deepEqual(starts[1], starts[0], 'the same task is retried after Claude Code approves the folder')
-  assert.deepEqual(T.splitPictures(starts[1].prompt), { words: 'Review the attachment', files: [file] })
+  const reviews = await ui.calls('reviewClaudeFolder')
+  assert.equal(starts.length, 1, 'no separate start after approval')
+  assert.deepEqual(reviews.at(-1).args[0], starts[0], 'the approved launch keeps the saved task')
+  assert.deepEqual(T.splitPictures(reviews.at(-1).args[0].prompt), { words: 'Review the attachment', files: [file] })
+  assert.deepEqual(ui.errors, [])
+  ui.window.destroy()
+}
+
+async function checkSelectedImageThumbnail(T, agent) {
+  const ui = await open(T, agent, 1024)
+  const file = path.join(data, 'other-profile', 'Screenshot of settings.png')
+  const picture = nativeImage.createFromBuffer(Buffer.alloc(20 * 10 * 4, 0x9a), { width: 20, height: 10 }).toDataURL()
+  const task = { key: 'codex:selected-image', runner: 'codex', title: 'Selected screenshot', state: 'idle', terminal: false,
+    history: { entries: [{ kind: 'you', id: 1, at: Date.now(), text: T.withFilePaths('Look at this', [file]) }], pictures: { [file]: picture } } }
+  await ui.click('.workspace-nav button', 'Agents')
+  await ui.evaluate('window.togleUITest.terminalTask(' + JSON.stringify(task) + ", '')")
+  await ui.task(task.title)
+  await ui.wait("document.querySelector('.you-picture img')?.naturalWidth===20")
+  assert.ok((await ui.calls('runnerPicture')).some(call => call.args[1] === file))
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
 }
@@ -5694,6 +5710,7 @@ app.whenReady().then(async () => {
     await go(checkSavedSessionFolderReview)
     await go(checkFilesAndUsage)
     await go(checkTaskBoxFolderTrust)
+    await go(checkSelectedImageThumbnail)
     await go(checkF8Attachment)
     await go(checkUsageNavigation)
     await go(checkChatLinksAndAgentUsage)

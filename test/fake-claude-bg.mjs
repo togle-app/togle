@@ -79,6 +79,7 @@ else if (command === 'agents') {
   let settings
   let name
   let resume
+  let chosenId
   let words = []
   const rest = argv.slice(1)
   for (let at = 0; at < rest.length; at++) {
@@ -86,19 +87,27 @@ else if (command === 'agents') {
     if (word === '--') { words = rest.slice(at + 1); break }
     if (word === '--settings') settings = rest[++at]
     else if (word === '--resume') resume = rest[++at]
+    else if (word === '--session-id') chosenId = rest[++at]
     else if (word.startsWith('--name=')) name = word.slice('--name='.length)
     else if (['--model', '--permission-mode', '--effort'].includes(word)) at++
     else if (!word.startsWith('--')) words = rest.slice(at)
     if (words.length) break
   }
   if (process.env.FAKE_UNTRUSTED && (!fs.existsSync(trustedFolder) || fs.readFileSync(trustedFolder, 'utf8') !== process.cwd())) {
-    console.error('Workspace not trusted. Open Claude Code in the folder and review the prompt.'); process.exit(1)
+    if (process.env.FAKE_UNTRUSTED !== 'session-only' || !process.stdin.isTTY) {
+      console.error('Workspace not trusted. Open Claude Code in the folder and review the prompt.'); process.exit(1)
+    }
+    out('Trust this folder for this session only? Press y to trust or n to leave.')
+    process.stdin.setRawMode(true)
+    const decision = await new Promise(resolve => process.stdin.once('data', resolve))
+    process.stdin.pause()
+    if (!String(decision).trim().startsWith('y')) process.exit(1)
   }
   const running = resume ? all().find((rec) => rec.sessionId === resume && alive(rec.pid)) : undefined
   const savedOptions = resume && process.env.FAKE_CLAUDE_SAVED_OPTIONS && settings
     ? all().find((rec) => rec.sessionId === resume) : undefined
   const original = running || savedOptions
-  const sessionId = resume && !original ? resume : randomUUID()
+  const sessionId = resume && !original ? resume : chosenId ?? randomUUID()
   const job = resume && !original ? resume.replace(/[^0-9a-f]/g, '').slice(0, 8).padEnd(8, '0') : sessionId.slice(0, 8)
   const rec = { job, sessionId, cwd: process.cwd(), settings, args: rest, ...(name ? { name } : {}), startedAt: Date.now(), status: 'idle', first: words.join(' ') || undefined }
   fs.writeFileSync(jobFile(job), JSON.stringify(rec))

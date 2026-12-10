@@ -883,7 +883,7 @@ module.exports = function install(fixture) {
     return typeof text === 'string' ? clone({ text, cut: text.length > 24000 }) : null
   }
   let failTask = false
-  let folderTrusted = !fixture.folderTrust
+  const folderTrusted = !fixture.folderTrust
   const folderReviewKey = 'claude:fixture-folder-review'
   // An agent that wants the person signed in first (Cline): it refuses a task, and offers its ways of signing in, until one is used.
   let signIn = null, signInFails = false
@@ -897,6 +897,9 @@ module.exports = function install(fixture) {
   api.startRunnerTask = async request => {
     record('startRunnerTask', [request])
     if (request.runner === 'claude' && !folderTrusted) throw new Error('Review this folder in Claude Code before starting the task.')
+    return startFixtureTask(request)
+  }
+  const startFixtureTask = request => {
     if (signIn && signIn.runner === request.runner) throw new Error(signIn.name + ' needs you to sign in first.')
     if (failTask) { failTask = false; throw new Error('That folder is not there.') }
     const started = task('claude:new' + ++sequence, { title: request.prompt.slice(0, 40), folder: request.folder, runner: request.runner, state: 'working', mine: true, line: 'Working…', log: [{ id: 100 + sequence, at: Date.now(), kind: 'you', text: request.prompt }] })
@@ -1038,18 +1041,31 @@ module.exports = function install(fixture) {
     data.setData('text/plain', fixture.clipboardText ?? 'Clipboard text')
     document.activeElement.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
   }
+  let reviewStart
   api.terminalWrite = async (key, data) => {
     record('terminalWrite', [key, data])
-    if (key === folderReviewKey && data === 'y') folderTrusted = true
+    if (key === folderReviewKey && data === 'y' && reviewStart) {
+      const pending = reviewStart
+      reviewStart = undefined
+      terminals.delete(key)
+      pending.resolve(startFixtureTask(pending.request))
+    }
   }
   api.terminalResize = async (key, cols, rows) => { record('terminalResize', [key, cols, rows]) }
-  api.reviewClaudeFolder = async folder => {
-    record('reviewClaudeFolder', [folder])
+  api.reviewClaudeFolder = async request => {
+    record('reviewClaudeFolder', [request])
+    reviewStart = { ...Promise.withResolvers(), request }
     const text = 'Do you trust this folder?\r\n'
     terminals.set(folderReviewKey, { text, end: text.length })
     return folderReviewKey
   }
-  api.closeFolderReview = async key => { record('closeFolderReview', [key]); terminals.delete(key) }
+  api.reviewedClaudeStart = async () => reviewStart.promise
+  api.closeFolderReview = async key => {
+    record('closeFolderReview', [key])
+    terminals.delete(key)
+    reviewStart?.reject(new Error('Closed folder review'))
+    reviewStart = undefined
+  }
   // A picture pasted into a terminal: kept where main keeps one (pasted-pictures.ts), here only by name. A type that is no picture fails as main's does.
   api.savePastedPicture = async (bytes, type) => {
     record('savePastedPicture', [bytes?.length ?? 0, type])

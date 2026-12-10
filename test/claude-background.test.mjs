@@ -530,27 +530,34 @@ test('a task changes files in the folder it was started in: its settings tell Cl
   }
 })
 
-test('an untrusted folder shows Claude Code’s prompt before the draft starts in the background', { timeout: 40_000 }, async () => {
+test('a one-session folder approval starts the saved draft in that same Claude launch', { timeout: 40_000 }, async () => {
   const dir = scratch()
-  const { backend, keep, home } = claude({ env: { FAKE_UNTRUSTED: '1' } })
+  const { backend, keep, home } = claude({ env: { FAKE_UNTRUSTED: 'session-only' } })
   const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
   const draft = { runner: 'claude', folder: dir, prompt: 'Read my note\n\nAttached files:\n' + JSON.stringify([path.join(dir, 'note.html')]) }
   try {
-    await assert.rejects(() => hub.reviewClaudeFolder(dir), /Start a Claude Code task/)
+    await assert.rejects(() => hub.reviewClaudeFolder(draft), /Start a Claude Code task/)
     await assert.rejects(() => hub.start(draft), /Review this folder in Claude Code/)
     assert.deepEqual(readdirSync(path.join(keep, 'hooks')), [], 'the settings made for it are gone')
-    const first = await hub.reviewClaudeFolder(dir)
-    await until(() => hub.terminalRead(first).text.includes('Trust this folder?'), 'the native trust question')
+    const first = await hub.reviewClaudeFolder(draft)
+    await until(() => hub.terminalRead(first).text.includes('for this session only'), 'the native trust question')
     assert.ok(!hub.terminalRead(first).text.includes('Read my note'))
-    await hub.closeFolderReview(first)
+    const declined = assert.rejects(hub.reviewedClaudeStart(first), /did not start this task/)
+    hub.terminalWrite(first, 'n')
+    await declined
+    assert.deepEqual(readdirSync(path.join(home, 'jobs')), [])
     await assert.rejects(() => hub.start(draft), /Review this folder in Claude Code/)
-    const approved = await hub.reviewClaudeFolder(dir)
-    await until(() => hub.terminalRead(approved).text.includes('Trust this folder?'), 'the native trust question again')
+    const approved = await hub.reviewClaudeFolder(draft)
+    const started = hub.reviewedClaudeStart(approved)
+    await until(() => hub.terminalRead(approved).text.includes('for this session only'), 'the native trust question again')
     hub.terminalWrite(approved, 'y')
-    await until(() => hub.terminalRead(approved).text.includes('Folder approved'), 'Claude Code to persist its decision')
-    await hub.closeFolderReview(approved)
-    await hub.start(draft)
-    assert.equal(readdirSync(path.join(home, 'jobs')).filter(name => name.endsWith('.json')).length, 1)
+    const actual = await started
+    const jobs = readdirSync(path.join(home, 'jobs')).filter(name => name.endsWith('.json'))
+    assert.equal(jobs.length, 1)
+    const launched = job(home, jobs[0].slice(0, -5))
+    assert.deepEqual(launched.args.slice(launched.args.indexOf('--') + 1), [draft.prompt])
+    assert.equal(actual.id, launched.sessionId)
+    assert.equal(existsSync(path.join(home, 'trusted-folder')), false)
   } finally {
     await hub.dispose()
   }
@@ -565,7 +572,7 @@ test('a remote review uses the native trust prompt and checks access before open
   let review
   try {
     await assert.rejects(() => hub.start(draft, allow), /Review this folder in Claude Code/)
-    await assert.rejects(() => hub.reviewClaudeFolder(folder), /Start a Claude Code task/)
+    await assert.rejects(() => hub.reviewClaudeFolder(draft), /Start a Claude Code task/)
     await assert.rejects(() => hub.reviewRemoteClaudeFolder(folder, () => { throw new Error('Terminal access ended') }), /Terminal access ended/)
     review = await hub.reviewRemoteClaudeFolder(folder, allow)
     await until(() => review.read().text.includes('Trust this folder?'), 'the remote native trust prompt')

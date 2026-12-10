@@ -16,7 +16,7 @@ const inside = (root: string, file: string): boolean => {
 }
 
 /** Used only for a picture named by the actual conversation. Older local profiles may share the same agent history. */
-export async function readAttachmentPicture(file: string, profile: string, options: { olderProfiles?: boolean; conversationFolder?: string } = {}): Promise<PictureData | null> {
+export async function readAttachmentPicture(file: string, profile: string, options: { olderProfiles?: boolean; conversationFolder?: string; localReply?: boolean } = {}): Promise<PictureData | null> {
   if (!path.isAbsolute(file)) return null
   const wanted = path.resolve(file)
   const type = attachmentPictureType(wanted)
@@ -27,7 +27,10 @@ export async function readAttachmentPicture(file: string, profile: string, optio
   const known = own || inside(received, wanted) || (options.olderProfiles && picture && inside(os.homedir(), wanted))
   // A recorded paste can be in a workspace outside the current Togle profile.
   const folder = options.conversationFolder
-  if (!known && (!picture || !folder || !path.isAbsolute(folder) || /^[\\/]{2}/.test(wanted) || !inside(folder, wanted))) return null
+  const local = !/^[\\/]{2}/.test(wanted)
+  const inConversation = local && picture && folder && path.isAbsolute(folder) && inside(folder, wanted)
+  // The local Chat handler has already matched this exact attachment to a user's message. Shared reports keep their narrower scope.
+  if (!known && !inConversation && !(local && options.localReply)) return null
   try {
     const real = await fs.realpath(wanted)
     if (path.relative(wanted, real)) return null

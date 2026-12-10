@@ -19,6 +19,8 @@ export interface StartOptions {
   asks?: boolean
   /** Recheck host authorization after preparing the agent and before starting the task. */
   checkAccess?: () => void
+  /** Show the agent's native approval before this start. */
+  review?: { opened(terminal: TaskHandle): void; output?(chunk: import('./terminal').TerminalChunk): void }
 }
 
 export interface ResumeOptions {

@@ -5,7 +5,7 @@ import { splitQuote } from '@shared/quote'
 import { userMessageMarkdown } from '@shared/rich-text'
 import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
-import { isReceivedPicture } from '@shared/remote-attachments'
+import { attachmentPictureType } from '@shared/remote-attachments'
 import type { Delivery } from '@shared/sent-messages'
 import { useKeptState } from './kept'
 import { Markdown } from './Markdown'
@@ -844,6 +844,7 @@ function Picture({ taskKey, picture, index, pasted, read, name }: { taskKey: str
     }
   }, [taskKey, picture, pasted, read])
   const label = name ?? `Picture ${index + 1}`
+  if (src === null && pasted && name) return <span className="sent-file" title={picture}><Icon name="file" size={14} />{name}</span>
   if (src === null) return <span className="you-picture gone">{read ? `${label} · Preview unavailable` : 'The picture is no longer kept'}</span>
   return (
     <>
@@ -925,8 +926,9 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
       {hasFiles && (
         <div className="you-pictures">
           {pictures.map((picture, index) => <Picture key={picture} taskKey={taskKey} picture={picture} index={index} />)}
-          {files.map((file, index) => isChatPicture(file) || isReceivedPicture(file)
-            ? <Picture key={file} taskKey={taskKey} picture={file} index={pictures.length + index} pasted />
+          {files.map((file, index) => attachmentPictureType(file)
+            ? <Picture key={file} taskKey={taskKey} picture={file} index={pictures.length + index} pasted
+                name={isChatPicture(file) ? undefined : file.split(/[\\/]/).pop()} />
             : <span key={file} className="sent-file" title={file}><Icon name="file" size={14} />{file.split(/[\\/]/).pop()}</span>)}
           {attachments.map(({ name, picture }, index) => picture && readPicture
             ? <Picture key={`${picture}:${index}`} taskKey={taskKey} picture={picture} index={index} name={name} read={readPicture} />

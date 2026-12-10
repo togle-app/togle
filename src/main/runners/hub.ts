@@ -21,7 +21,7 @@ import { askedLine } from './session-text'
 import { endTree, listProcesses } from './process-tree'
 import type { SortTask } from './subjects'
 import { refuseCommand } from './terminal'
-import type { Backend, Detected, TaskHandle, TerminalSide } from './types'
+import type { Backend, Detected, StartOptions, TaskHandle, TerminalSide } from './types'
 
 /** The agents Togle knows by name; an added agent is named by its backend. */
 export const RUNNER_NAMES: Readonly<Record<RunnerKind, string>> = KNOWN_AGENTS
@@ -157,7 +157,7 @@ const rank = (task: TaskView): number => (task.state === 'waiting' ? 0 : task.st
 const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updatedAt - a.updatedAt
 
 export class RunnerHub {
-  private folderReview?: { task?: TaskHandle }
+  private folderReview?: { task?: TaskHandle; started?: Promise<TaskView> }
   private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, Reading<RunnerUsage>>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
   private readonly checkingLimits = new WeakSet<Backend>()
@@ -404,7 +404,7 @@ export class RunnerHub {
     return { task, log: [...(this.owned.get(key)?.log ?? [])] }
   }
 
-  async start(request: StartRequest, checkAccess?: () => void): Promise<TaskView> {
+  async start(request: StartRequest, checkAccess?: () => void, review?: StartOptions['review']): Promise<TaskView> {
     const backend = this.backend(request.runner)
     const prompt = request.prompt.trim()
     if (!prompt) throw new Error('Say what the task is.')
@@ -417,7 +417,8 @@ export class RunnerHub {
     // task started here asks before every command and every edit.
     // A task asks every time unless its agent's screen follows the person's own settings; a request can only make it stricter.
     checkAccess?.()
-    const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens, ...(checkAccess ? { checkAccess } : {}) })
+    const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens,
+      ...(checkAccess ? { checkAccess } : {}), ...(review ? { review } : {}) })
     const owned = await this.adopt(handle, prompt)
     this.options.titles?.set(owned.key, title)
     this.fresh()
@@ -426,22 +427,32 @@ export class RunnerHub {
     return view
   }
 
-  async reviewClaudeFolder(folder: string, output?: Parameters<NonNullable<Backend['reviewFolder']>>[1]): Promise<string> {
-    const backend = this.backend('claude')
-    if (!backend.reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
-    const pending: { task?: TaskHandle } = {}
+  async reviewClaudeFolder(request: StartRequest, output?: Parameters<NonNullable<Backend['reviewFolder']>>[1]): Promise<string> {
+    if (request.runner !== 'claude' || !this.backend('claude').reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
+    const pending: NonNullable<RunnerHub['folderReview']> = {}
+    let opened!: (key: string) => void
+    let failed!: (error: unknown) => void
+    const ready = new Promise<string>((resolve, reject) => { opened = resolve; failed = reject })
     this.folderReview = pending
-    try {
-      const task = await backend.reviewFolder(folder, output)
-      if (this.folderReview !== pending) {
-        await task.close()
-        throw new Error('The folder review was closed.')
-      }
+    pending.started = this.start(request, undefined, { output, opened: task => {
+      if (!task.id || this.disposed || this.folderReview !== pending) throw new Error('The folder review was closed.')
       pending.task = task
-      return keyOf(task.runner, task.id!)
-    } catch (error) {
-      if (this.folderReview === pending) this.folderReview = undefined
-      throw error
+      opened(keyOf(task.runner, task.id))
+    } })
+    void pending.started.catch(error => {
+      failed(error)
+      if (!pending.task && this.folderReview === pending) this.folderReview = undefined
+    })
+    return ready
+  }
+
+  async reviewedClaudeStart(key: string): Promise<TaskView> {
+    const review = this.folderReview
+    if (!review?.task?.id || keyOf(review.task.runner, review.task.id) !== key || !review.started) throw new Error('The folder review was closed.')
+    try {
+      return await review.started
+    } finally {
+      if (this.folderReview === review) this.folderReview = undefined
     }
   }
 
