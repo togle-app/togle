@@ -330,7 +330,7 @@ const ROWS = [
     'phone-guest': 'view'
   }],
   // A host that is not a beta build.
-  ['a host that is not a beta build shares nothing, and grants count by name only', { control: ['manager', 'laptop'], chat: ['manager', 'laptop'], terminal: ['laptop'], build: {} },
+  ['a host that is not a beta build has no shared folder, and grants count by name only', { control: ['manager', 'laptop'], chat: ['manager', 'laptop'], terminal: ['laptop'], build: {} },
     'nothing', {
     manager: 'view control manage',
     laptop: 'view control',

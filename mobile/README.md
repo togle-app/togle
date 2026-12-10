@@ -29,7 +29,7 @@ From `mobile/android`, run `./gradlew :app:assembleDevelopment` (`gradlew.bat` o
 
 Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongside an installed development app. Its separate Android application ID keeps its sign-in and pairing state separate.
 
-For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run the test desktop with `TOGLE_PHONE_PILOT=1` and `TOGLE_PHONE_PILOT_FOLDER` pointing to the isolated task folder. Set `TOGLE_PHONE_PILOT_ACTIVITY=1` for session activity and usage, `TOGLE_PILOT_ACCOUNT_USAGE=1` if the host should also share provider-wide totals and limits, and `TOGLE_PHONE_PILOT_MESSAGES=1` for the chat composer and task controls. Turn on remote actions in the desktop’s device settings.
+For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run an installed Togle beta on the computer, choose the isolated task folder in Settings → Devices, and turn on remote actions there. A run from source shares no folder, so it cannot show conversations, the chat composer or task controls on the phone.
 
 ## Build iOS
 

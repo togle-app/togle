@@ -53,7 +53,7 @@ Build a host archive on its target Linux architecture with `npm run build:linux-
 
 ## Running from source
 
-Only an installed beta build shares sessions, takes actions from other devices or opens Chat and Terminal across devices. A run from source (`npm run dev`) pairs and lists devices but shares nothing. To try a change to sharing, Chat, Terminal or phone access, install a beta build on each device. `TOGLE_GENUINE_QUESTION_SMOKE=1` still enables the Codex input tool on new threads in a run from source, for tests that need a live question.
+Only an installed beta build has a shared folder, so only it shares conversations, opens Chat and Terminal across devices or takes phone controls. A run from source (`npm run dev`) pairs and lists devices and their tasks, and does none of that. To try a change to sharing, Chat, Terminal or phone access, install a beta build on each device. `TOGLE_GENUINE_QUESTION_SMOKE=1` still enables the Codex input tool on new threads in a run from source, for tests that need a live question.
 
 ## How it works
 

@@ -13,5 +13,5 @@
     // The phone build swaps `ws` for its own socket (mobile/device-core/platform.mjs). Its types are those of the package.
     "paths": { "@shared/*": ["./src/shared/*"], "ws": ["./node_modules/@types/ws"] }
   },
-  "include": ["mobile/device-core/reach.ts", "mobile/device-core/link.ts", "mobile/device-core/share.ts", "mobile/device-core/redaction.ts"]
+  "include": ["mobile/device-core/reach.ts", "mobile/device-core/link.ts", "mobile/device-core/redaction.ts"]
 }
