@@ -61,10 +61,10 @@ function host({ me = 'desktop', build = BETA, tasks = TASKS, folder = '/work/app
 function offers({ access }) {
   return [
     access.sharingFolder() && 'folder',
-    access.canShareReports('computer') && 'conversations-to-computers',
-    access.canShareReports('phone') && 'conversations-to-phones',
-    access.pilotChoicesOn() && 'answers',
-    access.phoneChatOn() && 'replies',
+    access.sharesConversationsWith('computer') && 'conversations-to-computers',
+    access.sharesConversationsWith('phone') && 'conversations-to-phones',
+    access.takesAnswers() && 'answers',
+    access.takesReplies() && 'replies',
     access.shareTerminalHistory && 'history'
   ].filter(Boolean).join(' ') || 'nothing'
 }
@@ -84,19 +84,19 @@ function offers({ access }) {
  */
 function may({ access, book, connected }, device) {
   const pass = book.get(device)
-  const view = access.canViewSessionsFrom(pass)
-  const control = access.canActFrom(device)
+  const view = access.mayView(pass)
+  const control = access.mayControl(device)
   return [
     view && 'view',
-    view && access.canShareReports(pass.role) && connected(device, pass.role) && 'read',
+    access.mayRead(pass) && 'read',
     control && 'control',
-    control && access.deviceAllowed('chat', device) && access.phoneChatOn() && access.acceptsChat(pass.role, 'send-message') && 'reply',
-    access.canHostTerminal(device) && 'terminal',
-    (access.phoneUsageFor(pass) || access.desktopUsageFor(pass)) && 'usage',
+    access.mayReply(pass) && 'reply',
+    access.mayUseTerminal(device) && 'terminal',
+    (access.phoneSeesUsage(pass) || access.managerSeesUsage(pass)) && 'usage',
     access.mayManageHost(device) && 'manage',
-    access.mayManagePhoneAccess(device) && 'manage-phones',
-    access.canContinueFromPhone(pass) && 'continue',
-    control && access.phoneTaskControls(pass) && 'as-phone'
+    access.maySetPhoneAccess(device) && 'manage-phones',
+    access.mayContinueFromPhone(pass) && 'continue',
+    control && access.hasPhoneControls(pass) && 'as-phone'
   ].filter(Boolean).join(' ') || 'nothing'
 }
 
@@ -390,7 +390,7 @@ for (const [situation, setup, offered, differs] of ROWS) {
 /** The switches a host shows for a device of each kind: the grants that exist there at all. */
 function switches({ access }) {
   return ['control', 'chat', 'usage'].map(kind => {
-    const roles = ['computer', 'phone', 'server'].filter(role => access.canConfigureDeviceAccess(kind, role))
+    const roles = ['computer', 'phone', 'server'].filter(role => access.offers(kind, role))
     return roles.length ? `${kind}: ${roles.join(' ')}` : ''
   }).filter(Boolean).join(', ') || 'none'
 }
@@ -401,6 +401,7 @@ test('access: which grants a host has to give, by the kind of device', () => {
   assert.equal(switches(host({ me: 'server' })), beta)
   assert.equal(switches(host({ folder: false, acts: false })), beta, 'the switches do not depend on what is shared now')
   assert.equal(switches(host({ me: 'phone', tasks: false })), 'none')
+  assert.equal(switches(host({ tasks: false })), 'none', 'a computer without agents has nothing to control')
   assert.equal(switches(host({ tasks: {} })), 'control: computer phone')
   assert.equal(switches(host({ build: {} })), 'control: computer', 'a run from source: no phone controls without the pilot')
   assert.equal(switches(host({ build: { phonePilot: true } })), 'control: computer phone')
@@ -409,6 +410,8 @@ test('access: which grants a host has to give, by the kind of device', () => {
     'control: computer phone, chat: phone', 'Chat from a computer is for a beta build or a server')
   assert.equal(switches(host({ me: 'server', build: { phonePilot: true, phoneActivity: true, phoneMessages: true, desktopActivity: true } })),
     'control: computer phone, chat: computer phone')
+  assert.equal(switches(host({ me: 'server', build: { phonePilot: true, phoneActivity: true, phoneMessages: true } })),
+    'control: computer phone, chat: phone', 'no Chat for a computer that is shown no conversations')
 })
 
 test('access: the phones of the group and what each may do here, as the managing computer is told', () => {
@@ -422,22 +425,22 @@ test('access: the phones of the group and what each may do here, as the managing
     { device: 'laptop-phone', access: 'control' }
   ])
   assert.deepEqual(host().access.phoneAccessRoster().map(item => item.access), ['view', 'view'])
-  assert.equal(host().access.canManageLocalPhoneAccess(), true)
-  assert.equal(host({ me: 'server' }).access.canManageLocalPhoneAccess(), false, 'a server\'s phones are set from the managing computer')
-  assert.equal(host({ build: { phonePilot: true, phoneActivity: true, phoneMessages: true } }).access.canManageLocalPhoneAccess(), false)
+  assert.equal(host().access.setsPhoneAccessHere(), true)
+  assert.equal(host({ me: 'server' }).access.setsPhoneAccessHere(), false, 'a server\'s phones are set from the managing computer')
+  assert.equal(host({ build: { phonePilot: true, phoneActivity: true, phoneMessages: true } }).access.setsPhoneAccessHere(), false)
 })
 
 test('access: the Terminal grant by itself, which a YOLO change checks again', () => {
   const granted = { control: ['laptop'], terminal: ['laptop'] }
-  const holds = setup => host({ ...granted, ...setup }).access.hasTerminalGrant('laptop')
+  const holds = setup => host({ ...granted, ...setup }).access.holdsTerminal('laptop')
   assert.equal(holds({}), true)
   assert.equal(holds({ offline: ['laptop'] }), true, 'the grant stands while the desktop is offline; opening a terminal needs it connected')
-  assert.equal(host({ ...granted, offline: ['laptop'] }).access.canHostTerminal('laptop'), false)
+  assert.equal(host({ ...granted, offline: ['laptop'] }).access.mayUseTerminal('laptop'), false)
   assert.equal(holds({ connection: undefined }), false, 'this host is not connected to the group')
   assert.equal(holds({ standing: 'removed' }), false)
   assert.equal(holds({ accountPaused: true }), false)
   assert.equal(holds({ legacyBinding: true }), false)
   assert.equal(holds({ expired: ['laptop'] }), false)
   assert.equal(holds({ tasks: { phone: {}, phoneMessage() {}, status() {} } }), false, 'the agents here have no terminal to give')
-  assert.equal(host({ control: ['phone'], terminal: ['phone'] }).access.hasTerminalGrant('phone'), false, 'Terminal is for computers')
+  assert.equal(host({ control: ['phone'], terminal: ['phone'] }).access.holdsTerminal('phone'), false, 'Terminal is for computers')
 })
