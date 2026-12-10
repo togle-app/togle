@@ -166,6 +166,12 @@ export interface Pass extends DeviceKeys {
   starts?: boolean
   /** The paired device whose host access can be shared with this member. */
   pairedBy?: string
+  /**
+   * When the managing computer added the device. A renewal keeps it. Adding the device again after a removal gives a new
+   * time: by that the device, and every host that gave it access, knows it came back as a new device. A pass from before
+   * this field has none.
+   */
+  joinedAt?: number
   issuedAt: number
   expiresAt: number
   /** The computer that signed it. */

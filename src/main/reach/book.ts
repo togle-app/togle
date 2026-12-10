@@ -29,6 +29,7 @@ export function isPass(value: unknown): value is Pass {
     && ROLES.includes(pass.role as Role) && typeof pass.issuedAt === 'number' && typeof pass.expiresAt === 'number'
     && text(pass.issuer, 22) && text(pass.signature, 200) && (pass.starts === undefined || typeof pass.starts === 'boolean')
     && (pass.pairedBy === undefined || (isDeviceId(pass.pairedBy) && pass.pairedBy !== pass.device))
+    && (pass.joinedAt === undefined || typeof pass.joinedAt === 'number')
     && (presence === undefined || (!!presence && (presence.kind === 'ed25519' || presence.kind === 'rsa-pkcs1-sha256') && text(presence.key, 2048)))
 }
 

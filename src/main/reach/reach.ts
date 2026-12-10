@@ -178,7 +178,14 @@ type RunningStart = {
 }
 type FolderReview = { folder: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
-type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string }
+type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
+
+/** The times of joining a saved list keeps for its devices, when what was saved is such a record. */
+function joinedTimes(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const entries = Object.entries(value)
+  if (entries.length <= 120 && entries.every(([device, at]) => isDeviceId(device) && typeof at === 'number')) return value as Record<string, number>
+}
 export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = {
   chat: 'reach-chat-access', control: 'reach-control-access', usage: 'reach-usage-access'
 }
@@ -282,6 +289,8 @@ export class Reach extends EventEmitter<{
   private shareTerminalSessions = false
   private terminalHistoryScope?: string | null
   private terminalPeers = new Set<string>()
+  /** For each desktop on the Terminal list whose pass named one: the time of joining its Terminal access was given under. */
+  private terminalJoined: Record<string, number> = {}
   private terminalOwner?: string
   private readonly deviceAccess: Partial<Record<DeviceAccessKind, DeviceAccess>> = {}
   /** The local pairing that owns these grants. Existing groups use null. */
@@ -427,12 +436,27 @@ export class Reach extends EventEmitter<{
       get terminalHistoryScope() { return reach.terminalHistoryScope },
       get deviceAccessScope() { return reach.deviceAccessScope },
       get deviceAccess() { return reach.deviceAccess },
-      get terminalPeers() { return reach.terminalPeers },
+      get terminalPeers() { return reach.terminalPeersNow() },
       get terminalOwner() { return reach.terminalOwner },
       get managingDesktop() { return reach.managingDesktop() },
       connectedDevice: (device, role) => reach.connectedDevice(device, role)
     }
   }
+  /** The time of joining the pass of each of these devices names now, for those that name one. */
+  private joinedNow(devices: Iterable<string>): Record<string, number> {
+    const joined: Record<string, number> = {}
+    for (const device of devices) {
+      const at = this.book?.get(device)?.joinedAt
+      if (at !== undefined) joined[device] = at
+    }
+    return joined
+  }
+
+  /** The desktops that hold Terminal here. One holds it while its pass names the time of joining it was given under. */
+  private terminalPeersNow(): Set<string> {
+    return new Set([...this.terminalPeers].filter(device => this.terminalJoined[device] === this.book?.get(device)?.joinedAt))
+  }
+
   private managingDesktop(): string | undefined {
     return this.book?.list().find(pass => this.book?.manages(pass.device))?.device
   }
@@ -442,7 +466,7 @@ export class Reach extends EventEmitter<{
     const device = this.managingDesktop()
     const peer = device && this.book?.trusted(device, this.now)
     if (peer && peer.role === 'computer') {
-      return { device: peer.device, name: peer.name, allowed: this.terminalOwner === peer.device && this.terminalPeers.has(peer.device) }
+      return { device: peer.device, name: peer.name, allowed: this.terminalOwner === peer.device && this.terminalPeersNow().has(peer.device) }
     }
   }
 
@@ -482,6 +506,10 @@ export class Reach extends EventEmitter<{
       Array.isArray(settings.terminalPeers)) {
       this.terminalOwner = settings.terminalOwner
       this.terminalPeers = new Set(settings.terminalPeers.filter(isDeviceId).slice(0, 60))
+      const joined = joinedTimes(settings.terminalJoined)
+      // A list saved before it kept the times belongs to the devices as this device last knew them. That is written down once.
+      this.terminalJoined = joined ?? this.joinedNow(this.terminalPeers)
+      if (!joined) await this.options.store.write(FILES.settings, { ...settings, terminalJoined: this.terminalJoined }).catch(() => undefined)
     }
     if (this.options.tasks && this.options.kind !== 'phone' && this.standing === 'member' && (loadSharing || this.deviceAccessScope !== null)) {
       await this.loadDeviceAccess(saved?.deviceAccessScope === undefined)
@@ -594,7 +622,7 @@ export class Reach extends EventEmitter<{
       ...(this.shareSubfolders ? { shareSubfolders: true } : {}),
       ...(this.shareTerminalSessions ? { shareTerminalSessions: true } : {}),
       ...(this.access.shareTerminalHistory ? { shareTerminalHistory: true } : {}),
-      ...(this.options.tasks?.terminal ? { terminalPeers: [...this.terminalPeers] } : {}),
+      ...(this.options.tasks?.terminal ? { terminalPeers: [...this.terminalPeersNow()] } : {}),
       ...(who ? { account: { email: who.email } } : {}),
       link: this.link?.state ?? 'off',
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
@@ -1104,16 +1132,39 @@ export class Reach extends EventEmitter<{
         new URL(relayHttp(this.options.courier)).origin, this.now)) {
       throw new Error('The saved recovery key could not verify this managing computer.')
     }
-    if (!await this.installCloudflareMembership(book, credential, () => this.joiningInvite === attempt)) return
+    // The pass says when the managing computer added this device. Another time than the saved pass names means it was removed
+    // and added again. Passes from a managing computer older than that field name none, and then nothing here changes.
+    const returning = this.book?.get(this.identity!.device)?.joinedAt === me!.joinedAt
+    if (!await this.installCloudflareMembership(book, credential, () => this.joiningInvite === attempt, undefined, returning)) return
     if (confirmation) attempt.link.say({ t: 'room-say', room: attempt.room, data: confirmation })
     this.endCloudflareInvitation()
     this.link?.start()
     this.emit('changed')
   }
 
-  private async installCloudflareMembership(book: Book, credential: RelayPass, current: () => boolean, registration?: string): Promise<boolean> {
+  /**
+   * What this device shared and allowed in the group it leaves is cleared here and in what is saved: a server's folder and
+   * remote actions, and the Terminal list of any device. The grants it gave go with the pairing they were saved under.
+   */
+  private async forgetSharing(): Promise<void> {
+    if (this.options.kind === 'server') this.resetServerSharing()
+    this.terminalPeers.clear()
+    this.terminalJoined = {}
+    this.terminalOwner = undefined
+    this.terminalHost.close()
+    await this.saveSharingSettings({})
+  }
+
+  /**
+   * Saves the group this device now belongs to. A device that stays in its group keeps what it shared and allowed there.
+   * One that joins another group, or that its managing computer removed and added again (`returning` false), starts as a
+   * new device: a server with no folder and no remote actions, every device with no grants and no Terminal access given.
+   */
+  private async installCloudflareMembership(book: Book, credential: RelayPass, current: () => boolean, registration?: string, returning = true): Promise<boolean> {
     const account = this.options.kind === 'server' ? undefined : credential.account
-    const sameGroup = this.book?.issuers()[0]?.device === book.issuers()[0]?.device
+    const sameGroup = returning && this.book?.issuers()[0]?.device === book.issuers()[0]?.device
+    // Saved before the new membership is, so a restart in between finds nothing to bring back.
+    if (!sameGroup) await this.forgetSharing()
     const sharingKey = this.options.kind === 'server' ? (sameGroup ? this.sharingKey : randomBytes(16).toString('base64url')) : undefined
     const deviceAccessScope = sameGroup ? this.deviceAccessScope : randomBytes(16).toString('hex')
     const savedRegistration = registration ?? (sameGroup ? this.serverRegistration : undefined)
@@ -1121,11 +1172,7 @@ export class Reach extends EventEmitter<{
       relayPass: credential, ...(sharingKey ? { sharingKey } : {}),
       ...(savedRegistration ? { serverRegistration: savedRegistration } : {}) })
     if (!current()) return false
-    if (this.options.kind === 'server' && !sameGroup) this.resetServerSharing()
     if (!sameGroup) {
-      this.terminalPeers.clear()
-      this.terminalOwner = undefined
-      this.terminalHost.close()
       this.remote.clear()
       this.online.clear()
       this.taskDelivery.clear()
@@ -1232,10 +1279,12 @@ export class Reach extends EventEmitter<{
       if (!current()) throw new Error('The invitation closed.')
       const previous = book.get(candidate.device)
       const parent = previous ? previous.pairedBy : pairedBy
+      // A device this computer still lists keeps the time it joined. One it does not have, or removed, joins now.
+      const joinedAt = previous ? previous.joinedAt : this.now
       const pass = issuePass(identity, {
         device: candidate.device, sign: candidate.sign, agree: candidate.agree, name: candidate.name, role: candidate.kind,
         ...(candidate.presence ? { presence: candidate.presence } : {}), ...(candidate.kind === 'phone' ? { starts: false } : {}),
-        ...(parent ? { pairedBy: parent } : {})
+        ...(parent ? { pairedBy: parent } : {}), ...(joinedAt !== undefined ? { joinedAt } : {})
       }, this.now)
       if (!book.add(pass, this.now)) throw new Error('The new device’s pass could not be verified.')
       await this.saveBook()
@@ -1333,14 +1382,21 @@ export class Reach extends EventEmitter<{
       const saved = await this.options.store.read<DeviceAccess>(file).catch(() => undefined)
       if (saved && saved.owner === owner && (saved.scope ?? null) === this.deviceAccessScope &&
         Array.isArray(saved.devices) && saved.devices.every(isDeviceId) &&
-        (saved.blocked === undefined || (Array.isArray(saved.blocked) && saved.blocked.every(isDeviceId)))) {
+        (saved.blocked === undefined || (Array.isArray(saved.blocked) && saved.blocked.every(isDeviceId))) &&
+        (saved.joined === undefined || joinedTimes(saved.joined))) {
         this.deviceAccess[kind] = saved
+        if (saved.joined === undefined) {
+          // A list saved before it kept the times belongs to the devices as this device last knew them. That is written down once.
+          const access = { ...saved, joined: this.joinedNow([...saved.devices, ...(saved.blocked ?? [])]) }
+          this.deviceAccess[kind] = access
+          await this.options.store.write(file, access).catch(() => undefined)
+        }
       } else if (legacy && saved === null && kind !== 'usage') {
         // Freeze the permissions inherited by the old roster before connecting to the relay.
         const devices = book.list()
           .filter(peer => peer.device !== this.identity?.device && this.access.offers(kind, peer.role))
           .map(peer => peer.device)
-        const access = { owner, devices }
+        const access = { owner, devices, joined: this.joinedNow(devices) }
         await this.options.store.write(file, access).then(() => { this.deviceAccess[kind] = access }, () => undefined)
       }
     }))
@@ -1375,8 +1431,9 @@ export class Reach extends EventEmitter<{
             devices.delete(change.device)
             if (kind !== 'usage' && book.get(change.device)?.pairedBy) blocked.add(change.device)
           }
+          // Each device on the list holds the grant now, or is turned off now, so the time its pass names now is the time that counts for.
           const access: DeviceAccess = { owner, devices: [...devices], ...(blocked.size ? { blocked: [...blocked] } : {}),
-            ...(this.deviceAccessScope ? { scope: this.deviceAccessScope } : {}) }
+            ...(this.deviceAccessScope ? { scope: this.deviceAccessScope } : {}), joined: this.joinedNow([...devices, ...blocked]) }
           await this.options.store.write(DEVICE_ACCESS_FILES[kind], access)
           if (book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
           this.deviceAccess[kind] = access
@@ -1403,10 +1460,16 @@ export class Reach extends EventEmitter<{
     return update
   }
 
+  /**
+   * Writes a saved list again when it names a device that no longer holds what the list says: one that was removed, or was
+   * added again since. The rules already answer without it. Writing tidies what is saved and tells the other devices.
+   */
   private async pruneDeviceAccess(): Promise<void> {
     for (const kind of DEVICE_ACCESS_KINDS) {
+      const saved = this.deviceAccess[kind]
       const access = this.access.grants(kind)
-      if (access && [...access.devices, ...(access.blocked ?? [])].some(device => this.book?.wasRemoved(device))) {
+      if (saved && access && (access !== saved ||
+          [...access.devices, ...(access.blocked ?? [])].some(device => this.book?.wasRemoved(device)))) {
         await this.saveDeviceAccess(kind).catch(() => undefined)
       }
     }
@@ -1487,7 +1550,7 @@ export class Reach extends EventEmitter<{
       const terminalHistoryScope = shareTerminalHistory ? this.deviceAccessScope : undefined
       const owner = this.managingDesktop()
       const terminalPeers = new Set(change.sharedFolder === null || this.terminalOwner !== owner
-        ? [] : [...this.terminalPeers].filter(device => !this.book?.wasRemoved(device)))
+        ? [] : [...this.terminalPeersNow()].filter(device => !this.book?.wasRemoved(device)))
       const access = change.terminalAccess
       if (access?.managingOnly && (this.options.kind !== 'server' || !this.options.tasks?.terminal || access.device !== owner))
         throw new Error('The managing desktop changed. Run setup again to confirm Terminal access.')
@@ -1497,13 +1560,14 @@ export class Reach extends EventEmitter<{
         terminalPeers.add(access.device)
       } else if (access) terminalPeers.delete(access.device)
       if (scopedServer && (actOnThis || sharedFolder) && this.standing !== 'member') throw new Error('Approve this server on your managing computer first.')
+      const terminalJoined = this.joinedNow(terminalPeers)
       await this.options.store.write(FILES.settings, {
         actOnThis, sharedFolder,
         ...(shareSubfolders ? { shareSubfolders } : {}),
         ...(shareTerminalSessions ? { shareTerminalSessions } : {}),
         ...(shareTerminalHistory ? { shareTerminalHistory } : {}),
         ...(this.options.kind === 'computer' && terminalHistoryScope !== undefined ? { terminalHistoryScope } : {}),
-        ...(terminalPeers.size ? { terminalPeers: [...terminalPeers], terminalOwner: owner } : {}),
+        ...(terminalPeers.size ? { terminalPeers: [...terminalPeers], terminalOwner: owner, terminalJoined } : {}),
         ...(this.sharingKey ? { sharingKey: this.sharingKey } : {})
       })
       groupChanged()
@@ -1513,6 +1577,7 @@ export class Reach extends EventEmitter<{
       this.shareTerminalSessions = shareTerminalSessions
       this.terminalHistoryScope = terminalHistoryScope
       this.terminalPeers = terminalPeers
+      this.terminalJoined = terminalJoined
       this.terminalOwner = terminalPeers.size ? owner : undefined
       this.sharingRevision++
       this.terminalHost.check()
@@ -3079,6 +3144,14 @@ export class Reach extends EventEmitter<{
         if (book.manages(pass.device)) this.pairingApproval.receive(note)
         return
       case 'book': {
+        // This device's own membership starts with an invitation. A pass for it here that names another time of joining means
+        // the managing computer removed it and added it again, and the welcome never arrived: it asks for the invitation again.
+        const mine = book.get(this.identity.device)
+        const sent = Array.isArray(note.book?.members) ? note.book.members.find(member => isPass(member) && member.device === mine?.device) : undefined
+        if (mine && sent && sent.joinedAt !== mine.joinedAt && sent.issuedAt > mine.issuedAt && sent.sign === mine.sign &&
+            sent.agree === mine.agree && passHolds(sent, book.issuers(), this.now)) {
+          return this.stopRecoveryReconnect('Ask the managing computer for a new invitation to reconnect.')
+        }
         const newlyTrusted: string[] = []
         const changed = book.merge(note.book, this.now, newlyTrusted)
         if (book.wasRemoved(this.identity.device)) return this.letGo()
@@ -3107,7 +3180,7 @@ export class Reach extends EventEmitter<{
         const previousRelayPass = this.relayPass
         if (incoming) this.relayPass = incoming
         this.checkRemoteRequests()
-        if ([...this.terminalPeers].some(device => this.book?.wasRemoved(device))) {
+        if (this.terminalPeersNow().size !== this.terminalPeers.size || [...this.terminalPeers].some(device => this.book?.wasRemoved(device))) {
           await this.saveSharingSettings({}).catch(() => undefined)
         }
         await this.pruneDeviceAccess()

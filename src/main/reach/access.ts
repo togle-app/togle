@@ -15,6 +15,10 @@
 // device that added it holds them, until this host turns them off for it. With a phone on the way it holds them as a
 // phone. On the device that added it, it holds both from the start. Terminal and Usage are never passed on.
 //
+// A grant is given to one membership. A device's pass names the time the managing computer added it, and a grant counts
+// while the pass still names the time it named when the grant was given. A device that was removed and added again
+// therefore holds nothing it held before, whether or not this host was there to see the removal.
+//
 // The rules keep nothing. They read the host's facts each time, so a rule asked again after a wait answers for now.
 // A grant by name is not checked against the pass here: Reach takes a note only from a device whose pass holds, and
 // asks after that. test/reach-access.test.mjs has every rule as a table.
@@ -24,8 +28,11 @@ import type { HostPhoneAccess, PhoneAccessLevel, ReachState, RemoteAct } from '@
 import type { Book } from './book'
 import type { Pass } from './crypto'
 
-/** A saved list of the devices that hold one grant on this host, made under one managing computer. */
-export type DeviceAccess = { owner: string; devices: string[]; blocked?: string[]; scope?: string }
+/**
+ * A saved list of the devices that hold one grant on this host, made under one managing computer, and of those it is turned
+ * off for. `joined` keeps, for a device whose pass named one, the time of joining that was set under.
+ */
+export type DeviceAccess = { owner: string; devices: string[]; blocked?: string[]; scope?: string; joined?: Record<string, number> }
 /** The grants a host keeps a list for. Terminal has its own list, with the sharing settings. */
 export const DEVICE_ACCESS_KINDS = ['chat', 'control', 'usage'] as const
 export type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
@@ -112,10 +119,17 @@ export class HostAccess {
       (role === 'phone' || (role === 'computer' && this.conversationsOn('computer')))
   }
 
-  /** The saved list for a grant, as long as it was made under the present managing computer and pairing. */
+  /**
+   * The saved list for a grant, as long as it was made under the present managing computer and pairing. A device is on it,
+   * or turned off on it, while its pass names the time of joining that was set under.
+   */
   grants(kind: DeviceAccessKind): DeviceAccess | undefined {
     const access = this.host.deviceAccess[kind]
-    if (access && this.host.book?.manages(access.owner) && (access.scope ?? null) === this.host.deviceAccessScope) return access
+    const book = this.host.book
+    if (!access || !book?.manages(access.owner) || (access.scope ?? null) !== this.host.deviceAccessScope) return
+    const current = (device: string): boolean => access.joined?.[device] === book.get(device)?.joinedAt
+    if (access.devices.every(current) && (access.blocked ?? []).every(current)) return access
+    return { ...access, devices: access.devices.filter(current), ...(access.blocked ? { blocked: access.blocked.filter(current) } : {}) }
   }
 
   holds(kind: DeviceAccessKind, device: string): boolean {

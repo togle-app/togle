@@ -346,6 +346,34 @@ function switches({ access }) {
   }).filter(Boolean).join(', ') || 'none'
 }
 
+test('access: a grant counts for the membership it was given to', () => {
+  // A pass names the time its device was added. The desktop gave the laptop Control and Chat when its pass named 100.
+  const laptop = joinedAt => ({ device: 'laptop', role: 'computer', ...(joinedAt === undefined ? {} : { joinedAt }) })
+  const given = { owner: 'manager', devices: ['laptop'], joined: { laptop: 100 } }
+  const now = joinedAt => host({ added: [laptop(joinedAt)], deviceAccess: { control: given, chat: given } }).access
+  assert.equal(now(100).mayControl('laptop'), true)
+  assert.equal(now(100).holds('chat', 'laptop'), true)
+  assert.equal(now(100).holdsAs('control', 'laptop-guest'), 'computer', 'and a device added from the laptop holds it through the laptop')
+  // The laptop was removed and added again: its pass names another time, and it holds nothing here that it held before.
+  for (const joinedAt of [200, undefined]) {
+    assert.equal(now(joinedAt).mayControl('laptop'), false)
+    assert.equal(now(joinedAt).holds('chat', 'laptop'), false)
+    assert.equal(now(joinedAt).holdsAs('control', 'laptop-guest'), undefined)
+    assert.deepEqual(now(joinedAt).grants('control').devices, [], 'it is off the list the host works from')
+  }
+  // A list saved before lists kept the time counts for a pass that names none, and for no other.
+  const before = { owner: 'manager', devices: ['laptop'] }
+  const then = joinedAt => host({ added: [laptop(joinedAt)], deviceAccess: { control: before } }).access
+  assert.equal(then(undefined).mayControl('laptop'), true)
+  assert.equal(then(200).mayControl('laptop'), false)
+  // Turning a device off is set for one membership too. The laptop holds Control, and a device added from it is turned off here.
+  const guest = joinedAt => ({ device: 'laptop-guest', role: 'computer', pairedBy: 'laptop', ...(joinedAt === undefined ? {} : { joinedAt }) })
+  const offFor = { owner: 'manager', devices: ['laptop'], blocked: ['laptop-guest'], joined: { 'laptop-guest': 300 } }
+  const through = joinedAt => host({ added: [guest(joinedAt)], deviceAccess: { control: offFor } }).access
+  assert.equal(through(300).holds('control', 'laptop-guest'), false, 'off while its pass names the time it was turned off under')
+  assert.equal(through(400).holdsAs('control', 'laptop-guest'), 'computer', 'added again, it holds what the laptop passes on, as any new device does')
+})
+
 test('access: which grants a host has to give, by the kind of device', () => {
   const beta = 'control: computer phone, chat: computer phone, usage: phone'
   assert.equal(switches(host()), beta)

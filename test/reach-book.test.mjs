@@ -120,6 +120,28 @@ test('passes are renewed by a computer while a device stays on the list, and a r
   assert.ok(onLaptop.trusted(phone.device, later + 11))
 })
 
+test('a pass names when the device joined: a renewal keeps the time, and adding the device again gives another', () => {
+  const pc = makeIdentity(), phone = makeIdentity(), laptop = makeIdentity()
+  const at = Date.UTC(2026, 10, 12, 18)
+  const book = Book.start(pc, 'Windows PC', undefined, at)
+  assert.ok(book.add(issuePass(pc, { ...publicKeys(phone), name: 'Phone', role: 'phone', joinedAt: at }, at), at))
+  // A pass from before the field names no time, and stays so.
+  assert.ok(book.add(issuePass(pc, { ...publicKeys(laptop), name: 'Laptop', role: 'computer' }, at), at))
+  const elsewhere = new Book(laptop.device, book.data())
+  const later = at + 3 * 86_400_000
+  assert.equal(book.renew(pc, later).length, 3)
+  assert.equal(book.get(phone.device).joinedAt, at, 'a renewal keeps the time of joining')
+  assert.equal(book.get(laptop.device).joinedAt, undefined)
+  // The phone is removed and added again before the other device hears of either: all it gets is the pass with the new time.
+  book.remove(pc, phone.device, later + 1)
+  assert.ok(book.add(issuePass(pc, { ...publicKeys(phone), name: 'Phone', role: 'phone', joinedAt: later + 2 }, later + 2), later + 2))
+  assert.equal(elsewhere.merge(book.data(), later + 3), true)
+  assert.equal(elsewhere.wasRemoved(phone.device), false)
+  assert.equal(elsewhere.get(phone.device).joinedAt, later + 2)
+  // A time that is not a number is not a pass.
+  assert.equal(new Book(pc.device, { v: 1, members: [{ ...book.get(phone.device), joinedAt: 'yesterday' }], removed: [] }).get(phone.device), undefined)
+})
+
 const invitationSecret = () => randomBytes(32).toString('hex').toUpperCase()
 
 /** Runs the exchange between a new device and a computer, the courier left out: each says what the other reads. */

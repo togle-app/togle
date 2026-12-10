@@ -8,6 +8,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { Tasks, cloudflareWorld, memoryStore, signedIn, until } from './host-harness.mjs'
 
+const { issuePass } = await import('./.build/togle.mjs')
+
 /**
  * The first half of `add`: the computer shows an invitation, the new device joins it, and the computer reads the add screen. It stops
  * before the person's yes, so a test can look at what is waiting and answer it itself.
@@ -586,14 +588,18 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
 })
 
-/** A Linux host that shares a folder with remote actions on, in a group whose relay refuses the devices named in `removed`. */
-async function sharingHost(t) {
+/**
+ * A Linux host that shares a folder with remote actions on, in a group whose relay refuses the devices named in `removed`.
+ * `prepare` gets the managing computer before it adds the host.
+ */
+async function sharingHost(t, prepare = () => {}) {
   const removed = new Set()
   // The hosted relay refuses a device that was removed from its group; this one does the same for the devices named here.
   const { device, add } = await cloudflareWorld(t, { decline: member => removed.has(member.device) ? { error: 'This device was removed.' } : undefined })
   const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless') })
   await controller.connectAccount()
   await until(() => controller.state().connection === 'on', 'the managing computer')
+  prepare(controller)
   const tasks = new Tasks()
   const task = tasks.tasks[0]
   task.folder = path.resolve(task.folder)
@@ -629,27 +635,305 @@ test('a removed Linux host is cut off, and the others stop listing it', async t 
   await assert.rejects(controller.act(hostId, { what: 'stop', task: 'codex:t1' }), /not one of yours/)
 })
 
-// The old pairing let a removed server go entirely: it forgot its folder and its remote-control switch, and "a new approval needs a
-// new grant, even when the same computer adds the server again". On the Cloudflare protocol a removed server only learns that it
-// needs a new invitation; it keeps its keys, its folder, its switch and its grants, and the same managing computer's invitation
-// brings all of them back. That looks like a production difference (src/main/reach/reach.ts installCloudflareMembership keeps
-// the sharing of a rejoining server of the same group, where the old `joined` called resetServerSharing). Whether a removed
-// server must start from nothing again is a product decision, so this test keeps the old rule and is marked todo.
-test('a Linux host that was removed and is invited again starts with no folder and no remote control',
-  { todo: 'a re-invited server keeps its folder, remote actions and grants on the Cloudflare protocol' }, async t => {
-    const { add, device, controller, host, hostId, snapshot, removed, task, options } = await sharingHost(t)
-    removed.add(hostId)
-    await controller.remove(hostId)
-    await until(() => host.state().problem === 'The managing computer removed this device.' && host.state().link === 'refused', 'the server to be told it was removed')
-    assert.equal(host.state().sharedFolder, undefined)
-    host.stop()
-    const restarted = await device('Linux VPS', 'server', options)
-    assert.equal(restarted.state().sharedFolder, undefined)
-    await assert.rejects(restarted.setSharedFolder(task.folder), /approve this server/i)
-    removed.delete(hostId)
-    await add(controller, restarted)
-    await until(() => snapshot()?.at, 'the replaced server to show its new sharing state')
-    assert.equal(restarted.state().me.device, hostId)
-    assert.equal(restarted.state().actOnThis, false)
-    assert.deepEqual(snapshot().tasks, [], 're-pairing starts with no folder or remote control')
-  })
+// What a device has when it is invited again depends on its pass. The pass names the time the managing computer added the device:
+// a renewal keeps that time, and adding the device again after a removal gives a new one. A device whose new pass names another
+// time than its saved pass joins as a new device. The relay's refusal alone changes nothing the device saved: only a pass signed by
+// the managing computer does.
+async function refusedThenRestarted({ device, host, options }) {
+  await host.stop()
+  const restarted = await device('Linux VPS', 'server', options)
+  await until(() => restarted.state().needsInvitation, 'the restarted server to be refused')
+  return restarted
+}
+
+test('a Linux host that was removed and is invited again starts with no folder and no remote control', async t => {
+  const world = await sharingHost(t)
+  const { add, controller, host, hostId, snapshot, removed, task } = world
+  removed.add(hostId)
+  await controller.remove(hostId)
+  await until(() => host.state().problem === 'The managing computer removed this device.' && host.state().link === 'refused', 'the server to be told it was removed')
+  assert.equal(host.state().sharedFolder, task.folder, 'the relay’s word alone leaves what the server saved')
+  const restarted = await refusedThenRestarted(world)
+  assert.equal(restarted.state().sharedFolder, task.folder)
+  removed.delete(hostId)
+  const shown = await add(controller, restarted)
+  assert.equal(shown.alreadyPaired, false, 'the managing computer adds it as a device it does not have')
+  assert.equal(restarted.state().me.device, hostId)
+  assert.equal(restarted.state().sharedFolder, undefined)
+  assert.equal(restarted.state().actOnThis, false)
+  await until(() => snapshot()?.at, 'the server to show its new sharing state')
+  assert.deepEqual(snapshot().tasks, [], 'it shares no folder')
+  // What it saved before the removal stays unread after a restart too.
+  await restarted.stop()
+  const again = await world.device('Linux VPS', 'server', world.options)
+  assert.equal(again.state().me.device, hostId)
+  assert.equal(again.state().standing, 'member')
+  assert.equal(again.state().sharedFolder, undefined)
+  assert.equal(again.state().actOnThis, false)
+  // A new approval needs a new grant, even when the same computer adds the server again.
+  await again.setSharedFolder(task.folder, { includeTerminal: true, actOnThis: true })
+  await until(() => snapshot()?.tasks.length, 'the folder shared again')
+  assert.equal(snapshot().canAct, false, 'the grant from before the removal is gone')
+  await assert.rejects(controller.act(hostId, { what: 'stop', task: 'codex:t1' }))
+})
+
+test('a Linux host its managing computer still lists keeps its folder and its grants when it is invited again', async t => {
+  const world = await sharingHost(t)
+  const { add, controller, hostId, snapshot, removed, task } = world
+  // The relay refuses the server, as it does one whose pass ran out. The managing computer has not removed it.
+  removed.add(hostId)
+  const restarted = await refusedThenRestarted(world)
+  removed.delete(hostId)
+  const shown = await add(controller, restarted)
+  assert.equal(shown.alreadyPaired, true)
+  assert.equal(restarted.state().sharedFolder, task.folder)
+  assert.equal(restarted.state().actOnThis, true)
+  await until(() => snapshot()?.tasks.length && snapshot().canAct, 'the shared folder with remote control, as before')
+})
+
+/** Makes a managing computer issue passes as Beta 45 did: with no time of joining. */
+function issuesPassesAsBeta45(controller) {
+  const enroll = controller.enrollDevice.bind(controller)
+  controller.enrollDevice = async (...args) => {
+    const welcome = await enroll(...args)
+    const { v: _v, issuedAt, expiresAt: _expires, issuer: _issuer, signature: _signature, joinedAt: _joinedAt, ...device } = welcome.pass
+    const pass = issuePass(controller.identity, device, issuedAt + 1)
+    assert.ok(controller.book.add(pass, issuedAt + 1))
+    const { book, relayPass } = controller.bookNote(pass)
+    return { ...welcome, pass, book, relayPass }
+  }
+}
+
+test('a managing computer from before passes named the time of joining leaves a removed host what it had', async t => {
+  const world = await sharingHost(t, issuesPassesAsBeta45)
+  const { add, controller, host, hostId, snapshot, removed, task } = world
+  assert.equal(host.book.get(hostId).joinedAt, undefined)
+  removed.add(hostId)
+  await controller.remove(hostId)
+  await until(() => host.state().link === 'refused', 'the server to be told it was removed')
+  const restarted = await refusedThenRestarted(world)
+  removed.delete(hostId)
+  await add(controller, restarted)
+  assert.equal(restarted.book.get(hostId).joinedAt, undefined)
+  assert.equal(restarted.state().sharedFolder, task.folder)
+  assert.equal(restarted.state().actOnThis, true)
+  await until(() => snapshot()?.tasks.length && snapshot().canAct, 'the shared folder with remote control, as that release left it')
+})
+
+test('a removed host whose first new invitation was approved but never reached it still joins as a new device on the next', async t => {
+  const world = await sharingHost(t)
+  const { add, controller, host, hostId, snapshot, removed, task } = world
+  removed.add(hostId)
+  await controller.remove(hostId)
+  await until(() => host.state().link === 'refused', 'the server to be told it was removed')
+  const restarted = await refusedThenRestarted(world)
+  removed.delete(hostId)
+  // The managing computer approves and lists the server again, but its welcome is lost on the way.
+  const accept = restarted.acceptCloudflarePair
+  restarted.acceptCloudflarePair = async () => {}
+  await controller.openInvite()
+  await restarted.joinInvitation(controller.state().invite.code)
+  await until(() => controller.state().adding?.stage === 'confirm', 'the add screen')
+  await controller.confirmAdd(controller.state().adding.device)
+  await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')
+  assert.equal(restarted.state().sharedFolder, task.folder, 'nothing reached the server yet')
+  restarted.cancelCode()
+  controller.cancelAdd()
+  restarted.acceptCloudflarePair = accept
+  // The next invitation finds the server in the managing computer's list. Its pass still names the new time of joining.
+  const shown = await add(controller, restarted)
+  assert.equal(shown.alreadyPaired, true)
+  assert.equal(restarted.state().sharedFolder, undefined)
+  assert.equal(restarted.state().actOnThis, false)
+  await until(() => snapshot()?.at, 'the server to show its new sharing state')
+  assert.deepEqual(snapshot().tasks, [])
+})
+
+test('a removed computer that is invited again has given no access, also after a restart', async t => {
+  const removed = new Set()
+  const { device, add } = await cloudflareWorld(t, { decline: member => removed.has(member.device) ? { error: 'This device was removed.' } : undefined })
+  const managing = await device('Managing PC', 'computer', { account: signedIn('token-desktop') })
+  await managing.connectAccount()
+  await until(() => managing.state().connection === 'on', 'the managing computer')
+  const managingId = managing.state().me.device
+  const tasks = new Tasks()
+  for (const task of tasks.tasks) task.folder = path.resolve(task.folder)
+  tasks.terminal = {}
+  const options = { store: memoryStore(), tasks, account: managing.options.account }
+  let desktop = await device('Second PC', 'computer', options)
+  await add(managing, desktop)
+  const desktopId = desktop.state().me.device
+  await desktop.setSharedFolder(tasks.tasks[0].folder)
+  await desktop.setActOnThis(true)
+  await desktop.setControlAccess(managingId, true)
+  await desktop.setTerminalAccess(managingId, true)
+  assert.deepEqual(desktop.state().terminalPeers, [managingId])
+  removed.add(desktopId)
+  await managing.remove(desktopId)
+  await until(() => desktop.state().needsInvitation, 'the computer to be told it was removed')
+  removed.delete(desktopId)
+  await add(managing, desktop)
+  const grants = () => desktop.state().devices.find(peer => peer.device === managingId)
+  assert.deepEqual(desktop.state().terminalPeers, [])
+  assert.equal(grants().remoteControl, false)
+  // The folder and the switch are this computer's own choices and stay. Nobody holds a grant to use them.
+  assert.equal(desktop.state().sharedFolder, tasks.tasks[0].folder)
+  await desktop.stop()
+  desktop = await device('Second PC', 'computer', options)
+  assert.equal(desktop.state().sharedFolder, tasks.tasks[0].folder)
+  assert.deepEqual(desktop.state().terminalPeers, [], 'the Terminal access saved before the removal stays gone')
+  assert.equal(grants().remoteControl, false)
+})
+
+/**
+ * A sharing host and a laptop that holds Remote control, Chat replies and Terminal on it. `readded()` has the managing computer
+ * remove the laptop and add it again: its pass then names a new time of joining.
+ */
+async function hostWithLaptop(t) {
+  const world = await sharingHost(t)
+  const { add, device, controller, host, removed, options } = world
+  options.tasks.terminal = {}
+  const laptop = await device('Laptop', 'computer', { account: controller.options.account })
+  await add(controller, laptop)
+  const laptopId = laptop.state().me.device
+  await host.setControlAccess(laptopId, true)
+  await host.setChatAccess(laptopId, true)
+  await host.setTerminalAccess(laptopId, true)
+  const held = reach => reach.state().devices.find(peer => peer.device === laptopId)
+  assert.equal(held(host).remoteControl, true)
+  assert.deepEqual(host.state().terminalPeers, [laptopId])
+  const joined = () => controller.book.get(laptopId).joinedAt
+  const readded = async () => {
+    const before = joined()
+    removed.add(laptopId)
+    await controller.remove(laptopId)
+    await until(() => laptop.state().needsInvitation, 'the laptop to be told it was removed')
+    removed.delete(laptopId)
+    await add(controller, laptop)
+    assert.notEqual(joined(), before)
+  }
+  return { ...world, laptop, laptopId, held, joined, readded }
+}
+
+test('a host that was off while a device was removed and added again gives that device nothing it held before', async t => {
+  const world = await hostWithLaptop(t)
+  const { device, controller, host, hostId, laptopId, held, joined, readded, options } = world
+  await host.stop()
+  // The removal is gone from the book by the time the server is back: all it gets is the laptop's pass with a new time of joining.
+  await readded()
+  let restarted = await device('Linux VPS', 'server', options)
+  assert.equal(held(restarted).remoteControl, true, 'what the server saved, before it hears from the managing computer')
+  await until(() => restarted.book.get(laptopId)?.joinedAt === joined(), 'the laptop’s new pass to reach the server')
+  assert.equal(held(restarted).remoteControl, false)
+  assert.equal(held(restarted).chatReplies, false)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+  assert.equal(restarted.book.wasRemoved(laptopId), false, 'it never saw the removal')
+  // Nothing has to be saved for that: the lists name the time each grant was given under, and that time is read again.
+  await restarted.stop()
+  restarted = await device('Linux VPS', 'server', options)
+  assert.equal(held(restarted).remoteControl, false)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+  assert.equal(restarted.state().devices.find(peer => peer.device === controller.state().me.device).remoteControl, true, 'the managing computer keeps its own grant')
+  // A new grant is a grant to the laptop as it is now, and Terminal needs its own again.
+  await restarted.setControlAccess(laptopId, true)
+  assert.equal(held(restarted).remoteControl, true)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+  await restarted.setTerminalAccess(laptopId, true)
+  assert.deepEqual(restarted.state().terminalPeers, [laptopId])
+  assert.equal(restarted.state().me.device, hostId)
+})
+
+test('the managing computer is told that a phone it added again holds nothing on a host that was off', async t => {
+  const world = await sharingHost(t)
+  const { add, device, controller, host, hostId, removed, options } = world
+  const phone = await device('Phone', 'phone')
+  await add(controller, phone)
+  const phoneId = phone.state().me.device
+  const shown = () => controller.state().devices.find(peer => peer.device === hostId)?.phoneAccess?.find(item => item.device === phoneId)?.access
+  await host.setControlAccess(phoneId, true)
+  await until(() => shown() === 'control', 'the phone’s access on the server, as the managing computer shows it')
+  await host.stop()
+  removed.add(phoneId)
+  await controller.remove(phoneId)
+  await until(() => phone.state().needsInvitation, 'the phone to be told it was removed')
+  removed.delete(phoneId)
+  await add(controller, phone)
+  const restarted = await device('Linux VPS', 'server', options)
+  // The server answers by its rule as soon as it has the phone's new pass. It also writes its list again, which sends a new report.
+  await until(() => shown() === 'view', 'the phone shown with no access on the server')
+  assert.equal(restarted.state().devices.find(peer => peer.device === phoneId).remoteControl, false)
+  await until(() => !options.store.files.get('reach-control-access').devices.includes(phoneId), 'the saved list to be written again')
+})
+
+test('a host that comes back by invitation gives a device that was added again nothing it held before', async t => {
+  const world = await hostWithLaptop(t)
+  const { add, controller, hostId, laptopId, held, readded, removed, task } = world
+  // The relay refuses the server, as it does one whose pass ran out. It is still on the managing computer's list.
+  removed.add(hostId)
+  const restarted = await refusedThenRestarted(world)
+  await readded()
+  removed.delete(hostId)
+  const shown = await add(controller, restarted)
+  assert.equal(shown.alreadyPaired, true)
+  // The server keeps its own folder and switch. Its new book replaced the old one, and the laptop in it is another membership.
+  assert.equal(restarted.state().sharedFolder, task.folder)
+  assert.equal(restarted.state().actOnThis, true)
+  assert.equal(held(restarted).remoteControl, false)
+  assert.equal(held(restarted).chatReplies, false)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+  assert.equal(restarted.state().devices.find(peer => peer.device === controller.state().me.device).remoteControl, true)
+})
+
+test('a removed host that the relay lets in with its old pass does not take its new pass from a book', async t => {
+  const world = await sharingHost(t)
+  const { add, device, controller, host, hostId, removed, task, options } = world
+  removed.add(hostId)
+  await controller.remove(hostId)
+  await until(() => host.state().link === 'refused', 'the server to be told it was removed')
+  const refused = await refusedThenRestarted(world)
+  removed.delete(hostId)
+  // The managing computer approves the server again, and its welcome is lost on the way.
+  refused.acceptCloudflarePair = async () => {}
+  await controller.openInvite()
+  await refused.joinInvitation(controller.state().invite.code)
+  await until(() => controller.state().adding?.stage === 'confirm', 'the add screen')
+  await controller.confirmAdd(controller.state().adding.device)
+  await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')
+  refused.cancelCode()
+  controller.cancelAdd()
+  await refused.stop()
+  // This relay admits the server with the pass it still holds (the hosted relay refuses a pass from before a removal). The managing
+  // computer greets it with a book in which its pass names a new time of joining.
+  const restarted = await device('Linux VPS', 'server', options)
+  await until(() => restarted.state().needsInvitation, 'the server to ask for an invitation again')
+  assert.equal(restarted.state().problem, 'Ask the managing computer for a new invitation to reconnect.')
+  assert.notEqual(restarted.book.get(hostId).joinedAt, controller.book.get(hostId).joinedAt, 'it did not take the pass')
+  assert.equal(restarted.state().sharedFolder, task.folder)
+  // The invitation is where its new membership starts, as a new device.
+  await add(controller, restarted)
+  assert.equal(restarted.book.get(hostId).joinedAt, controller.book.get(hostId).joinedAt)
+  assert.equal(restarted.state().sharedFolder, undefined)
+  assert.equal(restarted.state().actOnThis, false)
+})
+
+test('lists saved before they kept the time of joining are taken over once, and follow the passes from then on', async t => {
+  const world = await hostWithLaptop(t)
+  const { device, host, laptopId, held, joined, readded, options } = world
+  const { store } = options
+  await host.stop()
+  // As Beta 45 saved them: the devices by name, and nothing about when their passes said they joined.
+  for (const file of ['reach-control-access', 'reach-chat-access']) delete store.files.get(file).joined
+  delete store.files.get('reach-settings').terminalJoined
+  let restarted = await device('Linux VPS', 'server', options)
+  assert.equal(held(restarted).remoteControl, true)
+  assert.equal(held(restarted).chatReplies, true)
+  assert.deepEqual(restarted.state().terminalPeers, [laptopId])
+  assert.equal(store.files.get('reach-control-access').joined[laptopId], joined(), 'written down as the server last knew the laptop')
+  assert.equal(store.files.get('reach-settings').terminalJoined[laptopId], joined())
+  await restarted.stop()
+  await readded()
+  restarted = await device('Linux VPS', 'server', options)
+  await until(() => restarted.book.get(laptopId)?.joinedAt === joined(), 'the laptop’s new pass to reach the server')
+  assert.equal(held(restarted).remoteControl, false)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+})
