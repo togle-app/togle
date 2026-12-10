@@ -1,0 +1,189 @@
+// How a host checks and confirms an action another device asks of it, over the Cloudflare test relay: it asks the relay whether the
+// sender is online while it saves a receipt, it waits for both answers, and a reply lost on the way is settled by the saved receipt.
+import assert from 'node:assert/strict'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { PhoneMessageNotDispatched } from './.build/togle.mjs'
+import { Tasks, cloudflareWorld, memoryStore, observeNotes, shareFolder, signedIn, until } from './host-harness.mjs'
+
+const folderFor = async t => {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-actions-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  return folder
+}
+
+test('a remote action checks the relay while saving its receipt and waits for both results', { timeout: 15_000 }, async t => {
+  // The relay's answer to the host's question "is this sender online" can be held here.
+  const questions = []
+  let holdFor
+  const { device, add } = await cloudflareWorld(t, {
+    devices: (frame, answer, member) => {
+      if (member.device !== holdFor) return
+      questions.push({ frame, answer })
+      return false
+    }
+  })
+  const folder = await folderFor(t)
+  const store = memoryStore()
+  const tasks = new Tasks()
+  for (const task of tasks.tasks) task.folder = folder
+  const host = await device('Action host', 'computer', { account: signedIn('token-action-checks'), tasks, store, hostedBeta: true })
+  await host.connectAccount()
+  await shareFolder(host, folder)
+  const controller = await device('Action controller', 'computer', { hostedBeta: true })
+  await add(host, controller, true)
+  const hostId = host.state().me.device
+  const task = tasks.tasks[0].key
+  await until(() => controller.remoteTasks().some(peer => peer.device === hostId && peer.tasks.some(item => item.key === task)), 'the shared task')
+
+  let dropped = false
+  const sendFromHost = host.send
+  t.mock.method(host, 'send', (device, note, ...args) => {
+    if (!dropped && note.kind === 'acted' && note.ok) {
+      dropped = true
+      return Promise.resolve()
+    }
+    return sendFromHost.call(host, device, note, ...args)
+  })
+  const sendFromController = t.mock.method(controller, 'send')
+
+  const writing = Promise.withResolvers(), finishWrite = Promise.withResolvers()
+  const write = store.write
+  store.write = async (name, value) => {
+    if (name === 'reach-action-receipts') { writing.resolve(); await finishWrite.promise }
+    await write(name, value)
+  }
+  try {
+    const act = { what: 'stop', task }
+    const sender = controller.state().me.device
+    holdFor = hostId
+    const first = controller.act(hostId, act)
+    void first.catch(() => undefined)
+    await writing.promise
+    const asked = await until(() => questions[0], 'the relay check to arrive while the receipt write is held', 2000)
+    assert.deepEqual(questions.map(question => question.frame.device), [sender], 'the host asks the relay for this sender only')
+    asked.answer()
+    await until(() => !host.link.waiting.has(asked.frame.id), 'the host to receive the relay reply')
+    assert.deepEqual(tasks.done, [], 'an online sender still needs a durable receipt')
+    finishWrite.resolve()
+    await first
+    assert.equal(dropped, true, 'the first successful receipt was lost')
+    const requests = sendFromController.mock.calls.map(call => call.arguments[1]).filter(note => note.kind === 'act' || note.kind === 'act-receipt')
+    assert.deepEqual(requests.map(note => note.kind), ['act', 'act-receipt'])
+    assert.equal(requests[1].n, requests[0].n)
+    assert.deepEqual(tasks.done, [['stop', task]])
+
+    questions.length = 0
+    const denied = assert.rejects(controller.act(hostId, act), /unavailable/)
+    void denied.catch(() => undefined)
+    const offline = await until(() => questions[0], 'the second relay check', 2000)
+    await until(async () => (await store.read('reach-action-receipts'))?.length === 2, 'the second receipt to be saved')
+    assert.deepEqual(tasks.done, [['stop', task]], 'a saved receipt still needs a relay reply')
+    offline.answer([{ device: sender, kind: 'computer', online: false }])
+    await denied
+    assert.deepEqual(tasks.done, [['stop', task]])
+  } finally {
+    finishWrite.resolve()
+    holdFor = undefined
+  }
+})
+
+test('a disconnect saves an unconfirmed desktop reply and its retry uses the host receipt', { timeout: 15_000 }, async t => {
+  const readNote = observeNotes(t)
+  let hostId, ownerId
+  let holdReceipts = true
+  const held = []
+  const { relay, device, add } = await cloudflareWorld(t, {
+    // The relay accepts the host's receipts and then loses them on the way to the desktop.
+    deliver: (box, forward, reply) => {
+      const note = readNote(box)
+      if (holdReceipts && box.from === hostId && box.to === ownerId && note?.kind === 'acted' && note.ok) { held.push(note); reply(); return }
+      forward()
+      reply()
+    }
+  })
+  const folder = await folderFor(t)
+  const store = memoryStore()
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, state: 'working', pending: [] }
+  tasks.tasks = [task]
+  tasks.phone = {
+    detail: async () => ({ task, log: [] }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => []
+  }
+  const delivered = []
+  tasks.phoneMessage = async (_task, text) => {
+    if (text === 'Reject this reply') throw new PhoneMessageNotDispatched('The agent refused the reply.')
+    delivered.push(text)
+    return 'sent'
+  }
+  const owner = await device('Action desktop', 'computer', { account: signedIn('token-action-reconnect'), hostedBeta: true })
+  const hostOptions = { tasks, store, hostedBeta: true }
+  const host = await device('Action server', 'server', hostOptions)
+  await owner.connectAccount()
+  await add(owner, host)
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: owner.state().me.device })
+  hostId = host.state().me.device
+  ownerId = owner.state().me.device
+  const summary = () => owner.remoteTasks().find(peer => peer.device === hostId)
+  await until(() => summary()?.tasks.some(row => row.canSend), 'the shared conversation')
+
+  const attempts = []
+  const send = owner.send.bind(owner)
+  const relayReply = Promise.withResolvers()
+  let holdRelayReply = false, relayReplied = false
+  owner.send = (device, note, ...rest) => {
+    if (device === hostId && note.kind === 'act' && note.act.what === 'send-message') attempts.push(note.act)
+    const sent = send(device, note, ...rest)
+    if (!holdRelayReply || device !== hostId || note.kind !== 'act' || note.act.what !== 'stop') return sent
+    return sent.then(() => { relayReplied = true; return relayReply.promise })
+  }
+  const stop = { what: 'stop', task: task.key }
+  let outcome
+  void owner.act(hostId, stop).then(() => { outcome = 'confirmed' }, error => { outcome = error.message })
+  const message = { what: 'send-message', id: 'c'.repeat(24), task: task.key, text: 'Report the checks', quote: 'The local run is complete.', createdAt: Date.now() }
+  try {
+    const reply = owner.sendReply(hostId, message).then(value => ({ value }), error => ({ error }))
+    await until(() => held.length === 2 && owner.link.waiting.size === 0, 'both host receipts to be held after relay acceptance')
+    assert.deepEqual(tasks.done, [['stop', task.key]])
+    assert.deepEqual(delivered, [message.text])
+    assert.equal(outcome, undefined)
+    assert.deepEqual(owner.queuedReplies(hostId), [], 'a live send stays on the direct path')
+    // The connection drops before either receipt arrives. A control that the relay forwarded waits for the reconnect and is then
+    // confirmed by the host's receipt, without running again. A reply is not a control: it is queued, and after the reconnect the
+    // desktop asks the host for its receipt instead of sending the text again.
+    holdReceipts = false
+    relay.dropAll()
+    assert.deepEqual(await reply, { value: 'waiting' })
+    await until(() => outcome === 'confirmed', 'Stop to be confirmed by the host receipt after the reconnect', 3000)
+    await until(() => !owner.queuedReplies(hostId).length && owner.replyOutbox().confirmations.some(item => item.id === message.id && item.delivery === 'sent'),
+      'the queued reply to be confirmed by the host receipt after the reconnect', 3000)
+    assert.equal(owner.asked.size, 0)
+    assert.deepEqual(attempts, [message], 'the text was sent once, and not again after the reconnect')
+    assert.deepEqual(tasks.done, [['stop', task.key]], 'the saved receipt confirmed Stop without running it again')
+    assert.deepEqual(delivered, [message.text], 'the saved receipt prevents delivering the reply twice')
+
+    // The receipt of a reply is kept across a restart of the host.
+    await host.stop()
+    await until(() => !owner.remoteTasks().find(peer => peer.device === hostId)?.online, 'the owner to see the host leave')
+    const restarted = await device('Action server', 'server', hostOptions)
+    assert.equal(restarted.state().me.device, hostId)
+    await until(() => owner.remoteTasks().find(peer => peer.device === hostId)?.online && summary()?.tasks.some(row => row.canSend), 'the restarted host to be online and sharing', 3000)
+    assert.equal(await owner.act(hostId, message), 'sent')
+    assert.deepEqual(delivered, [message.text], 'the receipt saved before the restart answers a repeat of the same message')
+
+    await assert.rejects(owner.sendReply(hostId, { ...message, id: 'd'.repeat(24), text: 'Reject this reply' }), /agent refused the reply/)
+    assert.deepEqual(owner.queuedReplies(hostId), [], 'a host refusal is shown immediately')
+
+    holdRelayReply = true
+    let confirmed = false
+    void owner.act(hostId, stop).then(() => { confirmed = true }, () => undefined)
+    await until(() => relayReplied && confirmed, 'the host confirmation to settle Stop while the relay reply is held', 1500)
+    assert.deepEqual(tasks.done, [['stop', task.key], ['stop', task.key]])
+  } finally {
+    owner.send = send
+    relayReply.resolve()
+  }
+})

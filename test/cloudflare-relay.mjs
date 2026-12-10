@@ -21,10 +21,14 @@ export const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 export const fixtureRecoveryGrant = `recovery.${'r'.repeat(86)}`
 
 export async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
-  { restore, guest, recoveryConfigured, recover, decline, handoff, enroll, accounts = new Map([[ACCESS, ACCOUNT]]) } = {}) {
+  { restore, guest, recoveryConfigured, recover, decline, handoff, enroll, devices, accounts = new Map([[ACCESS, ACCOUNT]]) } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
+  const memberOwners = new Map()
+  // The groups this relay set up (owner device to account and public recovery key) and the ones a recovery has replaced.
+  const groups = new Map()
+  const replaced = new Set()
   const credentials = new Map()
   const invitations = new Map()
   const attempted = []
@@ -57,13 +61,21 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
         return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
       }
       if (request.url === '/v1/groups/recover') {
-        if (!recover) return response.writeHead(404).end()
+        // A test may name the group and key to recover; otherwise the group this relay set up is recovered with its own key.
+        const expected = recover ?? (groups.has(body.previousOwner) ? { owner: body.previousOwner, key: groups.get(body.previousOwner).recovery } : undefined)
+        if (!expected) return response.writeHead(404).end()
         assert.ok(who, 'the account token is known')
         assert.equal(body.account, who)
-        assert.equal(body.previousOwner, recover.owner)
+        assert.equal(body.previousOwner, expected.owner)
         const message = groupRecoveryText({ origin, ...body })
         assert.ok(signed(body.owner.sign, message, body.signature))
-        assert.ok(signed(recover.key, message, body.recoveryProof))
+        assert.ok(signed(expected.key, message, body.recoveryProof))
+        if (!recover) {
+          // The old group is gone: its devices are refused from now on, and the ones online are cut off.
+          replaced.add(body.previousOwner)
+          groups.set(body.owner.device, { account: who, recovery: body.recovery })
+          for (const [device, socket] of members) if (memberOwners.get(device) === body.previousOwner) socket.close()
+        }
         return response.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ owner: body.owner.device, recoveryConfigured: true }))
       }
       if (request.url === '/v1/groups') {
@@ -72,6 +84,7 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
         assert.equal(body.account, who)
         assert.ok(signed(owner.sign, 'togle-courier-group-setup-v1\n' + JSON.stringify({ origin, account: who, owner, recovery, at }), signature))
         setups.push(owner.device)
+        groups.set(owner.device, { account: who, recovery })
         return response.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ owner: owner.device, recoveryConfigured: true }))
       }
       const { owner, pass, deviceProof } = body
@@ -96,7 +109,7 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
         assert.equal(deviceProof, undefined)
       }
       if (response.destroyed) return
-      const refused = decline?.(member, origin)
+      const refused = replaced.has(member.owner) ? { error: 'This group was replaced.' } : decline?.(member, origin)
       if (refused) return response.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify(refused))
       const token = randomBytes(24).toString('base64url') + '.' + randomBytes(64).toString('base64url')
       credentials.set(token, member)
@@ -136,8 +149,15 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
                 ...(restore && member.device === member.owner ? { restoreRoster: true } : {}),
                 ...(recoveryConfigured && member.device === member.owner ? { recoveryConfigured: true } : {}) })
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
+              // As the hosted relay does: a device that connects again refuses its earlier connection.
+              const earlier = members.get(member.device)
+              if (earlier && earlier !== ws && earlier.readyState === 1) {
+                earlier.send(JSON.stringify({ t: 'refused', code: 'elsewhere', message: 'This device connected again.' }))
+                earlier.close()
+              }
               members.set(member.device, ws)
               memberKinds.set(member.device, member.kind)
+              memberOwners.set(member.device, member.owner)
               return
             }
             if (enroll && frame.t === 'invite-open') {
@@ -185,8 +205,11 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
               return
             }
             if (frame.t === 'devices') {
-              send({ t: 'ok', id: frame.id, devices: [...members.keys()].filter(device => !frame.device || frame.device === device)
-                .map(device => ({ device, kind: memberKinds.get(device), online: true })) })
+              const answer = (listed = [...members.keys()].filter(device => !frame.device || frame.device === device)
+                .map(device => ({ device, kind: memberKinds.get(device), online: true }))) => send({ t: 'ok', id: frame.id, devices: listed })
+              // `devices(frame, answer, member)`: a test may hold the answer (return false and call `answer(list?)` later) or answer itself.
+              if (devices?.(frame, answer, member) === false) return
+              answer()
               return
             }
             if (frame.t === 'restore-roster' && restore) {
@@ -215,7 +238,9 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
   await once(server, 'listening')
   origin = 'http://127.0.0.1:' + server.address().port
   return {
-    url: origin.replace('http:', 'ws:') + '/v1', members, attempted, serverRegistrations, setups, deliveries, errors,
+    url: origin.replace('http:', 'ws:') + '/v1', members, kinds: memberKinds, attempted, serverRegistrations, setups, deliveries, errors,
+    /** Hangs up on every device, as a relay that restarts does. */
+    dropAll: () => { for (const socket of sockets.clients) socket.terminate() },
     allowServer: () => holdServer.resolve(),
     pauseServer: () => { holdServer = Promise.withResolvers() },
     async close() {
