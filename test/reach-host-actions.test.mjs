@@ -187,3 +187,61 @@ test('a disconnect saves an unconfirmed desktop reply and its retry uses the hos
     relayReply.resolve()
   }
 })
+
+test('a reply queued for a restarted server waits for a fresh report, and the agent’s acknowledgement clears it', async t => {
+  const { relay, device, add } = await cloudflareWorld(t)
+  const folder = await folderFor(t)
+  const store = memoryStore()
+  const task = { key: 'codex:sample', id: 'sample', agent: 'Codex', runner: 'codex', title: 'Initial work', folder, mine: true,
+    state: 'working', commandsRunning: false, pending: [], line: 'Working', updatedAt: Date.now() }
+  let reportGate
+  let receiptGate
+  const dispatched = []
+  const hostOptions = {
+    store, hostedBeta: true,
+    tasks: {
+      list: async () => { await reportGate; return [{ ...task }] },
+      answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,
+      phoneMessage: async (...args) => { dispatched.push(args); await receiptGate; return 'queued' },
+      phone: {
+        detail: async () => ({ task: { ...task }, log: [{ id: 1, kind: 'agent', at: Date.now(), text: task.title }] }),
+        history: async () => null, model: async () => null, usage: async () => ({ kind: 'unavailable', reason: 'temporary' }),
+        limits: () => []
+      }
+    }
+  }
+  const desktop = await device('Managing PC', 'computer', { account: signedIn('token-ana'), hostedBeta: true })
+  const host = await device('Linux host', 'server', hostOptions)
+  await desktop.connectAccount()
+  await add(desktop, host)
+  const hostId = host.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: desktop.state().me.device })
+  const summary = () => desktop.remoteTasks().find(item => item.device === hostId)
+  await until(() => summary()?.tasks[0]?.canSend, 'the shared conversation')
+  await host.stop()
+  await until(() => summary()?.online === false, 'the server to go offline')
+  const message = { what: 'send-message', id: 'd'.repeat(24), task: task.key, text: 'Report the checks', quote: 'Ready' }
+  await desktop.queueReply(hostId, message)
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'waiting')
+
+  const reportReady = Promise.withResolvers()
+  reportGate = reportReady.promise
+  const accepted = Promise.withResolvers()
+  receiptGate = accepted.promise
+  t.after(() => { reportReady.resolve(); accepted.resolve() })
+  await device('Linux host', 'server', hostOptions)
+  await until(() => relay.members.has(hostId), 'the new server socket')
+  // The desktop shows the server as online only once it has read a current report from it, and the report is held here.
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(summary()?.online, false)
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'waiting')
+  assert.deepEqual(dispatched, [], 'presence alone cannot release the reply')
+  reportReady.resolve()
+  await until(() => summary()?.online, 'the fresh report')
+  await until(() => dispatched.length === 1, 'the queued reply to reach the runner after a fresh report')
+  assert.deepEqual(dispatched, [[task.key, message.text, message.quote]])
+  assert.equal(desktop.queuedReplies(hostId, task.key)[0].state, 'sending')
+  accepted.resolve()
+  await until(() => !desktop.queuedReplies(hostId, task.key).length, 'the runner acknowledgement to clear the outbox')
+  assert.deepEqual(relay.errors, [])
+})
