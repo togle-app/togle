@@ -1265,7 +1265,7 @@ test('a removed device uses fresh keys for its next invitation and keeps them on
           await until(() => guests.length > count, 'the invitation proof to reach the relay')
           return guests[count]
         } finally {
-          client.cancelCode()
+          client.cancelInvitation()
           await joining
           await client.stop()
         }

@@ -311,9 +311,10 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.emit('changed')
   }
 
-  // ---- Showing a code (the new device) -----------------------------------------------------------------------------------
+  // ---- Joining by invitation (the new device) ---------------------------------------------------------------------------
 
-  cancelCode(): void {
+  /** Ends the invitation this device is joining, if any. */
+  cancelInvitation(): void {
     const room = this.invitation?.room
     if (room) (this.invitation?.link ?? this.link)?.say({ t: 'room-close', room })
     this.stopInvitation()
@@ -977,7 +978,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         this.pairingApproval.cancel()
         this.outgoingInvite = undefined
         this.adding.stage = 'failed'
-        this.adding.message = reason === 'expired' ? 'The code ran out of time. Show a new one on the other device.' : 'The other device closed its code.'
+        this.adding.message = reason === 'expired' ? 'The invitation ran out of time. Create a new one.' : 'The other device left. Create a new invitation to try again.'
         this.emit('changed')
       }
     })
@@ -1071,7 +1072,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
           this.book?.allowsRecovery(welcome.book, welcome.adder, credential.account, new URL(relayHttp(this.options.courier)).origin, this.now) === false))) {
       link?.say({ t: 'room-close', room })
       pairing?.stop()
-      this.problem = 'The computer’s answer didn’t hold. Show a new code and try again.'
+      this.problem = 'The computer’s answer didn’t hold. Show a new QR code on your computer and try again.'
       this.emit('changed')
       return
     }

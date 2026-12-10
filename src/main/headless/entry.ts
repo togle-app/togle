@@ -168,7 +168,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         await host.joinInvitation(word(request(body).invitation, 'the invitation', 1200))
         return statusOf(host)
       },
-      'host-cancel-invitation': async () => { running().reach.cancelCode(); return {} },
+      'host-cancel-invitation': async () => { running().reach.cancelInvitation(); return {} },
       'host-add-device': async () => {
         const host = running().reach
         await host.openInvite()
@@ -414,7 +414,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     clearInterval(checkUpdates)
     clearInterval(refreshSharedTasks)
     updates.close()
-    reach?.cancelCode()
+    reach?.cancelInvitation()
     reach?.stop()
     await channel.close()
     await settings

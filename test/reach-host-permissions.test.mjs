@@ -737,7 +737,7 @@ test('a removed host whose first new invitation was approved but never reached i
   await controller.confirmAdd(controller.state().adding.device)
   await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')
   assert.equal(restarted.state().sharedFolder, task.folder, 'nothing reached the server yet')
-  restarted.cancelCode()
+  restarted.cancelInvitation()
   controller.cancelAdd()
   restarted.acceptCloudflarePair = accept
   // The next invitation finds the server in the managing computer's list. Its pass still names the new time of joining.
@@ -899,7 +899,7 @@ test('a removed host that the relay lets in with its old pass does not take its 
   await until(() => controller.state().adding?.stage === 'confirm', 'the add screen')
   await controller.confirmAdd(controller.state().adding.device)
   await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')
-  refused.cancelCode()
+  refused.cancelInvitation()
   controller.cancelAdd()
   await refused.stop()
   // This relay admits the server with the pass it still holds (the hosted relay refuses a pass from before a removal). The managing

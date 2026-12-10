@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_INVITATION, answerableQuestion, hideSecrets, issuePass, makeIdentity, publicKeys, shareTask, withoutSecrets
+  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_INVITATION_SHOWN, WRONG_INVITATION_USED, answerableQuestion, hideSecrets, issuePass, makeIdentity, publicKeys, shareTask, withoutSecrets
 } = await import('./.build/togle.mjs')
 
 const DAY = 86_400_000
@@ -193,11 +193,11 @@ test('adding by invitation: a wrong secret ends it on both sides before the devi
   const secret = invitationSecret()
   const wrong = `${secret.slice(0, 5)}${secret[5] === 'A' ? 'B' : 'A'}${secret.slice(6)}`
   const ran = exchange({ shown: secret, read: wrong })
-  assert.equal(ran.computerFailed, WRONG_INVITATION)
-  assert.equal(ran.newFailed, WRONG_INVITATION, 'the new device hears it too')
+  assert.equal(ran.computerFailed, WRONG_INVITATION_SHOWN)
+  assert.equal(ran.newFailed, WRONG_INVITATION_USED, 'the new device hears it too, with what to do there')
   assert.equal(ran.candidate, undefined, 'the computer never learns who it is')
   const otherSession = exchange({ shown: secret, read: secret, sessionRead: randomBytes(16) })
-  assert.equal(otherSession.computerFailed, WRONG_INVITATION, 'nor does a secret from another session')
+  assert.equal(otherSession.computerFailed, WRONG_INVITATION_SHOWN, 'nor does a secret from another session')
   const no = exchange({ shown: secret, read: secret, yes: false })
   assert.match(no.newFailed, /said no/)
 })

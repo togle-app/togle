@@ -126,7 +126,7 @@ test('canceling while secure storage opens cannot start a delayed pairing attemp
   let release;
   mockReach = {
     start: () => new Promise(resolve => { release = resolve; }), on: jest.fn(),
-    cancelCode: jest.fn(), joinInvitation: jest.fn(),
+    cancelInvitation: jest.fn(), joinInvitation: jest.fn(),
   };
   const phone = createPhoneClient({ onChange: jest.fn() });
   const invitation = phone.joinInvitation('private test invitation');

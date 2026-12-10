@@ -3,7 +3,7 @@
 // seconds between the devices and the relay do not stop a device from being added or from keeping its place.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { WRONG_INVITATION } from './.build/togle.mjs'
+import { WRONG_INVITATION_SHOWN, WRONG_INVITATION_USED } from './.build/togle.mjs'
 import { cloudflareWorld, signedIn, until } from './host-harness.mjs'
 
 const tamper = code => code.slice(0, -3) + (code.at(-3) === 'A' ? 'B' : 'A') + code.slice(-2)
@@ -18,12 +18,26 @@ test('an invitation with a wrong secret adds nothing', async t => {
   const code = managing.state().invite.code
   await phone.joinInvitation(tamper(code))
   await until(() => managing.state().adding?.stage === 'failed', 'the computer to give up')
-  assert.equal(managing.state().adding.message, WRONG_INVITATION)
+  assert.equal(managing.state().adding.message, WRONG_INVITATION_SHOWN)
   assert.equal(phone.state().standing, 'alone')
   await until(() => phone.state().problem === 'Could not finish pairing. Show a new QR code on your computer.', 'the phone to say why')
   assert.equal(relay.members.has(phone.state().me.device), false, 'the relay never admitted it as a device of the group')
   assert.deepEqual(managing.state().devices.map(item => item.name), ['Pairing PC'])
   await assert.rejects(managing.confirmAdd(), /There is no device waiting/)
+})
+
+test('a Linux host that used a wrong invitation is told to get a new one from the other device', async t => {
+  const { device } = await cloudflareWorld(t)
+  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless') })
+  await managing.connectAccount()
+  await until(() => managing.state().connection === 'on', 'the device group')
+  const host = await device('New Linux server', 'server')
+  await managing.openInvite()
+  await host.joinInvitation(tamper(managing.state().invite.code))
+  await until(() => host.state().problem === WRONG_INVITATION_USED, 'the server to say what to do there')
+  await until(() => managing.state().adding?.message === WRONG_INVITATION_SHOWN, 'the computer to say what to do there')
+  assert.equal(host.state().standing, 'alone')
+  assert.deepEqual(managing.state().devices.map(item => item.name), ['Pairing PC'])
 })
 
 test('a connection that drops while a device waits for approval dismisses the approval, and the next invitation works', async t => {

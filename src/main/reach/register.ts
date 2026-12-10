@@ -172,7 +172,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   handle('reach:sign-out', async () => { await reach.signOut(); return reach.state() })
   handle('reach:join-invitation', async (code) => { await reach.joinInvitation(text(code, 'The invitation', 1200)); return reach.state() })
-  handle('reach:cancel-code', () => { reach.cancelCode(); return reach.state() })
+  handle('reach:cancel-invitation', () => { reach.cancelInvitation(); return reach.state() })
   handle('reach:confirm-add', async (device, shareAccess) => {
     if (shareAccess !== undefined && typeof shareAccess !== 'boolean') throw new Error('Choose whether to share this device’s access.')
     await reach.confirmAdd(text(device, 'The device', 40), shareAccess === true)

@@ -129,7 +129,7 @@ function readAdmission({ token, expiresAt, reconnectUntil, serverRegistration }:
   const now = Date.now()
   if (typeof token !== 'string' || token.length > 4089 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/.test(token) ||
       typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
-    throw new Error('The Cloudflare relay returned an invalid admission.')
+    throw new Error('The relay returned an invalid admission.')
   }
   const canReconnect = typeof reconnectUntil === 'number' && Number.isSafeInteger(reconnectUntil) &&
     reconnectUntil > now && reconnectUntil < expiresAt
@@ -153,7 +153,7 @@ export async function requestCloudflareAdmissionDetails(
     signature: signRelayText(access, DEVICE_PURPOSE + '\n' + JSON.stringify({ origin, pass, at })) } }
   const started = timing ? performance.now() : 0
   const reply = await postToRelay(relay, '/admission', body, typeof access === 'string' ? access : undefined, signal,
-    'The Cloudflare relay could not admit this device.', post)
+    'The relay could not admit this device.', post)
   const admission = readAdmission(reply.body)
   if (timing) {
     const requestMs = Math.round(performance.now() - started)

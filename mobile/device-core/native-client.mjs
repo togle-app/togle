@@ -63,7 +63,7 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
       if (closed) throw new Error('The device connection is closed.')
       if (generation === pairingGeneration) await phone.joinInvitation(invitation)
     },
-    cancelPair() { pairingGeneration++; if (!closed) phone.cancelCode() },
+    cancelPair() { pairingGeneration++; if (!closed) phone.cancelInvitation() },
     async openInvite() {
       await ready
       if (closed) throw new Error('The device connection is closed.')

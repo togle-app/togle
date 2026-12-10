@@ -78,7 +78,7 @@ export class Book {
   }
 
   /**
-   * The book a new device starts from: the computer that added it (known from the exchange its code protected), then what
+   * The book a new device starts from: the computer that added it (known from the exchange its invitation protected), then what
    * that computer sent, each pass checked as usual. Undefined when the new device's own pass doesn't hold.
    */
   static joined(me: string, adder: Pass, sent: BookData, now = Date.now()): Book | undefined {

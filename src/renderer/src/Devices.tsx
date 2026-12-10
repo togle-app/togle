@@ -120,7 +120,7 @@ function JoinByInvitation({ reach, busy, run }: PartProps) {
   if (!reach.account) return <Row label={false} name="Join your devices" note="Sign in under Accounts to use an invitation." />
   if (reach.joiningInvitation) return (
     <Row label={false} name="Join your devices" note="Approve this computer on the managing computer.">
-      <button className="ghost small" disabled={!!busy} onClick={() => void run('cancel-pair', () => api.reachCancelCode())}>Cancel</button>
+      <button className="ghost small" disabled={!!busy} onClick={() => void run('cancel-pair', () => api.reachCancelInvitation())}>Cancel</button>
     </Row>
   )
   return (

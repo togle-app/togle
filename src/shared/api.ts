@@ -321,7 +321,7 @@ export interface TogleApi {
   reachSignOut(): Promise<import('./reach').ReachState>
   /** Shows a code to type into a computer that is one of the person's devices. */
   reachJoinInvitation(invitation: string): Promise<import('./reach').ReachState>
-  reachCancelCode(): Promise<import('./reach').ReachState>
+  reachCancelInvitation(): Promise<import('./reach').ReachState>
   /** Adds a device by the code it shows: the exchange runs up to the person's yes. */
   reachConfirmAdd(device: string, shareAccess?: boolean): Promise<import('./reach').ReachState>
   reachCancelAdd(): Promise<import('./reach').ReachState>

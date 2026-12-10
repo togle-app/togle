@@ -532,7 +532,7 @@ export class Reach extends EventEmitter<{
     }
     this.link = this.createLink(this.identity)
     if (this.standing === 'member' && !this.accountPaused()) {
-      if (this.needsCloudflareInvitation()) this.problem = 'Ask the managing computer for an invitation to continue on Cloudflare.'
+      if (this.needsCloudflareInvitation()) this.problem = 'Ask the managing computer for a new invitation to reconnect.'
       else if (this.boundAccount || this.legacyBinding || this.legacyOwner()) await this.connectAccount().catch(() => undefined)
       else this.link.start()
     }
@@ -765,7 +765,7 @@ export class Reach extends EventEmitter<{
       if (!resuming) {
         await this.options.approveDeviceChange?.(previous ? 'recover' : 'enable')
         if (account !== this.options.account?.who()?.user) throw new Error('Sign in with your Togle account first.')
-        this.cancelCode()
+        this.cancelInvitation()
       }
       const token = await this.options.account?.token()
       if (!token || account !== this.options.account?.who()?.user) throw new Error('Sign in to your Togle account first.')
@@ -791,7 +791,7 @@ export class Reach extends EventEmitter<{
   }
 
   private async connectCloudflareGroup(account: string, token: string, resuming: boolean, previous?: RecoveryKey): Promise<void> {
-    if (resuming && this.needsCloudflareInvitation() && !this.recoveryNotice) throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
+    if (resuming && this.needsCloudflareInvitation() && !this.recoveryNotice) throw new Error('Ask the managing computer for a new invitation to reconnect.')
     if (!resuming) {
       const request = new AbortController()
       this.groupRequest = request
@@ -820,7 +820,7 @@ export class Reach extends EventEmitter<{
     this.emit('changed')
     if (!resuming) {
       await this.until(() => this.link?.state === 'member' || this.link?.state === 'refused', 20_000)
-      if (this.link?.state !== 'member') throw new Error(this.problem ?? 'Togle could not connect to Cloudflare.')
+      if (this.link?.state !== 'member') throw new Error(this.problem ?? 'Togle could not enable remote access. Check your connection and try again.')
     }
   }
 
@@ -981,9 +981,10 @@ export class Reach extends EventEmitter<{
     return this.boundAccount ? user !== this.boundAccount : (this.legacyBinding || this.legacyOwner()) && !user
   }
 
-  // ---- Showing a code (the new device) -----------------------------------------------------------------------------------
+  // ---- Joining by invitation (the new device) ---------------------------------------------------------------------------
 
-  cancelCode(): void {
+  /** Ends the invitation this device is joining, if any. */
+  cancelInvitation(): void {
     this.endCloudflareInvitation()
     if (this.recoveryNotice && !this.accountPaused()) this.link?.start()
     if (this.standing !== 'member' && !this.options.account?.who()) this.link?.stop()
@@ -1027,11 +1028,11 @@ export class Reach extends EventEmitter<{
     }
   }
 
-  /** Joins a Cloudflare invitation while leaving any saved group untouched until the encrypted welcome arrives. */
+  /** Joins an invitation while leaving any saved group untouched until the encrypted welcome arrives. */
   async joinInvitation(value: string): Promise<void> {
     const invite = readCloudflareInvite(value)
     let identity = this.identity
-    if (!invite || !identity) throw new Error('Use the Cloudflare invitation from your managing computer.')
+    if (!invite || !identity) throw new Error('That isn’t a complete invitation. Copy it again from the other device.')
     if (this.joiningInvite || this.preparingInvitation || this.changingGroup || this.acceptingRecovery) throw new Error('Finish the current device connection first.')
     if (this.standing === 'member' && !this.needsCloudflareInvitation()) throw new Error('This device is already paired.')
     if (this.standing === 'removed' && this.removedDevice === identity.device) {
@@ -2307,7 +2308,7 @@ export class Reach extends EventEmitter<{
           this.adding = undefined
         } else if (this.adding && ['joining', 'confirm', 'adding'].includes(this.adding.stage)) {
           this.adding.stage = 'failed'
-          this.adding.message = 'The connection was interrupted. Open the current setup link from the other device.'
+          this.adding.message = 'The connection was interrupted. Show a new invitation.'
         }
       }
       this.checkRemoteRequests()
@@ -2365,7 +2366,7 @@ export class Reach extends EventEmitter<{
         this.pairingApproval.cancel()
         this.invite = undefined
         this.adding.stage = 'failed'
-        this.adding.message = reason === 'expired' ? 'The code ran out of time. Show a new one on the other device.' : 'The other device closed its code.'
+        this.adding.message = reason === 'expired' ? 'The invitation ran out of time. Show a new one.' : 'The other device left. Show a new invitation to try again.'
         this.emit('changed')
       }
     })
@@ -2511,7 +2512,7 @@ export class Reach extends EventEmitter<{
     const claim = this.cloudflareMember()
     if (!claim) {
       if (this.recoveryNotice) this.stopRecoveryReconnect(REPLACEMENT_INVITATION)
-      throw new Error('Ask the managing computer for an invitation to continue on Cloudflare.')
+      throw new Error('Ask the managing computer for a new invitation to reconnect.')
     }
     const { kind, timing } = this.options
     const started = timing && kind !== 'server' ? performance.now() : undefined

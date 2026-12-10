@@ -14,7 +14,9 @@ export interface Candidate extends DeviceKeys { kind: Role; name: string; presen
 /** What the computer gives the new device once the person said yes. */
 export interface Welcome { pass: Pass; adder: Pass; book: BookData; relayPass?: unknown }
 
-export const WRONG_INVITATION = 'That invitation didn’t match. Show a new invitation and try again.'
+// A secret that did not match, said on the device that showed the invitation and on the device that used it.
+export const WRONG_INVITATION_SHOWN = 'That invitation didn’t match. Show a new invitation and try again.'
+export const WRONG_INVITATION_USED = 'That invitation didn’t match. Copy a new invitation from the other device and use it here.'
 
 // The two labels a lock in the exchange carries, so a message from one side can't be passed off as the other's.
 const NEW = 'pairing-new-device'
@@ -70,17 +72,17 @@ export class Joining {
   receive(data: string): Outcome<Welcome> {
     const message = read(data)
     if (!message) return this.fail('The computer sent something this device can’t read.')
-    if (message.step === 'wrong') return this.fail(WRONG_INVITATION)
+    if (message.step === 'wrong') return this.fail(WRONG_INVITATION_USED)
     if (message.step === 'no') return this.fail('The device wasn’t added: the person at the computer said no.')
     if (message.step === 'share' && this.state === 'waiting' && isB64(message.share, 40, 48)) {
       let finished: { key: Buffer; confirm: Buffer }
-      try { finished = this.cpace.finish(unb64(message.share)) } catch { return this.fail(WRONG_INVITATION) }
+      try { finished = this.cpace.finish(unb64(message.share)) } catch { return this.fail(WRONG_INVITATION_USED) }
       this.key = finished.key
       this.state = 'exchanging'
       return { say: JSON.stringify({ step: 'share', share: b64(this.cpace.share), confirm: b64(finished.confirm) }) }
     }
     if (message.step === 'confirm' && this.state === 'exchanging' && isB64(message.confirm, 40, 48)) {
-      if (!this.cpace.confirmed(unb64(message.confirm))) return this.fail(WRONG_INVITATION)
+      if (!this.cpace.confirmed(unb64(message.confirm))) return this.fail(WRONG_INVITATION_USED)
       this.state = 'confirmed'
       const locked = lock(this.key!, NEW, COMPUTER, this.me)
       return { say: JSON.stringify({ step: 'me', nonce: locked.nonce, box: locked.box }) }
@@ -123,11 +125,11 @@ export class Adding {
   receive(data: string): Outcome<Candidate | 'done'> {
     const message = read(data)
     if (!message) return this.fail('The new device sent something this computer can’t read.')
-    if (message.step === 'wrong') return this.fail(WRONG_INVITATION)
+    if (message.step === 'wrong') return this.fail(WRONG_INVITATION_SHOWN)
     if (message.step === 'share' && this.state === 'started' && isB64(message.share, 40, 48) && isB64(message.confirm, 40, 48)) {
       let finished: { key: Buffer; confirm: Buffer }
-      try { finished = this.cpace.finish(unb64(message.share)) } catch { return { ...this.fail(WRONG_INVITATION), say: JSON.stringify({ step: 'wrong' }) } }
-      if (!this.cpace.confirmed(unb64(message.confirm))) return { ...this.fail(WRONG_INVITATION), say: JSON.stringify({ step: 'wrong' }) }
+      try { finished = this.cpace.finish(unb64(message.share)) } catch { return { ...this.fail(WRONG_INVITATION_SHOWN), say: JSON.stringify({ step: 'wrong' }) } }
+      if (!this.cpace.confirmed(unb64(message.confirm))) return { ...this.fail(WRONG_INVITATION_SHOWN), say: JSON.stringify({ step: 'wrong' }) }
       this.key = finished.key
       this.state = 'confirmed'
       return { say: JSON.stringify({ step: 'confirm', confirm: b64(finished.confirm) }) }
