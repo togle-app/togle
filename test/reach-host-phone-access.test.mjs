@@ -27,7 +27,7 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   tasks.phoneMessage = async (key, text) => { tasks.done.push(['reply', key, text]); return 'sent' }
   const store = memoryStore()
   const host = await device('Linux host', 'server', {
-    hostedBeta: true, tasks, store
+    tasks, store
   })
   await add(manager, host)
   const hostId = host.state().me.device

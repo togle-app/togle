@@ -139,7 +139,6 @@ export { Adding, Joining, WRONG_CODE, codeFor, isCode, roomOf } from '../src/mai
 export { phoneReport, PhoneMessageNotDispatched, ReportSessionChanged } from '../src/main/reach/phone-report'
 export { decodeSessionReport, fillRecentReport } from '../src/shared/phone-report'
 export { CourierError, CourierLink } from '../src/main/reach/link'
-export { codeFromDeviceLink, deviceLinkStep } from '../src/main/reach/device-link'
 export { Reach, openReachNote } from '../src/main/reach/reach'
 export { HostAccess } from '../src/main/reach/access'
 export { DeviceChannel, DeviceSessions } from '../src/shared/device-sessions'

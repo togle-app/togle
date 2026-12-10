@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { Tasks, cloudflareWorld, memoryStore, observeNotes, signedIn, until } from './host-harness.mjs'
+import { Tasks, cloudflareWorld, memoryStore, observeNotes, shareFolder, signedIn, until } from './host-harness.mjs'
 
 const { DeviceChannel, applyGroupChange, cleanGroups, remoteWaitingNotices, taskNotificationText } = await import('./.build/togle.mjs')
 
@@ -91,7 +91,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
       close: () => { active = false }
     }
   }
-  const owner = await device('Terminal controller', 'computer', { account: signedIn('token-terminal'), hostedBeta: true })
+  const owner = await device('Terminal controller', 'computer', { account: signedIn('token-terminal') })
   await owner.connectAccount()
   await until(() => owner.state().standing === 'member', 'the terminal group')
   const desktop = await device('Second desktop')
@@ -107,7 +107,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
     await save(name, value)
   }
   t.after(() => activityWrite.resolve())
-  const host = await device('Terminal host', 'server', { tasks, hostedBeta: true, store })
+  const host = await device('Terminal host', 'server', { tasks, store })
   for (const peer of [desktop, phone, host]) await add(owner, peer)
   // How many terminal requests the host has started handling, and the devices whose request it has finished.
   let started = 0
@@ -328,11 +328,11 @@ test('remote approval needs a Terminal grant and the current reviewable request'
     if (!live || !matches(live)) throw new Error('That request changed or was answered.')
     tasks.answer(key, id, 'allow-once')
   }
-  const owner = await device('Approval owner', 'computer', { account: signedIn('token-approval'), hostedBeta: true })
+  const owner = await device('Approval owner', 'computer', { account: signedIn('token-approval') })
   await owner.connectAccount()
   await until(() => owner.state().standing === 'member', 'the approval group')
   const desktop = await device('Another approval desktop')
-  const host = await device('Approval host', 'server', { tasks, hostedBeta: true })
+  const host = await device('Approval host', 'server', { tasks })
   for (const peer of [desktop, host]) await add(owner, peer)
   const id = host.state().me.device
   const offered = viewer => viewer.remoteTasks().find(item => item.device === id)?.tasks[0]?.pending
@@ -370,14 +370,16 @@ test('remote approval needs a Terminal grant and the current reviewable request'
 
 test('a paired desktop sees when the Claude turn ends while its monitors continue', async t => {
   const { relay, device, add } = await cloudflareWorld(t)
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-monitors-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
   const tasks = new Tasks()
-  const task = { ...tasks.tasks[2], state: 'working', pending: [],
+  const task = { ...tasks.tasks[2], folder, state: 'working', pending: [],
     monitors: [{ id: 'm1', label: 'Watch the checks' }, { id: 'm2', label: 'Watch the deploy' }],
     shells: [{ id: 's1', label: 'check-deploy --token=sample-credential' }] }
   tasks.tasks = [task]
   const host = await device('Monitoring host', 'computer', { account: signedIn('token-monitoring'), tasks })
   await host.connectAccount()
-  await host.setActOnThis(true)
+  await shareFolder(host, folder)
   const desktop = await device('Monitoring desktop')
   await add(host, desktop, true)
   const id = host.state().me.device
@@ -427,9 +429,9 @@ test('only Terminal access can start a new task on the host, in its current shar
     return task
   }
   const managerStore = memoryStore()
-  const owner = await device('Starting desktop', 'computer', { account: signedIn('token-start'), hostedBeta: true, store: managerStore })
+  const owner = await device('Starting desktop', 'computer', { account: signedIn('token-start'), store: managerStore })
   await owner.connectAccount()
-  const host = await device('Start host', 'computer', { tasks, hostedBeta: true })
+  const host = await device('Start host', 'computer', { tasks })
   tasks.phone = {
     usage: async () => ({ kind: 'tokens', period: '7d', total: 1234 }),
     limits: () => [{ label: 'weekly', provider: 'OpenAI', usedPercent: 29 }]
@@ -577,8 +579,8 @@ test('a remote task start can be confirmed after the reply is lost and the serve
     return task
   }
   const store = memoryStore()
-  const hostOptions = { tasks, store, hostedBeta: true }
-  const owner = await device('Starting PC', 'computer', { account: signedIn('token-receipt'), hostedBeta: true })
+  const hostOptions = { tasks, store }
+  const owner = await device('Starting PC', 'computer', { account: signedIn('token-receipt') })
   await owner.connectAccount()
   const host = await device('Starting server', 'server', hostOptions)
   await add(owner, host)
@@ -657,9 +659,9 @@ test('a remote Claude folder review opens only for the desktop whose task needs 
     tasks.tasks.push(task)
     return task
   }
-  const owner = await device('Starting computer', 'computer', { account: signedIn('token-folder-review'), hostedBeta: true })
+  const owner = await device('Starting computer', 'computer', { account: signedIn('token-folder-review') })
   await owner.connectAccount()
-  const host = await device('Claude host', 'server', { hostedBeta: true, tasks })
+  const host = await device('Claude host', 'server', { tasks })
   const other = await device('Another desktop')
   await add(owner, host)
   await add(owner, other)
@@ -745,9 +747,9 @@ test('continuing a saved Claude session offers its folder review to the requesti
       task.mine = true
     }
   }
-  const owner = await device('Managing desktop', 'computer', { account: signedIn('token-review-continue'), hostedBeta: true })
+  const owner = await device('Managing desktop', 'computer', { account: signedIn('token-review-continue') })
   await owner.connectAccount()
-  const host = await device('Claude host', 'server', { hostedBeta: true, tasks })
+  const host = await device('Claude host', 'server', { tasks })
   const other = await device('Other desktop')
   await add(owner, host)
   await add(owner, other)
@@ -825,7 +827,7 @@ test('a phone can continue a saved Claude job through Chat using the existing gr
   }
   const manager = await device('Managing PC', 'computer', { account: signedIn('phone-continue') })
   await manager.connectAccount()
-  const host = await device('Linux host', 'server', { tasks, hostedBeta: true })
+  const host = await device('Linux host', 'server', { tasks })
   const phone = await device('Phone', 'phone')
   await add(manager, host)
   await add(manager, phone)
@@ -915,9 +917,9 @@ test('a paired desktop reads scoped pictures and sends actual file bytes to the 
     log.push({ id: log.length + 1, kind: 'you', at: Date.now(), text: words })
     return 'sent'
   }
-  const owner = await device('Attachment desktop', 'computer', { account: signedIn('token-attachments'), hostedBeta: true })
+  const owner = await device('Attachment desktop', 'computer', { account: signedIn('token-attachments') })
   await owner.connectAccount()
-  const host = await device('Attachment host', 'server', { tasks, hostedBeta: true, attachmentFolder: profile })
+  const host = await device('Attachment host', 'server', { tasks, attachmentFolder: profile })
   await add(owner, host)
   const id = host.state().me.device
   hostId = id

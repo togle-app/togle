@@ -82,8 +82,13 @@ export async function cloudflareWorld(t, { now, deliver, reconnect = false, ...r
     await newDevice.joinInvitation(computer.state().invite.code)
     await until(() => computer.state().adding?.stage === 'confirm', 'the add screen')
     const shown = computer.state().adding
-    await computer.confirmAdd(shown.device, allowControl)
+    await computer.confirmAdd(shown.device)
+    // The add screen gives no control. A test that wants it grants it as the person does in Devices, once the device is in.
     await until(() => newDevice.state().standing === 'member' && computer.state().adding?.stage === 'added', 'the device to be added')
+    if (allowControl) {
+      if (computer.access.offers('chat', shown.role)) await computer.setChatAccess(shown.device, true)
+      await computer.setControlAccess(shown.device, true)
+    }
     return shown
   }
   return { relay, device, add, started }

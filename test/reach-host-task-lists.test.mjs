@@ -7,7 +7,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { Tasks, cloudflareWorld, observeNotes, signedIn, until } from './host-harness.mjs'
+import { Tasks, cloudflareWorld, observeNotes, shareFolder, signedIn, until } from './host-harness.mjs'
 
 const { MAX_FRAME_BYTES } = await import('./.build/togle.mjs')
 
@@ -73,9 +73,9 @@ test('task sharing keeps the desktop up to date during a slow phone delivery', {
       reply()
     }
   })
-  const controller = await device('Task reader', 'computer', { account: signedIn('token-fast-tasks'), hostedBeta: true })
+  const controller = await device('Task reader', 'computer', { account: signedIn('token-fast-tasks') })
   await controller.connectAccount()
-  const host = await device('Task host', 'server', { tasks, hostedBeta: true })
+  const host = await device('Task host', 'server', { tasks })
   await add(controller, host)
   const phone = await device('Task phone', 'phone')
   await add(controller, phone)
@@ -173,12 +173,12 @@ test('task lists send only changes to compatible desktops and recover from a mis
       reply()
     }
   })
-  const reader = await device('Desktop reader', 'computer', { account: signedIn('token-task-sync'), hostedBeta: true })
+  const reader = await device('Desktop reader', 'computer', { account: signedIn('token-task-sync') })
   const legacy = await device('Older desktop', 'computer')
   const sendLegacy = legacy.send.bind(legacy)
   // An older desktop does not ask for changes: the host sends it whole lists.
   legacy.send = (device, note, ...rest) => sendLegacy(device, { ...note, taskChanges: undefined, taskStatusChanges: undefined, taskRecentOrder: undefined }, ...rest)
-  const host = await device('Task server', 'server', { tasks, hostedBeta: true })
+  const host = await device('Task server', 'server', { tasks })
   await reader.connectAccount()
   await add(reader, host)
   await add(reader, legacy)
@@ -315,8 +315,8 @@ test('a phone receives task changes and can refresh against its current list', {
       reply()
     }
   })
-  const owner = await device('Managing computer', 'computer', { account: signedIn('token-phone-sync'), hostedBeta: true })
-  const host = await device('Shared host', 'server', { tasks, hostedBeta: true })
+  const owner = await device('Managing computer', 'computer', { account: signedIn('token-phone-sync') })
+  const host = await device('Shared host', 'server', { tasks })
   const phone = await device('Phone', 'phone')
   await owner.connectAccount()
   await add(owner, host)
@@ -464,8 +464,8 @@ test('a busy host shares its full task list within the encrypted frame limit', {
       reply()
     }
   })
-  const owner = await device('Task list desktop', 'computer', { account: signedIn('token-large-task-list'), hostedBeta: true })
-  const host = await device('Busy task host', 'server', { tasks, hostedBeta: true })
+  const owner = await device('Task list desktop', 'computer', { account: signedIn('token-large-task-list') })
+  const host = await device('Busy task host', 'server', { tasks })
   await owner.connectAccount()
   await add(owner, host)
   ownerId = owner.state().me.device
@@ -508,7 +508,10 @@ test('a desktop keeps its last valid task list while a malformed report is repla
   const readNote = observeNotes(t)
   const gate = Promise.withResolvers()
   t.after(() => gate.resolve())
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-task-validation-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
   const tasks = new Tasks()
+  for (const task of tasks.tasks) task.folder = folder
   let hostId, readerId
   // The box the host sealed for each report, by the report's version, to know when the desktop has read it.
   const boxes = new Map()
@@ -522,6 +525,7 @@ test('a desktop keeps its last valid task list while a malformed report is repla
   })
   const reader = await device('Task list reader', 'computer', { account: signedIn('token-task-validation') })
   const host = await device('Task list host', 'computer', { tasks })
+  await shareFolder(host, folder, { includeTerminalHistory: true })
   await reader.connectAccount()
   await add(reader, host)
   readerId = reader.state().me.device
@@ -600,8 +604,8 @@ test('a clock difference rejects remote controls and reads promptly and they wor
       reply()
     }
   })
-  const owner = await device('Controller with a clock', 'computer', { account: signedIn('token-request-time'), hostedBeta: true, now: () => Date.now() + offset })
-  const host = await device('Host with a clock', 'server', { tasks, hostedBeta: true })
+  const owner = await device('Controller with a clock', 'computer', { account: signedIn('token-request-time'), now: () => Date.now() + offset })
+  const host = await device('Host with a clock', 'server', { tasks })
   await owner.connectAccount()
   await add(owner, host)
   ownerId = owner.state().me.device

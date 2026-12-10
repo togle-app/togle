@@ -82,7 +82,6 @@ function NotYet({ reach, busy, run }: PartProps) {
     <JoinByInvitation reach={reach} busy={busy} run={run} />
   </>
   if (reach.needsInvitation) return <JoinByInvitation reach={reach} busy={busy} run={run} />
-  if (reach.code) return <ShowingCode reach={reach} busy={busy} run={run} />
   const connecting = reach.link === 'connecting'
   return (
     <>
@@ -91,9 +90,7 @@ function NotYet({ reach, busy, run }: PartProps) {
           <button className="small" disabled={!!busy || connecting} onClick={() => void run('connect', () => api.reachConnect())}>{busy === 'connect' || connecting ? 'Enabling…' : 'Enable remote access'}</button>
         </Row>
       ) : <Row label={false} name="Enable remote access" note="Sign in under Accounts to set up this computer." />}
-      {reach.cloudflareOnly ? <JoinByInvitation reach={reach} busy={busy} run={run} /> : <Row label={false} name="Join your devices" note={reach.standing === 'removed' ? 'This computer was removed. Pair it again to regain access.' : 'Enter this computer’s code on the computer that manages your group.'}>
-        <button className="ghost small" disabled={!!busy} onClick={() => void run('code', () => api.reachShowCode())}>{busy === 'code' ? 'Getting a code…' : 'Show a code'}</button>
-      </Row>}
+      <JoinByInvitation reach={reach} busy={busy} run={run} />
       {reach.account && (
         <Row label={false} name="Recover your devices" note="Use your saved recovery key to replace a lost managing computer.">
           <button className="ghost small" disabled={!!busy || connecting} onClick={() => setRecovering(true)}>Use recovery key</button>
@@ -140,23 +137,6 @@ function JoinByInvitation({ reach, busy, run }: PartProps) {
       </Field>
       <button className="small" disabled={!!busy || !invitation.trim()}>Use invitation</button>
     </form>
-  )
-}
-
-/** This device's code, to type into a computer of the group: it works once, for a few minutes. */
-function ShowingCode({ reach, busy, run }: PartProps) {
-  const code = reach.code!
-  const left = Math.max(0, Math.round((code.expiresAt - Date.now()) / 60_000))
-  return (
-    <div className="setting stacked reach-code" role="group" aria-label="This computer's code">
-      <span className="name">This computer’s code</span>
-      <strong className="reach-code-value" aria-live="polite">{code.code}</strong>
-      <span className="note">
-        {code.joined ? 'A computer is adding this one. Answer there.' : `Type it into Togle on a computer you use: Settings → Devices → Add a device. It works once${left ? `, for ${left} more minute${left === 1 ? '' : 's'}` : ''}.`}
-      </span>
-      {code.problem && <span className="note">{code.problem}</span>}
-      <span className="control"><button className="ghost small" disabled={!!busy} onClick={() => void run('cancel', () => api.reachCancelCode())}>Cancel</button></span>
-    </div>
   )
 }
 
@@ -219,7 +199,7 @@ function Member({ reach, busy, run }: PartProps) {
     <>
       <Row label={false} name="Connection" note={connectionWords(reach)} />
       {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
-      {reach.hostedBeta && <SessionSharing reach={reach} busy={busy} run={run} />}
+      <SessionSharing reach={reach} busy={busy} run={run} />
       {reach.devices.map((device) => (
         <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
           {device.role === 'server' && device.updateRequired &&
@@ -411,7 +391,7 @@ function SaveRecoveryKey({ reach, busy, run }: PartProps) {
   </Row>
 }
 
-function PairingInvite({ invite, busy, cancel, cloudflare }: { invite: NonNullable<ReachState['invite']>; busy: boolean; cancel: () => void; cloudflare?: boolean }) {
+function PairingInvite({ invite, busy, cancel }: { invite: NonNullable<ReachState['invite']>; busy: boolean; cancel: () => void }) {
   const [image, setImage] = useState<{ code: string; url: string }>()
   const [failed, setFailed] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
@@ -425,14 +405,14 @@ function PairingInvite({ invite, busy, cancel, cloudflare }: { invite: NonNullab
     return () => { active = false }
   }, [invite.code, invite.joined])
   return (
-    <div className="setting stacked reach-code" role="group" aria-label={cloudflare ? 'Device pairing invitation' : 'Phone pairing invitation'}>
-      <span className="name">{cloudflare ? 'Pair a device' : 'Pair your phone'}</span>
-      {invite.joined ? <span className="note">{cloudflare ? 'Checking the device…' : 'Checking the phone…'}</span> : (
+    <div className="setting stacked reach-code" role="group" aria-label="Device pairing invitation">
+      <span className="name">Pair a device</span>
+      {invite.joined ? <span className="note">Checking the device…</span> : (
         <>
           <span className="note">In Togle on your phone, sign in and choose Scan QR code.</span>
           {image?.code === invite.code && <img src={image.url} alt="One-time Togle pairing QR code" width={200} height={200} />}
           {failed && <span className="note" role="status">The QR code could not open. You can copy the invitation instead.</span>}
-          <span className="note">{cloudflare ? 'You can also copy the invitation and paste it into Togle on the other device.' : 'To pair without a camera, copy the invitation and paste it into Togle on your own phone.'}</span>
+          <span className="note">You can also copy the invitation and paste it into Togle on the other device.</span>
           <span className="control"><button className="ghost small" disabled={busy} onClick={() => {
             void navigator.clipboard.writeText(invite.code).then(() => setCopyStatus('Invitation copied.'), () => setCopyStatus('Could not copy the invitation.'))
           }}>Copy invitation</button></span>
@@ -454,14 +434,11 @@ function connectionWords(reach: ReachState): string {
   return 'Not connected right now. Togle keeps working on this computer, and shows the others as offline.'
 }
 
-/** Add a device: type the code it shows, read what joins and as what, then say yes. */
+/** Add a device: read what joins and as what, then say yes. */
 function PairingApproval({ reach, busy, run }: PartProps) {
-  const [allowControl, setAllowControl] = useState(false)
   const adding = reach.adding!
   const disabled = !!busy || adding.stage === 'adding'
-  const confirm = (shareAccess = false) => void run('confirm', () => shareAccess
-    ? api.reachConfirmAdd(adding.device!, false, true)
-    : api.reachConfirmAdd(adding.device!, adding.canAllowControl && allowControl))
+  const confirm = (shareAccess = false) => void run('confirm', () => api.reachConfirmAdd(adding.device!, shareAccess))
   return (
     <div className="setting stacked" role="group" aria-label="Add this device?">
       <span className="name">Add {adding.name}?</span>
@@ -471,16 +448,6 @@ function PairingApproval({ reach, busy, run }: PartProps) {
       )}
       {!adding.canShareAccess && adding.role !== 'server' && (
         <span className="note">{adding.alreadyPaired ? 'It keeps its current access.' : 'View only on this computer by default.'}</span>
-      )}
-      {adding.canAllowControl && (
-        <>
-          <label className="reach-device-switch">
-            <span>Allow remote control on this computer</span>
-            <input type="checkbox" role="switch" className="switch" checked={allowControl} disabled={disabled} onChange={event => setAllowControl(event.target.checked)} />
-          </label>
-          {allowControl && adding.canAllowChat && <span className="note">Remote control includes Chat replies.</span>}
-          {allowControl && !reach.actOnThis && <span className="note">To use this access, turn on Other devices may act on this computer in Devices.</span>}
-        </>
       )}
       <span className="control row">
         <button className="primary" disabled={disabled || !adding.device} onClick={() => confirm(adding.canShareAccess)}>
@@ -496,23 +463,18 @@ function PairingApproval({ reach, busy, run }: PartProps) {
 }
 
 function AddDevice({ reach, busy, run }: PartProps) {
-  const [code, setCode] = useState('')
-  const [open, setOpen] = useOneOpen()
   const adding = reach.adding
   if (adding?.stage === 'confirm' || adding?.stage === 'adding') {
     return <PairingApproval key={adding.device} reach={reach} busy={busy} run={run} />
   }
-  const shown = !reach.cloudflareOnly && (open || adding?.stage === 'joining')
-  const cancel = (): void => { setOpen(false); if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
-  if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} cloudflare={reach.cloudflareOnly} />
-  const shareAfterPairing = reach.hostedBeta && adding?.stage === 'added' && adding.role === 'phone' && !sharesRecentSessions(reach)
-  // The row stays where it is while its form is open under it, over the page.
+  const cancel = (): void => { if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
+  if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} />
+  const shareAfterPairing = adding?.stage === 'added' && adding.role === 'phone' && !sharesRecentSessions(reach)
   return (
     <>
-      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.${adding.message ? ` ${adding.message}` : ''}` : adding?.stage === 'failed' ? adding.message : reach.cloudflareOnly ? 'Create an invitation for your phone, computer, or server.' : 'Show a QR code for your phone or enter the code from another computer or server.'}>
+      <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.${adding.message ? ` ${adding.message}` : ''}` : adding?.stage === 'failed' ? adding.message : 'Create an invitation for your phone, computer, or server.'}>
         <div className="row">
-          <button className="small" disabled={!!busy || !!shown || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>{reach.cloudflareOnly ? 'Show invitation' : 'Show QR code'}</button>
-          {!reach.cloudflareOnly && <button className="ghost small" aria-expanded={shown} disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => { if (shown) cancel(); else { setCode(''); setOpen(true) } }}>Enter a code</button>}
+          <button className="small" disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>Show invitation</button>
         </div>
       </Row>
       {shareAfterPairing && (
@@ -522,18 +484,6 @@ function AddDevice({ reach, busy, run }: PartProps) {
           ) : 'Choose a project folder to share recent conversations in it and its subfolders.'}>
           <ShareSessionsButton reach={reach} busy={busy} run={run} />
         </Row>
-      )}
-      {shown && (
-        <FormOver label="Add a device" busy={!!busy} onClose={cancel} onSubmit={() => void run('add', async () => { await api.reachAdd(code); setOpen(false) })}>
-          <span className="tasks-label">Add a device</span>
-          <Field name="Its code" note={adding?.stage === 'joining' ? 'Checking the code with the other device…' : 'The other device shows it: eight letters and digits, like 7F3K-92QD.'}>
-            <input aria-label="Code" maxLength={12} spellCheck={false} autoComplete="off" value={code} disabled={!!busy || adding?.stage === 'joining'} onChange={(event) => setCode(event.target.value.toUpperCase())} />
-          </Field>
-          <div className="row">
-            <button className="primary" disabled={!!busy || code.replace(/[\s-]/g, '').length !== 8}>{busy === 'add' ? 'Checking…' : 'Next'}</button>
-            <button type="button" className="ghost" disabled={!!busy} onClick={cancel}>Cancel</button>
-          </div>
-        </FormOver>
       )}
     </>
   )

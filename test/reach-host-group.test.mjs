@@ -36,7 +36,7 @@ test('the first computer to sign in starts the devices; a computer and a server 
   pcTasks = new Tasks()
   // The agents here work in the folder the computer shares.
   for (const task of pcTasks.tasks) task.folder = shared
-  pc = await device('Windows PC', 'computer', { account: signedIn('token-ana'), tasks: pcTasks, hostedBeta: true })
+  pc = await device('Windows PC', 'computer', { account: signedIn('token-ana'), tasks: pcTasks })
   assert.deepEqual([pc.state().standing, pc.state().link], ['alone', 'off'], 'nothing connects before the person signs in')
   await pc.connectAccount()
   await until(() => pc.state().standing === 'member', 'the first computer')
@@ -44,10 +44,10 @@ test('the first computer to sign in starts the devices; a computer and a server 
   assert.deepEqual(pc.state().devices.map((item) => [item.name, item.me]), [['Windows PC', true]])
   assert.equal(pc.state().connection, 'on')
 
-  laptop = await device('MacBook', 'computer', { tasks: new Tasks(), hostedBeta: true })
+  laptop = await device('MacBook', 'computer', { tasks: new Tasks() })
   const shown = await add(pc, laptop, true)
   assert.deepEqual([shown.name, shown.role], ['MacBook', 'computer'], 'the add screen says what joins, and as what')
-  server = await device('build-server', 'server', { tasks: new Tasks(), hostedBeta: true })
+  server = await device('build-server', 'server', { tasks: new Tasks() })
   assert.deepEqual([(await add(pc, server)).role], ['server'])
 
   await until(() => laptop.state().devices.length === 3 && laptop.state().devices.every((item) => item.online), 'the laptop to know every device')
@@ -137,7 +137,7 @@ test('a device removed while it was off is refused when it connects again', asyn
   const { device, add } = world
   const store = memoryStore()
   const account = signedIn('token-ana')
-  const tablet = await device('Tablet', 'computer', { store, hostedBeta: true })
+  const tablet = await device('Tablet', 'computer', { store })
   await add(pc, tablet)
   const tabletId = tablet.state().me.device
   await tablet.stop()
@@ -145,7 +145,7 @@ test('a device removed while it was off is refused when it connects again', asyn
   removed.add(tabletId)
   await pc.remove(tabletId)
   // Togle starts again on the tablet, with what it kept: it thinks it is one of the devices until the relay says otherwise.
-  const again = await device('Tablet', 'computer', { store, account, hostedBeta: true })
+  const again = await device('Tablet', 'computer', { store, account })
   assert.equal(again.state().standing, 'member')
   await until(() => /new invitation/.test(again.state().problem ?? ''), 'the tablet to be told to ask for a new invitation')
 })
@@ -163,7 +163,7 @@ test('the devices find each other again after the relay drops every connection',
 test('a signed-in computer can start an isolated group and a saved key can recover only its old group', async () => {
   const { device } = world
   const account = signedIn('token-ana')
-  const other = await device('Another group', 'computer', { account, hostedBeta: true })
+  const other = await device('Another group', 'computer', { account })
   await other.connectAccount()
   assert.equal(other.state().standing, 'member')
   assert.deepEqual(other.state().devices.map(item => item.name), ['Another group'])
@@ -172,7 +172,7 @@ test('a signed-in computer can start an isolated group and a saved key can recov
   const key = await pc.recoveryKeyForCopy()
   assert.match(key, /^togle-recovery:v1:[A-Za-z0-9_-]{22}:[A-Za-z0-9_-]{43}$/)
   assert.ok(!JSON.stringify(pc.state()).includes(key))
-  const fresh = await device('Replacement computer', 'computer', { account, hostedBeta: true })
+  const fresh = await device('Replacement computer', 'computer', { account })
   const wrongKey = key.slice(0, -43) + 'A'.repeat(43)
   // The relay checks the key against the one it was given when the group was set up; the client reports its refusal in general words.
   await assert.rejects(fresh.connectAccount(wrongKey), /could not recover your devices/)
@@ -193,7 +193,7 @@ test('sign-out hides the group and the same account resumes it after an app rest
   const store = memoryStore()
   const approved = []
   const approveDeviceChange = async operation => { approved.push(operation) }
-  const host = await device('Bound PC', 'computer', { account, store, approveDeviceChange, hostedBeta: true })
+  const host = await device('Bound PC', 'computer', { account, store, approveDeviceChange })
   const id = host.state().me.device
   await host.connectAccount()
   await until(() => host.state().canManageDevices, 'first verification')
@@ -203,7 +203,7 @@ test('sign-out hides the group and the same account resumes it after an app rest
   assert.deepEqual(host.state().devices, [])
   await until(() => !relay.members.has(id), 'sign-out to disconnect the host')
   await host.stop()
-  const resumed = await device('Bound PC', 'computer', { account, store, approveDeviceChange, hostedBeta: true })
+  const resumed = await device('Bound PC', 'computer', { account, store, approveDeviceChange })
   who = { email: 'elsewhere@example.com', user: 'another' }
   resumed.accountChanged()
   assert.equal(resumed.state().accountPaused, true)
@@ -218,10 +218,10 @@ test('sign-out hides the group and the same account resumes it after an app rest
 test('a fresh roster fixes stale presence and a silent connection reconnects itself', async t => {
   const stalled = new Set()
   const { relay, device, add } = await cloudflareWorld(t, { devices: (_frame, _answer, member) => stalled.has(member.device) ? false : undefined })
-  const owner = await device('Presence desktop', 'computer', { account: signedIn('token-presence'), hostedBeta: true, presence: { every: 180, timeout: 180 } })
+  const owner = await device('Presence desktop', 'computer', { account: signedIn('token-presence'), presence: { every: 180, timeout: 180 } })
   await owner.connectAccount()
   await until(() => owner.state().standing === 'member', 'the presence group')
-  const host = await device('Presence VPS', 'server', { hostedBeta: true })
+  const host = await device('Presence VPS', 'server', {})
   await add(owner, host)
   const self = owner.state().me.device
   const peer = host.state().me.device
@@ -250,10 +250,10 @@ test('a device that connects again refuses its earlier connection, which is not 
   const { device } = await cloudflareWorld(t)
   const store = memoryStore()
   const account = signedIn('token-ana')
-  const first = await device('Twin', 'computer', { account, store, hostedBeta: true })
+  const first = await device('Twin', 'computer', { account, store })
   await first.connectAccount()
   await until(() => first.state().link === 'member', 'the first connection')
-  const twin = await device('Twin', 'computer', { account, store, hostedBeta: true })
+  const twin = await device('Twin', 'computer', { account, store })
   await until(() => first.state().link === 'refused', 'the older connection to be refused')
   assert.equal(first.link.refusal.code, 'elsewhere')
   await wait(200)

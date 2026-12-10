@@ -71,9 +71,8 @@ function statusOf(host: Reach) {
     shareTerminalHistory: state.shareTerminalHistory === true,
     terminalSetup: host.terminalSetup(),
     canAct: state.actOnThis,
-    pairing: state.code && { code: state.code.code, expiresAt: state.code.expiresAt },
     setupAvailable: true,
-    cloudflareOnly: state.cloudflareOnly,
+    cloudflareOnly: true, // Togle commands from before the old relay was retired choose their pairing flow by this.
     needsInvitation: state.needsInvitation,
     waitingForRecovery: state.waitingForRecovery,
     joiningInvitation: state.joiningInvitation,
@@ -123,7 +122,6 @@ async function serve(shutdown: AbortController): Promise<void> {
   let checkUpdates: ReturnType<typeof setInterval> | undefined
   let firstUpdateCheck: ReturnType<typeof setTimeout> | undefined
 
-  let pairing: Promise<{ code: string; expiresAt: number }> | undefined
   let settings = Promise.resolve()
   function changeSetting(change: () => Promise<void>) {
     const changed = work(() => settings.then(change))
@@ -186,26 +184,6 @@ async function serve(shutdown: AbortController): Promise<void> {
         return host.state().adding ?? {}
       },
       'host-cancel-add-device': async () => { running().reach.cancelAdd(); return {} },
-      'host-pair': async () => {
-        const host = running().reach
-        if (host.state().standing === 'member') throw new Error('This computer is already paired.')
-        pairing ??= host.showCode().then(() => {
-          const shown = host.state().code
-          if (!shown) throw new Error('Togle did not get a pairing code. Try again.')
-          return { code: shown.code, expiresAt: shown.expiresAt }
-        }).catch(error => {
-          host.cancelCode()
-          throw error
-        }).finally(() => { pairing = undefined })
-        return pairing
-      },
-      'host-cancel-pair': async (body) => {
-        const { code } = request(body)
-        const host = running().reach
-        const state = host.state()
-        if (typeof code === 'string' && state.standing !== 'member' && state.code?.code === code) host.cancelCode()
-        return {}
-      },
       'host-share': async (body) => {
         const given = request(body)
         if (given.includeTerminal !== undefined && typeof given.includeTerminal !== 'boolean') throw new Error('Choose whether to share terminal sessions.')
@@ -376,12 +354,10 @@ async function serve(shutdown: AbortController): Promise<void> {
     })
     const host: Reach = reach = new Reach({
       courier,
-      cloudflareOnly: true,
       timing: logReachTiming,
       name: () => os.hostname().slice(0, 60),
       store: storage,
       kind: 'server',
-      hostedBeta: true,
       attachmentFolder: dataFolder,
       hostUpdates: updates,
       tasks: {

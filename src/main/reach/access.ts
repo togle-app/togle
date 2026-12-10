@@ -30,11 +30,9 @@ export type DeviceAccess = { owner: string; devices: string[]; blocked?: string[
 export const DEVICE_ACCESS_KINDS = ['chat', 'control', 'usage'] as const
 export type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
 
-/** What this install is. Device access is part of the beta build (hostedBeta); anywhere else a host shares nothing. */
+/** What this install is: its kind, and which agents' side it has. */
 export interface AccessOptions {
   kind: DeviceKind
-  hostedBeta?: boolean
-  cloudflareOnly?: boolean
   tasks?: { phone?: unknown; phoneMessage?: unknown; status?: unknown; terminal?: unknown }
 }
 
@@ -66,7 +64,7 @@ export class HostAccess {
 
   /** The folder whose sessions are shared: the one chosen in Devices. */
   sharingFolder(): string | undefined {
-    return this.options.hostedBeta ? this.host.sharedFolder : undefined
+    return this.host.sharedFolder
   }
 
   private sharesFolder(): boolean {
@@ -81,7 +79,7 @@ export class HostAccess {
 
   /** This host shares conversations with a device of that kind, and its agents can report them. Never with a server. */
   private conversationsOn(role: DeviceKind): boolean {
-    return this.options.hostedBeta === true && (role === 'computer' || role === 'phone') && this.options.kind !== 'phone' && !!this.options.tasks?.phone
+    return (role === 'computer' || role === 'phone') && this.options.kind !== 'phone' && !!this.options.tasks?.phone
   }
 
   /** Conversations of the shared folder go to devices of that kind. */
@@ -108,7 +106,7 @@ export class HostAccess {
 
   /** This host has that grant to give to a device of that kind: Devices shows the switch for it. */
   offers(kind: DeviceAccessKind, role: DeviceKind): boolean {
-    if (kind === 'usage') return role === 'phone' && this.options.hostedBeta === true && this.conversationsOn('phone')
+    if (kind === 'usage') return role === 'phone' && this.conversationsOn('phone')
     if (kind === 'control') return !!this.options.tasks && this.options.kind !== 'phone' && (role === 'computer' || role === 'phone')
     return this.conversationsOn('phone') && !!this.options.tasks?.phoneMessage &&
       (role === 'phone' || (role === 'computer' && this.conversationsOn('computer')))
@@ -133,7 +131,7 @@ export class HostAccess {
     const book = this.host.book
     const member = book?.get(device)
     if (access?.devices.includes(device)) return member?.role
-    if (kind === 'usage' || !this.options.cloudflareOnly || !member?.pairedBy || !book?.trusted(device, this.host.now)) return
+    if (kind === 'usage' || !member?.pairedBy || !book?.trusted(device, this.host.now)) return
     let role = member.role
     for (const link of this.wayUp(member)) {
       if (link.device === this.host.me) return role
@@ -166,7 +164,7 @@ export class HostAccess {
    */
   mayView(pass: Pass): boolean {
     if (pass.role === 'server') return false
-    if (!this.options.cloudflareOnly || !pass.pairedBy) return true
+    if (!pass.pairedBy) return true
     const book = this.host.book
     if (!book?.trusted(pass.device, this.host.now)) return false
     const control = this.grants('control')
@@ -210,9 +208,9 @@ export class HostAccess {
       this.holds('chat', pass.device) && this.host.connectedDevice(pass.device, 'phone')
   }
 
-  /** The managing computer sees the agents' usage here, in a beta build. */
+  /** The managing computer sees the agents' usage here. */
   managerSeesUsage(pass: Pass): boolean {
-    return pass.role === 'computer' && this.options.hostedBeta === true && this.host.book?.manages(pass.device) === true &&
+    return pass.role === 'computer' && this.host.book?.manages(pass.device) === true &&
       !!this.options.tasks?.status
   }
 
@@ -232,13 +230,13 @@ export class HostAccess {
 
   /** The managing computer may set what each phone may do on this host. */
   maySetPhoneAccess(controller: string): boolean {
-    return this.options.hostedBeta === true && this.mayManageHost(controller) && this.takesReplies() &&
+    return this.mayManageHost(controller) && this.takesReplies() &&
       this.takesChatFrom('computer', 'send-message') && this.holds('chat', controller)
   }
 
-  /** On a computer in a beta build the person sets phone access in its own Devices. */
+  /** On a computer the person sets phone access in its own Devices. */
   setsPhoneAccessHere(): boolean {
-    return this.options.kind === 'computer' && this.options.hostedBeta === true && this.offers('chat', 'phone')
+    return this.options.kind === 'computer' && this.offers('chat', 'phone')
   }
 
   phoneAccessLevel(device: string): PhoneAccessLevel {

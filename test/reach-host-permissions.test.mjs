@@ -67,7 +67,7 @@ test('the managing computer can approve phones for a paired desktop and its own 
   task.folder = path.resolve(task.folder)
   tasks.phone = {}
   tasks.phoneMessage = async () => 'sent'
-  const options = { hostedBeta: true, tasks }
+  const options = { tasks }
   const manager = await device('Managing PC', 'computer', { ...options, account: signedIn('token-desktop-phone-access') })
   await manager.connectAccount()
   await until(() => manager.state().connection === 'on', 'the desktop group')
@@ -122,7 +122,7 @@ test('new devices are view-only on a host that allows remote actions', async t =
   tasks.tasks.push({ ...tasks.tasks[0], key: 'nested', folder: path.join(tasks.tasks[0].folder, 'nested') })
   const store = memoryStore()
   const options = {
-    account: signedIn('token-beta'), tasks, store, hostedBeta: true,
+    account: signedIn('token-beta'), tasks, store,
   }
   let host = await device('Beta PC', 'computer', options)
   await host.connectAccount()
@@ -154,16 +154,14 @@ test('new devices are view-only on a host that allows remote actions', async t =
 
   const controller = await device('Beta controller')
   const pending = await review(host, controller)
-  // The old add screen had a switch for remote control on this computer (canAllowControl). The Cloudflare add screen offers to
-  // share this computer's access instead (canShareAccess): "Add and share access" is confirmAdd(device, false, true), and
+  // The add screen offers to share this computer's access (canShareAccess): "Add and share access" is confirmAdd(device, true), and
   // "Add with view only" is the default the other devices were added with.
   assert.equal(pending.canShareAccess, true)
   await assert.rejects(host.confirmAdd(viewerId, true), /Review the device/)
-  await assert.rejects(host.confirmAdd(viewerId, false, true), /Review the device/)
-  await host.confirmAdd(pending.device, false, true)
+  await host.confirmAdd(pending.device, true)
   const granted = () => controller.remoteTasks().find(peer => peer.device === hostId)
   await until(() => granted()?.canAct && granted().tasks.length === 1, 'the explicitly approved controls')
-  // confirmAdd(device, true) is only reachable through the API on Cloudflare (the add screen never sends it), and still grants.
+  // Granting control right after adding is the same as granting it in Devices later.
   const explicit = await device('Beta explicit controller')
   await add(host, explicit, true)
   const explicitGrant = () => explicit.remoteTasks().find(peer => peer.device === hostId)
@@ -184,7 +182,7 @@ test('legacy permissions survive upgrade and per-device revocation blocks pendin
   const { device, add } = await cloudflareWorld(t)
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-chat-access-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
-  const controller = await device('Chat controller', 'computer', { account: signedIn('token-chat-access'), hostedBeta: true })
+  const controller = await device('Chat controller', 'computer', { account: signedIn('token-chat-access') })
   await controller.connectAccount()
   await until(() => controller.state().connection === 'on', 'the device group')
   const phone = await device('Chat phone', 'phone')
@@ -204,7 +202,7 @@ test('legacy permissions survive upgrade and per-device revocation blocks pendin
     active: () => true, read: () => ({ text: 'prompt> ', end: 8 }), write() {}, resize() {}, close() { closed++ }
   })
   const store = memoryStore()
-  const options = { store, tasks, hostedBeta: true }
+  const options = { store, tasks }
   let host = await device('Chat host', 'server', options)
   await add(controller, host)
   const hostId = host.state().me.device, phoneId = phone.state().me.device, controllerId = controller.state().me.device
@@ -297,7 +295,7 @@ test('legacy permissions survive upgrade and per-device revocation blocks pendin
 
 test('paired controllers read and steer only the opted-in Linux host sessions', async t => {
   const { device, add } = await cloudflareWorld(t)
-  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true, timing: () => {} })
+  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), timing: () => {} })
   await controller.connectAccount()
   await until(() => controller.state().connection === 'on', 'the managing computer')
   const phone = await device('Headless group phone', 'phone')
@@ -351,13 +349,13 @@ test('paired controllers read and steer only the opted-in Linux host sessions', 
   }
   const store = memoryStore()
   const host = await device('Linux VPS', 'server', {
-    store, tasks, hostedBeta: true,
+    store, tasks,
   })
   const waiting = await review(controller, host)
   assert.equal(waiting.role, 'server')
-  // The add screen offers a server no remote control of this computer, and refuses it when asked.
+  // The add screen offers a server none of this computer's access, and refuses it when asked.
   assert.equal(waiting.canShareAccess, false)
-  await assert.rejects(controller.confirmAdd(waiting.device, true), /Remote control is unavailable/)
+  await assert.rejects(controller.confirmAdd(waiting.device, true), /Sharing access is unavailable/)
   assert.equal(controller.state().adding.stage, 'confirm')
   assert.ok(!controller.state().devices.some(peer => peer.role === 'server'))
   assert.equal(host.state().standing, 'alone')
@@ -593,7 +591,7 @@ async function sharingHost(t) {
   const removed = new Set()
   // The hosted relay refuses a device that was removed from its group; this one does the same for the devices named here.
   const { device, add } = await cloudflareWorld(t, { decline: member => removed.has(member.device) ? { error: 'This device was removed.' } : undefined })
-  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless'), hostedBeta: true })
+  const controller = await device('Headless group computer', 'computer', { account: signedIn('token-headless') })
   await controller.connectAccount()
   await until(() => controller.state().connection === 'on', 'the managing computer')
   const tasks = new Tasks()
@@ -605,7 +603,7 @@ async function sharingHost(t) {
   }
   tasks.phoneMessage = async () => 'queued'
   const store = memoryStore()
-  const options = { store, tasks, hostedBeta: true }
+  const options = { store, tasks }
   const host = await device('Linux VPS', 'server', options)
   await add(controller, host)
   const hostId = host.state().me.device

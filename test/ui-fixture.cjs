@@ -621,7 +621,7 @@ module.exports = function install(fixture) {
       }
     }
     if (fixture.phoneSharing) {
-      Object.assign(reach, { hostedBeta: true, cloudflareOnly: true, actOnThis: false, canManageDevices: false, canPairDevices: true })
+      Object.assign(reach, { actOnThis: false, canManageDevices: false, canPairDevices: true })
       api.reachShareFolder = async (choose, folder) => {
         record('reachShareFolder', folder ? [choose, folder] : [choose])
         const sharedFolder = choose === false ? undefined : folder || reach.sharedFolder || '/work/project'
@@ -824,23 +824,19 @@ module.exports = function install(fixture) {
       reachChanged()
       return clone(reach)
     }
-    api.reachAdd = async code => {
-      record('reachAdd', [code])
-      const candidate = code === 'W9GQ-4MAR'
-        ? { device: 'phone', name: 'Travel phone', role: 'phone',
-          ...(fixture.phoneSharing ? { canShareAccess: true } : { canAllowControl: true, canAllowChat: true }) }
-        : { device: 'gpu', name: 'gpu-box', role: 'server' }
+    // The other device opens the invitation: the add screen asks for a yes. The app has no call for this; the other device makes it.
+    api.reachDeviceJoined = async which => {
+      const candidate = which === 'phone'
+        ? { device: 'phone', name: 'Travel phone', role: 'phone', canShareAccess: true }
+        : { device: 'gpu', name: 'gpu-box', role: 'server', canShareAccess: false }
       reach = { ...reach, adding: { stage: 'confirm', ...candidate } }
       reachChanged()
       return clone(reach)
     }
-    api.reachConfirmAdd = async (device, allowControl, shareAccess) => {
-      record('reachConfirmAdd', shareAccess === undefined ? [device, allowControl] : [device, allowControl, shareAccess])
-      const { name, role, canAllowControl, canAllowChat } = reach.adding
-      const peer = { device, name, role, me: false, online: true }
-      if (canAllowControl) peer.remoteControl = allowControl === true
-      if (canAllowChat) peer.chatReplies = allowControl === true
-      reach = { ...reach, invite: undefined, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, peer] }
+    api.reachConfirmAdd = async (device, shareAccess) => {
+      record('reachConfirmAdd', [device, shareAccess])
+      const { name, role } = reach.adding
+      reach = { ...reach, invite: undefined, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, { device, name, role, me: false, online: true }] }
       reachChanged()
       return clone(reach)
     }

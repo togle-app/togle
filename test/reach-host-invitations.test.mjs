@@ -9,7 +9,7 @@ const tamper = code => code.slice(0, -3) + (code.at(-3) === 'A' ? 'B' : 'A') + c
 
 test('an invitation with a wrong secret adds nothing', async t => {
   const { relay, device } = await cloudflareWorld(t)
-  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless'), hostedBeta: true })
+  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless') })
   await managing.connectAccount()
   await until(() => managing.state().connection === 'on', 'the device group')
   const phone = await device('Phone', 'phone', { account: managing.options.account })
@@ -27,10 +27,10 @@ test('an invitation with a wrong secret adds nothing', async t => {
 
 test('a connection that drops while a device waits for approval dismisses the approval, and the next invitation works', async t => {
   const { relay, device } = await cloudflareWorld(t)
-  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless'), hostedBeta: true })
+  const managing = await device('Pairing PC', 'computer', { account: signedIn('token-headless') })
   await managing.connectAccount()
   await until(() => managing.state().connection === 'on', 'the device group')
-  const host = await device('New Linux server', 'server', { hostedBeta: true })
+  const host = await device('New Linux server', 'server', {})
   await managing.openInvite()
   await host.joinInvitation(managing.state().invite.code)
   await until(() => managing.state().adding?.stage === 'confirm', 'the invitation to open the approval screen')

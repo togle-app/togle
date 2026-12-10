@@ -46,7 +46,6 @@ import type { TodoFile } from './todo'
 import { registerTodo } from './todo-register'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
-import { codeFromDeviceLink, deviceLinkStep } from './reach/device-link'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
 import { RemoteStartUnconfirmed } from './reach/start-receipts'
@@ -55,7 +54,6 @@ import { remoteWaitingNotices } from './reach/notices'
 import { isDeviceId } from '@shared/courier-protocol'
 import { remoteFolderName, remoteFolderPath, remoteTaskKey, type RemoteAssignment, type RemoteAssignmentResult, type RemoteStartCheck } from '@shared/reach'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
-import { ROOM_MS } from '@shared/courier-protocol'
 import { betaBuild } from './release-channel'
 import { StoredFresh, StoredGroups, StoredRecords, StoredTitles } from './runners/titles'
 import { TaskSubjects } from './runners/subjects'
@@ -248,37 +246,6 @@ function openNoticeDestination(destination: NoticeDestination): void {
   if ('page' in destination && destination.page === 'studio') { void microphoneLink.show().catch(() => openWindow()); return }
   openWindow()
   send('notices:open', destination)
-}
-let pendingDeviceLink: { code: string; until: number; page?: 'account' | 'devices'; waitingForPairing?: true } | undefined
-function useDeviceLink(): void {
-  const pending = pendingDeviceLink
-  if (!pending || !reach || quitting) return
-  if (Date.now() >= pending.until) { pendingDeviceLink = undefined; return }
-  const state = reach.state()
-  const step = deviceLinkStep(state)
-  if (step === 'wait') return
-  const page = step === 'account' ? 'account' : 'devices'
-  if (page !== pending.page) {
-    pending.page = page
-    openNoticeDestination({ page })
-  }
-  if (step === 'busy') {
-    pending.waitingForPairing = true
-    return
-  }
-  if (step !== 'ready') return
-  pendingDeviceLink = undefined
-  if (!pending.waitingForPairing || state.adding?.stage !== 'added') {
-    void reach.addByCode(pending.code, 'server').catch(() => undefined)
-  }
-}
-function receiveDeviceLink(argv: readonly string[]): boolean {
-  if (!betaBuild) return false
-  const code = codeFromDeviceLink(argv)
-  if (!code) return false
-  pendingDeviceLink = { code, until: Date.now() + ROOM_MS }
-  useDeviceLink()
-  return true
 }
 function requestDetectedCall(id: CallApp): void {
   const room = desktopMeetings.app === id ? desktopMeetings.id : undefined
@@ -2095,16 +2062,11 @@ if (process.argv.includes('--togle-hook')) {
     app.setToastActivatorCLSID(app.isPackaged ? TOAST_ACTIVATOR : '{965C78C6-7CA2-4D14-A2EC-FE98371F4477}')
   }
   app.on('second-instance', (_event, argv) => {
-    if (receiveDeviceLink(argv)) return
     const action = sourceNotifications ? devNotificationArgument(argv) : undefined
     if (!action) { openWindow(); return }
     if (noticesStarted) windowsNotices?.activate(action)
     else pendingDevActivation = action
   })
-  if (betaBuild) {
-    receiveDeviceLink(process.argv)
-    app.on('open-url', (event, url) => { if (receiveDeviceLink([url])) event.preventDefault() })
-  }
   app.on('activate', openWindow)
 
   app.whenReady().then(async () => {
@@ -2347,9 +2309,7 @@ if (process.argv.includes('--togle-hook')) {
       }
     }, togleAccount)
     powerMonitor.on('resume', () => { if (!quitting) reach?.resumeConnection() })
-    reach?.on('changed', useDeviceLink)
     reach?.on('changed', refreshNotices)
-    useDeviceLink()
     // The `togle` command reaches the running Togle on its local channel (togle run claude, togle tasks).
     startChannel({ dataFolder: app.getPath('userData'), hub: runners, openBox: opening => taskBox.show(opening) }).then(
       server => { if (quitting) void server.close(); else localChannel = server },

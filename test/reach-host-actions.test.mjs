@@ -29,10 +29,10 @@ test('a remote action checks the relay while saving its receipt and waits for bo
   const store = memoryStore()
   const tasks = new Tasks()
   for (const task of tasks.tasks) task.folder = folder
-  const host = await device('Action host', 'computer', { account: signedIn('token-action-checks'), tasks, store, hostedBeta: true })
+  const host = await device('Action host', 'computer', { account: signedIn('token-action-checks'), tasks, store })
   await host.connectAccount()
   await shareFolder(host, folder)
-  const controller = await device('Action controller', 'computer', { hostedBeta: true })
+  const controller = await device('Action controller', 'computer', {})
   await add(host, controller, true)
   const hostId = host.state().me.device
   const task = tasks.tasks[0].key
@@ -119,8 +119,8 @@ test('a disconnect saves an unconfirmed desktop reply and its retry uses the hos
     delivered.push(text)
     return 'sent'
   }
-  const owner = await device('Action desktop', 'computer', { account: signedIn('token-action-reconnect'), hostedBeta: true })
-  const hostOptions = { tasks, store, hostedBeta: true }
+  const owner = await device('Action desktop', 'computer', { account: signedIn('token-action-reconnect') })
+  const hostOptions = { tasks, store }
   const host = await device('Action server', 'server', hostOptions)
   await owner.connectAccount()
   await add(owner, host)
@@ -198,7 +198,7 @@ test('a reply queued for a restarted server waits for a fresh report, and the ag
   let receiptGate
   const dispatched = []
   const hostOptions = {
-    store, hostedBeta: true,
+    store,
     tasks: {
       list: async () => { await reportGate; return [{ ...task }] },
       answer() {}, replyChoice() {}, stop: async () => {}, endCommands: async () => 0,
@@ -210,7 +210,7 @@ test('a reply queued for a restarted server waits for a fresh report, and the ag
       }
     }
   }
-  const desktop = await device('Managing PC', 'computer', { account: signedIn('token-ana'), hostedBeta: true })
+  const desktop = await device('Managing PC', 'computer', { account: signedIn('token-ana') })
   const host = await device('Linux host', 'server', hostOptions)
   await desktop.connectAccount()
   await add(desktop, host)

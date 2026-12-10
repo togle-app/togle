@@ -97,9 +97,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   }
   const reach = new Reach({
     courier: config.courier,
-    cloudflareOnly: true,
     timing: logReachTiming,
-    hostedBeta: true,
     approveDeviceChange,
     store,
     kind: 'computer',
@@ -173,14 +171,11 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     return reach.approveRecoveryDevices(devices.map(device => text(device, 'The device', 22)))
   })
   handle('reach:sign-out', async () => { await reach.signOut(); return reach.state() })
-  handle('reach:show-code', async () => { await reach.showCode(); return reach.state() })
   handle('reach:join-invitation', async (code) => { await reach.joinInvitation(text(code, 'The invitation', 1200)); return reach.state() })
   handle('reach:cancel-code', () => { reach.cancelCode(); return reach.state() })
-  handle('reach:add', async (code) => { await reach.addByCode(text(code, 'The code', 20)); return reach.state() })
-  handle('reach:confirm-add', async (device, allowControl, shareAccess) => {
-    if (allowControl !== undefined && typeof allowControl !== 'boolean') throw new Error('Choose whether to allow remote control.')
+  handle('reach:confirm-add', async (device, shareAccess) => {
     if (shareAccess !== undefined && typeof shareAccess !== 'boolean') throw new Error('Choose whether to share this device’s access.')
-    await reach.confirmAdd(text(device, 'The device', 40), allowControl === true, shareAccess === true)
+    await reach.confirmAdd(text(device, 'The device', 40), shareAccess === true)
     return reach.state()
   })
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })

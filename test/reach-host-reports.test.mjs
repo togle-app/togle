@@ -49,13 +49,13 @@ test('paired computers control each other and phones can answer a current Codex 
   otherTask.pending = [otherQuestion]
   otherTasks.replyChoice = (...args) => answerChoice(otherTasks, ...args)
   otherTasks.phone = conversations(otherTasks)
-  const host = await device('Pilot PC', 'computer', { account: signedIn('token-pilot'), tasks, hostedBeta: true })
+  const host = await device('Pilot PC', 'computer', { account: signedIn('token-pilot'), tasks })
   await host.connectAccount()
   await until(() => host.state().standing === 'member', 'the pilot host')
   await shareFolder(host, task.folder)
-  const other = await device('Other PC', 'computer', { tasks: otherTasks, hostedBeta: true })
+  const other = await device('Other PC', 'computer', { tasks: otherTasks })
   await shareFolder(other, otherTask.folder)
-  const spare = await device('Spare PC', 'computer', { hostedBeta: true })
+  const spare = await device('Spare PC', 'computer', {})
   const phone = await device('Pilot phone', 'phone')
   await add(host, other, true)
   await add(host, spare)
@@ -212,7 +212,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   }
   const store = memoryStore()
   const hostOptions = {
-    account: signedIn('token-reports'), tasks, hostedBeta: true, store
+    account: signedIn('token-reports'), tasks, store
   }
   const host = await device('Reports computer', 'computer', hostOptions)
   await host.connectAccount()
@@ -446,7 +446,7 @@ test('opening another remote Chat can finish while the previous conversation is 
     usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
     limits: () => []
   }
-  const host = await device('Chat host', 'computer', { account: signedIn('token-chat-reads'), tasks, hostedBeta: true })
+  const host = await device('Chat host', 'computer', { account: signedIn('token-chat-reads'), tasks })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the Chat host')
   await shareFolder(host, earlier.folder)
@@ -536,7 +536,7 @@ test('a phone reads the same saved Chat as a desktop, including long replies and
     limits: () => [],
   }
   const host = await device('Chat history host', 'computer', {
-    account: signedIn('token-reports'), tasks, hostedBeta: true
+    account: signedIn('token-reports'), tasks
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the Chat history host')
@@ -594,7 +594,7 @@ test('desktop terminal history and agent usage are explicit read-only grants for
     limits: () => [{ label: 'Weekly', usedPercent: 17 }],
   }
   const host = await device('Desktop sharing host', 'computer', {
-    account: signedIn('token-beta'), tasks, hostedBeta: true,
+    account: signedIn('token-beta'), tasks,
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop host')
@@ -687,7 +687,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
     }
   })
   const host = await device('Desktop reports host', 'computer', {
-    account: signedIn('token-desktop-reports'), tasks, hostedBeta: true
+    account: signedIn('token-desktop-reports'), tasks
   })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the desktop report host')

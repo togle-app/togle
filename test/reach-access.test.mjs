@@ -6,8 +6,6 @@ import { test } from 'node:test'
 
 const { HostAccess } = await import('./.build/togle.mjs')
 
-/** An installed beta build: the only one that shares anything. */
-const BETA = { hostedBeta: true, cloudflareOnly: true }
 /** What the agents' side of a computer or a server can do for Reach. */
 const TASKS = { phone: {}, phoneMessage() {}, status() {}, terminal() {} }
 
@@ -24,10 +22,10 @@ const GROUP = [
 ]
 
 /**
- * A host as the rules see it. Without a word about it, the host is the desktop in a beta build that shares a folder.
+ * A host as the rules see it. Without a word about it, the host is the desktop that shares a folder.
  * `folder: false` shares none and `tasks: false` is a device without agents.
  */
-function host({ me = 'desktop', build = BETA, tasks = TASKS, folder = '/work/app', acts = true, control = [], chat = [], usage = [],
+function host({ me = 'desktop', tasks = TASKS, folder = '/work/app', acts = true, control = [], chat = [], usage = [],
   blocked = [], terminal = [], offline = [], expired = [], added = [], ...state } = {}) {
   const members = new Map([...GROUP, ...added].map(pass => [pass.device, pass]))
   const book = {
@@ -53,7 +51,7 @@ function host({ me = 'desktop', build = BETA, tasks = TASKS, folder = '/work/app
       book.trusted(device)?.role === role,
     ...state
   }
-  const access = new HostAccess({ kind: members.get(me).role, ...build, tasks: tasks || undefined }, facts)
+  const access = new HostAccess({ kind: members.get(me).role, tasks: tasks || undefined }, facts)
   return { access, book, connected: facts.connectedDevice, others: [...members.keys()].filter(device => device !== me) }
 }
 
@@ -109,7 +107,7 @@ const NEW_PHONE = { device: 'new-phone', role: 'phone', pairedBy: 'desktop' }
 // Each row: the situation, how it differs from the usual host, what the host then offers, and the devices that get
 // something else than with nothing granted.
 const ROWS = [
-  // On the desktop, a paired computer in a beta build that shares a folder.
+  // On the desktop, a paired computer that shares a folder.
   ['nothing granted: computers and phones view and read, the managing computer also sees usage, a server gets nothing', {},
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
   ['the laptop holds Control: so do the devices the laptop added, a phone among them as a phone', { control: ['laptop'] },
@@ -328,16 +326,6 @@ const ROWS = [
     'laptop-guest': 'view',
     'laptop-phone': 'view',
     'phone-guest': 'view'
-  }],
-  // A host that is not a beta build.
-  ['a host that is not a beta build has no shared folder, and grants count by name only', { control: ['manager', 'laptop'], chat: ['manager', 'laptop'], terminal: ['laptop'], build: {} },
-    'nothing', {
-    manager: 'view control manage',
-    laptop: 'view control',
-    phone: 'view',
-    'laptop-guest': 'view',
-    'laptop-phone': 'view',
-    'phone-guest': 'view'
   }]
 ]
 
@@ -368,7 +356,6 @@ test('access: which grants a host has to give, by the kind of device', () => {
   assert.equal(host().access.sharesConversationsWith('server'), false, 'conversations are never shared with a server')
   assert.equal(switches(host({ tasks: false })), 'none', 'a computer without agents has nothing to control')
   assert.equal(switches(host({ tasks: {} })), 'control: computer phone')
-  assert.equal(switches(host({ build: {} })), 'control: computer phone', 'outside a beta build: Control, and nothing that needs conversations')
 })
 
 test('access: the phones of the group and what each may do here, as the managing computer is told', () => {
@@ -384,7 +371,6 @@ test('access: the phones of the group and what each may do here, as the managing
   assert.deepEqual(host().access.phoneAccessRoster().map(item => item.access), ['view', 'view'])
   assert.equal(host().access.setsPhoneAccessHere(), true)
   assert.equal(host({ me: 'server' }).access.setsPhoneAccessHere(), false, 'a server\'s phones are set from the managing computer')
-  assert.equal(host({ build: {} }).access.setsPhoneAccessHere(), false, 'outside a beta build the person sets no phone access')
 })
 
 test('access: the Terminal grant by itself, which a YOLO change checks again', () => {

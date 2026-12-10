@@ -33,9 +33,7 @@ type HostStatus = {
   shareTerminalHistory?: boolean
   terminalSetup?: { device: string; name: string; allowed: boolean }
   canAct: boolean
-  pairing?: Pairing
   setupAvailable?: true
-  cloudflareOnly?: boolean
   needsInvitation?: boolean
   waitingForRecovery?: boolean
   joiningInvitation?: boolean
@@ -135,48 +133,7 @@ function resumeSetup(): void {
   say('Run togle-beta setup in your terminal to finish setup.')
 }
 
-function showPairing(code: string): void {
-  say('1. Open this link on your managing computer and sign in to your Togle account if prompted.')
-  say('https://togle.app/connect/#' + encodeURIComponent(code))
-  say('2. Approve this server in Togle Beta. Then return to this terminal.')
-  say('If needed, use this pairing code in Togle Beta: ' + code)
-}
-
-async function connectHost(): Promise<HostStatus | undefined> {
-  let pairing = await request<Pairing>('host-pair', {}, 30_000)
-  showPairing(pairing.code)
-
-  const interrupted = new AbortController()
-  const interrupt = () => interrupted.abort()
-  process.once('SIGINT', interrupt)
-  try {
-    say('Waiting for approval. Ctrl+C cancels the invitation and leaves Togle running.')
-    while (Date.now() < pairing.expiresAt && !interrupted.signal.aborted) {
-      await wait(1_500, undefined, { signal: interrupted.signal })
-      const current = await request<HostStatus>('host-status')
-      if (interrupted.signal.aborted) break
-      if (current.online) return current
-      if (current.pairing && current.pairing.code !== pairing.code) {
-        pairing = current.pairing
-        say('The pairing link changed. Use this link to continue setup.')
-        showPairing(pairing.code)
-      }
-    }
-  } catch (error) {
-    if (!interrupted.signal.aborted) throw error
-  } finally {
-    process.off('SIGINT', interrupt)
-  }
-  if (interrupted.signal.aborted) {
-    await request('host-cancel-pair', { code: pairing.code }).catch(() => undefined)
-    return
-  }
-  say('The pairing code expired.')
-  resumeSetup()
-  process.exitCode = 1
-}
-
-async function joinCloudflareHost(): Promise<HostStatus | undefined> {
+async function joinHost(): Promise<HostStatus | undefined> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) { resumeSetup(); return }
   say('On the managing computer, open Settings → Devices, show a pairing invitation, and copy it.')
   const prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
@@ -222,7 +179,7 @@ async function setup(reconfigure = false): Promise<void> {
     return resumeSetup()
   }
   const host = initial.standing === 'member' && !initial.needsInvitation ? initial
-    : initial.cloudflareOnly ? await joinCloudflareHost() : await connectHost()
+    : await joinHost()
   if (!host) return
 
   say(host.online ? `Connected to your Togle devices as ${host.name}.` : `This server is paired as ${host.name}.`)
@@ -364,14 +321,8 @@ async function main([command, ...args]: string[]) {
   if (command === 'pair' && !args.length) {
     const current = await request<HostStatus>('host-status')
     if (current.standing === 'member' && !current.needsInvitation) return status(current)
-    if (current.cloudflareOnly) {
-      const paired = await joinCloudflareHost()
-      if (paired) status(paired)
-      return
-    }
-    const { code } = await request<Pairing>('host-pair', {}, 30_000)
-    say(`Pairing code: ${code}`)
-    say('On your managing computer, open Togle → Settings → Devices → Add a device → Enter a code.')
+    const paired = await joinHost()
+    if (paired) status(paired)
     return
   }
   if (command === 'add-device' && !args.length) return addDevice()

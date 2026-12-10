@@ -241,8 +241,6 @@ export interface ActedHere {
 export interface ReachState {
   /** Whether device connections are enabled in this build. */
   available: boolean
-  hostedBeta?: boolean
-  cloudflareOnly?: boolean
   needsInvitation?: boolean
   joiningInvitation?: boolean
   waitingForRecovery?: boolean
@@ -268,8 +266,6 @@ export interface ReachState {
   addFromAnother?: boolean
   me?: { device: string; name: string; role: DeviceKind }
   devices: ReachDevice[]
-  /** This device's code, while it shows one. */
-  code?: { code: string; expiresAt: number; joined: boolean; problem?: string }
   /** A device waiting for this computer to approve it. */
   adding?: {
     stage: 'joining' | 'confirm' | 'adding' | 'added' | 'failed'
@@ -277,8 +273,6 @@ export interface ReachState {
     name?: string
     role?: DeviceKind
     alreadyPaired?: boolean
-    canAllowControl?: boolean
-    canAllowChat?: boolean
     canShareAccess?: boolean
     message?: string
   }
