@@ -283,7 +283,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private receive(socket: WebSocket, frame: Down, receivedAt?: number): void {
     switch (frame.t) {
       case 'challenge': {
-        this.prove(socket, frame.nonce)
+        try { this.prove(socket, frame.nonce) } catch { socket.close() }
         return
       }
       case 'welcome':

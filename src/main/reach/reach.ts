@@ -33,7 +33,7 @@ import { TERMINAL_DISCONNECTED, terminalFrame, terminalId, terminalRequest, type
 import { readChatPicture } from '@shared/attachment-read'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, ATTACHMENT_REQUESTS_AT_ONCE, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
-import { deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, unlockBytes, type Identity, type Pass } from './crypto'
+import { deviceId, issuePass, lock, lockBytes, makeIdentity, pairKey, passHolds, signedBy, signWith, unlock, unlockBytes, type Identity, type Pass } from './crypto'
 import { Book, isPass, type BookData } from './book'
 import { DEVICE_ACCESS_KINDS, HostAccess, type DeviceAccess, type DeviceAccessKind, type HostFacts } from './access'
 import { CourierError, CourierLink, type ConnectionResumeReason, type LinkAdmission, type LinkOptions } from './link'
@@ -45,7 +45,7 @@ import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
 import { canMessageFromPhone, hideSecrets, pilotQuestion, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, sharePhoneTasks, shareTasks } from './share'
 import type { StudioAccount } from './studio-account'
-import { acceptRelayPass, issueRelayPass, requestCloudflareAdmission, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
+import { acceptRelayPass, issueRelayPass, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, isCloudflareInvite, publicDeviceKeys, readCloudflareInvite, readServerRegistration, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
 import { expandTerminalFrame, TerminalHost, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
@@ -264,7 +264,6 @@ export class Reach extends EventEmitter<{
   private bookRenewal?: BookRenewal
   private savingBook: Promise<void> = Promise.resolve()
   private link?: CourierLink
-  private cloudflare?: CourierLink
   private relayPass?: unknown
   private admissionDenied = false
   private recoveryNotice?: { book: Book; proof: GroupRecoveryProof; grant: string; since: number }
@@ -390,7 +389,7 @@ export class Reach extends EventEmitter<{
         const pass = this.book?.trusted(device, this.now)
         if (!pass || !this.identity) return
         const box = channel?.seal(Buffer.from(JSON.stringify(note))) ?? lock(this.keyFor(pass), this.identity.device, device, note)
-        await this.sendBox(device, box, false)
+        await this.sendBox(box, false)
       },
       ready: device => {
         // Noise v1 peers also support sequenced reports and receipts.
@@ -2249,7 +2248,7 @@ export class Reach extends EventEmitter<{
       this.checkRemoteRequests()
       this.emit('changed')
     })
-    link.on('welcome', (welcome) => void this.welcomed(welcome.member, !!welcome.first, !!welcome.group, welcome.online, welcome.owner))
+    link.on('welcome', (welcome) => void this.welcomed(welcome.member, !!welcome.group, welcome.online, welcome.owner))
     link.on('refused', (refused) => {
       this.verifyingAccount = undefined
       this.claimingOwner = false
@@ -2307,7 +2306,7 @@ export class Reach extends EventEmitter<{
     })
   }
 
-  private async welcomed(member: boolean, first: boolean, group: boolean, online: string[], owner?: string): Promise<void> {
+  private async welcomed(member: boolean, group: boolean, online: string[], owner?: string): Promise<void> {
     const identity = this.identity!
     if (this.accountPaused()) return
     this.deviceSessions?.disconnect()
@@ -2588,7 +2587,7 @@ export class Reach extends EventEmitter<{
       }
       return previous ?? lockBytes(this.keyFor(pass), identity.device, device, reachNoteBytes(message))
     }
-    const transmit = (box: Box) => this.sendBox(device, box, keep, timeout)
+    const transmit = (box: Box) => this.sendBox(box, keep, timeout)
     if (taskDelivery && isTaskDeliveryNote(note)) {
       const revision = this.sharingRevision
       const owner = this.managingDesktop()
@@ -2604,7 +2603,7 @@ export class Reach extends EventEmitter<{
     return transmit(seal(note))
   }
 
-  private async sendBox(device: string, box: Box, keep: boolean, timeout?: number): Promise<void> {
+  private async sendBox(box: Box, keep: boolean, timeout?: number): Promise<void> {
     if (this.link?.state !== 'member' || this.link.welcome?.connection !== 'on')
       throw new Error('Remote access to this device is unavailable.')
     await this.link!.request({ t: 'send', box, keep }, timeout)
