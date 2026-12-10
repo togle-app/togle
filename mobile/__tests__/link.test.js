@@ -30,6 +30,7 @@ function fixture(options = {}, initialNetwork = { type: 'wifi', isConnected: tru
   });
   const link = new CourierLink({
     url: 'ws://relay.test/v1', identity: { device: 'test-phone' }, kind: 'phone',
+    admission: async () => 'relay-admission',
     open: (_url, headers) => { const socket = new Socket(); socket.headers = headers; sockets.push(socket); return socket; },
     ...options,
   });
@@ -49,15 +50,13 @@ afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); });
 test('a Cloudflare connection includes admission on the upgrade and only the key proof in its frames', async () => {
   const socket = new Socket();
   const open = jest.fn(() => socket);
-  const accountToken = jest.fn(async () => 'account-token');
-  const { link } = fixture({ admission: async () => 'relay-admission', open, accountToken });
+  const { link } = fixture({ admission: async () => 'relay-admission', open });
   await jest.advanceTimersByTimeAsync(0);
   expect(open).toHaveBeenCalledWith('ws://relay.test/v1?handshake=early', { Authorization: 'Bearer relay-admission' });
   socket.emit('open');
   socket.receive({ t: 'challenge', nonce: 'challenge' });
   await jest.advanceTimersByTimeAsync(0);
   expect(socket.sent).toEqual([{ t: 'prove', signature: 'signature' }]);
-  expect(accountToken).not.toHaveBeenCalled();
   link.stop();
 });
 
@@ -207,8 +206,7 @@ test('a network change gives a silent phone socket a short deadline without dupl
 });
 
 test.each([false, true])('a silent socket is replaced by the liveness deadline (automatic keepalive %s)', async autoPong => {
-  const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 },
-    ...(autoPong ? { admission: async () => 'relay-admission' } : {}) });
+  const { link, sockets } = fixture({ delays: [10], liveness: { every: 200, timeout: 100 } });
   await jest.advanceTimersByTimeAsync(0);
   const [first] = sockets;
   welcome(first, { autoPong });
@@ -285,6 +283,7 @@ test('a missing Cloudflare keepalive falls back to a roster check within the sam
 
 test('foreground checks immediately, and a usable network change bypasses backoff', async () => {
   const { link, sockets, foreground, network, unsubscribe, appSubscription } = fixture({ delays: [15_000] });
+  await jest.advanceTimersByTimeAsync(0);
   const [first] = sockets;
   welcome(first);
   foreground();
@@ -299,8 +298,10 @@ test('foreground checks immediately, and a usable network change bypasses backof
   network('none', false);
   expect(sockets).toHaveLength(1);
   network('cellular');
+  await jest.advanceTimersByTimeAsync(0);
   expect(sockets).toHaveLength(2);
   network('wifi');
+  await jest.advanceTimersByTimeAsync(0);
   expect(sockets).toHaveLength(3);
   expect(sockets[1].close).toHaveBeenCalledTimes(1);
   link.stop();
@@ -372,6 +373,7 @@ test.each([false, true])('session traffic keeps the phone connected during a mis
 
 test('foreground refreshes the roster and keeps a live update newer than a delayed roster reply', async () => {
   const { link, sockets, foreground } = fixture();
+  await jest.advanceTimersByTimeAsync(0);
   const [socket] = sockets;
   const device = 'a'.repeat(22);
   const roster = [{ device, online: true }];
@@ -405,6 +407,7 @@ test('foreground refreshes the roster and keeps a live update newer than a delay
 test('continued failures retry within 15 seconds even at the top of the jitter range', async () => {
   jest.spyOn(Math, 'random').mockReturnValue(0.999);
   const { link, sockets } = fixture();
+  await jest.advanceTimersByTimeAsync(0);
   for (let attempt = 1; attempt <= 8; attempt++) {
     sockets.at(-1).emit('close');
     await jest.advanceTimersByTimeAsync(15_000);
@@ -501,15 +504,16 @@ test.each([
 });
 
 test('an open socket also has a deadline to receive its welcome', async () => {
-  const { link, sockets, foreground, network } = fixture({ delays: [15_000], accountToken: async () => 'test-token' });
+  const { link, sockets, foreground, network } = fixture({ delays: [15_000] });
+  await jest.advanceTimersByTimeAsync(0);
   const [first] = sockets;
   first.emit('open');
-  expect(first.sent.at(-1).t).toBe('hello');
-  await jest.advanceTimersByTimeAsync(19_999);
+  await jest.advanceTimersByTimeAsync(14_999);
   expect(first.close).not.toHaveBeenCalled();
   await jest.advanceTimersByTimeAsync(1);
   expect(first.close).toHaveBeenCalledTimes(1);
   foreground();
+  await jest.advanceTimersByTimeAsync(0);
   expect(sockets).toHaveLength(2);
   sockets[1].receive({ t: 'refused', code: 'account', message: 'Sign in again' });
   sockets[1].emit('close');

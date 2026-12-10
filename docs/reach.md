@@ -61,12 +61,12 @@ The parts are in `src/main/reach/`:
 
 | File | What it does |
 | --- | --- |
-| `crypto.ts` | Each device's keys (Ed25519 to sign, X25519 to agree on locks), CPace for codes, AES-256-GCM locks per pair of devices, passes, and proofs for an Allow |
+| `crypto.ts` | Each device's keys (Ed25519 to sign, X25519 to agree on locks), CPace for invitation secrets, AES-256-GCM locks per pair of devices, passes, and proofs for an Allow |
 | `book.ts` | The list of your devices each device keeps and checks: the managing computer signs week-long passes and revocations, and each device verifies its pinned signing key |
-| `pairing.ts` | The authenticated exchange for a QR invitation or typed code |
+| `pairing.ts` | The authenticated exchange for an invitation |
 | `recovery.ts` | Recovery key creation and proof of possession for a specific replacement computer |
-| `link.ts` | The connection to the courier: hello with this device's public keys, a signed challenge, and trying again after a drop |
-| `reach.ts` | All of it together: signing in, codes, adding and removing, what passes between devices, and acting on a task |
+| `link.ts` | The connection to the courier: admission with a credential from the relay, a signed challenge, and trying again after a drop |
+| `reach.ts` | All of it together: signing in, invitations, adding and removing, what passes between devices, and acting on a task |
 | `access.ts` | Who may do what on this host: what each of your other devices may see here and do here. `test/reach-access.test.mjs` has the rules as a table |
 | `share.ts` | What a computer tells your other devices about its tasks: the least they need, with recognized credentials hidden and sensitive commands kept on their host |
 | `studio-account.ts` | Signing in to a Togle account with a code sent by email |
@@ -107,9 +107,9 @@ A fresh, visible desktop conversation also records the time from receipt on the 
 
 ## Tests
 
-- `test/reach-crypto.test.mjs`: keys, codes, locks, passes and proofs.
-- `test/reach-book.test.mjs`: the list of devices, adding by code (a wrong code, out of order, tampered), and what is shared about a task.
-- `test/reach-service.test.mjs`: three devices through a stand-in courier (`test/fake-courier.mjs`): group enrollment and isolation, typed pairing, task sharing, Refuse and Stop, revocation, reconnects, and recovery key rotation.
+- `test/reach-crypto.test.mjs`: keys, invitation secrets, locks, passes and proofs.
+- `test/reach-book.test.mjs`: the list of devices, adding by invitation (a wrong secret, out of order, tampered), and what is shared about a task.
+- `test/reach-cloudflare.test.mjs`: devices through a stand-in for the hosted relay (`test/cloudflare-relay.mjs`): group setup and isolation, invitations, task sharing, Refuse and Stop, revocation, reconnects, and recovery key rotation. `test/reach-host-*.test.mjs` run a host and its controllers through the same relay (`test/host-harness.mjs`).
 - `test/tasks-ui.cjs` (`npm run test:tasks:ui`): another device's tasks in Agents, Refuse and Stop, and Settings → Devices.
 
 `scripts/profile.cjs` runs Togle with a data folder of its own, to try two Togles on one computer.

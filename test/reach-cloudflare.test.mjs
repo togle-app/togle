@@ -492,13 +492,13 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     store.values.set('reach-book', { standing: 'member', account: pass.role === 'server' ? null : account, sharingKey, book: book.for(pass),
       ...(pass.device !== manager.device ? { relayPass: issueRelayPass(manager, account, pass) } : {}) })
     if (pass.role === 'server') store.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
-    return { store, courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name,
-      ...(pass.role === 'server' ? { hostedBeta: true } : { account: auth }), delays: [20, 40] }
+    return { store, courier: relay.url, kind: pass.role, name: () => pass.name,
+      ...(pass.role === 'server' ? {} : { account: auth }), delays: [20, 40] }
   }
   const choices = [], stopped = []
   const sample = { key: 'codex:encrypted', id: 'encrypted', runner: 'codex', agent: 'Codex', title: 'Encrypted task',
     folder: os.tmpdir(), state: 'working', mine: true, updatedAt: Date.now(), commandsRunning: false, pending: [], line: 'Working' }
-  const desktopOptions = { ...options(manager, book.get(manager.device)), hostedBeta: true }
+  const desktopOptions = { ...options(manager, book.get(manager.device)) }
   let desktop = new Reach(desktopOptions)
   const host = new Reach({ ...options(hostId, hostPass),
     tasks: { list: async () => [{ ...sample }], replyChoice: (...args) => choices.push(args), stop: async key => { stopped.push(key) },
@@ -735,7 +735,7 @@ test('a Cloudflare-only desktop registers before opening its primary connection'
   const store = memoryStore()
   const timing = []
   const desktop = new Reach({
-    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    courier: fast.url, kind: 'computer', name: () => 'Managing PC', store,
     timing: value => timing.push(value),
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => wait(60, access) }
   })
@@ -782,7 +782,7 @@ test('a paired Android device saves the public recovery key signed by its managi
     const store = memoryStore()
     store.values.set('reach-identity', identity)
     store.values.set('reach-book', { standing: 'member', book: book.for(pass), account, relayPass: issueRelayPass(manager, account, pass) })
-    return { store, courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: pass.role, name: () => pass.name, hostedBeta: true,
+    return { store, courier: fast.url, deviceSessions: false, kind: pass.role, name: () => pass.name,
       account: { who: () => ({ user: account }), token: async () => access } }
   }
   const desktopOptions = options(manager, book.get(manager.device))
@@ -838,7 +838,7 @@ test('recovery saves the confirmed transition alongside the replacement computer
   const recovery = makeRecoveryKey(old.device)
   const fast = await fastCourier(Date.now, undefined, false, false, { recover: { owner: old.device, key: recoveryPublicKey(recovery) } })
   const store = memoryStore()
-  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Replacement', store,
+  const desktop = new Reach({ courier: fast.url, kind: 'computer', name: () => 'Replacement', store,
     account: { who: () => ({ user: account }), token: async () => access } })
   t.after(async () => { desktop.stop(); await fast.close() })
   await desktop.start()
@@ -877,7 +877,7 @@ test('desktop and Android recognize a replacement only from the pinned recovery 
         const saved = { standing: 'member', account, book: book.for(pass), relayPass: issueRelayPass(manager, account, pass) }
         store.values.set('reach-identity', device)
         store.values.set('reach-book', saved)
-        const client = new Client({ kind, store, name: () => kind, courier: fast.url, cloudflareOnly: true,
+        const client = new Client({ kind, store, name: () => kind, courier: fast.url,
           account: { who: () => ({ user: account }), token: async () => access } })
         return { client, store, saved }
       })
@@ -938,7 +938,7 @@ test('one reviewed recovery reconnects desktop, Android and Linux with fresh pas
   const replacementStore = memoryStore()
   replacementStore.values.set('reach-identity', replacement)
   const manager = new Reach({ kind: 'computer', store: replacementStore, name: () => 'Replacement manager', courier: relay.url,
-    cloudflareOnly: true, account: auth, delays: [20] })
+    account: auth, delays: [20] })
   const clients = [[Reach, 'computer'], [PhoneReach, 'phone'], [Reach, 'server']].map(([Client, kind]) => {
     const identity = makeIdentity()
     const pass = issuePass(former, { ...publicKeys(identity), role: kind, name: 'Private device ' + kind, ...(kind === 'phone' ? { starts: true } : {}) })
@@ -954,8 +954,8 @@ test('one reviewed recovery reconnects desktop, Android and Linux with fresh pas
       store.values.set('reach-control-access', { owner: former.device, scope: 'old-scope', devices: [former.device] })
     }
     if (kind === 'computer') store.values.set('reach-control-access', { owner: former.device, scope: 'old-scope', devices: [replacement.device] })
-    const options = { kind, store, name: () => pass.name, courier: relay.url, cloudflareOnly: true,
-      ...(kind === 'server' ? { hostedBeta: true, tasks: { list: async () => [], terminal: {} } } : { account: auth, tasks: { list: async () => [] } }), delays: [25] }
+    const options = { kind, store, name: () => pass.name, courier: relay.url,
+      ...(kind === 'server' ? { tasks: { list: async () => [], terminal: {} } } : { account: auth, tasks: { list: async () => [] } }), delays: [25] }
     return { client: new Client(options), options, store, identity, kind, saved }
   })
   t.after(async () => {
@@ -1042,7 +1042,7 @@ test('an encrypted recovery approval with an unrelated recovery key leaves the d
         adder: book.get(replacement.device), relayPass: issueRelayPass(replacement, account, fresh) }) }
     }
   })
-  const phone = new PhoneReach({ kind: 'phone', store, name: () => 'Phone', courier: relay.url, cloudflareOnly: true,
+  const phone = new PhoneReach({ kind: 'phone', store, name: () => 'Phone', courier: relay.url,
     account: { who: () => ({ user: account }), token: async () => access } })
   t.after(async () => { await phone.stop(); await relay.close() })
   await phone.start()
@@ -1066,7 +1066,7 @@ test('a managing computer retries restoring its signed current device list while
   const restores = []
   const relay = await fastCourier(Date.now, undefined, false, false, { restore: (frame, reply) => restores.push({ frame, reply }) })
   const desktop = new Reach({
-    courier: relay.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    courier: relay.url, kind: 'computer', name: () => 'Managing PC', store,
     account: { who: () => ({ user: account }), token: async () => access }
   })
   t.after(async () => { desktop.stop(); await relay.close() })
@@ -1114,7 +1114,7 @@ test('a Cloudflare membership retry keeps the desktop and Android pairing saved'
     const saved = { standing: 'member', book: book.data(), account, relayPass: issueRelayPass(manager, account, pass) }
     store.values.set('reach-identity', identity)
     store.values.set('reach-book', saved)
-    const client = new Client({ courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store,
+    const client = new Client({ courier: relay.url, kind: pass.role, name: () => pass.name, store,
       delays: [50], account: { who: () => ({ user: account }), token: async () => access } })
     return { client, store, saved, kind: pass.role }
   })
@@ -1140,7 +1140,7 @@ test('a reconnecting manager saves renewed passes before requesting Cloudflare a
   const fast = await fastCourier(now, undefined, true)
   const store = memoryStore()
   const desktop = new Reach({
-    courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store, hostedBeta: true,
+    courier: fast.url, kind: 'computer', name: () => 'Managing PC', store,
     delays: [50, 100], now, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
   const blocked = Promise.withResolvers()
@@ -1208,8 +1208,8 @@ test('renewed passes reach a phone while another device’s relay reply is held'
     store.values.set('reach-book', { standing: 'member', book: book.for(pass),
       account: pass.role === 'computer' ? account : undefined, relayPass: issueRelayPass(manager, account, pass) })
     const client = new Reach({
-      courier: fast.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store, now,
-      hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
+      courier: fast.url, kind: pass.role, name: () => pass.name, store, now,
+      account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
     })
     clients.push(client)
     await client.start()
@@ -1254,7 +1254,7 @@ test('a removed device uses fresh keys for its next invitation and keeps them on
       // This is the saved state written when an older release accepted a signed removal.
       store.values.set('reach-identity', removed)
       store.values.set('reach-book', { standing: 'removed', account: null })
-      const options = { courier: `ws://127.0.0.1:${relay.address().port}/v1`, cloudflareOnly: true,
+      const options = { courier: `ws://127.0.0.1:${relay.address().port}/v1`,
         kind, name: () => label, store, delays: [500], account: { who: () => ({ user: account }), token: async () => access } }
       const tryInvitation = async client => {
         await client.start()
@@ -1292,7 +1292,7 @@ test('an older Cloudflare-only host keeps its saved group while waiting for an i
   store.values.set('reach-book', saved)
   store.values.set('reach-settings', { sharingKey: saved.sharingKey, sharedFolder: os.tmpdir(), actOnThis: true, shareSubfolders: true })
   const host = new Reach({
-    courier: service.replace('https:', 'wss:') + '/v1', cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store, hostedBeta: true,
+    courier: service.replace('https:', 'wss:') + '/v1', kind: 'server', name: () => 'Linux host', store,
     open: () => assert.fail('A host without a Cloudflare pass should wait for an invitation')
   })
   t.after(() => host.stop())
@@ -1314,7 +1314,7 @@ test('a Cloudflare-only Linux host keeps its server registration across a restar
   const store = memoryStore()
   store.values.set('reach-identity', identity)
   store.values.set('reach-book', { standing: 'member', account: null, book: book.for(member), relayPass: issueRelayPass(manager, account, member) })
-  const options = { courier: relay.url, cloudflareOnly: true, hostedBeta: true, store, kind: 'server', name: () => 'Linux host', delays: [20, 40] }
+  const options = { courier: relay.url, store, kind: 'server', name: () => 'Linux host', delays: [20, 40] }
   let host = new Reach(options)
   t.after(async () => { host.stop(); await relay.close() })
   await host.start()
@@ -1340,7 +1340,7 @@ test('a Cloudflare desktop starts task sync when an online host becomes trusted'
   const readerPass = makePass(reader, 'Reader', 'computer')
   assert.ok(book.add(readerPass))
   const desktop = new Reach({
-    courier: 'wss://relay.example.test/v1', cloudflareOnly: true, kind: 'computer', store: memoryStore(), hostedBeta: true,
+    courier: 'wss://relay.example.test/v1', kind: 'computer', store: memoryStore(),
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
   const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop() {} })
@@ -1381,7 +1381,7 @@ test('a Cloudflare desktop spaces out unanswered task-list requests and retries 
   const book = Book.start(manager, 'Managing PC')
   assert.ok(book.add(issuePass(manager, { device, sign, agree, name: 'Linux host', role: 'server' })))
   const desktop = new Reach({
-    courier: 'wss://relay.example.test/v1', cloudflareOnly: true, kind: 'computer', store: memoryStore(), hostedBeta: true,
+    courier: 'wss://relay.example.test/v1', kind: 'computer', store: memoryStore(),
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
   const link = Object.assign(new EventEmitter(), { state: 'member', welcome: { connection: 'on' }, stop() {} })
@@ -1466,8 +1466,8 @@ test('desktop and Android time the first accepted task list on connection and re
     store.values.set('reach-book', { standing: 'member', book: book.for(pass), account: pass.role === 'server' ? null : account,
       sharingKey, relayPass: issueRelayPass(manager, account, pass) })
     if (pass.role === 'server') store.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
-    return { courier: relay.url, cloudflareOnly: true, kind: pass.role, name: () => pass.name, store, timing,
-      deviceSessions: false, hostedBeta: true, delays: [20], account: { who: () => ({ user: account }), token: async () => access } }
+    return { courier: relay.url, kind: pass.role, name: () => pass.name, store, timing,
+      deviceSessions: false, delays: [20], account: { who: () => ({ user: account }), token: async () => access } }
   }
   const desktopTimings = []
   const phoneTimings = []
@@ -1547,8 +1547,8 @@ test('a shared-access invitation works across desktop, Android, and a Linux host
     }
     const Client = kind === 'phone' ? PhoneReach : Reach
     const reach = new Client({
-      courier: relay.url, name: () => name, cloudflareOnly: true, kind, store, delays: [25, 50],
-      hostedBeta: true, ...(kind !== 'server' ? { account: accountOptions } : {
+      courier: relay.url, name: () => name, kind, store, delays: [25, 50],
+      ...(kind !== 'server' ? { account: accountOptions } : {
         tasks: {
           list: async () => [task],
           phoneMessage: async (...args) => { messages.push(args); return 'sent' },
@@ -1710,7 +1710,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
   const desktop = new Reach({
-    courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: 'computer', name: () => 'Managing PC', store: desktopStore, hostedBeta: true,
+    courier: fast.url, deviceSessions: false, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
     account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access }
   })
   // Exercise pre-Noise readers with different generations of task resume support.
@@ -1741,7 +1741,7 @@ test('Cloudflare confirms or updates cached tasks on reconnect and repairs misse
   hostStore.values.set('reach-identity', hostIdentity)
   hostStore.values.set('reach-book', { standing: 'member', book: book.for(hostPass), relayPass: issueRelayPass(manager, account, hostPass), sharingKey })
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: task.folder, actOnThis: true })
-  const hostOptions = { courier: fast.url, cloudflareOnly: true, deviceSessions: false, kind: 'server', name: () => 'Linux host', store: hostStore, hostedBeta: true,
+  const hostOptions = { courier: fast.url, deviceSessions: false, kind: 'server', name: () => 'Linux host', store: hostStore,
     tasks: { list: async () => [{ ...task }, quiet] } }
   let host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
@@ -1991,8 +1991,8 @@ test('live task changes combine edits after a receipt and recover when an update
   const desktopStore = memoryStore()
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
-  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
-    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const desktop = new Reach({ courier: fast.url, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
   hostStore.values.set('reach-identity', server)
@@ -2001,8 +2001,8 @@ test('live task changes combine edits after a receipt and recover when an update
   const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Working', folder: os.tmpdir(),
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
   const quiet = { ...task, key: 'codex:quiet', id: 'quiet', title: 'Unchanged task', updatedAt: task.updatedAt - 1 }
-  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true, tasks: { list: async () => [{ ...task }, quiet] } })
+  const host = new Reach({ courier: fast.url, kind: 'server', name: () => 'Linux host', store: hostStore,
+    tasks: { list: async () => [{ ...task }, quiet] } })
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
   fast.allowServer()
   await host.start()
@@ -2084,8 +2084,8 @@ test('Cloudflare resends a live update with fresh encryption after the reader re
   const desktopStore = memoryStore()
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
-  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
-    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const desktop = new Reach({ courier: fast.url, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
   hostStore.values.set('reach-identity', server)
@@ -2093,8 +2093,8 @@ test('Cloudflare resends a live update with fresh encryption after the reader re
   hostStore.values.set('reach-settings', { sharingKey, sharedFolder: os.tmpdir(), actOnThis: true })
   const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Working', folder: os.tmpdir(),
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
-  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true, tasks: { list: async () => [{ ...task }] } })
+  const host = new Reach({ courier: fast.url, kind: 'server', name: () => 'Linux host', store: hostStore,
+    tasks: { list: async () => [{ ...task }] } })
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
   fast.allowServer()
   await host.start()
@@ -2139,8 +2139,8 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
   const desktopStore = memoryStore()
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
-  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
-    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const desktop = new Reach({ courier: fast.url, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
   hostStore.values.set('reach-identity', server)
@@ -2149,8 +2149,7 @@ test('a Cloudflare task refresh confirms a delivered reply without sending its t
   const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Review', folder: os.tmpdir(),
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
   const delivered = []
-  const hostOptions = { courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true,
+  const hostOptions = { courier: fast.url, kind: 'server', name: () => 'Linux host', store: hostStore,
     tasks: { list: async () => [task], phone: {}, phoneMessage: async (_task, text) => { delivered.push(text); return 'sent' } } }
   let host = new Reach(hostOptions)
   t.after(async () => { desktop.stop(); host.stop(); await fast.close() })
@@ -2195,7 +2194,7 @@ test('a phone follows an external conversation and opens only its shared picture
     const store = memoryStore()
     store.values.set('reach-identity', identity)
     store.values.set('reach-book', { standing: 'member', book: book.for(pass), account, relayPass: issueRelayPass(manager, account, pass) })
-    return { courier: relay.url, cloudflareOnly: true, hostedBeta: true, kind: pass.role, name: () => pass.name, store,
+    return { courier: relay.url, kind: pass.role, name: () => pass.name, store,
       account: { who: () => ({ user: account }), token: async () => access } }
   }
   const task = { key: 'codex:external', id: 'external', runner: 'codex', agent: 'Codex', title: 'Read-only chat', folder,
@@ -2289,8 +2288,8 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   const desktopStore = memoryStore()
   desktopStore.values.set('reach-identity', manager)
   desktopStore.values.set('reach-book', { standing: 'member', book: book.data(), account })
-  const desktop = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
-    hostedBeta: true, account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
+  const desktop = new Reach({ courier: fast.url, kind: 'computer', name: () => 'Managing PC', store: desktopStore,
+    account: { who: () => ({ user: account, email: 'test@example.test' }), token: async () => access } })
   desktop.on('chatUpdate', (token, event) => { if (event.report) received.push({ token, report: event.report }) })
   const hostStore = memoryStore()
   const sharingKey = 'fixture-sharing-key'
@@ -2300,8 +2299,8 @@ test('an open remote Chat follows only new rows and resumes its cursor after a s
   const task = { key: 'codex:sample', id: 'sample', runner: 'codex', agent: 'Codex', title: 'Review', folder: os.tmpdir(),
     state: 'working', updatedAt: Date.now(), mine: true, pending: [], commandsRunning: false, line: 'Working' }
   const log = [{ kind: 'agent', id: 1, at: Date.now(), text: 'First message' }]
-  const host = new Reach({ courier: fast.url, cloudflareOnly: true, kind: 'server', name: () => 'Linux host', store: hostStore,
-    hostedBeta: true, tasks: { list: async () => [{ ...task }], phone: {
+  const host = new Reach({ courier: fast.url, kind: 'server', name: () => 'Linux host', store: hostStore,
+    tasks: { list: async () => [{ ...task }], phone: {
       detail: async () => {
         if (heldRead) { reading.resolve(); await heldRead.promise }
         return { task: { ...task }, log: [...log] }

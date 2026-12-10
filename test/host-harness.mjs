@@ -70,7 +70,7 @@ export async function cloudflareWorld(t, { now, deliver, reconnect = false, ...r
   })
   const device = async (name, kind = 'computer', extra = {}) => {
     const Class = kind === 'phone' ? PhoneReach : Reach
-    const reach = new Class({ courier: relay.url, cloudflareOnly: true, store: memoryStore(), kind, name: () => name, delays: [50, 100], ...extra })
+    const reach = new Class({ courier: relay.url, store: memoryStore(), kind, name: () => name, delays: [50, 100], ...extra })
     await reach.start()
     started.push(reach)
     return reach

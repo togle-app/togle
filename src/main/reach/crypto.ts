@@ -1,8 +1,8 @@
 // Reach's cryptography, as the Togle Studio design sets it. Each device makes its own keys; Studio's servers only carry
 // what devices lock for each other and hold no key that opens it.
 //   identity  an Ed25519 key that signs (passes, roster changes) and an X25519 key that agrees on locks with each device
-//   pairing   a code shown on the new device and typed at a computer: CPace on ristretto255, so the relay that carries the
-//             exchange can't try codes offline, and a wrong code ends the exchange (one try)
+//   pairing   an invitation's secret, shown by a computer and read by the new device: CPace on ristretto255, so the relay that
+//             carries the exchange can't try secrets offline, and a wrong secret ends the exchange (one try)
 //   locks     per pair of devices, AES-256-GCM under a key from X25519 and HKDF-SHA-256, bound to who sends to whom
 //   passes    what a device may do (its role) and its keys, signed by a computer of the group, for a week
 //   proofs    an Allow or a Start from another device, signed for that exact command by a key that needs the person
@@ -58,14 +58,7 @@ export const signedBy = (sign: string, what: string, value: unknown, signature: 
 
 // ---- Pairing: CPace on ristretto255 ------------------------------------------------------------------------------------
 
-// Crockford's base32 without the letters people misread: 8 of them make about 40 bits, shown as 7F3K-92QD.
-const CODE_LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-export function pairingCode(): string {
-  const bytes = randomBytes(8)
-  const letters = [...bytes].map((byte) => CODE_LETTERS[byte & 31]).join('')
-  return `${letters.slice(0, 4)}-${letters.slice(4)}`
-}
-/** A code as typed: case, spaces, dashes and look-alike letters forgiven. */
+/** A secret as each side reads it: case, spaces, dashes and look-alike letters forgiven. Both sides must agree, so this stays as older versions have it. */
 export const normalCode = (code: string): string => code.toUpperCase().replace(/[\s-]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0').replace(/U/g, 'V')
 
 const DSI = utf8('togle-reach-cpace-v1')
@@ -79,9 +72,9 @@ const randomScalar = (): bigint => {
 }
 
 /**
- * One side of CPace. The new device (responder) shows the code and a session id; the computer (initiator) has the code
- * typed in. Each sends its share; both get the same key only with the same code. The confirmations prove that before
- * anything else is sent, and a wrong one ends the exchange: the code is used up either way.
+ * One side of CPace. The computer (initiator) shows an invitation with a secret and a session id; the new device (responder)
+ * reads it. Each sends its share; both get the same key only with the same secret. The confirmations prove that before
+ * anything else is sent, and a wrong one ends the exchange: the invitation is used up either way.
  */
 export class Cpace {
   private readonly scalar = randomScalar()

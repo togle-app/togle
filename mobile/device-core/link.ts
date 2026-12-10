@@ -1,9 +1,8 @@
 // Togle's connection to Studio's courier: one WebSocket, kept open while Reach is on and retried after it drops.
-// It says hello with this device's public keys and signs the courier's challenge
-// with its key. An account-bound connection also proves account sign-in.
+// It is admitted with a credential from the relay, then signs the relay's challenge with this device's key.
 import { EventEmitter } from 'node:events'
 import WebSocket from 'ws'
-import { COURIER_KEEPALIVE, COURIER_VERSION, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
+import { COURIER_KEEPALIVE, HELLO_PURPOSE, MAX_FRAME_BYTES, isDeviceId, type Box, type DeviceKind, type DeviceSeen, type Down, type ErrorCode } from '@shared/courier-protocol'
 import { CLOUDFLARE_RETRY_DELAYS, NETWORK_CHECK_TIMEOUT_MS, RELAY_HANDSHAKE_TIMEOUT_MS, RELAY_RETRY_DELAYS, RESUME_TIMEOUT_MS } from '../../src/shared/reach-time'
 import { RecoveryWaiting } from '../../src/shared/reach-handoff'
 import { signWith, type Identity } from '../../src/main/reach/crypto'
@@ -38,8 +37,6 @@ export interface LinkEvents {
   'room-peer': [string]
   'room-say': [string, string]
   'room-closed': [string, 'closed' | 'expired' | 'left']
-  enrolled: []
-  forgotten: []
 }
 
 type ReconnectAdmission = { token: string; reconnectUntil: number; canReuse(): boolean }
@@ -51,15 +48,13 @@ export interface LinkOptions {
   kind: DeviceKind
   /** Opens a socket (a test can hand its own). */
   open?: (url: string, headers?: Record<string, string>) => WebSocket
-  admission?: (signal: AbortSignal) => Promise<LinkAdmission>
+  admission: (signal: AbortSignal) => Promise<LinkAdmission>
   /** A paired link expects membership. Invitations use a separate guest link. */
   memberOnly?: boolean
   /** How long to wait before each try after a drop. */
   delays?: number[]
   /** Timing for the liveness check. */
   liveness?: { every: number; timeout: number }
-  /** The active mobile account. Include its token on every native phone connection. */
-  accountToken?: () => Promise<string | undefined>
 }
 
 const LIVENESS = { every: 30_000, timeout: 10_000 }
@@ -86,7 +81,6 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   private presenceRevision = 0
   private activityRevision = 0
   private unwatch?: () => void
-  private signIn?: { account: string; restart?: boolean }
   private ids = 0
   private readonly waiting = new Map<string, { resolve: (frame: Ok) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
 
@@ -101,21 +95,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     if (!this.socket) this.connect()
   }
 
-  /**
-   * Connects again, this time giving the account's access token: a computer signing in. `restart` starts the account's
-   * devices again from this computer (the only computer was lost).
-   */
-  signInWith(account: string, restart = false): void {
-    this.signIn = { account, ...(restart ? { restart: true } : {}) }
-    this.wanted = true
-    this.refusal = undefined
-    this.reconnectAdmission = undefined
-    this.resetSocket(true)
-    this.connect()
-  }
-
   stop(): void {
-    this.signIn = undefined
     this.welcome = undefined
     this.reconnectAdmission = undefined
     this.wanted = false
@@ -170,7 +150,6 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     this.set('connecting')
     if (!this.wanted) return
     if (this.options.kind === 'phone') this.unwatch ??= watchConnection(reason => this.wake(reason))
-    if (!this.options.admission) { this.openSocket(); return }
     const saved = this.reconnectAdmission
     this.reconnectAdmission = undefined
     if (saved?.accepted && saved.grant.reconnectUntil > Date.now() && saved.grant.canReuse()) {
@@ -205,20 +184,14 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     pending.controller.abort()
   }
 
-  private openSocket(token?: string): void {
-    const { identity, kind } = this.options
-    const url = token ? this.options.url + '?handshake=early' : this.options.url
-    const headers = token ? { Authorization: 'Bearer ' + token } : undefined
+  private openSocket(token: string): void {
+    const url = this.options.url + '?handshake=early'
+    const headers = { Authorization: 'Bearer ' + token }
     const socket = this.options.open?.(url, headers) ?? new WebSocket(url, {
       headers, maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: RELAY_HANDSHAKE_TIMEOUT_MS
     })
     this.socket = socket
-    this.waitForWelcome(socket, RELAY_HANDSHAKE_TIMEOUT_MS)
-    socket.on('open', () => {
-      if (token || socket !== this.socket) return
-      this.waitForWelcome(socket, 20_000)
-      socket.send(JSON.stringify({ t: 'hello', v: COURIER_VERSION, device: identity.device, sign: identity.sign, agree: identity.agree, kind }))
-    })
+    this.waitForWelcome(socket)
     socket.on('message', (data, binary) => {
       if (binary || socket !== this.socket) return
       let frame: Down
@@ -229,24 +202,22 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     socket.on('error', () => { /* close follows */ })
   }
 
-  private waitForWelcome(socket: WebSocket, timeout: number): void {
+  private waitForWelcome(socket: WebSocket): void {
     clearTimeout(this.livenessTimer)
-    this.livenessTimer = setTimeout(() => this.closed(socket, true), timeout)
+    this.livenessTimer = setTimeout(() => this.closed(socket, true), RELAY_HANDSHAKE_TIMEOUT_MS)
     this.livenessTimer.unref?.()
   }
 
-  private async prove(socket: WebSocket, nonce: string): Promise<void> {
-    const account = this.options.admission ? undefined : await this.options.accountToken?.()
+  private prove(socket: WebSocket, nonce: string): void {
     if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return
-    if (!this.options.admission && this.options.accountToken && !account) throw new Error('Sign in to your Togle account again.')
     const signature = signWith(this.options.identity, HELLO_PURPOSE, { device: this.options.identity.device, nonce })
-    socket.send(JSON.stringify({ t: 'prove', signature, ...(account ? { account } : this.signIn ?? {}) }))
+    socket.send(JSON.stringify({ t: 'prove', signature }))
   }
 
   private receive(socket: WebSocket, frame: Down): void {
     switch (frame.t) {
       case 'challenge': {
-        void this.prove(socket, frame.nonce).catch(() => this.closed(socket, true))
+        this.prove(socket, frame.nonce)
         return
       }
       case 'welcome':
@@ -255,8 +226,6 @@ export class CourierLink extends EventEmitter<LinkEvents> {
           this.closed(socket, true)
           return
         }
-        // The legacy sign-in token was only needed for the hello.
-        this.signIn = undefined
         this.tries = 0
         this.welcome = frame
         if (this.reconnectAdmission) this.reconnectAdmission.accepted = frame.member && frame.connection === 'on'
@@ -270,8 +239,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'refused':
         this.refusal = frame
         this.reconnectAdmission = undefined
-        if (frame.code === 'account') this.signIn = undefined
-        if (FINAL.includes(frame.code) || ((this.options.accountToken || this.options.admission) && frame.code === 'account')) {
+        if (FINAL.includes(frame.code) || frame.code === 'account') {
           this.wanted = false
           this.unwatch?.()
           this.unwatch = undefined
@@ -305,8 +273,6 @@ export class CourierLink extends EventEmitter<LinkEvents> {
       case 'room-peer': this.emit('room-peer', frame.room); return
       case 'room-say': this.emit('room-say', frame.room, frame.data); return
       case 'room-closed': this.emit('room-closed', frame.room, frame.reason); return
-      case 'enrolled': this.emit('enrolled'); return
-      case 'forgotten': this.emit('forgotten'); return
     }
   }
 
@@ -337,7 +303,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
   }
 
   private retryLater(wasConnected = false, recoveryDelay?: number): void {
-    const delays = this.options.delays ?? (wasConnected && this.options.admission ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
+    const delays = this.options.delays ?? (wasConnected ? CLOUDFLARE_RETRY_DELAYS : RELAY_RETRY_DELAYS)
     const normalDelay = delays[Math.min(this.tries, delays.length - 1)]
     const next = this.options.delays ? normalDelay : recoveryDelay ?? normalDelay
     const delay = next * (0.8 + Math.random() * 0.4)
@@ -394,7 +360,7 @@ export class CourierLink extends EventEmitter<LinkEvents> {
     let revision = this.presenceRevision
     let devices: DeviceSeen[] | undefined
     try {
-      if (check.wakeDeadline === undefined && !this.rosterDue && !this.keepaliveUnavailable && this.options.admission &&
+      if (check.wakeDeadline === undefined && !this.rosterDue && !this.keepaliveUnavailable &&
         this.state === 'member' && welcome?.connection === 'on' && welcome.autoPong === true) {
         const pingTimeout = Math.min(KEEPALIVE_REPLY_MS, timeout / 2)
         try {

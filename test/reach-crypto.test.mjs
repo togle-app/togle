@@ -6,7 +6,7 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, openReachNote, pairKey, pairingCode, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
+  Cpace, actText, canonical, deviceId, issuePass, lock, lockBytes, makeIdentity, normalCode, openReachNote, pairKey, passHolds, proofHolds, publicKeys, signWith, signedBy, unlock
 } = await import('./.build/togle.mjs')
 
 test('each device makes its own keys, and its id follows from them', () => {
@@ -23,9 +23,8 @@ test('each device makes its own keys, and its id follows from them', () => {
   assert.equal(signedBy(a.sign, 'another purpose', { x: 1 }, signature), false, 'a signature for one purpose fits no other')
 })
 
-test('pairing: the same code gives both sides the same key; a wrong code gives none, and says so', () => {
-  const code = pairingCode()
-  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/)
+test('pairing: the same secret gives both sides the same key; a wrong secret gives none, and says so', () => {
+  const code = randomBytes(32).toString('hex').toUpperCase()
   assert.equal(normalCode('7f3k 92qd'), normalCode('7F3K-92QD'))
   assert.equal(normalCode('O1LI'), '0111', 'letters that look like digits count as them')
   const session = randomBytes(16)

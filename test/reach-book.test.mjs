@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 
 const {
-  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_CODE, codeFor, hideSecrets, isCode, issuePass, makeIdentity, normalCode, publicKeys, roomOf, sharePhoneTasks, shareTask, withoutSecrets
+  Adding, Book, Joining, RENEW_WITHIN_MS, WRONG_INVITATION, hideSecrets, issuePass, makeIdentity, publicKeys, sharePhoneTasks, shareTask, withoutSecrets
 } = await import('./.build/togle.mjs')
 
 const DAY = 86_400_000
@@ -120,12 +120,14 @@ test('passes are renewed by a computer while a device stays on the list, and a r
   assert.ok(onLaptop.trusted(phone.device, later + 11))
 })
 
+const invitationSecret = () => randomBytes(32).toString('hex').toUpperCase()
+
 /** Runs the exchange between a new device and a computer, the courier left out: each says what the other reads. */
-function exchange({ shown, typed, session = randomBytes(16), sessionTyped = session, kind = 'server', yes = true }) {
+function exchange({ shown, read, session = randomBytes(16), sessionRead = session, kind = 'server', yes = true }) {
   const newDevice = makeIdentity(), pc = makeIdentity()
   const candidate = { ...publicKeys(newDevice), kind, name: 'build-server' }
-  const joining = new Joining(shown, session, candidate)
-  const adding = new Adding(typed, sessionTyped)
+  const adding = new Adding(shown, session)
+  const joining = new Joining(read, sessionRead, candidate)
   let toNew = adding.open(), toComputer, result = {}
   for (let round = 0; round < 6; round++) {
     if (toNew) {
@@ -152,12 +154,9 @@ function exchange({ shown, typed, session = randomBytes(16), sessionTyped = sess
   return { ...result, newDevice, pc }
 }
 
-test('adding by code: the same code adds the device, with its own keys and the role it said', () => {
-  const code = codeFor('7F')
-  assert.match(code, /^7F[0-9A-HJKMNP-TV-Z]{2}-[0-9A-HJKMNP-TV-Z]{4}$/)
-  assert.equal(isCode(code.toLowerCase().replace('-', ' ')), true)
-  assert.equal(roomOf(code), '7F')
-  const ran = exchange({ shown: code, typed: normalCode(code.toLowerCase()) })
+test('adding by invitation: the same secret adds the device, with its own keys and the role it said', () => {
+  const secret = invitationSecret()
+  const ran = exchange({ shown: secret, read: secret })
   assert.equal(ran.candidate.name, 'build-server')
   assert.equal(ran.candidate.kind, 'server')
   assert.equal(ran.candidate.device, ran.newDevice.device)
@@ -168,24 +167,24 @@ test('adding by code: the same code adds the device, with its own keys and the r
   assert.ok(book?.trusted(ran.newDevice.device, now), 'its book starts from the computer that added it')
 })
 
-test('adding by code: a wrong code ends it on both sides before the device says anything about itself', () => {
-  const code = codeFor('7F')
-  const wrong = `${code.slice(0, 5)}${code[5] === 'A' ? 'B' : 'A'}${code.slice(6)}`
-  const ran = exchange({ shown: code, typed: wrong })
-  assert.equal(ran.computerFailed, WRONG_CODE)
-  assert.equal(ran.newFailed, WRONG_CODE, 'the new device hears it too')
+test('adding by invitation: a wrong secret ends it on both sides before the device says anything about itself', () => {
+  const secret = invitationSecret()
+  const wrong = `${secret.slice(0, 5)}${secret[5] === 'A' ? 'B' : 'A'}${secret.slice(6)}`
+  const ran = exchange({ shown: secret, read: wrong })
+  assert.equal(ran.computerFailed, WRONG_INVITATION)
+  assert.equal(ran.newFailed, WRONG_INVITATION, 'the new device hears it too')
   assert.equal(ran.candidate, undefined, 'the computer never learns who it is')
-  const otherSession = exchange({ shown: code, typed: code, sessionTyped: randomBytes(16) })
-  assert.equal(otherSession.computerFailed, WRONG_CODE, 'nor does a code from another session')
-  const no = exchange({ shown: code, typed: code, yes: false })
+  const otherSession = exchange({ shown: secret, read: secret, sessionRead: randomBytes(16) })
+  assert.equal(otherSession.computerFailed, WRONG_INVITATION, 'nor does a secret from another session')
+  const no = exchange({ shown: secret, read: secret, yes: false })
   assert.match(no.newFailed, /said no/)
 })
 
-test('adding by code: out of order or tampered, the exchange stops', () => {
+test('adding by invitation: out of order or tampered, the exchange stops', () => {
   const me = makeIdentity()
-  const joining = new Joining(codeFor('7F'), randomBytes(16), { ...publicKeys(me), kind: 'server', name: 'x' })
+  const joining = new Joining(invitationSecret(), randomBytes(16), { ...publicKeys(me), kind: 'server', name: 'x' })
   assert.match(joining.receive(JSON.stringify({ step: 'welcome', nonce: 'a'.repeat(16), box: 'b'.repeat(40) })).failed, /out of order/)
-  const adding = new Adding(codeFor('7F'), randomBytes(16))
+  const adding = new Adding(invitationSecret(), randomBytes(16))
   assert.match(adding.receive('not json').failed, /can’t read/)
   assert.throws(() => adding.welcome({}), /no device waiting/)
 })

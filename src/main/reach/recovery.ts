@@ -1,5 +1,4 @@
 import { createPrivateKey, createPublicKey, randomBytes, sign } from 'node:crypto'
-import { recoveryText } from '@shared/courier-protocol'
 import { RECOVERY_ANCHOR, type RecoveryAnchor } from '@shared/reach-recovery'
 import { signWith, type Identity } from './crypto'
 
@@ -27,10 +26,6 @@ export const recoveryPublicKey = (key: RecoveryKey): string =>
 export function signedRecoveryAnchor(identity: Identity, account: string, key: RecoveryKey): RecoveryAnchor {
   const anchor = { owner: identity.device, account, key: recoveryPublicKey(key) }
   return { ...anchor, signature: signWith(identity, RECOVERY_ANCHOR, anchor) }
-}
-
-export function proveRecovery(previous: RecoveryKey, nonce: string, device: string, recovery: string): string {
-  return signRecoveryText(previous, recoveryText(nonce, device, previous.owner, recovery))
 }
 
 export function signRecoveryText(key: RecoveryKey, message: string): string {

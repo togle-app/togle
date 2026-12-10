@@ -2,7 +2,7 @@
 // managing computer is asked to approve a device dismisses that approval; the next invitation works.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { WRONG_CODE } from './.build/togle.mjs'
+import { WRONG_INVITATION } from './.build/togle.mjs'
 import { cloudflareWorld, signedIn, until } from './host-harness.mjs'
 
 const tamper = code => code.slice(0, -3) + (code.at(-3) === 'A' ? 'B' : 'A') + code.slice(-2)
@@ -17,7 +17,7 @@ test('an invitation with a wrong secret adds nothing', async t => {
   const code = managing.state().invite.code
   await phone.joinInvitation(tamper(code))
   await until(() => managing.state().adding?.stage === 'failed', 'the computer to give up')
-  assert.equal(managing.state().adding.message, WRONG_CODE)
+  assert.equal(managing.state().adding.message, WRONG_INVITATION)
   assert.equal(phone.state().standing, 'alone')
   await until(() => phone.state().problem === 'Could not finish pairing. Show a new QR code on your computer.', 'the phone to say why')
   assert.equal(relay.members.has(phone.state().me.device), false, 'the relay never admitted it as a device of the group')

@@ -1,30 +1,20 @@
-// Adding a device by its code, on both sides. The new device shows a code: two letters that name a room on Studio's
-// courier, and six secret ones. The person types it into a computer of the group. The two run CPace on the whole code
-// through the room, and each proves it got the same key before anything else is said, so the courier, which carries
-// every word, learns nothing it can use, and one wrong code ends the exchange. Then, locked with that key, the new
-// device says who it is, the computer shows the person, and on their yes sends its pass and the group's book.
-import { randomBytes } from 'node:crypto'
-import { CODE_LETTERS } from '@shared/courier-protocol'
-import { Cpace, deviceId, lock, normalCode, unlock, type DeviceKeys, type Pass, type PresenceKey, type Role } from './crypto'
+// Adding a device from an invitation, on both sides. A computer of the group shows an invitation: a room on Studio's
+// courier and a secret. The new device reads it. The two run CPace on the secret through the room, and each proves it
+// got the same key before anything else is said, so the courier, which carries every word, learns nothing it can use,
+// and one wrong secret ends the exchange. Then, locked with that key, the new device says who it is, the computer shows
+// the person, and on their yes sends its pass and the group's book.
+import { Cpace, deviceId, lock, unlock, type DeviceKeys, type Pass, type PresenceKey, type Role } from './crypto'
 import { isPass, type BookData } from './book'
 
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url')
 const unb64 = (text: string): Buffer => Buffer.from(text, 'base64url')
-
-/** A code for a room: its two letters, then six secret ones, shown as 7F3K-92QD. */
-export function codeFor(room: string): string {
-  const letters = room + [...randomBytes(6)].map((byte) => CODE_LETTERS[byte & 31]).join('')
-  return `${letters.slice(0, 4)}-${letters.slice(4)}`
-}
-export const isCode = (code: string): boolean => /^[0-9A-HJKMNP-TV-Z]{8}$/.test(normalCode(code))
-export const roomOf = (code: string): string => normalCode(code).slice(0, 2)
 
 /** What the new device says about itself, inside the exchange. */
 export interface Candidate extends DeviceKeys { kind: Role; name: string; presence?: PresenceKey }
 /** What the computer gives the new device once the person said yes. */
 export interface Welcome { pass: Pass; adder: Pass; book: BookData; relayPass?: unknown }
 
-export const WRONG_CODE = 'That code didn’t match. Check it on the other device and type it again, or show a new one there.'
+export const WRONG_INVITATION = 'That invitation didn’t match. Show a new invitation and try again.'
 
 // The two labels a lock in the exchange carries, so a message from one side can't be passed off as the other's.
 const NEW = 'pairing-new-device'
@@ -61,18 +51,18 @@ export function isCandidate(value: unknown): value is Candidate {
 /** What one message from the other side leads to. */
 export interface Outcome<T> { say?: string; result?: T; failed?: string }
 
-/** The new device's side: it showed the code, and answers the computer the code was typed into. */
+/** The new device's side: it read the invitation, and answers the computer that showed it. */
 export class Joining {
-  readonly code: string
+  readonly secret: string
   private readonly cpace: Cpace
   private readonly me: Candidate
   private key?: Buffer
   private state: 'waiting' | 'exchanging' | 'confirmed' | 'done' | 'failed' = 'waiting'
 
-  constructor(code: string, session: Uint8Array, me: Candidate) {
-    this.code = code
+  constructor(secret: string, session: Uint8Array, me: Candidate) {
+    this.secret = secret
     this.me = me
-    this.cpace = new Cpace(code, session, 'responder')
+    this.cpace = new Cpace(secret, session, 'responder')
   }
 
   get finished(): boolean { return this.state === 'done' || this.state === 'failed' }
@@ -80,17 +70,17 @@ export class Joining {
   receive(data: string): Outcome<Welcome> {
     const message = read(data)
     if (!message) return this.fail('The computer sent something this device can’t read.')
-    if (message.step === 'wrong') return this.fail(WRONG_CODE)
+    if (message.step === 'wrong') return this.fail(WRONG_INVITATION)
     if (message.step === 'no') return this.fail('The device wasn’t added: the person at the computer said no.')
     if (message.step === 'share' && this.state === 'waiting' && isB64(message.share, 40, 48)) {
       let finished: { key: Buffer; confirm: Buffer }
-      try { finished = this.cpace.finish(unb64(message.share)) } catch { return this.fail(WRONG_CODE) }
+      try { finished = this.cpace.finish(unb64(message.share)) } catch { return this.fail(WRONG_INVITATION) }
       this.key = finished.key
       this.state = 'exchanging'
       return { say: JSON.stringify({ step: 'share', share: b64(this.cpace.share), confirm: b64(finished.confirm) }) }
     }
     if (message.step === 'confirm' && this.state === 'exchanging' && isB64(message.confirm, 40, 48)) {
-      if (!this.cpace.confirmed(unb64(message.confirm))) return this.fail(WRONG_CODE)
+      if (!this.cpace.confirmed(unb64(message.confirm))) return this.fail(WRONG_INVITATION)
       this.state = 'confirmed'
       const locked = lock(this.key!, NEW, COMPUTER, this.me)
       return { say: JSON.stringify({ step: 'me', nonce: locked.nonce, box: locked.box }) }
@@ -114,15 +104,15 @@ export class Joining {
   }
 }
 
-/** The computer's side: the person typed the code, and the computer joined its room. */
+/** The computer's side: it showed the invitation and joined its room. */
 export class Adding {
   private readonly cpace: Cpace
   private key?: Buffer
   private state: 'started' | 'confirmed' | 'candidate' | 'welcomed' | 'done' | 'failed' = 'started'
   candidate?: Candidate
 
-  constructor(code: string, session: Uint8Array) {
-    this.cpace = new Cpace(code, session, 'initiator')
+  constructor(secret: string, session: Uint8Array) {
+    this.cpace = new Cpace(secret, session, 'initiator')
   }
 
   get finished(): boolean { return this.state === 'done' || this.state === 'failed' }
@@ -133,11 +123,11 @@ export class Adding {
   receive(data: string): Outcome<Candidate | 'done'> {
     const message = read(data)
     if (!message) return this.fail('The new device sent something this computer can’t read.')
-    if (message.step === 'wrong') return this.fail(WRONG_CODE)
+    if (message.step === 'wrong') return this.fail(WRONG_INVITATION)
     if (message.step === 'share' && this.state === 'started' && isB64(message.share, 40, 48) && isB64(message.confirm, 40, 48)) {
       let finished: { key: Buffer; confirm: Buffer }
-      try { finished = this.cpace.finish(unb64(message.share)) } catch { return { ...this.fail(WRONG_CODE), say: JSON.stringify({ step: 'wrong' }) } }
-      if (!this.cpace.confirmed(unb64(message.confirm))) return { ...this.fail(WRONG_CODE), say: JSON.stringify({ step: 'wrong' }) }
+      try { finished = this.cpace.finish(unb64(message.share)) } catch { return { ...this.fail(WRONG_INVITATION), say: JSON.stringify({ step: 'wrong' }) } }
+      if (!this.cpace.confirmed(unb64(message.confirm))) return { ...this.fail(WRONG_INVITATION), say: JSON.stringify({ step: 'wrong' }) }
       this.key = finished.key
       this.state = 'confirmed'
       return { say: JSON.stringify({ step: 'confirm', confirm: b64(finished.confirm) }) }
