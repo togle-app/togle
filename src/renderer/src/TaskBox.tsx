@@ -281,7 +281,7 @@ export function TaskBox() {
     : prompt
   const localStart = (agent: RunnerKind, prompt: string): StartRequest => ({ runner: agent, folder, prompt: withCall(prompt),
     ...(todo ? { todo } : {}), ...(attach ? { asks: true } : {}), ...(groupId ? { group: groupId } : {}) })
-  const finishSend = (todoProblem?: string): void => {
+  const finishSend = (todoProblem?: string, openTask?: string): void => {
     source.current = ''
     setText('')
     clearFiles()
@@ -299,7 +299,7 @@ export function TaskBox() {
     setDestination('new')
     if (todoProblem) setSentNotice(`Sent to ${sharedTask?.title ?? selected?.title ?? device?.name ?? 'the agent'}. The to-do link could not be saved. ${todoProblem}`)
     else if (pendingStart) setSentNotice(`Task started on ${pendingHost?.name ?? 'the host'}.`)
-    else api.closeTaskBox()
+    else api.closeTaskBox(openTask)
   }
 
   const start = async (event?: FormEvent): Promise<void> => {
@@ -401,12 +401,12 @@ export function TaskBox() {
       localReview.current = key
       setReview({ key })
       setBusy(false)
-      await api.reviewedClaudeStart(key)
+      const task = await api.reviewedClaudeStart(key)
       if (localReview.current !== key || source.current !== reviewingFrom) return
       remember({ runner, folder })
       setTrustFolder('')
       setReview(undefined)
-      finishSend()
+      finishSend(undefined, task.key)
     } catch (caught) {
       if (source.current === reviewingFrom && showing.current && (!key || localReview.current === key)) {
         setReview(undefined)

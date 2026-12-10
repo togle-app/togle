@@ -1960,8 +1960,10 @@ function registerIpc(): void {
     if (showWindow.owns(event.sender)) showWindow.cancel()
   })
   // The task box's own messages: put it away, and ask for a folder with it as the dialog's parent.
-  ipcMain.on('taskbox:close', (event) => {
-    if (taskBox.owns(event.sender)) taskBox.hide()
+  ipcMain.on('taskbox:close', (event, openTask: unknown) => {
+    if (!taskBox.owns(event.sender)) return
+    taskBox.hide()
+    if (typeof openTask === 'string' && openTask) showTask(openTask)
   })
   ipcMain.on('taskbox:size', (event, height: unknown) => {
     if (taskBox.owns(event.sender) && typeof height === 'number' && Number.isFinite(height)) taskBox.resize(height)
@@ -2275,10 +2277,11 @@ if (process.argv.includes('--togle-hook')) {
       saveHidden: async (ids) => { await updateSettings({ hiddenAgents: ids }) },
       linkGivenTodo: (item, key) => todoFile.link(item, key, true),
       // A task in a terminal of Togle's own is seen and answered only there: Togle opens on it.
-      started: (task, request, remote) => {
+      started: (task, request, remote, reviewed) => {
         if (request.group) runnerGroups.change({ kind: 'place', task: task.key, group: request.group })
         void putOnTodo(task, request)
-        if (!remote && task.terminal) showTask(task.key)
+        // The task box opens a reviewed task after it has cleared the sent draft.
+        if (!remote && !reviewed && task.terminal) showTask(task.key)
       }
     })
     // Which agents are on this computer is looked up now, so that the task box's list of agents is there the first time it opens

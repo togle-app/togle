@@ -4549,6 +4549,8 @@ async function checkTaskBoxFolderTrust(T, agent) {
   assert.deepEqual(await texts(ui, '.taskbox-trust-actions button'), ['Back to draft'])
   await ui.evaluate("window.togle.terminalWrite('claude:fixture-folder-review', 'y')")
   await ui.wait("window.togleUITest.calls().some(call => call.name === 'closeTaskBox')")
+  assert.match((await ui.calls('closeTaskBox'))[0].args[0], /^claude:new\d+$/)
+  await ui.wait("document.querySelector('.taskbox textarea')?.value === '' && !document.querySelector('.reply-chip')")
   const starts = (await ui.calls('startRunnerTask')).map(call => call.args[0])
   const reviews = await ui.calls('reviewClaudeFolder')
   assert.equal(starts.length, 1, 'no separate start after approval')

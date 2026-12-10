@@ -79,7 +79,6 @@ else if (command === 'agents') {
   let settings
   let name
   let resume
-  let chosenId
   let words = []
   const rest = argv.slice(1)
   for (let at = 0; at < rest.length; at++) {
@@ -87,7 +86,8 @@ else if (command === 'agents') {
     if (word === '--') { words = rest.slice(at + 1); break }
     if (word === '--settings') settings = rest[++at]
     else if (word === '--resume') resume = rest[++at]
-    else if (word === '--session-id') chosenId = rest[++at]
+    // The background supervisor assigns the session ID on a fresh launch.
+    else if (word === '--session-id') at++
     else if (word.startsWith('--name=')) name = word.slice('--name='.length)
     else if (['--model', '--permission-mode', '--effort'].includes(word)) at++
     else if (!word.startsWith('--')) words = rest.slice(at)
@@ -107,7 +107,7 @@ else if (command === 'agents') {
   const savedOptions = resume && process.env.FAKE_CLAUDE_SAVED_OPTIONS && settings
     ? all().find((rec) => rec.sessionId === resume) : undefined
   const original = running || savedOptions
-  const sessionId = resume && !original ? resume : chosenId ?? randomUUID()
+  const sessionId = resume && !original ? resume : randomUUID()
   const job = resume && !original ? resume.replace(/[^0-9a-f]/g, '').slice(0, 8).padEnd(8, '0') : sessionId.slice(0, 8)
   const rec = { job, sessionId, cwd: process.cwd(), settings, args: rest, ...(name ? { name } : {}), startedAt: Date.now(), status: 'idle', first: words.join(' ') || undefined }
   fs.writeFileSync(jobFile(job), JSON.stringify(rec))

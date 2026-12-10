@@ -414,12 +414,12 @@ export class ClaudeBackend implements Backend {
     const title = options.title ?? compactLine(options.prompt)
     const billing = this.billing(options.folder).catch(() => 'unknown')
     const hook = await this.hooks.attach(this.waiting(), asks)
-    const sessionId = options.review ? randomUUID() : undefined
     let job: string
     try {
       options.checkAccess?.()
+      // Claude's supervisor assigns the session ID for --bg, including after a one-session folder approval.
       job = (await this.backgrounded(context, ['--bg', '--settings', hook.settings, ...(title ? [`--name=${title}`] : []),
-        ...(sessionId ? ['--session-id', sessionId] : []), ...(options.prompt ? ['--', options.prompt] : [])], options.folder, options.review)).job
+        ...(options.prompt ? ['--', options.prompt] : [])], options.folder, options.review)).job
     } catch (error) {
       await this.hooks.forget(hook.key)
       if (!options.checkAccess && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
@@ -427,12 +427,8 @@ export class ClaudeBackend implements Backend {
       }
       throw error
     }
-    if (this.folderNeedingReview === options.folder) this.folderNeedingReview = undefined
     const row = await this.appears(job)
-    if (sessionId && row.sessionId !== sessionId) {
-      await this.hooks.forget(hook.key)
-      throw new Error('Claude Code reported a different session. Check Agents before trying again.')
-    }
+    if (this.folderNeedingReview === options.folder) this.folderNeedingReview = undefined
     const task = this.make(context, row, { key: hook.key, title, folder: options.folder })
     this.hooks.retarget(hook.key, task)
     await this.remember({ job, id: task.id as string, key: hook.key, folder: options.folder, title, asks })

@@ -387,7 +387,7 @@ export interface TogleApi {
   taskBoxRemoteFolders(device: string, token: string, folder: string, offset: number): Promise<import('./reach').RemoteFolders>
   taskBoxCreateRemoteFolder(device: string, token: string, parent: string, name: string): Promise<string>
   /** Puts the task box away. */
-  closeTaskBox(): void
+  closeTaskBox(openTask?: string): void
   /** The task box's window, as tall as what is in it. */
   sizeTaskBox(height: number): void
   /** Asks for a folder for a task, in a dialog that belongs to the task box. Null when it is closed without a choice. */

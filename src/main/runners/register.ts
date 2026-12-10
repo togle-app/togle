@@ -77,7 +77,7 @@ export interface RunnerDeps {
   hidden?(): string[]
   saveHidden?(ids: string[]): Promise<void>
   /** A task was started locally or by a desktop with Terminal access. */
-  started?(task: TaskView, request: StartRequest, remote: boolean): void
+  started?(task: TaskView, request: StartRequest, remote: boolean, reviewed: boolean): void
   linkGivenTodo?(item: TodoRef, key: string): Promise<unknown>
 }
 

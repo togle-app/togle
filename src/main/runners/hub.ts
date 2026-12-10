@@ -72,7 +72,7 @@ export interface HubOptions {
   /** How long quitting waits for the commands of stopped tasks to end, in milliseconds. */
   quitWaitMs?: number
   /** A task was started here, from whichever place: told with what it was started from. */
-  started?: (task: TaskView, request: StartRequest, remote: boolean) => void
+  started?: (task: TaskView, request: StartRequest, remote: boolean, reviewed: boolean) => void
   /** Adds to where agents are looked for what the person's terminal would see; true when that added anything. */
   widenPath?: () => Promise<boolean>
 }
@@ -423,7 +423,7 @@ export class RunnerHub {
     this.options.titles?.set(owned.key, title)
     this.fresh()
     const view = this.viewOfOwned(owned, undefined)
-    this.options.started?.(view, request, !!checkAccess)
+    this.options.started?.(view, request, !!checkAccess, !!review)
     return view
   }
 

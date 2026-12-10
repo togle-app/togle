@@ -605,7 +605,9 @@ test('a task changes files in the folder it was started in: its settings tell Cl
 test('a one-session folder approval starts the saved draft in that same Claude launch', { timeout: 40_000 }, async () => {
   const dir = scratch()
   const { backend, keep, home } = claude({ env: { FAKE_UNTRUSTED: 'session-only' } })
-  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0 })
+  const launches = []
+  const hub = new T.RunnerHub({ backends: [backend], changed: () => undefined, cacheMs: 0,
+    started: (task, _request, remote, reviewed) => launches.push({ key: task.key, remote, reviewed }) })
   const draft = { runner: 'claude', folder: dir, prompt: 'Read my note\n\nAttached files:\n' + JSON.stringify([path.join(dir, 'note.html')]) }
   try {
     await assert.rejects(() => hub.reviewClaudeFolder(draft), /Start a Claude Code task/)
@@ -628,7 +630,9 @@ test('a one-session folder approval starts the saved draft in that same Claude l
     assert.equal(jobs.length, 1)
     const launched = job(home, jobs[0].slice(0, -5))
     assert.deepEqual(launched.args.slice(launched.args.indexOf('--') + 1), [draft.prompt])
+    assert.equal(launched.args.includes('--session-id'), false)
     assert.equal(actual.id, launched.sessionId)
+    assert.deepEqual(launches, [{ key: actual.key, remote: false, reviewed: true }])
     assert.equal(existsSync(path.join(home, 'trusted-folder')), false)
   } finally {
     await hub.dispose()
