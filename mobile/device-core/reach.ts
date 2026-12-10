@@ -9,30 +9,27 @@
 // Not reviewed yet: Reach stays out of every release until an outside review has tried to break it.
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import path from 'node:path'
 import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
-import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '../../src/shared/action-receipts'
+import { probeActionReceipt } from '../../src/shared/action-receipts'
 import { readDeviceNote, type DeviceNote } from '../../src/shared/device-note'
 import { readChatPicture } from '../../src/shared/attachment-read'
 import { pictureId, type AttachmentAction, type PictureChunk } from '../../src/shared/remote-attachments'
 import { PairingApproval } from '../../src/shared/pairing-approval'
-import type { ActedHere, DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
+import type { DeviceTasks as SharedDeviceTasks, ReachDevice, ReachState, RemoteAct, RemoteReplyResult, ReplyOutboxSnapshot } from '@shared/reach'
 import { isPhoneAccessLevel } from '../../src/shared/reach'
 import { TaskReadinessTiming, type TasksReadyTiming } from '../../src/shared/task-readiness'
 import { REPLACEMENT_INVITATION, verifiesGroupRecovery, type GroupRecoveryProof } from '../../src/shared/reach-recovery'
 import { handoffKey, RECOVERY_WAITING, RECOVERY_WINDOW_MS, recoveryScope, RecoveryWaiting, requestHandoff } from '../../src/shared/reach-handoff'
-import type { TaskView } from '@shared/runner'
 import { chatReadOptions } from '../../src/shared/chat-cursor-token'
 import { DeviceSessions, isSessionNote } from '../../src/shared/device-sessions'
 import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
 import { decodePhoneReport, fillRecentReport, isPhoneReport, recentChatCursor, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent,
   type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../../src/shared/phone-report'
-import { issuePass, lock, makeIdentity, normalCode, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from '../../src/main/reach/crypto'
+import { issuePass, lock, makeIdentity, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from '../../src/main/reach/crypto'
 import { Book, isPass, type BookData } from '../../src/main/reach/book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
-import { Adding, Joining, codeFor, isCode, roomOf, type Candidate, type Welcome } from '../../src/main/reach/pairing'
-import { pilotQuestion, sharePhoneTasks, shareTasks } from './share'
+import { Adding, Joining, codeFor, type Candidate, type Welcome } from '../../src/main/reach/pairing'
 import { readTaskSnapshot } from './task-summaries'
 import {
   applyTaskChanges, matchesTaskResume, TASK_REPORT_MAX_RETRY_MS, TASK_REPORT_RETRY_MS, TASK_REPORT_WAIT_MS, TASK_SYNC_FEATURES,
@@ -47,21 +44,12 @@ import { RemoteActionUnconfirmed, RemoteReplyRefused, ReplyOutbox } from '../../
 import type { ReplyReceiptMatch } from '../../src/shared/reply-receipts'
 import { acceptRelayPass, cloudflareInviteCode, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails, requestCloudflarePair, type RelayPass } from '../../src/shared/cloudflare-client'
 import { readPhoneInvitation } from '../../src/shared/reach-invitation'
-import { REQUEST_TIME_ERROR, requestIsFresh } from '../../src/shared/reach-time'
+import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
 export interface ReachStore {
   read<T>(name: string): Promise<T | null>
   write(name: string, value: unknown | null): Promise<void>
-}
-
-/** What Reach needs of the agents on this computer. */
-export interface ReachTasks {
-  list(): Promise<TaskView[]>
-  answer(key: string, request: string, decision: 'refuse'): void
-  replyChoice(key: string, inputId: string, choice: number): void
-  stop(key: string): Promise<void>
-  endCommands(key: string): Promise<number>
 }
 
 export interface ReachOptions {
@@ -74,11 +62,6 @@ export interface ReachOptions {
   /** This device's name, as the person's other devices list it. */
   name: () => string
   account?: { who(): { email: string; user?: string } | undefined; token(): Promise<string | undefined>; signOut?(): Promise<void> }
-  tasks?: ReachTasks
-  /** Opt-in for listed Codex answers from paired controllers in the private pilot. */
-  phonePilot?: boolean
-  /** When supplied in the pilot, only this exact absolute workspace is shared or acted upon. */
-  pilotFolder?: string
   now?: () => number
   open?: LinkOptions['open']
   delays?: number[]
@@ -103,15 +86,11 @@ type PictureRead = Extract<AttachmentAction, { what: 'attachment-picture' }>
 type ActResult = { delivery?: PhoneDelivery; picture?: PictureChunk<string | Buffer> | null }
 type Note = DeviceNote<BookData, RemoteAct | PictureRead, ActResult>
 
-/** An act counts only this soon after it was made, and only once. */
-const ACT_FRESH_MS = 2 * 60_000
-const RENEW_EVERY_MS = 6 * 3600_000
-const TASKS_WAIT_MS = 400
 const RECENT_TASK_REPORT_MS = 15_000
 
-const FILES = { identity: 'reach-identity', book: 'reach-book', settings: 'reach-settings', acted: 'reach-acted' }
+const FILES = { identity: 'reach-identity', book: 'reach-book' }
 
-export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
+export class Reach extends EventEmitter<{ changed: [] }> {
   private readonly options: ReachOptions
   private identity?: Identity
   private removedDevice?: string
@@ -124,8 +103,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
   private problem?: string
-  private actOnThis = true
-  private acted: ActedHere[] = []
   private readonly online = new Set<string>()
   private readonly remote = new Map<string, DeviceTasks>()
   private readonly taskDelivery = new TaskDelivery()
@@ -137,9 +114,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private readonly taskRecoveries = new Map<string, TaskRecovery>()
   private readonly taskRefreshes = new Map<string, { base?: number; sent: Promise<void> }>()
   private readonly keys = new Map<string, Buffer>()
-  private readonly seen = new Map<string, number>()
-  private savingReceipts: Promise<void> = Promise.resolve()
-  private readonly actionReceipts = new ActionReceipts()
   private readonly receiptResumePeers = new Set<string>()
   private readonly asked = new Map<string, {
     device: string; name: string; resolve: (result: ActResult) => void; reject: (error: Error) => void
@@ -152,7 +126,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   private savingBook: Promise<void> = Promise.resolve()
   private readonly phoneReads = new Map<string, PhoneRead>()
   private sharing?: ReturnType<typeof setTimeout>
-  private renewing?: ReturnType<typeof setInterval>
   private code?: { room: string; joining: Joining; expiresAt: number; joined: boolean; problem?: string }
   private invitation?: { room: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
   private preparingInvitation?: AbortController
@@ -231,11 +204,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
     const loadingQueue = this.options.kind === 'phone' && this.options.cloudflareOnly
       ? this.outbox.load().catch(() => undefined) : undefined
-    const seen = await this.options.store.read<[string, number][]>('reach-action-receipts')
-    for (const [key, expires] of seen ?? []) if (Number.isFinite(expires) && expires >= this.now) this.seen.set(key, expires)
-    const settings = await this.options.store.read<{ actOnThis?: boolean }>(FILES.settings)
-    this.actOnThis = settings?.actOnThis !== false
-    this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
     if (this.stopped) return
     if (loadingQueue) {
       await loadingQueue
@@ -245,8 +213,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
     this.link = this.createLink(this.identity)
     if (this.standing === 'member' && !this.needsInvitation()) this.link.start()
-    this.renewing = setInterval(() => void this.renew(), RENEW_EVERY_MS)
-    this.renewing.unref?.()
     this.emit('changed')
   }
 
@@ -263,7 +229,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   stop(): Promise<void> {
     this.pairingApproval.cancel()
-    this.actionReceipts.clear()
     this.receiptResumePeers.clear()
     this.stopped = true
     this.deviceSessions?.disconnect()
@@ -273,7 +238,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.codeWanted = false
     this.code = undefined
     this.stopInvitation()
-    clearInterval(this.renewing)
     clearTimeout(this.sharing)
     this.link?.stop()
     this.remote.clear()
@@ -297,7 +261,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     const who = this.options.account?.who()
     return {
       available: true,
-      ...(this.options.phonePilot && this.options.kind === 'computer' ? { phonePilot: true } : {}),
       ...(who ? { account: { email: who.email } } : {}),
       link: this.link?.state ?? 'off',
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
@@ -314,8 +277,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       ...(this.adding ? { adding: { stage: this.adding.stage, ...(this.adding.candidate ? {
         name: this.adding.candidate.name, role: this.adding.candidate.kind, device: this.adding.candidate.device
       } : {}), ...(this.adding.message ? { message: this.adding.message } : {}) } } : {}),
-      actOnThis: this.actOnThis,
-      acted: this.acted.slice(0, 20),
+      actOnThis: false,
+      acted: [],
       ...(this.problem ? { problem: this.problem } : {})
     }
   }
@@ -658,29 +621,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
 
   // ---- Adding a device (a computer of the group) ----------------------------------------------------------------------
 
-  /** The person typed another device's code: joins its room and runs the exchange, up to the person's yes. */
-  async addByCode(typed: string): Promise<void> {
-    if (!this.identity || !this.book?.manages(this.identity.device)) throw new Error('Add devices on the computer that manages this group.')
-    if (this.options.kind !== 'computer' || this.standing !== 'member') throw new Error('Add a device at a computer that is one of your devices.')
-    if (!isCode(typed)) throw new Error('A code is eight letters and digits, like 7F3K-92QD.')
-    if (this.adding && this.adding.stage !== 'added' && this.adding.stage !== 'failed') throw new Error('A device is being added already.')
-    const code = normalCode(typed)
-    this.adding = { room: roomOf(code), stage: 'joining' }
-    this.emit('changed')
-    let joined
-    try { joined = await this.link!.request({ t: 'room-join', room: roomOf(code) }) } catch (error) {
-      this.adding = { ...this.adding, stage: 'failed', message: (error as Error).message }
-      this.emit('changed')
-      throw error
-    }
-    const session = Buffer.from(joined.session ?? '', 'base64url')
-    if (session.length < 16) { this.adding = { ...this.adding, stage: 'failed', message: 'We couldn’t start pairing with that code. Try again.' }; this.emit('changed'); return }
-    const adding = new Adding(code, session)
-    this.adding = { room: roomOf(code), adding, stage: 'joining' }
-    this.link!.say({ t: 'room-say', room: this.adding.room, data: adding.open() })
-    this.emit('changed')
-  }
-
   async openInvite(): Promise<void> {
     const { identity, book, link } = this
     if (!this.options.cloudflareOnly || !identity || !book?.trusted(identity.device, this.now) ||
@@ -791,41 +731,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
   }
 
   // ---- The group ------------------------------------------------------------------------------------------------------
-
-  /** Removes a device from the person's devices, at this computer. Other computers stop accepting it as they hear. */
-  async remove(device: string): Promise<void> {
-    if (this.options.kind !== 'computer' || this.standing !== 'member' || !this.book) throw new Error('Remove a device at a computer that is one of your devices.')
-    if (device === this.identity!.device) throw new Error('This is the computer you are on.')
-    if (!this.book.get(device)) throw new Error('That device is not one of yours.')
-    if (!this.book.manages(this.identity!.device)) throw new Error('Remove devices on the computer that manages this group.')
-    await this.link!.request({ t: 'forget', device })
-    this.book.remove(this.identity!, device, this.now)
-    this.remote.delete(device)
-    this.receivedReports.delete(device)
-    this.clearAwaitingTaskReport(device)
-    this.clearTaskRecovery(device)
-    this.taskRefreshes.delete(device)
-    this.keys.delete(device)
-    this.deviceSessions?.disconnect(device)
-    await this.saveBook()
-    await this.sendBookToAll()
-    this.emit('changed')
-  }
-
-  async setActOnThis(on: boolean): Promise<void> {
-    this.actOnThis = on
-    this.tasksChanged()
-    await this.options.store.write(FILES.settings, { actOnThis: on })
-    this.emit('changed')
-  }
-
-  /** Something changed in this computer's tasks: shared with the person's other devices a moment later. */
-  tasksChanged(): void {
-    if (this.standing !== 'member' || !this.options.tasks) return
-    clearTimeout(this.sharing)
-    this.sharing = setTimeout(() => void this.shareTasks(), TASKS_WAIT_MS)
-    this.sharing.unref?.()
-  }
 
   private replyQueueAvailable(): boolean {
     return this.options.kind === 'phone' && !!this.options.cloudflareOnly && this.standing === 'member' &&
@@ -1231,8 +1136,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     this.checkPhoneRequests()
     if (member && this.standing === 'member') {
       for (const device of online) if (this.book?.trusted(device, this.now)) void this.greet(device)
-      await this.renew()
-      this.tasksChanged()
     }
     this.checkPhoneRequests()
     this.emit('changed')
@@ -1324,7 +1227,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       this.link?.start()
     }
     for (const device of this.online) if (this.book.trusted(device, this.now)) void this.greet(device)
-    this.tasksChanged()
     this.emit('changed')
   }
 
@@ -1369,9 +1271,8 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       await link.request({ t: 'send', box, keep }, timeout)
     }
     if (replayTaskUpdate && this.options.cloudflareOnly && isTaskDeliveryNote(note)) {
-      const canAct = this.actOnThis
       const allowed = () => this.book === book && this.identity === identity && !this.stopped && this.standing === 'member' &&
-        this.actOnThis === canAct && this.online.has(device) && book?.trusted(device, this.now)?.role === pass.role
+        this.online.has(device) && book?.trusted(device, this.now)?.role === pass.role
       return this.taskDelivery.send(device, (delivery, previous) => seal(delivery ? { ...note, delivery } : note, previous), transmit, allowed)
     }
     return transmit(seal(note))
@@ -1420,7 +1321,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         return
       }
       await book
-      if (pass.role !== 'server' && this.options.tasks) await this.sendTasks(pass)
       await this.wantTasks(device)
     } catch { /* offline again; it is greeted when it is back */ }
   }
@@ -1432,51 +1332,6 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
       if (pass) sent.push(this.send(device, this.bookNote(pass)).catch(() => undefined))
     }
     await Promise.all(sent)
-  }
-
-  private async sendTasks(pass: Pass, updated?: TaskView[]): Promise<void> {
-    const phone = pass.role === 'phone'
-    const list = phone && !this.pilotChoicesOn() ? [] : updated ?? await this.localTasks()
-    const choices = this.pilotChoicesOn()
-    const tasks = phone ? sharePhoneTasks(choices ? list : []) : shareTasks(list, this.now, choices)
-    const report = { tasks, ...(phone ? {} : { canAct: this.actOnThis }) }
-    const snapshot = JSON.stringify(report)
-    if (updated && this.shared.get(pass.device) === snapshot) return
-    await this.send(pass.device, { kind: 'tasks', ...report, at: this.now }, this.options.cloudflareOnly ? TASK_REPORT_WAIT_MS : undefined, !!updated)
-    this.shared.set(pass.device, snapshot)
-  }
-
-  private pilotChoicesOn(): boolean {
-    return this.options.kind === 'computer' && this.options.phonePilot === true && this.actOnThis
-      && path.isAbsolute(this.options.pilotFolder ?? '')
-  }
-
-  private async localTasks(): Promise<TaskView[]> {
-    const tasks = await this.options.tasks!.list()
-    const folder = this.options.pilotFolder
-    if (!this.options.phonePilot || folder === undefined) return tasks
-    if (!path.isAbsolute(folder)) return []
-    const workspace = path.resolve(folder)
-    return tasks.filter(task => path.isAbsolute(task.folder) && path.resolve(task.folder) === workspace)
-  }
-
-  private async shareTasks(): Promise<void> {
-    if (this.standing !== 'member' || !this.options.tasks) return
-    const list = await this.localTasks()
-    for (const device of this.online) {
-      const pass = this.book?.trusted(device, this.now)
-      // A server only runs agents: it doesn't see the person's other devices.
-      if (pass && pass.role !== 'server') await this.sendTasks(pass, list).catch(() => undefined)
-    }
-  }
-
-  private async renew(): Promise<void> {
-    if (this.standing !== 'member' || !this.book || !this.identity || this.options.kind !== 'computer') return
-    const renewed = this.book.renew(this.identity, this.now)
-    if (!renewed.length) return
-    await this.saveBook()
-    await this.sendBookToAll()
-    this.emit('changed')
   }
 
   private receiveTaskReport(pass: Pass, note: TaskDeliveryNote): void {
@@ -1608,17 +1463,10 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
         this.emit('changed')
         return
       }
-      case 'want':
-        if (pass.role !== 'server' && this.options.tasks) await this.sendTasks(pass).catch(() => undefined)
-        return
       case 'act':
-        await this.actOn(pass, note)
-        return
-      case 'act-receipt':
-        if (pass.role !== 'server' && this.actOnThis && this.link?.welcome?.connection === 'on' && this.online.has(pass.device) &&
-            this.actionReceipts.has(pass.device, note.n, this.now)) {
-          await this.send(pass.device, { kind: 'acted', n: note.n, ok: true, at: this.now }).catch(() => undefined)
-        }
+        // A phone runs no agents, so nothing can be done on it. The device that asked is told at once, not after its wait.
+        if (typeof note.n === 'string' && note.n.length > 0 && note.n.length <= 40)
+          await this.send(pass.device, { kind: 'acted', n: note.n, ok: false, message: 'A phone runs no agents, so there is nothing to do on it.', at: this.now }).catch(() => undefined)
         return
       case 'acted': {
         const waiter = this.asked.get(note.n)
@@ -1653,95 +1501,11 @@ export class Reach extends EventEmitter<{ changed: []; acted: [ActedHere] }> {
     }
   }
 
-  /** This host checks the sending device's role and the current request before acting. */
-  /** Persist the receipt before dispatch so a reconnect or crash cannot execute the same action twice. */
-  private rememberAction(key: string, expires: number): Promise<boolean> {
-    const save = this.savingReceipts.then(async () => {
-      for (const [id, end] of this.seen) if (end < this.now) this.seen.delete(id)
-      if (this.seen.has(key) || this.seen.size >= 2048 || expires < this.now) return false
-      this.seen.set(key, expires)
-      await this.options.store.write('reach-action-receipts', [...this.seen])
-      return true
-    })
-    this.savingReceipts = save.then(() => undefined, () => undefined)
-    return save.catch(() => false)
-  }
-
-  private async canDispatch(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<boolean> {
-    const at = note.at
-    const link = this.link
-    if (!this.actOnThis || link?.state !== 'member') return false
-    if (!await this.rememberAction(pass.device + ':' + note.n, at + ACT_FRESH_MS)) return false
-    const listed = await link.request({ t: 'devices' }).catch(() => undefined)
-    if (!requestIsFresh(at, this.now, ACT_FRESH_MS)) throw new Error(REQUEST_TIME_ERROR)
-    return this.actOnThis && this.standing === 'member' && link.state === 'member' && link.welcome?.connection === 'on'
-      && this.online.has(pass.device) && this.book?.trusted(pass.device, this.now)?.role === pass.role
-      && !!listed?.devices?.some(device => device.device === pass.device && device.kind === pass.role && device.online)
-  }
-
-  private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
-    const act = note.act
-    const answer = (ok: boolean, message?: string): Promise<void> => {
-      if (ok && canRecoverActionReceipt(act.what)) this.actionReceipts.remember(pass.device, note.n, note.at + ACT_FRESH_MS)
-      return this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), at: this.now }).catch(() => undefined)
-    }
-    if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return
-    if (pass.role === 'server') return answer(false, 'A server only runs agents. It can’t act on your other devices.')
-    if (!requestIsFresh(note.at, this.now, ACT_FRESH_MS)) {
-      if (this.seen.has(`${pass.device}:${note.n}`)) return
-      return answer(false, REQUEST_TIME_ERROR)
-    }
-    if (pass.role === 'phone' && act?.what !== 'reply-choice') return answer(false, 'A phone can only select an answer to a Codex question.')
-    if (!this.actOnThis) return answer(false, `${this.book?.get(this.identity!.device)?.name ?? 'That computer'} doesn’t take answers from other devices right now.`)
-    if (act?.what === 'reply-choice' && !this.pilotChoicesOn()) return answer(false, 'This computer is not accepting remote answers to Codex questions.')
-    const tasks = this.options.tasks
-    if (!tasks || !act || typeof act.task !== 'string') return answer(false, 'That task is not here.')
-    try {
-      const task = (await this.localTasks()).find((item) => item.key === act.task)
-      if (!await this.canDispatch(pass, note)) return answer(false, 'Remote access to this task is unavailable.')
-      let what: string
-      if (act.what === 'reply-choice') {
-        if (!this.pilotChoicesOn() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
-          return answer(false, 'This computer is not accepting remote answers to Codex questions.')
-        const question = task && pilotQuestion(task)
-        if (!task || !question || question.id !== act.request) return answer(false, 'That Codex question is no longer available.')
-        if (!Number.isSafeInteger(act.choice) || act.choice < 0 || act.choice >= question.choices.length) return answer(false, 'Select one of the answers shown.')
-        tasks.replyChoice(task.key, question.id, act.choice)
-        what = `Answered a Codex question in ${task.title}`
-      } else if (!task) return answer(false, 'That task is gone.')
-      else if (!task.mine) return answer(false, 'Togle doesn’t run that task, so it is answered where it runs.')
-      // A terminal Togle only watches is answered at its computer. A background task uses the agent's own controls.
-      else if (task.terminal && !task.screen) return answer(false, 'That task runs in a terminal. It is answered only at its own computer.')
-      else if (act.what === 'refuse') {
-        const request = task.pending.find((item) => item.id === act.request)
-        if (!request || request.kind === 'question') return answer(false, 'That request was answered already.')
-        tasks.answer(task.key, request.id, 'refuse')
-        what = `Refused ${request.command ?? 'a change'} in ${task.title}`
-      } else if (act.what === 'stop') {
-        await tasks.stop(task.key)
-        what = `Stopped ${task.title}`
-      } else if (act.what === 'end-commands') {
-        await tasks.endCommands(task.key)
-        what = `Ended the commands of ${task.title}`
-      } else return answer(false, 'From another device, a task can be refused or stopped.')
-      const record: ActedHere = { at: this.now, device: pass.device, name: pass.name, what }
-      this.acted = [record, ...this.acted].slice(0, 50)
-      await this.options.store.write(FILES.acted, this.acted).catch(() => undefined)
-      this.emit('acted', record)
-      this.tasksChanged()
-      this.emit('changed')
-      await answer(true)
-    } catch (error) {
-      await answer(false, (error as Error).message)
-    }
-  }
-
   // ---- Keeping --------------------------------------------------------------------------------------------------------------
 
   /** This device is no longer one of the person's devices: what it knew of them goes. Its own keys stay. */
   private letGo(): void {
     if (this.standing !== 'removed') this.removedDevice = this.identity?.device
-    this.actionReceipts.clear()
     this.receiptResumePeers.clear()
     this.bookVersion++
     this.standing = 'removed'

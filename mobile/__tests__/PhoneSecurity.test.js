@@ -23,7 +23,7 @@ jest.mock('../../src/main/reach/crypto', () => ({
 }));
 jest.mock('../../src/main/reach/pairing', () => ({}));
 
-test.each(['reach-identity', 'reach-acted'])('closing during the %s read prevents late initialization', async key => {
+test.each(['reach-identity', 'reach-book'])('closing during the %s read prevents late initialization', async key => {
   const { Reach } = jest.requireActual('../device-core/reach');
   let release;
   let reached;
@@ -71,6 +71,20 @@ function pairedPhone(options = {}, hostId = 'host') {
   const receive = note => phone.received({ from: host.device, to: self.device, note });
   return { phone, host: host.device, receive, link };
 }
+
+test('a phone runs no agents, so an action asked of it is refused at once', async () => {
+  const { phone, host, receive } = pairedPhone();
+  try {
+    await receive({ kind: 'act', n: 'ask-1', at: Date.now(), act: { what: 'stop', task: 'task' } });
+    await receive({ kind: 'act', n: '', at: Date.now(), act: { what: 'stop', task: 'task' } });
+    await receive({ kind: 'act', n: 'x'.repeat(41), at: Date.now(), act: { what: 'stop', task: 'task' } });
+    expect(phone.send.mock.calls).toEqual([
+      [host, expect.objectContaining({ kind: 'acted', n: 'ask-1', ok: false, message: expect.stringContaining('runs no agents') })],
+    ]);
+  } finally {
+    await phone.stop();
+  }
+});
 
 test('an offline pairing signer is identified by its device name', async () => {
   const { phone } = pairedPhone();
