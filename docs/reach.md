@@ -93,6 +93,7 @@ The parts are in `src/main/reach/`:
 | `recovery.ts` | Recovery key creation and proof of possession for a specific replacement computer |
 | `link.ts` | The connection to the courier: hello with this device's public keys, a signed challenge, and trying again after a drop |
 | `reach.ts` | All of it together: signing in, codes, adding and removing, what passes between devices, and acting on a task |
+| `access.ts` | Who may do what on this host: what each of your other devices may see here and do here. `test/reach-access.test.mjs` has the rules as a table |
 | `share.ts` | What a computer tells your other devices about its tasks: the least they need, with recognized credentials hidden and sensitive commands kept on their host |
 | `studio-account.ts` | Signing in to a Togle account with a code sent by email |
 
