@@ -677,6 +677,38 @@ test('a Linux host that was removed and is invited again starts with no folder a
   await assert.rejects(controller.act(hostId, { what: 'stop', task: 'codex:t1' }))
 })
 
+test('a save of the sharing settings that is under way when a removed host joins again does not put its folder back', async t => {
+  const world = await sharingHost(t)
+  const { add, controller, host, hostId, removed, options } = world
+  removed.add(hostId)
+  await controller.remove(hostId)
+  await until(() => host.state().link === 'refused', 'the server to be told it was removed')
+  const restarted = await refusedThenRestarted(world)
+  removed.delete(hostId)
+  // A change of the sharing settings is being written while the welcome arrives. It ends after the server started to clear.
+  const { store } = options
+  const write = store.write
+  const written = Promise.withResolvers()
+  let holding = true
+  store.write = async (name, value) => {
+    if (holding && name === 'reach-settings') await written.promise
+    return write(name, value)
+  }
+  const underWay = restarted.setActOnThis(true)
+  const clearing = Promise.withResolvers()
+  const forget = restarted.forgetSharing.bind(restarted)
+  restarted.forgetSharing = () => { clearing.resolve(); return forget() }
+  const added = add(controller, restarted)
+  await clearing.promise
+  holding = false
+  written.resolve()
+  await underWay
+  await added
+  assert.equal(restarted.state().sharedFolder, undefined)
+  assert.equal(restarted.state().actOnThis, false)
+  assert.equal(store.files.get('reach-settings').sharedFolder, undefined)
+})
+
 test('a Linux host its managing computer still lists keeps its folder and its grants when it is invited again', async t => {
   const world = await sharingHost(t)
   const { add, controller, hostId, snapshot, removed, task } = world

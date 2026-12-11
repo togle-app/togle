@@ -1149,13 +1149,17 @@ export class Reach extends EventEmitter<{
    * What this device shared and allowed in the group it leaves is cleared here and in what is saved: a server's folder and
    * remote actions, and the Terminal list of any device. The grants it gave go with the pairing they were saved under.
    */
-  private async forgetSharing(): Promise<void> {
-    if (this.options.kind === 'server') this.resetServerSharing()
-    this.terminalPeers.clear()
-    this.terminalJoined = {}
-    this.terminalOwner = undefined
-    this.terminalHost.close()
-    await this.saveSharingSettings({})
+  private forgetSharing(): Promise<void> {
+    // In line behind any save of the sharing settings that is under way: that save puts its own values back when it ends, and
+    // would put back what this clears.
+    this.savingSharing = this.savingSharing.then(() => {
+      if (this.options.kind === 'server') this.resetServerSharing()
+      this.terminalPeers.clear()
+      this.terminalJoined = {}
+      this.terminalOwner = undefined
+      this.terminalHost.close()
+    })
+    return this.saveSharingSettings({})
   }
 
   /**
@@ -1418,11 +1422,15 @@ export class Reach extends EventEmitter<{
     const update = this.savingDeviceAccess.then(async () => {
       const owner = this.managingDesktop()
       if (!owner || !book || book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
+      // What is set for a device is set for the device as it is checked here. A pass that arrives between two of the writes
+      // below does not change which membership that is.
+      let setUnder: number | undefined
       if (change) {
         if (!this.link) throw new Error('Wait for Devices to load before changing access.')
         const peer = book.trusted(change.device, this.now)
         if (!peer || peer.device === this.identity?.device || !kinds.every(kind => this.access.offers(kind, peer.role)) ||
           this.standing !== 'member' || this.accountPaused() || this.legacyBinding) throw new Error('Choose a paired desktop or phone.')
+        setUnder = peer.joinedAt
       }
       const previousChat = this.access.grants('chat')
       const changed = new Set<DeviceAccessKind>()
@@ -1441,8 +1449,13 @@ export class Reach extends EventEmitter<{
             if (kind !== 'usage' && book.get(change.device)?.pairedBy) blocked.add(change.device)
           }
           // Each device on the list holds the grant now, or is turned off now, so the time its pass names now is the time that counts for.
+          const joined = this.joinedNow([...devices, ...blocked])
+          if (change && (devices.has(change.device) || blocked.has(change.device))) {
+            if (setUnder === undefined) delete joined[change.device]
+            else joined[change.device] = setUnder
+          }
           const access: DeviceAccess = { owner, devices: [...devices], ...(blocked.size ? { blocked: [...blocked] } : {}),
-            ...(this.deviceAccessScope ? { scope: this.deviceAccessScope } : {}), joined: this.joinedNow([...devices, ...blocked]) }
+            ...(this.deviceAccessScope ? { scope: this.deviceAccessScope } : {}), joined }
           await this.options.store.write(DEVICE_ACCESS_FILES[kind], access)
           if (book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
           this.deviceAccess[kind] = access
