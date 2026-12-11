@@ -95,7 +95,9 @@ test('enabling one device on a paused desktop keeps the other devices view-only'
   const { device, add } = await cloudflareWorld(t)
   const tasks = new Tasks()
   tasks.phone = conversations(tasks)
-  const host = await device('Previously paused computer', 'computer', { account: signedIn('token-control-migration'), tasks })
+  tasks.phoneMessage = async () => 'sent'
+  const store = memoryStore()
+  const host = await device('Previously paused computer', 'computer', { account: signedIn('token-control-migration'), tasks, store })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the managing computer')
   await host.setShareAllSessions(true)
@@ -105,12 +107,24 @@ test('enabling one device on a paused desktop keeps the other devices view-only'
   await add(host, spare, true)
   await host.setActOnThis(true)
   await host.setActOnThis(false)
-  const setting = peer => host.state().devices.find(device => device.device === peer.state().me.device).remoteControl
-  assert.equal(setting(laptop), false)
-  assert.equal(setting(spare), false)
-  await host.setControlAccess(laptop.state().me.device, true, true)
-  assert.equal(setting(laptop), true)
-  assert.equal(setting(spare), false)
+  const setting = peer => host.state().devices.find(device => device.device === peer.state().me.device)
+  assert.equal(setting(laptop).remoteControl, false)
+  assert.equal(setting(spare).remoteControl, false)
+  const laptopId = laptop.state().me.device
+  await host.setChatAccess(laptopId, false)
+  const write = store.write
+  const blocked = t.mock.method(store, 'write', async (name, value) => {
+    if (name === 'reach-control-access') throw new Error('Storage unavailable')
+    await write(name, value)
+  })
+  await assert.rejects(host.setDeviceControl(laptopId, true), /Storage unavailable/)
+  assert.equal(setting(laptop).remoteControl, false)
+  assert.equal(setting(laptop).chatReplies, false)
+  blocked.mock.restore()
+  await host.setDeviceControl(laptopId, true)
+  assert.equal(setting(laptop).remoteControl, true)
+  assert.equal(setting(laptop).chatReplies, true)
+  assert.equal(setting(spare).remoteControl, false)
   const id = host.state().me.device
   const task = tasks.tasks[0].key
   await until(() => laptop.remoteTasks().find(host => host.device === id)?.canAct, 'the new per-device grant')
@@ -118,6 +132,10 @@ test('enabling one device on a paused desktop keeps the other devices view-only'
   await assert.rejects(spare.act(id, { what: 'stop', task }), /view.only/i)
   await laptop.act(id, { what: 'stop', task })
   assert.deepEqual(tasks.done, [['stop', task]])
+  await host.setDeviceControl(laptopId, false)
+  assert.equal(setting(laptop).remoteControl, false)
+  assert.equal(setting(laptop).chatReplies, false)
+  await until(() => laptop.remoteTasks().some(host => host.device === id && host.canAct === false), 'the revoked control grant')
 })
 
 test('paired computers control each other and phones can answer a current Codex choice in the shared folder', async t => {

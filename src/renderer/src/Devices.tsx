@@ -9,14 +9,9 @@ const api = window.togle
 const errorText = (error: unknown): string => (error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 const ROLE_WORDS: Record<ReachDevice['role'], string> = {
-  computer: 'A computer you sit at',
-  server: 'A server · runs agents only',
-  phone: 'A phone'
-}
-const JOINS_AS: Record<ReachDevice['role'], string> = {
-  computer: 'joins as a computer you sit at.',
-  server: 'joins as a server that can share its own agents.',
-  phone: 'joins as a phone.'
+  computer: 'Computer',
+  server: 'Server',
+  phone: 'Phone'
 }
 
 /** Reach's state, kept current. */
@@ -77,6 +72,7 @@ function NotYet({ reach, busy, run }: PartProps) {
   const [recoveryKey, setRecoveryKey] = useState('')
   const cancelRecovery = (): void => { setRecovering(false); setRecoveryKey('') }
   if (reach.accountPaused) return <Row label={false} name="Remote access is paused" note="Sign in under Accounts with the Togle account that connected this computer." />
+  if (!reach.account) return <Row label={false} name="Connect your devices" note="Sign in under Accounts to use remote access or pair this computer." />
   if (reach.waitingForRecovery) return <>
     <Row label={false} name="Reconnect this computer" note={reach.problem ?? 'Open Settings → Devices on the replacement computer to approve this device.'} />
     <JoinByInvitation reach={reach} busy={busy} run={run} />
@@ -85,17 +81,13 @@ function NotYet({ reach, busy, run }: PartProps) {
   const connecting = reach.link === 'connecting'
   return (
     <>
-      {reach.account ? (
-        <Row label={false} name="Enable remote access" note="Use this computer to manage a new group and share its agent sessions.">
-          <button className="small" disabled={!!busy || connecting} onClick={() => void run('connect', () => api.reachConnect())}>{busy === 'connect' || connecting ? 'Enabling…' : 'Enable remote access'}</button>
-        </Row>
-      ) : <Row label={false} name="Enable remote access" note="Sign in under Accounts to set up this computer." />}
+      <Row label={false} name="Enable remote access" note="Use this computer to manage a new group and share its agent sessions.">
+        <button className="small" disabled={!!busy || connecting} onClick={() => void run('connect', () => api.reachConnect())}>{busy === 'connect' || connecting ? 'Enabling…' : 'Enable remote access'}</button>
+      </Row>
       <JoinByInvitation reach={reach} busy={busy} run={run} />
-      {reach.account && (
-        <Row label={false} name="Recover your devices" note="Use your saved recovery key to replace a lost managing computer.">
-          <button className="ghost small" disabled={!!busy || connecting} onClick={() => setRecovering(true)}>Use recovery key</button>
-        </Row>
-      )}
+      <Row label={false} name="Recover your devices" note="Use your saved recovery key to replace a lost managing computer.">
+        <button className="ghost small" disabled={!!busy || connecting} onClick={() => setRecovering(true)}>Use recovery key</button>
+      </Row>
       {recovering && (
         <FormOver label="Recover your devices" busy={!!busy} onClose={cancelRecovery} onSubmit={() => {
           const key = recoveryKey.trim()
@@ -117,9 +109,8 @@ function NotYet({ reach, busy, run }: PartProps) {
 
 function JoinByInvitation({ reach, busy, run }: PartProps) {
   const [invitation, setInvitation] = useState('')
-  if (!reach.account) return <Row label={false} name="Join your devices" note="Sign in under Accounts to use an invitation." />
   if (reach.joiningInvitation) return (
-    <Row label={false} name="Join your devices" note="Approve this computer on the managing computer.">
+    <Row label={false} name="Join your devices" note="Approve this computer on the device that invited it.">
       <button className="ghost small" disabled={!!busy} onClick={() => void run('cancel-pair', () => api.reachCancelInvitation())}>Cancel</button>
     </Row>
   )
@@ -165,96 +156,38 @@ function removalWords(device: ReachDevice, devices: ReachDevice[]): string {
   return `Removing ${device.name} cuts it off from your other devices. ${others}A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.`
 }
 
-/** One of the person's devices: the connection, the list with Remove, what others may do here, and adding a device. */
 function Member({ reach, busy, run }: PartProps) {
   const manages = reach.canManageDevices === true
-  // Removing a device is asked about first: it cuts the device off, and the devices added from it with it.
-  const [removing, setRemoving] = useState('')
+  const [optionsDevice, setOptionsDevice] = useState('')
+  const connection = connectionWords(reach)
   return (
     <>
-      <Row label={false} name="Connection" note={connectionWords(reach)} />
+      {connection && <Row label={false} name="Connection" note={connection} />}
       {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
-      <SessionSharing reach={reach} busy={busy} run={run} />
-      {reach.devices.map((device) => (
-        <Fragment key={device.device}>
-        <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
-          {device.role === 'server' && device.updateRequired &&
-            <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
-          {manages && !device.updateRequired && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
-            <div className="row">
-              <button className="small" disabled={!!busy || !device.online}
-                onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, device.update!.available!, 'now'))}>Update now</button>
-              <button className="ghost small" disabled={!!busy || !device.online}
-                onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, device.update!.available!, 'when-idle'))}>Update when idle</button>
-            </div>
-          )}
-          {device.notifications !== undefined && (
-            <label className="reach-device-switch" title="Show approval requests and questions from this device on this computer.">
-              <span>Notifications</span>
-              <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
-                checked={device.notifications} disabled={!!busy}
-                onChange={event => {
-                  const on = event.target.checked
-                  void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
-                }} />
-            </label>
-          )}
-          {device.remoteControl !== undefined && (
-            <label className="reach-device-switch" title="Turn off to make this device view-only here.">
-              <span>Remote control</span>
-              <input type="checkbox" role="switch" className="switch" aria-label={`Remote control from ${device.name}`}
-                checked={device.remoteControl} disabled={!!busy} onChange={event => {
-                  const allow = event.target.checked
-                  void run(`control-${device.device}`, () => api.reachControlAccess(device.device, allow))
-                }} />
-            </label>
-          )}
-          {device.chatReplies !== undefined && (
-            <label className="reach-device-switch" title="Allow this device to send Chat replies when remote control is on.">
-              <span>Chat replies</span>
-              <input type="checkbox" role="switch" className="switch" aria-label={`Chat replies from ${device.name}`}
-                checked={device.chatReplies} disabled={!!busy} onChange={event => {
-                  const allow = event.target.checked
-                  void run(`chat-${device.device}`, () => api.reachChatAccess(device.device, allow))
-                }} />
-            </label>
-          )}
-          {device.agentUsage !== undefined && (
-            <label className="reach-device-switch" title="Show this computer’s agent usage and account limits on this phone.">
-              <span>Agent usage</span>
-              <input type="checkbox" role="switch" className="switch" aria-label={`Share agent usage with ${device.name}`}
-                checked={device.agentUsage} disabled={!!busy} onChange={event => {
-                  const allow = event.target.checked
-                  void run(`usage-${device.device}`, () => api.reachUsageAccess(device.device, allow))
-                }} />
-            </label>
-          )}
-          {!device.me && device.role === 'computer' && reach.terminalPeers && (
-            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!(reach.shareAllSessions || reach.sharedFolder) || !device.remoteControl))}
-              title={device.remoteControl ? 'Lets this desktop start tasks and use agent terminals in the work folder.' : 'Enable Remote control for this desktop first.'}
-              onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !reach.terminalPeers?.includes(device.device)))}>
-              {reach.terminalPeers.includes(device.device) ? 'Revoke Terminal access' : 'Allow remote Terminal'}
-            </button>
-          )}
-          {!device.me && manages && (
-            <button className="quiet-action" aria-label={`Remove ${device.name}`} aria-expanded={removing === device.device} disabled={!!busy}
-              onClick={() => setRemoving(removing === device.device ? '' : device.device)}>
-              {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}
-            </button>
-          )}
-        </Row>
-        {removing === device.device && !device.me && manages && (
-          <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${device.name}?`}>
-            <p className="hint">{removalWords(device, reach.devices)}</p>
-            <div className="row">
-              <button className="primary small" disabled={!!busy} onClick={() => { setRemoving(''); void run(`remove-${device.device}`, () => api.reachRemove(device.device)) }}>Remove</button>
-              <button className="ghost small" onClick={() => setRemoving('')}>Keep</button>
-            </div>
-          </div>
-        )}
-        </Fragment>
-      ))}
       {(manages || reach.canPairDevices) && <AddDevice reach={reach} busy={busy} run={run} />}
+      <SessionSharing reach={reach} busy={busy} run={run} />
+      {reach.devices.map(device => {
+        const hasOptions = !device.me && (manages || device.notifications !== undefined || device.agentUsage !== undefined ||
+          (device.role === 'computer' && reach.terminalPeers !== undefined))
+        const open = hasOptions && optionsDevice === device.device
+        return (
+          <Fragment key={device.device}>
+            <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
+              {device.remoteControl !== undefined && (
+                <ControlSwitch name={device.name} checked={device.remoteControl} disabled={!!busy} chat={device.chatReplies !== undefined}
+                  onChange={on => void run(`control-${device.device}`, () => api.reachControlAccess(device.device, on))} />
+              )}
+              {device.role === 'server' && device.updateRequired &&
+                <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
+              {hasOptions && (
+                <button className="quiet-action" aria-label={`Options for ${device.name}`} aria-expanded={open}
+                  onClick={() => setOptionsDevice(open ? '' : device.device)}>Options</button>
+              )}
+            </Row>
+            {open && <DeviceOptions device={device} reach={reach} busy={busy} run={run} />}
+          </Fragment>
+        )
+      })}
       {manages && reach.account && <SaveRecoveryKey key={reach.me?.device} reach={reach} busy={busy} run={run} />}
       {!!reach.acted.length && (
         <Row label={false} name="Done here from other devices" note={
@@ -267,6 +200,81 @@ function Member({ reach, busy, run }: PartProps) {
         </Row>
       )}
     </>
+  )
+}
+
+function ControlSwitch({ name, checked, disabled, chat = true, onChange }: {
+  name: string; checked: boolean; disabled: boolean; chat?: boolean; onChange: (on: boolean) => void
+}) {
+  return (
+    <label className="reach-device-switch" title={chat ? 'Allow Chat replies and task controls.' : 'Allow task controls.'}>
+      <span>Allow control</span>
+      <input type="checkbox" role="switch" className="switch" aria-label={`Allow control for ${name}`}
+        checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+    </label>
+  )
+}
+
+function DeviceOptions({ device, reach, busy, run }: PartProps & { device: ReachDevice }) {
+  const [removing, setRemoving] = useState(false)
+  const terminal = device.role === 'computer' ? reach.terminalPeers : undefined
+  const hasTerminal = terminal?.includes(device.device) === true
+  const update = device.update
+  const version = update?.available
+  return (
+    <div ref={openedInView} className="setting-detail" role="group" aria-label={`Options for ${device.name}`}>
+      {device.notifications !== undefined && (
+        <Row name="Notifications" note="Show approval requests and questions from this device.">
+          <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
+            checked={device.notifications} disabled={!!busy}
+            onChange={event => {
+              const on = event.target.checked
+              void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
+            }} />
+        </Row>
+      )}
+      {device.agentUsage !== undefined && (
+        <Row name="Agent usage" note="Share this computer’s agent usage and account limits.">
+          <input type="checkbox" role="switch" className="switch" aria-label={`Share agent usage with ${device.name}`}
+            checked={device.agentUsage} disabled={!!busy} onChange={event => {
+              const on = event.target.checked
+              void run(`usage-${device.device}`, () => api.reachUsageAccess(device.device, on))
+            }} />
+        </Row>
+      )}
+      <div className="row">
+        {terminal && (
+          <button className="quiet-action" disabled={!!busy || (!hasTerminal && (!(reach.shareAllSessions || reach.sharedFolder) || !device.remoteControl))}
+            title={device.remoteControl ? 'Lets this desktop use agent terminals in the work folder.' : 'Turn on Allow control for this desktop first.'}
+            onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !hasTerminal))}>
+            {hasTerminal ? 'Revoke Terminal access' : 'Allow remote Terminal'}
+          </button>
+        )}
+        {reach.canManageDevices && !device.updateRequired && update?.canUpdate && version && update.phase !== 'queued' && update.phase !== 'installing' && (
+          <>
+            <button className="small" disabled={!!busy || !device.online}
+              onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'now'))}>Update now</button>
+            <button className="ghost small" disabled={!!busy || !device.online}
+              onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'when-idle'))}>Update when idle</button>
+          </>
+        )}
+        {reach.canManageDevices && (
+          <button className="quiet-action" aria-label={`Remove ${device.name}`} aria-expanded={removing} disabled={!!busy}
+            onClick={() => setRemoving(!removing)}>
+            {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}
+          </button>
+        )}
+      </div>
+      {removing && reach.canManageDevices && (
+        <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${device.name}?`}>
+          <p className="hint">{removalWords(device, reach.devices)}</p>
+          <div className="row">
+            <button className="primary small" disabled={!!busy} onClick={() => { setRemoving(false); void run(`remove-${device.device}`, () => api.reachRemove(device.device)) }}>Remove</button>
+            <button className="ghost small" onClick={() => setRemoving(false)}>Keep</button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -298,7 +306,7 @@ function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
   }, [])
   const approved = devices.filter(device => selected.has(device.device)).map(device => device.device)
   const note = failed ? 'Couldn’t check for returning devices. Togle will try again.'
-    : devices.length ? 'Select the devices you recognize. Remote control and Terminal access require their own approvals.'
+    : devices.length ? 'Select the devices you recognize. Configure control and Terminal access after they reconnect.'
     : 'Open Togle on the devices you want to reconnect. They’ll appear here when ready.'
   return (
     <>
@@ -331,7 +339,9 @@ function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
 
 function deviceNote(device: ReachDevice): string {
   if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role)}`
-  const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline')
+  const access = device.remoteControl === false ? ' · View only'
+    : device.remoteControl && device.chatReplies === false ? ' · Task controls only' : ''
+  const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline') + access
   const update = device.update
   if (!update) return kind
   const installed = `${kind} · Togle ${update.current}`
@@ -381,11 +391,11 @@ function PairingInvite({ invite, busy, cancel }: { invite: NonNullable<ReachStat
   )
 }
 
-function connectionWords(reach: ReachState): string {
+function connectionWords(reach: ReachState): string | undefined {
   if (reach.link === 'member') {
     if (reach.connection === 'needs-pro') return 'Connect your devices with Togle Pro.'
     if (reach.connection === 'off') return 'The device connection is off for your Togle account.'
-    return 'Your device connection is on.'
+    return
   }
   if (reach.link === 'refused') return 'This computer couldn’t connect to your devices.'
   return 'Not connected right now. Togle keeps working on this computer, and shows the others as offline.'
@@ -394,25 +404,25 @@ function connectionWords(reach: ReachState): string {
 /** Add a device: read what joins and as what, then say yes. */
 function PairingApproval({ reach, busy, run }: PartProps) {
   const adding = reach.adding!
+  const [allowControl, setAllowControl] = useState(false)
+  const canChooseControl = adding.canShareAccess && reach.canManageDevices
   const disabled = !!busy || adding.stage === 'adding'
-  const confirm = (shareAccess = false) => void run('confirm', () => api.reachConfirmAdd(adding.device!, shareAccess))
+  const confirm = () => void run('confirm', () => api.reachConfirmAdd(adding.device!, canChooseControl ? allowControl : adding.canShareAccess === true))
   return (
     <div className="setting stacked" role="group" aria-label="Add this device?">
       <span className="name">Add {adding.name}?</span>
-      <span className="note">{adding.name} {JOINS_AS[adding.role ?? 'computer']}</span>
-      {adding.canShareAccess && (
-        <span className="note">Share the sessions, Chat replies, and task controls this device can use. Each host’s sharing settings apply. Terminal access is separate.</span>
-      )}
-      {!adding.canShareAccess && adding.role !== 'server' && (
-        <span className="note">{adding.alreadyPaired ? 'It keeps its current access.' : 'View only on this computer by default.'}</span>
-      )}
+      <span className="note">{ROLE_WORDS[adding.role ?? 'computer']}</span>
+      {canChooseControl ? (
+        <>
+          <span className="note">Allow Chat replies and task controls. Leave off for view-only access.</span>
+          <ControlSwitch name={adding.name ?? 'this device'} checked={allowControl} disabled={disabled} onChange={setAllowControl} />
+        </>
+      ) : adding.canShareAccess ? <span className="note">It will share this computer’s access to your devices.</span>
+        : adding.alreadyPaired && <span className="note">It keeps its current access.</span>}
       <span className="control row">
-        <button className="primary" disabled={disabled || !adding.device} onClick={() => confirm(adding.canShareAccess)}>
-          {adding.stage === 'adding' ? 'Adding…' : adding.canShareAccess ? 'Add and share access' : 'Add'}
+        <button className="primary" disabled={disabled || !adding.device} onClick={confirm}>
+          {adding.stage === 'adding' ? 'Adding…' : 'Add device'}
         </button>
-        {adding.canShareAccess && reach.canManageDevices && (
-          <button className="ghost" disabled={disabled || !adding.device} onClick={() => confirm()}>Add with view only</button>
-        )}
         <button className="ghost" disabled={disabled} onClick={() => void run('cancel-add', () => api.reachCancelAdd())}>Cancel</button>
       </span>
     </div>

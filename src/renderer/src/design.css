@@ -981,7 +981,7 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .task-request .remote-choices > button { height: auto; min-height: 30px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .remote-answer { margin: 0; }
 .task-device .empty { margin: 0; }
-.reach-device-switch { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.settings label.reach-device-switch { flex-direction: row; align-items: center; justify-self: start; gap: 6px; margin: 0; white-space: nowrap; }
 .task-devices-mention { align-items: flex-start; gap: 4px; padding: 0; }
 .task-devices-mention p { margin: 0; color: var(--ink); font-size: 12.5px; }
 .task-devices-mention button { margin-top: 2px; }

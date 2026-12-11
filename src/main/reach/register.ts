@@ -177,14 +177,9 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })
   handle('reach:remove', async (device) => { await reach.remove(text(device, 'The device', 40)); return reach.state() })
-  handle('reach:chat-access', async (device, allow) => {
-    if (typeof allow !== 'boolean') throw new Error('Choose whether to allow Chat replies.')
-    await reach.setChatAccess(text(device, 'The device', 40), allow)
-    return reach.state()
-  })
   handle('reach:control-access', async (device, allow) => {
     if (typeof allow !== 'boolean') throw new Error('Choose whether to allow remote control.')
-    await reach.setControlAccess(text(device, 'The device', 40), allow, true)
+    await reach.setDeviceControl(text(device, 'The device', 40), allow)
     return reach.state()
   })
   handle('reach:usage-access', async (device, allow) => {

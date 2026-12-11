@@ -121,6 +121,8 @@ test('new devices are view-only on a host that allows remote actions', async t =
   for (const task of tasks.tasks) task.folder = path.resolve(task.folder)
   tasks.tasks[0].screen = true
   tasks.terminal = async () => assert.fail('Pairing grants must leave Terminal off')
+  tasks.phone = {}
+  tasks.phoneMessage = async () => 'sent'
   tasks.tasks.push({ ...tasks.tasks[0], key: 'nested', folder: path.join(tasks.tasks[0].folder, 'nested') })
   const store = memoryStore()
   const options = {
@@ -155,14 +157,15 @@ test('new devices are view-only on a host that allows remote actions', async t =
   await assert.rejects(stop(), /view-only access/)
 
   const controller = await device('Beta controller')
+  await host.setActOnThis(false)
   const pending = await review(host, controller)
-  // The add screen offers to share this computer's access (canShareAccess): "Add and share access" is confirmAdd(device, true), and
-  // "Add with view only" is the default the other devices were added with.
+  // The add screen's Allow control switch grants access even when the computer previously paused remote actions.
   assert.equal(pending.canShareAccess, true)
   await assert.rejects(host.confirmAdd(viewerId, true), /Review the device/)
   await host.confirmAdd(pending.device, true)
   const granted = () => controller.remoteTasks().find(peer => peer.device === hostId)
   await until(() => granted()?.canAct && granted().tasks.length === 1, 'the explicitly approved controls')
+  assert.equal(host.state().devices.find(peer => peer.device === pending.device).chatReplies, true)
   // Granting control right after adding is the same as granting it in Devices later.
   const explicit = await device('Beta explicit controller')
   await add(host, explicit, true)

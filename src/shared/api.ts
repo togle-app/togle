@@ -327,7 +327,6 @@ export interface TogleApi {
   reachShareSessions(on: boolean): Promise<import('./reach').ReachState>
   reachLoadMoreSessions(device: string): Promise<void>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
-  reachChatAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachUsageAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>

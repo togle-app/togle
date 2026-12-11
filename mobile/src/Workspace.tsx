@@ -829,8 +829,8 @@ function PairDevices({ state, client }: { state: PhoneState; client: PhoneClient
       {review && adding.device ? (
         <>
           <Text style={s.text}>{`Add ${adding.name}?`}</Text>
-          <Text style={s.text}>Share the sessions, Chat replies, and task controls this phone can use. Terminal access is separate.</Text>
-          <Button title={adding.stage === 'adding' ? 'Adding…' : 'Add and share access'} primary
+          <Text style={s.text}>It will share this phone’s access to your devices.</Text>
+          <Button title={adding.stage === 'adding' ? 'Adding…' : 'Add device'} primary
             disabled={disabled} onPress={() => { run(() => client.confirmAdd!(adding.device!)); }} />
           <Button title="Cancel invitation" onPress={client.cancelAdd} />
         </>

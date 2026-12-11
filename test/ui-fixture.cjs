@@ -467,6 +467,8 @@ module.exports = function install(fixture) {
       for (const peer of reach.devices) {
         if (!peer.me && peer.role === 'computer') Object.assign(peer, { chatReplies: true, remoteControl: true })
       }
+      Object.assign(reach.devices.find(peer => peer.device === 'mac'), { chatReplies: false, notifications: true })
+      reach.terminalPeers = []
     }
     const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:apply', title: 'Apply the staging plan', agent: 'Codex', folder: 'infra', state: 'waiting', line: 'The plan is ready. 3 resources change and none are destroyed.', pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', danger: 'It changes what runs in a live environment.' }], mine: true, commandsRunning: false, updatedAt: Date.now() },
@@ -610,7 +612,7 @@ module.exports = function install(fixture) {
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
     if (fixture.hostPhoneAccess) {
-      reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
+      reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false, agentUsage: false })
       const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
       for (const host of hosts) host.phoneAccess = [{ device: 'phone', access: 'view' }]
     }
@@ -814,8 +816,8 @@ module.exports = function install(fixture) {
     }
     // The other device opens the invitation: the add screen asks for a yes. The app has no call for this; the other device makes it.
     api.reachDeviceJoined = async which => {
-      const candidate = which === 'phone'
-        ? { device: 'phone', name: 'Travel phone', role: 'phone', canShareAccess: true }
+      const candidate = which === 'phone' || which === 'tablet'
+        ? { device: which, name: which === 'phone' ? 'Travel phone' : 'Tablet', role: 'phone', canShareAccess: true }
         : { device: 'gpu', name: 'gpu-box', role: 'server', canShareAccess: false }
       reach = { ...reach, adding: { stage: 'confirm', ...candidate } }
       reachChanged()
@@ -824,7 +826,9 @@ module.exports = function install(fixture) {
     api.reachConfirmAdd = async (device, shareAccess) => {
       record('reachConfirmAdd', [device, shareAccess])
       const { name, role } = reach.adding
-      reach = { ...reach, invite: undefined, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, { device, name, role, me: false, online: true }] }
+      const peer = { device, name, role, me: false, online: true }
+      if (role !== 'server') Object.assign(peer, { remoteControl: shareAccess, chatReplies: shareAccess })
+      reach = { ...reach, invite: undefined, adding: { stage: 'added', device, name, role }, devices: [...reach.devices, peer] }
       reachChanged()
       return clone(reach)
     }
@@ -838,15 +842,10 @@ module.exports = function install(fixture) {
       reachChanged()
       return clone(reach)
     }
-    api.reachChatAccess = async (device, allow) => {
-      record('reachChatAccess', [device, allow])
-      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, chatReplies: allow } : peer) }
-      reachChanged()
-      return clone(reach)
-    }
     api.reachControlAccess = async (device, allow) => {
       record('reachControlAccess', [device, allow])
-      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, remoteControl: allow } : peer) }
+      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device
+        ? { ...peer, remoteControl: allow, chatReplies: peer.chatReplies === undefined ? undefined : allow } : peer) }
       reachChanged()
       return clone(reach)
     }

@@ -1039,7 +1039,7 @@ export function Session({
             title="Phone replies are off"
             detail={host.role === 'server'
               ? `Ask the device that manages ${host.name} to share Chat and task controls with this phone.`
-              : `On ${host.name}, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.`}
+              : `On ${host.name}, open Togle → Settings → Devices and turn on Allow control for this phone.`}
             side={side}
           />
         ) : handBack ? null : (

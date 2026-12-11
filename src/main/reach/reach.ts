@@ -1260,6 +1260,14 @@ export class Reach extends EventEmitter<{
           this.send(owner.device, { kind: 'pair-approval', room: current.room, candidate })))
       if (!stillAdding()) return
       if (!welcome) throw new Error('The managing computer could not verify this device. Try a new invitation.')
+      if (manages && shareAccess && !this.actOnThis && this.access.offers('control', candidate.kind)) {
+        try {
+          await this.setDeviceControl(candidate.device, true, stillAdding)
+        } catch {
+          current.message = 'Turn on Allow control beside this device to enable task controls and Chat replies.'
+        }
+        if (!stillAdding()) return
+      }
       link.say({ t: 'room-say', room: current.room, data: adding.welcome(welcome) })
       if (manages) await this.sendBookToAll()
     } catch (error) {
@@ -1399,8 +1407,16 @@ export class Reach extends EventEmitter<{
     return this.saveDeviceAccess('chat', { device, on })
   }
 
-  setControlAccess(device: string, on: boolean, resumePausedDesktop = false): Promise<void> {
-    return this.saveDeviceAccess('control', { device, on, resumePausedDesktop })
+  setControlAccess(device: string, on: boolean): Promise<void> {
+    return this.saveDeviceAccess('control', { device, on })
+  }
+
+  /** Apply the device's control switch. Chat needs control, so grant Chat first and revoke control first. */
+  setDeviceControl(device: string, on: boolean, authorized?: () => boolean): Promise<void> {
+    const role = this.book?.trusted(device, this.now)?.role
+    const change = { device, on, resumePausedDesktop: true }
+    if (!role || !this.access.offers('chat', role)) return this.saveDeviceAccess('control', change, authorized)
+    return this.saveDeviceAccess(on ? ['chat', 'control'] : ['control', 'chat'], change, authorized)
   }
 
   setUsageAccess(device: string, on: boolean): Promise<void> {

@@ -297,8 +297,8 @@ async function addDevice(): Promise<void> {
       if (pairing.stage === 'confirm' && pairing.name && pairing.device) {
         prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
         prompt.once('SIGINT', interrupt)
-        say('Share the sessions, Chat replies, and task controls this host can use. Terminal access is separate.')
-        process.stdout.write(`Add ${desktopName(pairing.name)} and share access? [y/N] `)
+        say('It will share this server’s access to your devices.')
+        process.stdout.write(`Add ${desktopName(pairing.name)}? [y/N] `)
         const answer = await prompt[Symbol.asyncIterator]().next()
         prompt.close()
         prompt = undefined

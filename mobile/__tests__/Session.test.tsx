@@ -421,7 +421,7 @@ describe('a session this phone cannot answer or write to', () => {
     const off = await open({ task: working, canReply: false });
     expect(off.words()).toContain('Phone replies are off');
     expect(off.words()).toContain(
-      'On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.',
+      'On Build server, open Togle → Settings → Devices and turn on Allow control for this phone.',
     );
     await Renderer.act(() => off.tree.unmount());
 
@@ -485,7 +485,7 @@ describe('a session this phone cannot answer or write to', () => {
     try {
       expect(words()).toContain('Phone replies are off');
       expect(words()).toContain(role === 'computer'
-        ? 'On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.'
+        ? 'On Build server, open Togle → Settings → Devices and turn on Allow control for this phone.'
         : 'Ask the device that manages Build server to share Chat and task controls with this phone.');
     } finally {
       await Renderer.act(() => tree.unmount());
@@ -501,7 +501,7 @@ describe('a session this phone cannot answer or write to', () => {
     });
     try {
       expect(words()).toContain('Phone replies are off');
-      expect(words()).toContain('On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.');
+      expect(words()).toContain('On Build server, open Togle → Settings → Devices and turn on Allow control for this phone.');
     } finally {
       await Renderer.act(() => tree.unmount());
     }
