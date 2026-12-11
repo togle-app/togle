@@ -99,6 +99,8 @@ function keepLog(key: string, entries: LogEntry[]): void {
 
 const errorText = (error: unknown): string => (error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const baseName = (folder: string): string => folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder
+const matchesSession = (query: string, title: string, agent: string): boolean =>
+  title.toLowerCase().includes(query) || agent.toLowerCase().includes(query)
 
 /** When a scheduled job runs next, as a person says it: "4:00 PM", "tomorrow 8:00 AM", "Mon 9:00 AM". */
 function nextTime(at: number, now: number): string {
@@ -567,6 +569,9 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [lookingFor, setLookingFor] = useState<string>()
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(() => keptAnswer(KEPT_TASKS) !== undefined)
+  const [search, setSearch] = useState('')
+  const query = search.trim().toLowerCase()
+  const [searchFolded, setSearchFolded] = useState<Set<string>>(() => new Set())
   // The person's own arrangement of the list, and what they are doing to it: a group folded, a task dragged (where it is
   // over, and the folded boxes and headings it opened by staying over them, open until the drag ends), a group being
   // named, a row's menu.
@@ -584,10 +589,13 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [showArchived, setShowArchived] = useKeptState('agents.archived', false)
   const [removing, setRemoving] = useState<{ key: string; title: string }>()
   const listBox = useRef<HTMLElement>(null)
+  const listScroller = useRef<HTMLDivElement>(null)
   const tasksBox = useRef<HTMLDivElement>(null)
   // How wide the list is, and whether it is hidden: what the person set by dragging its edge (panes.ts).
   const panes = usePanes()
-  useLayoutEffect(() => { if (listBox.current) listBox.current.scrollTop = listScroll }, [])
+  useLayoutEffect(() => {
+    if (listScroller.current) listScroller.current.scrollTop = query ? 0 : listScroll
+  }, [query])
   // Take over pressed on a row: the task opens with the question that confirms it.
   const [takingOver, setTakingOver] = useState<string>()
   // A task handed back: the line that goes on in the person's own terminal, shown where the task was.
@@ -599,7 +607,17 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const queued = replyOutbox?.queued ?? null
   const remoteConnected = reach?.link === 'member' && reach.connection === 'on'
   const localFold = 'device:this-computer'
-  const localFolded = folded.has(localFold)
+  const deviceFolds = query ? searchFolded : folded
+  const localFolded = deviceFolds.has(localFold)
+  const toggleDeviceFold = (key: string): void => {
+    if (!query) return toggleFold(key)
+    setSearchFolded(previous => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
   const groupDevices = [{ id: '', name: 'This computer', available: true },
     ...remote.filter(device => device.groups !== undefined).map(device => ({
       id: device.device, name: device.online ? device.name : `${device.name} (offline)`,
@@ -731,6 +749,14 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const installed = status.filter((s) => s.installed)
   const visibility = arrangement.visibility ?? {}
   const activeTasks = tasks.filter(task => !visibility[task.key])
+  const localMatches = query ? activeTasks.filter(task => matchesSession(query, task.title, agentOf(task))) : []
+  const displayedDevices = remote.map(device => ({
+    ...device,
+    tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)] &&
+      (!query || matchesSession(query, task.title, task.agent)))
+  })).filter(device => !query || device.tasks.length > 0 ||
+    (remoteConnected && device.online && device.sessionCatalog?.more))
+  const noMatches = query && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
   const knownRemote = new Set(remote.flatMap(device => device.tasks.map(task => remoteKey(device.device, task.key))))
   const queuedOutOfView = (queued ?? []).filter(reply => {
     const key = remoteKey(reply.device, reply.task)
@@ -834,11 +860,11 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
       now={now}
       old={old}
       selected={task.key === selected}
-      withFolder={kindOf(task) === 'project' && placeOf.get(task.key)?.key !== ownGroup(task)}
+      withFolder={!!query || (kindOf(task) === 'project' && placeOf.get(task.key)?.key !== ownGroup(task))}
       dragging={dragging === task.key}
       onSelect={() => setSelected(task.key)}
       onTakeOver={takesOver(task) ? () => { setTakingOver(task.key); setSelected(task.key) } : undefined}
-      onDragStart={(event) => {
+      onDragStart={query ? undefined : (event) => {
         event.dataTransfer.setData(DRAG, task.key)
         event.dataTransfer.effectAllowed = 'move'
         setDragging(task.key)
@@ -950,19 +976,35 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
 
   return (
     <div className={`tasks ${selected ? 'has-detail' : ''}${panes.listHidden ? ' list-hidden' : ''}`} style={panes.list === undefined ? undefined : ({ '--list-width': `${panes.list}px` } as CSSProperties)} aria-label="Tasks" ref={tasksBox}>
-      <aside ref={listBox} className="tasks-list" aria-label={remote.length ? 'Agent tasks on your devices' : 'Agent tasks on this computer'} onScroll={(event) => { listScroll = event.currentTarget.scrollTop }}>
+      <aside ref={listBox} className="tasks-list" aria-label={remote.length ? 'Agent tasks on your devices' : 'Agent tasks on this computer'}>
         <WaitLine waiting={!loaded} label="Reading the tasks" />
-        <div className="tasks-head-actions" role="group" aria-label="Task actions">
-          <button type="button" className="small" onClick={() => setMakingGroup(true)}><Icon name="folderPlus" size={15} />New group</button>
-          <button type="button" className="primary small" disabled={!installed.length && !remote.some(device => remoteConnected && device.online && device.start)}
-            onClick={() => void api.openTaskBox({}).catch(caught => setError(errorText(caught)))}><Icon name="plus" size={15} />New task</button>
-        </div>
+        <header className="tasks-toolbar">
+          <div className="tasks-head-actions" role="group" aria-label="Task actions">
+            <button type="button" className="small" onClick={() => setMakingGroup(true)}><Icon name="folderPlus" size={15} />New group</button>
+            <button type="button" className="primary small" disabled={!installed.length && !remote.some(device => remoteConnected && device.online && device.start)}
+              onClick={() => void api.openTaskBox({}).catch(caught => setError(errorText(caught)))}><Icon name="plus" size={15} />New task</button>
+          </div>
+          <label className="tasks-search">
+            <Icon name="search" size={15} />
+            <input type="search" aria-label="Search agents and sessions" placeholder="Search agents and sessions"
+              spellCheck={false} value={search} onChange={event => {
+                setSearch(event.target.value)
+                setSearchFolded(new Set())
+              }} />
+          </label>
+        </header>
+        <div className="tasks-list-scroll" ref={listScroller} onScroll={event => {
+          if (!query) listScroll = event.currentTarget.scrollTop
+        }}>
+        {noMatches && <p className="empty" role="status">No matching sessions.</p>}
+        {(!query || localMatches.length > 0) && (
         <section className="task-device task-local-device" aria-label="Agent tasks on this computer">
-        <DeviceTaskHeading name="This computer" content="device-tasks-local" folded={localFolded} onFold={() => toggleFold(localFold)} />
+        <DeviceTaskHeading name="This computer" content="device-tasks-local" folded={localFolded} onFold={() => toggleDeviceFold(localFold)} />
         <div id="device-tasks-local" className="device-task-content" hidden={localFolded}>
         {!localFolded && <>
-        <AgentUsageList agents={installed} />
         {rowMenu && menuTask && <PointMenu at={rowMenu.at} label={`Move ${menuTask.title}`} items={menuItems} onClose={() => setRowMenu(null)} />}
+        {query ? <div className="task-list" role="list">{localMatches.map(task => row(task, !recent(task)))}</div> : <>
+        <AgentUsageList agents={installed} />
         {groupMenu && menuGroup && <PointMenu at={groupMenu.at} label={`Change ${menuGroup.name}`} items={groupItems} onClose={() => setGroupMenu(null)} />}
         {loaded && !installed.length && (status.some((agent) => agent.removed) ? <p className="empty">No agent is on Togle’s lists. Add one back in Settings.</p> : <NoAgents />)}
         {!!shown.length && <div className="task-groups">{projectList(shown, false)}</div>}
@@ -976,13 +1018,13 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         )}
         {loaded && !!installed.length && !tasks.length && <p className="empty">No tasks yet. Start one, or let an agent run in a terminal and it shows here.</p>}
         </>}
+        </>}
         </div>
         </section>
-        {remote.map(device => <RemoteDeviceGroups key={device.device} device={{
-          ...device, tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)])
-        }} now={now} selected={selected}
-          connected={remoteConnected} folded={folded} toggleFold={toggleFold} select={setSelected} problem={setError} />)}
-        {archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
+        )}
+        {displayedDevices.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
+          connected={remoteConnected} searching={!!query} folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
+        {!query && archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
           <button type="button" className="link task-earlier-toggle" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
             Archived · {archived.length}
           </button>
@@ -992,7 +1034,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             </button>
           )}</div>}
         </section>}
-        {queuedOutOfView.length > 0 && <details className="task-earlier">
+        {!query && queuedOutOfView.length > 0 && <details className="task-earlier">
           <summary>Outbox · {queuedOutOfView.length}</summary>
           <ReplyQueue replies={queuedOutOfView} waiting={reply => {
             const name = remote.find(host => host.device === reply.device)?.name
@@ -1000,13 +1042,14 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           }} problem={setError} />
         </details>}
         {/* With Reach in this Togle and no other device yet: where the design says Togle mentions more than one device. */}
-        {reach?.available && reach.standing !== 'member' && (
+        {!query && reach?.available && reach.standing !== 'member' && (
           <div className="task-device task-devices-mention">
             <span className="tasks-label">Other devices</span>
             <p>Your server, your laptop, your phone.</p>
             <button className="primary small" onClick={() => openSettings('devices')}>Add a device</button>
           </div>
         )}
+        </div>
       </aside>
       {makingGroup && <GroupNameDialog devices={groupDevices} onClose={() => setMakingGroup(false)} onSave={createGroup} />}
       {removing && <FormOver label="Remove session" className="remove-session-dialog" onClose={() => setRemoving(undefined)} onSubmit={() => {
@@ -2297,8 +2340,8 @@ function groupsOnDevice(device: DeviceTasks): (RemoteTaskGroup & { rows: RemoteT
   }))]
 }
 
-function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFold, select, problem }: {
-  device: DeviceTasks; now: number; selected?: string; connected: boolean; folded: Set<string>;
+function RemoteDeviceGroups({ device, now, selected, connected, searching, folded, toggleFold, select, problem }: {
+  device: DeviceTasks; now: number; selected?: string; connected: boolean; searching: boolean; folded: Set<string>;
   toggleFold: (key: string) => void; select: (key: string) => void; problem: (message: string) => void
 }) {
   const [menu, setMenu] = useState<{ at: Point; group?: string; task?: string }>()
@@ -2315,6 +2358,12 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
   const needsSetup = device.role === 'server' && device.online && device.at && !device.desktopReports
   const status = device.updateRequired ? 'Update required' : reachable ? (device.canAct === false ? 'Online · View only' : 'Online')
     : !device.at || offline && connected ? 'Offline' : 'Reconnecting'
+  const row = (task: RemoteTask, withFolder: boolean) => (
+    <TaskRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected}
+      withFolder={withFolder} onSelect={() => select(remoteKey(device.device, task.key))}
+      onPreview={connected ? () => warmSharedConversation(device, task) : undefined}
+      onMenu={canArrange ? at => setMenu({ at, task: task.key }) : undefined} />
+  )
   const choose = (event: ReactMouseEvent, target: { group?: string; task?: string }): void => {
     if (!canArrange) return
     event.preventDefault()
@@ -2340,12 +2389,13 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
         content={listId} folded={isFolded} onFold={() => toggleFold(foldKey)} />
       <div id={listId} className="device-task-content" hidden={isFolded}>
         {!isFolded && <>
-        <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />
+        {!searching && <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />}
         {device.updateRequired && <p className="empty">
           {deviceUpdateInstructions(device.role)}{' '}
           {device.role === 'server' && <button type="button" className="link" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
         </p>}
-        {groups.length ? <div className="task-groups">
+        {searching ? !!device.tasks.length && <div className="task-list" role="list">{device.tasks.map(task => row(task, true))}</div>
+        : groups.length ? <div className="task-groups">
           {groups.map(group => {
             const key = `${foldKey}:group:${group.id}`
             const collapsed = folded.has(key)
@@ -2356,11 +2406,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
               onMenu={!canArrange || group.id.startsWith('older:') ? undefined : event => choose(event, { group: group.id })}
               start={device.start && group.startIn ? { disabled: !canStart, label: `New task in ${group.name} on ${device.name}`, run: () => newTask(group.id) } : undefined}>
               {group.rows.length ? <div className="task-list" role="list">
-                {group.rows.map(task => <TaskRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected}
-                  withFolder={group.kind !== 'project' || (group.startIn ?? group.name) !== task.folder}
-                  onSelect={() => select(remoteKey(device.device, task.key))}
-                  onPreview={connected ? () => warmSharedConversation(device, task) : undefined}
-                  onMenu={canArrange ? at => setMenu({ at, task: task.key }) : undefined} />)}
+                {group.rows.map(task => row(task, group.kind !== 'project' || (group.startIn ?? group.name) !== task.folder))}
               </div> : <p className="group-empty">No tasks in this group yet.</p>}
             </TaskGroupCard>
           })}

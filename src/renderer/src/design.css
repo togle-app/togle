@@ -329,7 +329,14 @@ button.icon:hover, button.icon.active { background: var(--raised); color: var(--
   .tasks.list-hidden { grid-template-columns: minmax(0, 1fr); }
   .tasks.list-hidden > .tasks-list { display: none; }
 }
-.tasks-list { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 14px 7px 14px 15px; border-right: 1px solid var(--line); }
+.tasks-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.tasks-toolbar { position: relative; z-index: 2; flex: none; display: grid; gap: 8px; padding: 14px 15px 10px; background: var(--surface); box-shadow: 0 6px 14px -9px var(--shadow); }
+.tasks-list-scroll { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 0 7px 14px 15px; }
+.tasks-list-scroll > .empty { margin: 14px 0 0; }
+.tasks-search { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); }
+.tasks-search:focus-within { border-color: var(--togle); }
+.tasks-search > svg { flex: none; }
+.tasks-search input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; outline: none; background: none; color: var(--ink); font: inherit; font-size: 12px; }
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .agent-usage-list { flex: none; min-width: 0; overflow: clip; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .agent-usage-list summary { display: flex; align-items: center; cursor: pointer; list-style: none; }
@@ -974,7 +981,7 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 /* Other devices (Togle Studio): their tasks under their names, and the one mention at the end of the list. */
 .task-device { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .task-remote-device { border-top: 1px solid var(--line); padding-top: 10px; }
-.task-device > .tasks-head { min-width: 0; padding: 0 2px; }
+.task-device > .tasks-head { position: sticky; z-index: 1; top: 0; min-width: 0; padding: 3px 2px; background: var(--surface); box-shadow: 0 6px 12px -9px var(--shadow); }
 .device-task-content:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .task-project-head .group-new-task { flex: none; width: 25px; height: 25px; }
 .device-fold[aria-expanded="false"] .fold-chevron { transform: rotate(-90deg); }

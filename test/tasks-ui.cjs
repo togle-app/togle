@@ -1480,6 +1480,61 @@ async function checkAgentSettings(T, agent) {
   ui.window.destroy()
 }
 
+async function checkAgentsSearch(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true })
+  const local = '.task-local-device'
+  const server = '.task-remote-device[aria-label="Agent tasks on build-server"]'
+  const search = '.tasks-toolbar input[type="search"]'
+  const rows = () => texts(ui, '.tasks-list .task-copy strong')
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.wait(`!!document.querySelector('${server} .task-row')`)
+    const extra = Array.from({ length: 22 }, (_, index) => ({
+      key: 'codex:search-' + index, runner: 'codex', agent: 'Codex', title: 'Search fixture ' + index, folder: 'C:\\work\\agents',
+      terminal: false, mine: true, state: 'working', line: ''
+    }))
+    await ui.evaluate(`for (const task of ${JSON.stringify(extra)}) window.togleUITest.terminalTask(task, '')`)
+    await ui.wait(`document.querySelectorAll('${local} .task-row').length >= 22`)
+    ui.window.setContentSize(1024, 390)
+    await ui.wait('innerHeight === 390')
+    const positions = () => ui.evaluate(`(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      return { toolbar: rect('.tasks-toolbar').top, top: rect('.tasks-list-scroll').top,
+        local: rect('${local} .tasks-head').top, server: rect('${server} .tasks-head').top };
+    })()`)
+    const before = await positions()
+    await ui.evaluate("document.querySelector('.tasks-list-scroll').scrollTop = 200")
+    await ui.paint()
+    const onComputer = await positions()
+    assert.equal(onComputer.toolbar, before.toolbar)
+    assert.ok(Math.abs(onComputer.local - onComputer.top) < 1, 'the computer heading sticks under the toolbar')
+    await ui.evaluate(`(() => {
+      const list = document.querySelector('.tasks-list-scroll');
+      list.scrollTop += document.querySelector('${server}').getBoundingClientRect().top - list.getBoundingClientRect().top + 24;
+    })()`)
+    await ui.paint()
+    const onServer = await positions()
+    assert.equal(onServer.toolbar, before.toolbar)
+    assert.ok(Math.abs(onServer.server - onServer.top) < 1, 'the next device heading sticks under the toolbar')
+    assert.ok(onServer.local < onServer.top, 'the computer heading scrolls away with its section')
+    assert.notEqual(await ui.evaluate("getComputedStyle(document.querySelector('.tasks-toolbar')).boxShadow"), 'none')
+
+    await ui.fill(search, '  NiGhTlY rEpOrT  ')
+    assert.deepEqual(await rows(), ['Write the nightly report'])
+    await ui.fill(search, 'cOdEx')
+    assert.ok((await rows()).includes('Search fixture 0'), 'agent names match local sessions')
+    assert.ok((await rows()).includes('Apply the staging plan'), 'agent names match remote sessions')
+    assert.ok(!(await rows()).includes('Write the nightly report'))
+    await ui.fill(search, 'no such session')
+    assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matching sessions.'])
+    await ui.fill(search, '')
+    assert.ok((await rows()).includes('Write the nightly report'))
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
+}
+
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true })
@@ -3449,7 +3504,7 @@ async function checkKept(T, agent) {
   await ui.task('Rebuild the pricing page')
   await ui.wait("document.querySelectorAll('.task-agent').length===8")
   const thread = "document.querySelector('.task-log.thread')"
-  const list = "document.querySelector('.tasks-list')"
+  const list = "document.querySelector('.tasks-list-scroll')"
   const box = "document.querySelector('.task-reply textarea')"
   const header = "document.querySelector('.task-title h2')?.textContent"
   const away = async (place) => { await ui.click('.workspace-nav button', place); await ui.wait("!document.querySelector('.tasks')"); await ui.click('.workspace-nav button', 'Agents'); await ui.wait("!!document.querySelector('.tasks')") }
@@ -5687,6 +5742,7 @@ app.whenReady().then(async () => {
     await go(checkSignedOut)
     await go(checkTerminalTask)
     await go(checkAgentSettings)
+    await go(checkAgentsSearch)
     await go(checkReach)
     await go(checkPhoneSharing)
     await go(checkHostPhoneAccess)
