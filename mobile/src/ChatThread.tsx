@@ -45,7 +45,7 @@ function useInlinePictures(ids: string, load?: LoadPicture): InlinePictures | un
     const show = () => setShown({ load, pictures: new Map(pictures) });
     show();
     const reading = new AbortController();
-    void (async () => {
+    (async () => {
       for (const id of requested) {
         if (reading.signal.aborted) return;
         if (pictures.has(id)) continue;
@@ -54,7 +54,7 @@ function useInlinePictures(ids: string, load?: LoadPicture): InlinePictures | un
         pictures.set(id, uri);
         show();
       }
-    })();
+    })().catch(() => undefined);
     return () => reading.abort();
   }, [ids, load]);
   return shown?.load === load ? shown?.pictures : undefined;

@@ -3,6 +3,7 @@ import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQU
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
+import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, type SessionFilter } from '@shared/session-filters'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
@@ -67,8 +68,6 @@ const STATE_WORDS: Record<TaskView['state'], string> = { working: 'Working', wai
 const REFRESH_MS = 4_000
 // The space under the reply part that floats over the foot of the conversation, in px (its `bottom` in the stylesheet): the conversation keeps room for it.
 const DOCK_FOOT = 12
-// What finished within a day stays in the list; older tasks fold under Earlier.
-const RECENT_MS = 24 * 3600_000
 // The task looked at last, for when the screen is opened again.
 // The task shown, kept while the page lives (a screen left and come back to) and over a page that loads again.
 let remembered: string | undefined = (() => {
@@ -570,8 +569,9 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(() => keptAnswer(KEPT_TASKS) !== undefined)
   const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<SessionFilter>('all')
   const query = search.trim().toLowerCase()
-  const [searchFolded, setSearchFolded] = useState<Set<string>>(() => new Set())
+  const [filteredFolds, setFilteredFolds] = useState<Set<string>>(() => new Set())
   // The person's own arrangement of the list, and what they are doing to it: a group folded, a task dragged (where it is
   // over, and the folded boxes and headings it opened by staying over them, open until the drag ends), a group being
   // named, a row's menu.
@@ -593,9 +593,6 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const tasksBox = useRef<HTMLDivElement>(null)
   // How wide the list is, and whether it is hidden: what the person set by dragging its edge (panes.ts).
   const panes = usePanes()
-  useLayoutEffect(() => {
-    if (listScroller.current) listScroller.current.scrollTop = query ? 0 : listScroll
-  }, [query])
   // Take over pressed on a row: the task opens with the question that confirms it.
   const [takingOver, setTakingOver] = useState<string>()
   // A task handed back: the line that goes on in the person's own terminal, shown where the task was.
@@ -606,18 +603,6 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const replyOutbox = useReplyOutbox(reach?.available === true && reach.standing === 'member')
   const queued = replyOutbox?.queued ?? null
   const remoteConnected = reach?.link === 'member' && reach.connection === 'on'
-  const localFold = 'device:this-computer'
-  const deviceFolds = query ? searchFolded : folded
-  const localFolded = deviceFolds.has(localFold)
-  const toggleDeviceFold = (key: string): void => {
-    if (!query) return toggleFold(key)
-    setSearchFolded(previous => {
-      const next = new Set(previous)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
   const groupDevices = [{ id: '', name: 'This computer', available: true },
     ...remote.filter(device => device.groups !== undefined).map(device => ({
       id: device.device, name: device.online ? device.name : `${device.name} (offline)`,
@@ -749,14 +734,35 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const installed = status.filter((s) => s.installed)
   const visibility = arrangement.visibility ?? {}
   const activeTasks = tasks.filter(task => !visibility[task.key])
-  const localMatches = query ? activeTasks.filter(task => matchesSession(query, task.title, agentOf(task))) : []
-  const displayedDevices = remote.map(device => ({
+  const activeDevices = remote.map(device => ({
     ...device,
-    tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)] &&
-      (!query || matchesSession(query, task.title, task.agent)))
-  })).filter(device => !query || device.tasks.length > 0 ||
-    (remoteConnected && device.online && device.sessionCatalog?.more))
-  const noMatches = query && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
+    tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)])
+  }))
+  const visibleFilter = activeTasks.length || activeDevices.some(device => device.tasks.length) ? filter : 'all'
+  const filtering = !!query || visibleFilter !== 'all'
+  const localMatches = filtering ? activeTasks.filter(task =>
+    matchesSessionFilter(task, visibleFilter, now) && matchesSession(query, task.title, agentOf(task))) : []
+  const displayedDevices = filtering ? activeDevices.map(device => ({
+    ...device,
+    tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now) && matchesSession(query, task.title, task.agent))
+  })).filter(device => device.tasks.length || device.updateRequired || (remoteConnected && device.online && device.sessionCatalog?.more))
+    : activeDevices
+  const noMatches = filtering && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
+  const localFold = 'device:this-computer'
+  const deviceFolds = filtering ? filteredFolds : folded
+  const localFolded = deviceFolds.has(localFold)
+  const toggleDeviceFold = (key: string): void => {
+    if (!filtering) return toggleFold(key)
+    setFilteredFolds(previous => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  useLayoutEffect(() => {
+    if (listScroller.current) listScroller.current.scrollTop = filtering ? 0 : listScroll
+  }, [query, filter, filtering])
   const knownRemote = new Set(remote.flatMap(device => device.tasks.map(task => remoteKey(device.device, task.key))))
   const queuedOutOfView = (queued ?? []).filter(reply => {
     const key = remoteKey(reply.device, reply.task)
@@ -784,7 +790,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   // In the list: what waits for you or works, what finished within a day, and what finished that you have not opened (that
   // never folds away unseen). Older tasks fold under Earlier. Both are organized the same way (groupTasks), with the person's
   // own arrangement over Togle's: the groups they made, the names they gave, the tasks they moved.
-  const recent = (task: TaskView): boolean => needsYou(task) || task.state === 'working' || isFresh(task) || now - task.updatedAt < RECENT_MS
+  const recent = (task: TaskView): boolean => needsYou(task) || task.state === 'working' || isFresh(task) || matchesSessionFilter(task, 'recent', now)
   const shown = groupTasks(activeTasks.filter(recent), arrangement, true)
   const earlier = activeTasks.filter((task) => !recent(task))
   const earlierGroups = groupTasks(earlier, arrangement, false)
@@ -860,11 +866,11 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
       now={now}
       old={old}
       selected={task.key === selected}
-      withFolder={!!query || (kindOf(task) === 'project' && placeOf.get(task.key)?.key !== ownGroup(task))}
+      withFolder={filtering || (kindOf(task) === 'project' && placeOf.get(task.key)?.key !== ownGroup(task))}
       dragging={dragging === task.key}
       onSelect={() => setSelected(task.key)}
       onTakeOver={takesOver(task) ? () => { setTakingOver(task.key); setSelected(task.key) } : undefined}
-      onDragStart={query ? undefined : (event) => {
+      onDragStart={filtering ? undefined : (event) => {
         event.dataTransfer.setData(DRAG, task.key)
         event.dataTransfer.effectAllowed = 'move'
         setDragging(task.key)
@@ -989,21 +995,29 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             <input type="search" aria-label="Search agents and sessions" placeholder="Search agents and sessions"
               spellCheck={false} value={search} onChange={event => {
                 setSearch(event.target.value)
-                setSearchFolded(new Set())
+                setFilteredFolds(new Set())
               }} />
           </label>
+          <div className="tasks-filters" role="group" aria-label="Filter sessions">
+            {SESSION_FILTERS.map(([value, label]) => <button key={value} type="button" aria-pressed={filter === value}
+              title={value === 'recent' ? RECENT_SESSION_HINT : undefined} onClick={() => {
+                setFilter(value)
+                setFilteredFolds(new Set())
+              }}>{label}</button>)}
+          </div>
         </header>
         <div className="tasks-list-scroll" ref={listScroller} onScroll={event => {
-          if (!query) listScroll = event.currentTarget.scrollTop
+          if (!filtering) listScroll = event.currentTarget.scrollTop
         }}>
-        {noMatches && <p className="empty" role="status">No matching sessions.</p>}
-        {(!query || localMatches.length > 0) && (
+        {noMatches && <p className="empty" role="status">{visibleFilter === 'recent' && !query
+          ? 'No sessions updated in the last day.' : 'No matching sessions.'}</p>}
+        {(!filtering || localMatches.length > 0) && (
         <section className="task-device task-local-device" aria-label="Agent tasks on this computer">
         <DeviceTaskHeading name="This computer" content="device-tasks-local" folded={localFolded} onFold={() => toggleDeviceFold(localFold)} />
         <div id="device-tasks-local" className="device-task-content" hidden={localFolded}>
         {!localFolded && <>
         {rowMenu && menuTask && <PointMenu at={rowMenu.at} label={`Move ${menuTask.title}`} items={menuItems} onClose={() => setRowMenu(null)} />}
-        {query ? <div className="task-list" role="list">{localMatches.map(task => row(task, !recent(task)))}</div> : <>
+        {filtering ? <div className="task-list" role="list">{localMatches.map(task => row(task, !recent(task)))}</div> : <>
         <AgentUsageList agents={installed} />
         {groupMenu && menuGroup && <PointMenu at={groupMenu.at} label={`Change ${menuGroup.name}`} items={groupItems} onClose={() => setGroupMenu(null)} />}
         {loaded && !installed.length && (status.some((agent) => agent.removed) ? <p className="empty">No agent is on Togle’s lists. Add one back in Settings.</p> : <NoAgents />)}
@@ -1023,8 +1037,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         </section>
         )}
         {displayedDevices.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
-          connected={remoteConnected} searching={!!query} folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
-        {!query && archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
+          connected={remoteConnected} filtering={filtering} folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
+        {!filtering && archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
           <button type="button" className="link task-earlier-toggle" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
             Archived · {archived.length}
           </button>
@@ -1034,7 +1048,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
             </button>
           )}</div>}
         </section>}
-        {!query && queuedOutOfView.length > 0 && <details className="task-earlier">
+        {!filtering && queuedOutOfView.length > 0 && <details className="task-earlier">
           <summary>Outbox · {queuedOutOfView.length}</summary>
           <ReplyQueue replies={queuedOutOfView} waiting={reply => {
             const name = remote.find(host => host.device === reply.device)?.name
@@ -1042,7 +1056,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           }} problem={setError} />
         </details>}
         {/* With Reach in this Togle and no other device yet: where the design says Togle mentions more than one device. */}
-        {!query && reach?.available && reach.standing !== 'member' && (
+        {!filtering && reach?.available && reach.standing !== 'member' && (
           <div className="task-device task-devices-mention">
             <span className="tasks-label">Other devices</span>
             <p>Your server, your laptop, your phone.</p>
@@ -2340,8 +2354,8 @@ function groupsOnDevice(device: DeviceTasks): (RemoteTaskGroup & { rows: RemoteT
   }))]
 }
 
-function RemoteDeviceGroups({ device, now, selected, connected, searching, folded, toggleFold, select, problem }: {
-  device: DeviceTasks; now: number; selected?: string; connected: boolean; searching: boolean; folded: Set<string>;
+function RemoteDeviceGroups({ device, now, selected, connected, filtering, folded, toggleFold, select, problem }: {
+  device: DeviceTasks; now: number; selected?: string; connected: boolean; filtering: boolean; folded: Set<string>;
   toggleFold: (key: string) => void; select: (key: string) => void; problem: (message: string) => void
 }) {
   const [menu, setMenu] = useState<{ at: Point; group?: string; task?: string }>()
@@ -2389,12 +2403,12 @@ function RemoteDeviceGroups({ device, now, selected, connected, searching, folde
         content={listId} folded={isFolded} onFold={() => toggleFold(foldKey)} />
       <div id={listId} className="device-task-content" hidden={isFolded}>
         {!isFolded && <>
-        {!searching && <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />}
+        {!filtering && <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />}
         {device.updateRequired && <p className="empty">
           {deviceUpdateInstructions(device.role)}{' '}
           {device.role === 'server' && <button type="button" className="link" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
         </p>}
-        {searching ? !!device.tasks.length && <div className="task-list" role="list">{device.tasks.map(task => row(task, true))}</div>
+        {filtering ? !!device.tasks.length && <div className="task-list" role="list">{device.tasks.map(task => row(task, true))}</div>
         : groups.length ? <div className="task-groups">
           {groups.map(group => {
             const key = `${foldKey}:group:${group.id}`

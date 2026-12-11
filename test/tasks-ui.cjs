@@ -1493,6 +1493,7 @@ async function checkAgentsSearch(T, agent) {
       key: 'codex:search-' + index, runner: 'codex', agent: 'Codex', title: 'Search fixture ' + index, folder: 'C:\\work\\agents',
       terminal: false, mine: true, state: 'working', line: ''
     }))
+    extra.push({ ...extra[0], key: 'codex:search-old', title: 'Long-running search fixture', updatedAt: Date.now() - 25 * 3600_000 })
     await ui.evaluate(`for (const task of ${JSON.stringify(extra)}) window.togleUITest.terminalTask(task, '')`)
     await ui.wait(`document.querySelectorAll('${local} .task-row').length >= 22`)
     ui.window.setContentSize(1024, 390)
@@ -1525,6 +1526,15 @@ async function checkAgentsSearch(T, agent) {
     assert.ok((await rows()).includes('Search fixture 0'), 'agent names match local sessions')
     assert.ok((await rows()).includes('Apply the staging plan'), 'agent names match remote sessions')
     assert.ok(!(await rows()).includes('Write the nightly report'))
+    await ui.click('.tasks-filters button', 'Waiting')
+    assert.ok((await rows()).includes('Apply the staging plan'))
+    assert.ok(!(await rows()).includes('Search fixture 0'), 'search combines with the session filter')
+    await ui.click('.tasks-filters button', 'Working')
+    assert.ok((await rows()).includes('Long-running search fixture'))
+    await ui.click('.tasks-filters button', 'Recent')
+    assert.ok((await rows()).includes('Search fixture 0'))
+    assert.ok(!(await rows()).includes('Long-running search fixture'))
+    await ui.click('.tasks-filters button', 'All')
     await ui.fill(search, 'no such session')
     assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matching sessions.'])
     await ui.fill(search, '')

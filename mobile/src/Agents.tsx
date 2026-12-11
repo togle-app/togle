@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES } from '../../src/shared/reach';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
+import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, type SessionFilter } from '../../src/shared/session-filters';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Turn } from './motion';
@@ -21,9 +22,9 @@ import {
   type LoadReport,
 } from './ReportUsage';
 import { SessionUpdated, StatusPill } from './Session';
+import { refreshWhileVisible } from './refresh';
 import { Block, Button, Rounded, usePageTitle, useTheme } from './ui';
 
-type Filter = 'all' | 'waiting' | 'working';
 type Props = {
   devices: Device[];
   active: boolean;
@@ -60,7 +61,11 @@ export function Agents({
   const compact = width <= 390;
   const columns = width >= 800 && width / fontScale >= 700 ? 2 : 1;
   const stackStatus = width / columns / fontScale < 360;
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<SessionFilter>('all');
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (active) return refreshWhileVisible(() => setNow(Date.now()), 60_000).stop;
+  }, [active]);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [usageOpen, setUsageOpen] = useState(false);
   const usage = devices
@@ -79,12 +84,13 @@ export function Agents({
     : online
     ? online + ' of ' + devices.length + ' devices online'
     : many(devices.length, 'paired device');
-  const counts = { all: 0, waiting: 0, working: 0 };
+  const counts = { all: 0, waiting: 0, working: 0, recent: 0 };
   for (const host of devices) {
     for (const task of host.tasks) {
       counts.all++;
       if (task.state === 'waiting' || task.state === 'working')
         counts[task.state]++;
+      if (matchesSessionFilter(task, 'recent', now)) counts.recent++;
     }
   }
   const ordered = [...devices].sort(
@@ -101,7 +107,7 @@ export function Agents({
       tasks:
         visibleFilter === 'all'
           ? device.tasks
-          : device.tasks.filter(task => task.state === visibleFilter),
+          : device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now)),
     }))
     .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired);
   const rows: (typeof shown)[] = [];
@@ -173,13 +179,11 @@ export function Agents({
       )}
       {counts.all > 0 && (
         <View style={styles.filters}>
-          {(
-            [
-              ['all', 'All agents'],
-              ['waiting', 'Waiting', counts.waiting],
-              ['working', 'Working', counts.working],
-            ] as const
-          ).map(([value, name, amount]) => (
+          {SESSION_FILTERS.map(([value, label]) => {
+            const all = value === 'all';
+            const name = all ? 'All agents' : label;
+            const amount = all ? undefined : counts[value];
+            return (
             <Rounded key={value} radius={24}>
               <Pressable
                 accessibilityRole="button"
@@ -187,6 +191,7 @@ export function Agents({
                   amount === undefined ? name : `${name} ${amount}`
                 }
                 accessibilityState={{ selected: filter === value }}
+                accessibilityHint={value === 'recent' ? RECENT_SESSION_HINT : undefined}
                 onPress={() => setFilter(value)}
                 android_ripple={{ color: colors.line }}
                 style={[
@@ -216,7 +221,8 @@ export function Agents({
                 </Text>
               </Pressable>
             </Rounded>
-          ))}
+            );
+          })}
         </View>
       )}
       {columns === 1
@@ -234,7 +240,7 @@ export function Agents({
       {visibleFilter !== 'all' && counts[visibleFilter] === 0 && (
         <Block style={styles.empty}>
           <Text accessibilityRole="header" style={s.h2}>
-            {'No agents ' + filter}
+            {visibleFilter === 'recent' ? 'No sessions updated in the last day.' : 'No agents ' + filter}
           </Text>
           <Button title="Show all agents" onPress={() => setFilter('all')} />
         </Block>

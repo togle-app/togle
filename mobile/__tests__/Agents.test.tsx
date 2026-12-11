@@ -139,6 +139,26 @@ test('a filter with nothing in it says so and leads back to all agents', async (
   await Renderer.act(() => tree.unmount());
 });
 
+test('Recent shows only sessions updated in the last 24 hours', async () => {
+  const now = Date.now();
+  const { tree, words, press } = await show([device([
+    { ...task('recent', 'website', 'idle'), updatedAt: now - 60_000 },
+    { ...task('old-working', 'website', 'working'), updatedAt: now - 25 * 3600_000 },
+    task('no-date', 'website', 'idle'),
+  ])]);
+  try {
+    await press('Recent 1');
+    expect(words()).toContain('Task recent');
+    expect(words()).not.toContain('Task old-working');
+    expect(words()).not.toContain('Task no-date');
+    await press('Working 1');
+    expect(words()).toContain('Task old-working');
+    expect(words()).not.toContain('Task recent');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
 test('going offline leaves the device visible even with a session filter selected', async () => {
   const host = device([task('a', 'website', 'working')]);
   const { tree, words, press, update } = await show([host]);
