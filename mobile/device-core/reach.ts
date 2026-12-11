@@ -9,7 +9,7 @@
 // Not reviewed yet: Reach stays out of every release until an outside review has tried to break it.
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
-import { isDeviceId, type Box, type DeviceKind } from '@shared/courier-protocol'
+import { isDeviceId, type Box } from '@shared/courier-protocol'
 import { probeActionReceipt } from '../../src/shared/action-receipts'
 import { readDeviceNote, type DeviceNote } from '../../src/shared/device-note'
 import { readChatPicture } from '../../src/shared/attachment-read'
@@ -56,8 +56,8 @@ export interface ReachOptions {
   courier: string
   deviceSessions?: false
   store: ReachStore
-  /** What this install is: the app on a computer you sit at, or the connector on a server. */
-  kind: DeviceKind
+  /** Always a phone: this class is the phone's own. A computer and a server run the desktop's Reach. */
+  kind: 'phone'
   /** This device's name, as the person's other devices list it. */
   name: () => string
   account?: { who(): { email: string; user?: string } | undefined; token(): Promise<string | undefined>; signOut?(): Promise<void> }
@@ -196,15 +196,12 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       this.removedDevice = isDeviceId(saved.removedDevice) ? saved.removedDevice : this.identity.device
     }
     else if (this.book?.get(this.identity.device)) this.standing = 'member'
-    const loadingQueue = this.options.kind === 'phone'
-      ? this.outbox.load().catch(() => undefined) : undefined
+    const loadingQueue = this.outbox.load().catch(() => undefined)
     if (this.stopped) return
-    if (loadingQueue) {
-      await loadingQueue
-      if (this.stopped) return
-      if (this.standing !== 'member' && this.outbox.list().length) await this.outbox.discard().catch(() => undefined)
-      if (this.stopped) return
-    }
+    await loadingQueue
+    if (this.stopped) return
+    if (this.standing !== 'member' && this.outbox.list().length) await this.outbox.discard().catch(() => undefined)
+    if (this.stopped) return
     this.link = this.createLink(this.identity)
     if (this.standing === 'member' && !this.needsInvitation()) this.link.start()
     this.emit('changed')
@@ -275,14 +272,13 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   /** The tasks other devices shared, by device: computers and servers of the group whose passes hold. */
   remoteTasks(): DeviceTasks[] {
-    if (this.standing !== 'member' || !this.book || this.options.kind === 'server') return []
-    const peers = this.options.kind === 'computer' ? this.book.list().map(pass => pass.device) : this.remote.keys()
+    if (this.standing !== 'member' || !this.book) return []
     const list: DeviceTasks[] = []
-    for (const device of peers) {
+    for (const device of this.remote.keys()) {
       const pass = this.book.trusted(device, this.now)
       if (!pass || pass.device === this.identity?.device || pass.role === 'phone' || this.taskRecoveries.has(device)) continue
       const updateRequired = this.deviceSessions?.updateRequired(device)
-      if (this.options.kind === 'phone' && !updateRequired && !this.receivedReports.has(device)) continue
+      if (!updateRequired && !this.receivedReports.has(device)) continue
       const shared = this.remote.get(device)
       list.push({
         device, name: pass.name, role: pass.role, online: !updateRequired && this.online.has(device),
@@ -320,7 +316,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.stopInvitation()
     this.problem = undefined
     if (this.recoveryNotice) this.link?.start()
-    if (this.standing !== 'member' && (this.options.kind === 'phone' || !this.options.account?.who())) this.link?.stop()
+    if (this.standing !== 'member') this.link?.stop()
     this.emit('changed')
   }
 
@@ -621,8 +617,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
   // ---- The group ------------------------------------------------------------------------------------------------------
 
   private replyQueueAvailable(): boolean {
-    return this.options.kind === 'phone' && this.standing === 'member' &&
-      !!this.options.account?.who()?.user && this.outbox.available
+    return this.standing === 'member' && !!this.options.account?.who()?.user && this.outbox.available
   }
 
   private sharedReplyTarget(device: string, task: string): boolean {
@@ -738,8 +733,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   /** Reuse the same authenticated summary request used when an approved computer comes online. */
   async refreshSessionSummaries(scheduled = false): Promise<void> {
-    if (this.options.kind !== 'phone' || this.standing !== 'member' ||
-      this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
+    if (this.standing !== 'member' || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') return
     const now = this.now
     await Promise.all([...this.online].map(async device => {
       if (this.deviceSessions?.updateRequired(device)) return
@@ -795,7 +789,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
     const role = this.book?.trusted(device, this.now)?.role
-    if (this.options.kind !== 'phone' || this.standing !== 'member' || this.link?.state !== 'member' ||
+    if (this.standing !== 'member' || this.link?.state !== 'member' ||
       this.link.welcome?.connection !== 'on' || (role !== 'computer' && role !== 'server') || !this.online.has(device) ||
       !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return false
     const snapshot = this.remote.get(device)
@@ -899,7 +893,6 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       this.online.delete(device)
       this.deviceSessions?.disconnect(device)
       this.taskDelivery.suspend(device)
-      if (this.options.kind !== 'phone') this.remote.delete(device)
       this.receivedReports.delete(device)
       this.clearAwaitingTaskReport(device)
       this.clearTaskRecovery(device)
@@ -920,7 +913,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         this.online.clear()
         this.deviceSessions?.disconnect()
         this.taskDelivery.suspend()
-        if (link.state !== 'connecting' || this.options.kind !== 'phone') this.remote.clear()
+        if (link.state !== 'connecting') this.remote.clear()
         this.clearTaskSync()
         this.checkPhoneRequests()
       }
@@ -1147,16 +1140,15 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   private bookNote(pass: Pass): Extract<Note, { kind: 'book' }> {
     return {
-      kind: 'book', book: this.book!.for(pass), ...(this.options.kind === 'phone' ? TASK_SYNC_FEATURES : {}),
+      kind: 'book', book: this.book!.for(pass), ...TASK_SYNC_FEATURES,
       ...(this.deviceSessions ? { noise: 1 } : {}),
       ...TASK_DELIVERY_FEATURES, actionReceiptResume: true
     }
   }
 
   private wantTasks(device: string, request: Pick<TaskListRequest, 'greeting' | 'base' | 'resume'> = {}): Promise<void> {
-    const phone = this.options.kind === 'phone'
-    const checks = phone && !this.receivedReports.has(device) ? this.outbox.receiptChecks(device) : []
-    return this.send(device, { kind: 'want', at: this.now, ...(phone ? TASK_SYNC_FEATURES : {}), ...request,
+    const checks = !this.receivedReports.has(device) ? this.outbox.receiptChecks(device) : []
+    return this.send(device, { kind: 'want', at: this.now, ...TASK_SYNC_FEATURES, ...request,
       ...(checks.length ? { replyChecks: checks } : {}) },
       TASK_REPORT_WAIT_MS)
   }
@@ -1169,26 +1161,21 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       this.deviceSessions?.greet(device)
       const book = this.send(device, this.bookNote(pass))
       if (this.deviceSessions?.updateRequired(device)) { await book; return }
-      if (this.options.kind === 'phone') {
-        if (pass.role === 'phone' || this.awaitingTaskReports.has(device) || this.taskRecoveries.has(device)) {
-          await book
-          return
-        }
-        const cached = this.remote.get(device)
-        let resume: TaskResumeRequest | undefined
-        const send = () => this.wantTasks(device, { greeting: true, ...(resume ? { resume } : {}) })
-        if (!this.receivedReports.has(device)) {
-          if (cached?.deltaBase) {
-            const { deltaBase: _deltaBase, ...snapshot } = cached
-            resume = taskResumeRequest(snapshot)
-          }
-          this.awaitingTaskReports.set(device, waitForTaskReport(() => this.recoverTaskReport(device, 0, !resume), resume, send))
-        }
-        await Promise.allSettled([book, send()])
+      if (pass.role === 'phone' || this.awaitingTaskReports.has(device) || this.taskRecoveries.has(device)) {
+        await book
         return
       }
-      await book
-      await this.wantTasks(device)
+      const cached = this.remote.get(device)
+      let resume: TaskResumeRequest | undefined
+      const send = () => this.wantTasks(device, { greeting: true, ...(resume ? { resume } : {}) })
+      if (!this.receivedReports.has(device)) {
+        if (cached?.deltaBase) {
+          const { deltaBase: _deltaBase, ...snapshot } = cached
+          resume = taskResumeRequest(snapshot)
+        }
+        this.awaitingTaskReports.set(device, waitForTaskReport(() => this.recoverTaskReport(device, 0, !resume), resume, send))
+      }
+      await Promise.allSettled([book, send()])
     } catch { /* offline again; it is greeted when it is back */ }
   }
 
@@ -1216,8 +1203,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         return
       }
       case 'task-changes': {
-        if (this.options.kind !== 'phone' || pass.role === 'phone' || !taskReportTime(note.at) ||
-          !taskReportTime(note.base) || note.at <= note.base) return
+        if (pass.role === 'phone' || !taskReportTime(note.at) || !taskReportTime(note.base) || note.at <= note.base) return
         const resumed = note.resume !== undefined
         if (resumed && (!this.online.has(pass.device) ||
             !matchesTaskResume(note.resume, this.awaitingTaskReports.get(pass.device)?.resume, note.base))) return
@@ -1233,8 +1219,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         return
       }
       case 'tasks-current': {
-        if (this.options.kind !== 'phone' || pass.role === 'phone' || !this.online.has(pass.device) ||
-            !taskReportTime(note.at)) return
+        if (pass.role === 'phone' || !this.online.has(pass.device) || !taskReportTime(note.at)) return
         const pending = this.awaitingTaskReports.get(pass.device)?.resume
         const cached = this.remote.get(pass.device)
         if (cached && note.at > cached.at && matchesTaskResume(note.resume, pending, cached.at))
