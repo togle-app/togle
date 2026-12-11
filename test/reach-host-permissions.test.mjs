@@ -115,6 +115,54 @@ test('the managing computer can approve phones for a paired desktop and its own 
   assert.equal(desktopMode(managerId), 'chat')
 })
 
+test('view-only approval survives a membership update during enrollment', async t => {
+  let finishEnrollment
+  const { device } = await cloudflareWorld(t, {
+    enroll(frame, finish) {
+      if (frame.kind === 'phone') finishEnrollment = finish
+      else finish()
+    }
+  })
+  t.after(() => finishEnrollment?.())
+  const tasks = new Tasks()
+  tasks.phone = {}
+  tasks.phoneMessage = async () => 'sent'
+  const host = await device('Managing computer', 'computer', { account: signedIn('token-view-only-choice'), tasks })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the managing computer')
+  await host.setActOnThis(true)
+  const phone = await device('Phone', 'phone')
+  const pending = await review(host, phone)
+  assert.equal(pending.alreadyPaired, false)
+
+  const approved = host.confirmAdd(pending.device, false)
+  await until(() => finishEnrollment, 'the delayed enrollment reply')
+  const { device: id, sign, agree } = phone.identity
+  const joinedAt = Date.now() - 1_000
+  const previous = issuePass(host.identity, {
+    device: id, sign, agree, joinedAt, name: 'Phone', role: 'phone', pairedBy: host.identity.device
+  }, joinedAt)
+  // An earlier signed membership reaches the computer while the relay acknowledges this invitation.
+  assert.equal(host.book.add(previous), true)
+  const reply = finishEnrollment
+  finishEnrollment = undefined
+  reply()
+  await approved
+  await until(() => phone.state().standing === 'member', 'the phone to pair')
+
+  const current = host.book.get(id)
+  assert.ok(current.joinedAt > joinedAt)
+  assert.equal(current.pairedBy, undefined)
+  const access = host.state().devices.find(peer => peer.device === id)
+  assert.equal(access.remoteControl, false)
+  assert.equal(access.chatReplies, false)
+  for (const kind of ['control', 'chat']) {
+    const grant = host.access.grants(kind)
+    assert.ok(grant.blocked.includes(id))
+    assert.equal(grant.joined[id], current.joinedAt)
+  }
+})
+
 test('new devices are view-only on a host that allows remote actions', async t => {
   const { device, add } = await cloudflareWorld(t)
   const tasks = new Tasks()

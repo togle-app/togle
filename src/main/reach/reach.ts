@@ -1253,18 +1253,23 @@ export class Reach extends EventEmitter<{
     this.emit('changed')
     try {
       const owner = book.issuers()[0]
+      const newMembership = !current.alreadyPaired
       const pairedBy = shareAccess ? identity.device : undefined
       const welcome = manages
-        ? await this.enrollDevice(candidate, stillAdding, pairedBy)
+        ? await this.enrollDevice(candidate, stillAdding, { pairedBy, newMembership })
         : this.checkedPairWelcome(candidate, owner, await this.pairingApproval.request(current.room, () =>
           this.send(owner.device, { kind: 'pair-approval', room: current.room, candidate })))
       if (!stillAdding()) return
       if (!welcome) throw new Error('The managing computer could not verify this device. Try a new invitation.')
-      if (manages && shareAccess && !this.actOnThis && this.access.offers('control', candidate.kind)) {
-        try {
-          await this.setDeviceControl(candidate.device, true, stillAdding)
-        } catch {
-          current.message = 'Turn on Allow control beside this device to enable task controls and Chat replies.'
+      if (manages && newMembership && this.access.offers('control', candidate.kind)) {
+        if (!shareAccess) {
+          await this.setDeviceControl(candidate.device, false, stillAdding)
+        } else if (!this.actOnThis) {
+          try {
+            await this.setDeviceControl(candidate.device, true, stillAdding)
+          } catch {
+            current.message = 'Turn on Allow control beside this device to enable task controls and Chat replies.'
+          }
         }
         if (!stillAdding()) return
       }
@@ -1305,7 +1310,8 @@ export class Reach extends EventEmitter<{
     return changed
   }
 
-  private enrollDevice(candidate: Candidate, current: () => boolean, pairedBy?: string, room?: string): Promise<Welcome> {
+  private enrollDevice(candidate: Candidate, current: () => boolean,
+    { pairedBy, room, newMembership }: { pairedBy?: string; room?: string; newMembership?: boolean }): Promise<Welcome> {
     const { identity, book, link } = this
     return this.changeMembership(async () => {
       if (!identity || !link || !book?.manages(identity.device) || !current()) throw new Error('The invitation closed.')
@@ -1313,7 +1319,8 @@ export class Reach extends EventEmitter<{
       await link.request({ t: 'enroll', device: candidate.device, sign: candidate.sign, agree: candidate.agree, kind: candidate.kind,
         ...(room ? { room, approvedBy: pairedBy } : {}) })
       if (!current()) throw new Error('The invitation closed.')
-      const previous = book.get(candidate.device)
+      // The approval screen fixes the membership being reviewed before the relay replies.
+      const previous = newMembership ? undefined : book.get(candidate.device)
       const parent = previous ? previous.pairedBy : pairedBy
       // A device this computer still lists keeps the time it joined. One it does not have, or removed, joins now.
       const joinedAt = previous ? previous.joinedAt : this.now
@@ -1338,7 +1345,7 @@ export class Reach extends EventEmitter<{
       this.connectedDevice(peer.device, peer.role) && !this.accountPaused() && !this.legacyBinding
     let welcome: Welcome
     try {
-      welcome = await this.enrollDevice(note.candidate, current, peer.device, note.room)
+      welcome = await this.enrollDevice(note.candidate, current, { pairedBy: peer.device, room: note.room })
     } catch (error) {
       if (current()) await this.send(peer.device, { kind: 'pair-decision', room: note.room, error: (error as Error).message })
       return
@@ -1487,7 +1494,7 @@ export class Reach extends EventEmitter<{
             blocked.delete(change.device)
           } else if (change) {
             devices.delete(change.device)
-            if (kind !== 'usage' && book.get(change.device)?.pairedBy) blocked.add(change.device)
+            if (kind !== 'usage') blocked.add(change.device)
           }
           // Each device on the list holds the grant now, or is turned off now, so the time its pass names now is the time that counts for.
           const joined = this.joinedNow([...devices, ...blocked])
