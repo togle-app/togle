@@ -1,5 +1,6 @@
 import type { RunnerUsage, UsageWindow } from './runner-usage'
 import { chatAttachments, type ChatAttachment } from './remote-attachments'
+import { isSessionPage, isSessionPageQuery, type SessionPage, type SessionPageQuery } from './session-pages'
 
 /** Read-only reports inside the encrypted channel between paired devices. */
 export type HistoryCursor = { session: string; recorded: boolean; before: string }
@@ -10,6 +11,7 @@ export type PhoneQuery =
   | { kind: 'session'; task: string; view?: 'chat'; older?: HistoryCursor; longReplies?: true; since?: ChatCursor | null;
       cursorToken?: string | true; queueToken?: string; usageToken?: string | true; livePreview?: true; pictures?: true }
   | { kind: 'usage' }
+  | SessionPageQuery
 
 export const REMOTE_CHAT_REPLY_CHARS = 18_000
 export const CHAT_PAGE_ENTRIES = 24
@@ -75,15 +77,15 @@ export type PhoneUsageReport = {
   agents: { runner: string; name: string; usage: PhoneUsage }[]
 }
 
-export type PhoneReport = PhoneSessionReport | PhoneUsageReport
+export type PhoneReport = PhoneSessionReport | PhoneUsageReport | SessionPage
 
 /** The wire reply can refer to the queue identified by the reader's `queueToken`. */
-export type WirePhoneReport = (Omit<PhoneSessionReport<string | number>, 'queue'> & { queue?: PhoneQueue | 'unchanged' }) | PhoneUsageReport
+export type WirePhoneReport = (Omit<PhoneSessionReport<string | number>, 'queue'> & { queue?: PhoneQueue | 'unchanged' }) | PhoneUsageReport | SessionPage
 
 export function isPhoneQuery(value: unknown): value is PhoneQuery {
   if (!value || typeof value !== 'object') return false
   const query = value as Record<string, unknown>
-  return query.kind === 'usage' || (query.kind === 'session' && typeof query.task === 'string' &&
+  return query.kind === 'usage' || isSessionPageQuery(query) || (query.kind === 'session' && typeof query.task === 'string' &&
     query.task.length > 0 && query.task.length <= 200 && (query.view === undefined || query.view === 'chat') &&
     (query.longReplies === undefined || (query.view === 'chat' && query.longReplies === true)) &&
     (query.pictures === undefined || (query.view === 'chat' && query.pictures === true)) &&
@@ -223,6 +225,7 @@ export function isSessionReport(value: unknown, task: string, since?: ChatCursor
 /** Phones and desktops read the same report, with the phone's requested page and limits. */
 export function isPhoneReport(value: unknown, query: PhoneQuery, since?: ChatCursor | null): value is PhoneReport {
   if (query.kind === 'usage') return isUsageReport(value)
+  if (query.kind === 'session-page') return isSessionPage(value, query)
   return sessionReport(value, query.task, since, query) && matchesHistoryPage(value, query.older)
 }
 

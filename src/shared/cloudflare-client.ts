@@ -163,7 +163,7 @@ export async function requestCloudflareAdmissionDetails(
 }
 
 export async function requestCloudflarePair(
-  relay: string, invitation: string, identity: SigningDevice, kind: DeviceKind, access: string | undefined, signal: AbortSignal
+  relay: string, invitation: string, identity: SigningDevice, kind: DeviceKind, access: string, signal: AbortSignal
 ): Promise<string> {
   const guest = { ...publicDeviceKeys(identity), kind }
   const at = Date.now()

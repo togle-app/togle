@@ -613,24 +613,12 @@ module.exports = function install(fixture) {
       reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
       const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
       for (const host of hosts) host.phoneAccess = [{ device: 'phone', access: 'view' }]
-      api.reachHostPhoneAccess = async (device, phone, allow) => {
-        record('reachHostPhoneAccess', [device, phone, allow])
-        const host = hosts.find(host => host.device === device)
-        host.phoneAccess = [{ device: phone, access: allow ? 'chat' : 'view' }]
-        reachChanged()
-      }
     }
     if (fixture.phoneSharing) {
       Object.assign(reach, { actOnThis: false, canManageDevices: false, canPairDevices: true })
-      api.reachShareFolder = async (choose, folder) => {
-        record('reachShareFolder', folder ? [choose, folder] : [choose])
-        const sharedFolder = choose === false ? undefined : folder || reach.sharedFolder || '/work/project'
-        reach = { ...reach, sharedFolder, shareSubfolders: !!sharedFolder, shareTerminalHistory: !!sharedFolder }
-        reachChanged()
-        return clone(reach)
-      }
-      api.reachShareTerminalHistory = async on => {
-        reach = { ...reach, shareTerminalHistory: on }
+      api.reachShareSessions = async on => {
+        record('reachShareSessions', [on])
+        reach = { ...reach, sharedFolder: undefined, shareAllSessions: on || undefined }
         reachChanged()
         return clone(reach)
       }
@@ -850,7 +838,6 @@ module.exports = function install(fixture) {
       reachChanged()
       return clone(reach)
     }
-    api.reachActOnThis = async on => { record('reachActOnThis', [on]); reach = { ...reach, actOnThis: on }; reachChanged(); return clone(reach) }
     api.reachChatAccess = async (device, allow) => {
       record('reachChatAccess', [device, allow])
       reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, chatReplies: allow } : peer) }

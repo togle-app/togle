@@ -764,7 +764,7 @@ test('a removed host whose first new invitation was approved but never reached i
   const accept = restarted.acceptCloudflarePair
   restarted.acceptCloudflarePair = async () => {}
   await controller.openInvite()
-  await restarted.joinInvitation(controller.state().invite.code)
+  await restarted.joinInvitation(controller.state().invite.code, controller.options.account)
   await until(() => controller.state().adding?.stage === 'confirm', 'the add screen')
   await controller.confirmAdd(controller.state().adding.device)
   await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')
@@ -927,7 +927,7 @@ test('a removed host that the relay lets in with its old pass does not take its 
   // The managing computer approves the server again, and its welcome is lost on the way.
   refused.acceptCloudflarePair = async () => {}
   await controller.openInvite()
-  await refused.joinInvitation(controller.state().invite.code)
+  await refused.joinInvitation(controller.state().invite.code, controller.options.account)
   await until(() => controller.state().adding?.stage === 'confirm', 'the add screen')
   await controller.confirmAdd(controller.state().adding.device)
   await until(() => controller.state().devices.some(peer => peer.device === hostId), 'the managing computer to list the server again')

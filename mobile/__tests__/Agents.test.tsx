@@ -24,10 +24,10 @@ const device = (tasks: Task[]): Device => ({
   tasks,
 });
 
-async function show(devices: Device[], loadReport: LoadReport = jest.fn()) {
+async function show(devices: Device[], loadReport: LoadReport = jest.fn(), loadMoreSessions?: (device: string) => Promise<void>) {
   let tree!: Renderer.ReactTestRenderer;
   const page = (hosts: Device[]) => (
-    <Agents devices={hosts} active loadReport={loadReport} onOpen={jest.fn()} />
+    <Agents devices={hosts} active loadReport={loadReport} loadMoreSessions={loadMoreSessions} onOpen={jest.fn()} />
   );
   await Renderer.act(async () => {
     tree = Renderer.create(page(devices));
@@ -81,16 +81,33 @@ test('a computer with several folders keeps a fold for each', async () => {
   await Renderer.act(() => tree.unmount());
 });
 
-test('an empty computer gives the folder setup step or tells the reader to check the shared folder', async () => {
+test('an empty computer lists the sharing action until sharing is enabled', async () => {
   const host = device([]);
   const { tree, words, update } = await show([host]);
   try {
-    expect(words()).toContain('On this computer, open Togle → Settings → Devices and share a project folder.');
+    expect(words()).toContain('Open Togle → Settings → Devices on this computer and choose Share sessions.');
     await update([{ ...host, phoneReports: true }]);
-    expect(words()).toContain('No recent sessions shared. Check the shared folder in Togle’s Devices settings on this computer.');
+    expect(words()).toContain('No recent sessions shared.');
   } finally {
     await Renderer.act(() => tree.unmount());
   }
+});
+
+test('earlier sessions are loaded on demand and remain in the same device list', async () => {
+  const current = task('current', 'website', 'working');
+  const earlier = task('earlier', 'docs', 'idle');
+  const host = { ...device([current]), phoneReports: true, moreSessions: true as const };
+  const load = jest.fn().mockResolvedValue(undefined);
+  const { tree, words, update, press } = await show([host], jest.fn(), load);
+  try {
+    expect(words()).toContain('Show earlier sessions');
+    expect(load).not.toHaveBeenCalled();
+    await press('Show earlier sessions');
+    expect(load).toHaveBeenCalledWith(host.device);
+    await update([{ ...host, tasks: [current, earlier], moreSessions: undefined }]);
+    expect(words()).toEqual(expect.arrayContaining(['Task current', 'Task earlier']));
+    expect(words()).not.toContain('Show earlier sessions');
+  } finally { await Renderer.act(() => tree.unmount()); }
 });
 
 test('a session row shows its host update time and changes in place on a new snapshot', async () => {

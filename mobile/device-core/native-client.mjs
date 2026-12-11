@@ -43,6 +43,7 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
           ...(phoneReports && typeof report?.agentUsage === 'boolean' ? { agentUsage: report.agentUsage } : {}),
           ...(phoneReports && report?.phoneAccessViaManager ? { phoneAccessViaManager: report.phoneAccessViaManager } : {}),
           ...(phoneReports && report?.chatFollow === true ? { chatFollow: true } : {}),
+          ...(phoneReports && report?.sessionCatalog?.more ? { moreSessions: true } : {}),
           ...(online && state.connection === 'on' && !report ? { tasksPending: true } : {}),
           tasks: online && state.connection === 'on' ? report?.tasks ?? [] : [] }
       }) : []
@@ -78,6 +79,10 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
       await ready
       if (closed) throw new Error('The device connection is closed.')
       return phone.readPhoneReport(device, query, recent)
+    },
+    async loadMoreSessions(device) {
+      await ready
+      if (!closed) await phone.loadMoreSessions(device)
     },
     async readPicture(device, task, picture, signal) {
       await ready

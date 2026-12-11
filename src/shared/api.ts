@@ -289,14 +289,11 @@ export interface TogleApi {
   /** Reach, part of Togle Pro: this device among the person's devices. Only in development runs until reviewed. */
   reachState(): Promise<import('./reach').ReachState>
   reachHostUpdate(device: string, version: string, mode: import('./updates').HostUpdateMode): Promise<void>
-  reachHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<void>
   onReachChanged(cb: () => void): Unsubscribe
   /** The tasks the person's other devices share, by device. */
   reachRemoteTasks(): Promise<import('./reach').DeviceTasks[]>
   reachDeviceNotifications(device: string, on: boolean): Promise<void>
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
-  reachShareSubfolders(on: boolean): Promise<import('./reach').ReachState>
-  reachShareTerminalHistory(on: boolean): Promise<import('./reach').ReachState>
   /** Recent conversation shared by an opted-in computer. */
   reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor,
     since?: import('./phone-report').ChatCursor | null): Promise<import('./reach-timing').SessionReadResult>
@@ -327,8 +324,8 @@ export interface TogleApi {
   reachCancelAdd(): Promise<import('./reach').ReachState>
   reachRemove(device: string): Promise<import('./reach').ReachState>
   /** Whether other devices may act on this computer. */
-  reachActOnThis(on: boolean): Promise<import('./reach').ReachState>
-  reachShareFolder(choose: boolean | 'current', currentFolder?: string): Promise<import('./reach').ReachState>
+  reachShareSessions(on: boolean): Promise<import('./reach').ReachState>
+  reachLoadMoreSessions(device: string): Promise<void>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachChatAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>

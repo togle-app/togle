@@ -12,6 +12,10 @@ import { askChannel, ChannelUnavailable } from '../channel/client'
 import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
 import { runCli } from './togle'
 import { checkHostIsolation } from '../headless/isolation'
+import type { AccountConfig } from '../account-config'
+import { StudioAccount } from '../reach/studio-account'
+
+declare const __TOGLE_ACCOUNT_CONFIG__: AccountConfig | undefined
 
 const data = path.resolve(process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host'))
 const environment = { ...process.env, TOGLE_DATA: data }
@@ -135,17 +139,40 @@ function resumeSetup(): void {
 
 async function joinHost(): Promise<HostStatus | undefined> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) { resumeSetup(); return }
-  say('On the managing computer, open Settings → Devices, show a pairing invitation, and copy it.')
+  const config = typeof __TOGLE_ACCOUNT_CONFIG__ === 'undefined' ? undefined : __TOGLE_ACCOUNT_CONFIG__
+  if (!config) throw new Error('Account sign-in is unavailable in this build. Install the latest Togle Beta host.')
+  // A server needs this sign-in while pairing. After approval it connects with its own device key.
+  const account = new StudioAccount({ ...config, store: { read: async () => null, write: async () => undefined } })
   const prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
   prompt.on('SIGINT', () => prompt.close())
-  process.stdout.write('Paste invitation: ')
-  const invitation = await prompt[Symbol.asyncIterator]().next().finally(() => prompt.close())
-  if (invitation.done || !invitation.value.trim()) return
+  const lines = prompt[Symbol.asyncIterator]()
+  const ask = async (label: string): Promise<string | undefined> => {
+    process.stdout.write(label)
+    const next = await lines.next()
+    return next.done ? undefined : next.value.trim()
+  }
+  let pairing: { invitation: string; user: string; access: string }
+  try {
+    say('Sign in with the same Togle account as the device that will invite this server.')
+    const email = await ask('Togle account email: ')
+    if (!email) return
+    await account.sendCode(email)
+    const code = await ask('Code from your email: ')
+    if (!code) return
+    await account.verify(email, code)
+    say('On a paired device, open Settings → Devices and show an invitation.')
+    const invitation = await ask('Paste invitation: ')
+    if (!invitation) return
+    const access = await account.token()
+    const user = account.who()?.user
+    if (!access || !user) throw new Error('Sign in again to pair this server.')
+    pairing = { invitation, user, access }
+  } finally { prompt.close() }
   const waiting = new AbortController()
   const interrupt = () => waiting.abort()
   process.once('SIGINT', interrupt)
   try {
-    let current = await request<HostStatus>('host-join-invitation', { invitation: invitation.value.trim() }, 40_000)
+    let current = await request<HostStatus>('host-join-invitation', pairing, 40_000)
     say('Approve this server on the managing computer. Ctrl+C cancels pairing.')
     const until = Date.now() + 10 * 60_000
     while (!current.online && Date.now() < until && !waiting.signal.aborted) {

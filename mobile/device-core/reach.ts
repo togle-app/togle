@@ -26,6 +26,7 @@ import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
 import { decodePhoneReport, fillRecentReport, isPhoneReport, recentChatCursor, shouldKeepCachedChatRows, type ChatCursor, type ChatFollowEvent,
   type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../../src/shared/phone-report'
+import { isSessionCatalog, SessionPages } from '../../src/shared/session-pages'
 import { lock, makeIdentity, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from '../../src/main/reach/crypto'
 import { Book, isPass, type BookData } from '../../src/main/reach/book'
 import { CourierError, CourierLink, type LinkAdmission, type LinkOptions } from './link'
@@ -124,8 +125,9 @@ export class Reach extends EventEmitter<{ changed: [] }> {
   private bookVersion = 0
   private savingBook: Promise<void> = Promise.resolve()
   private readonly phoneReads = new Map<string, PhoneRead>()
+  private readonly sessionPages = new SessionPages()
   private sharing?: ReturnType<typeof setTimeout>
-  private invitation?: { room: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
+  private invitation?: { room: string; account: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
   private preparingInvitation?: AbortController
   /** A device being added here: its room, and the exchange once the room is joined. */
   private adding?: { room: string; adding?: Adding; stage: NonNullable<ReachState['adding']>['stage']; candidate?: Candidate; message?: string }
@@ -229,6 +231,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     clearTimeout(this.sharing)
     this.link?.stop()
     this.remote.clear()
+    this.sessionPages.clear()
     this.taskDelivery.clear()
     this.clearTaskSync()
     this.cancelPhoneReads()
@@ -280,16 +283,17 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       const updateRequired = this.deviceSessions?.updateRequired(device)
       if (!updateRequired && !this.receivedReports.has(device)) continue
       const shared = this.remote.get(device)
-      list.push({
+      list.push(this.sessionPages.view({
         device, name: pass.name, role: pass.role, online: !updateRequired && this.online.has(device),
         tasks: shared?.tasks ?? [], at: shared?.at ?? 0,
         ...(updateRequired ? { updateRequired } : {}),
         ...(shared?.canAct === undefined ? {} : { canAct: shared.canAct }),
         ...(shared?.phoneReports ? { phoneReports: true } : {}),
+        ...(shared?.sessionCatalog ? { sessionCatalog: shared.sessionCatalog } : {}),
         ...(typeof shared?.agentUsage === 'boolean' ? { agentUsage: shared.agentUsage } : {}),
         ...(shared?.phoneAccessViaManager ? { phoneAccessViaManager: shared.phoneAccessViaManager } : {}),
         ...(shared?.chatFollow ? { chatFollow: true } : {}),
-      })
+      }))
     }
     return list.sort((a, b) => a.name.localeCompare(b.name))
   }
@@ -322,6 +326,8 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   /** Join using the private invitation displayed on the managing computer. */
   async joinInvitation(value: string): Promise<void> {
+    const account = this.options.account?.who()?.user
+    if (!account) throw new Error('Sign in with the same Togle account as the device that invited you.')
     const code = readCloudflareInvite(value)
     if (!code) throw new Error('Use the pairing invitation shown in Togle on your managing computer.')
     let { identity } = this
@@ -345,7 +351,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       } finally { this.preparingInvitation = undefined }
     }
     const { room, secret } = code
-    const attempt: NonNullable<Reach['invitation']> = { room }
+    const attempt: NonNullable<Reach['invitation']> = { room, account }
     this.invitation = attempt
     if (this.recoveryNotice) this.link.stop()
     const link = this.invitationConnection(attempt, identity)
@@ -385,7 +391,8 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       url: this.options.courier + '/pair', identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       admission: async signal => {
         const token = await this.options.account?.token()
-        if (!token || signal.aborted) throw new Error('Sign in with the managing computer’s Togle account.')
+        if (!token || signal.aborted || this.options.account?.who()?.user !== attempt.account)
+          throw new Error('Sign in with the same Togle account as the device that invited you.')
         return requestCloudflarePair(this.options.courier, attempt.room, identity, 'phone', token, signal)
       }
     })
@@ -778,6 +785,16 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     })
   }
 
+  async loadMoreSessions(device: string): Promise<void> {
+    const query = this.sessionPages.query(this.remote.get(device))
+    if (!query || [...this.phoneReads.values()].some(read => read.device === device && read.query.kind === 'session-page')) return
+    const page = await this.readPhoneReport(device, query)
+    const host = this.remote.get(device)
+    if (!host || page.kind !== 'session-page' || host.sessionCatalog?.id !== query.catalog) return
+    this.sessionPages.append(host, page)
+    this.emit('changed')
+  }
+
   followChat(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined {
     const query = { kind: 'session', task, view: 'chat', longReplies: true } as const
     const token = randomBytes(12).toString('base64url')
@@ -793,8 +810,10 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       this.link.welcome?.connection !== 'on' || (role !== 'computer' && role !== 'server') || !this.online.has(device) ||
       !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return false
     const snapshot = this.remote.get(device)
-    return !!snapshot?.phoneReports && (query.kind === 'usage' || snapshot.tasks.some(task =>
-      task.key === query.task && (task.mine || task.canRead === true)))
+    if (!snapshot?.phoneReports) return false
+    if (query.kind === 'usage') return true
+    if (query.kind === 'session-page') return snapshot.sessionCatalog?.id === query.catalog
+    return this.sessionPages.view(snapshot).tasks.some(task => task.key === query.task && (task.mine || task.canRead === true))
   }
 
   private finishPhoneRead(n: string, report?: PhoneReport, expired = false): void {
@@ -1061,7 +1080,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.invitation = undefined
     clearTimeout(attempt?.timer)
     if (!book || link?.welcome?.owner !== welcome.adder.device || (pairing &&
-        (!credential || credential.account !== this.options.account?.who()?.user ||
+        (!credential || credential.account !== attempt?.account || credential.account !== this.options.account?.who()?.user ||
           this.book?.allowsRecovery(welcome.book, welcome.adder, credential.account, new URL(relayHttp(this.options.courier)).origin, this.now) === false))) {
       link?.say({ t: 'room-close', room })
       pairing?.stop()
@@ -1194,6 +1213,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
           ...(snapshot.deltaBase && taskReportTime(note.at) ? { deltaBase: true } : {}),
           ...(typeof note.canAct === 'boolean' ? { canAct: note.canAct } : {}),
           ...(note.phoneReports === true ? { phoneReports: true } : {}),
+          ...(note.phoneReports === true && isSessionCatalog(note.sessionCatalog) ? { sessionCatalog: note.sessionCatalog } : {}),
           ...(note.phoneReports === true && typeof note.agentUsage === 'boolean' ? { agentUsage: note.agentUsage } : {}),
           ...(note.phoneReports === true && isPhoneAccessLevel(note.phoneAccessViaManager)
             ? { phoneAccessViaManager: note.phoneAccessViaManager } : {}),

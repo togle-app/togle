@@ -20,6 +20,106 @@ const conversations = (tasks, extra = {}) => ({
   ...extra
 })
 
+test('desktop session sharing follows the Agents list across projects and loads earlier sessions in bounded pages', { timeout: 20_000 }, async t => {
+  const notes = observeNotes(t)
+  const held = Promise.withResolvers()
+  let holdFor
+  let delayed
+  const { device, add } = await cloudflareWorld(t, {
+    deliver(box, forward, reply) {
+      const note = notes(box)
+      if (box.to === holdFor && note?.kind === 'phone-report' && note.report?.kind === 'session-page') {
+        delayed = forward
+        held.resolve()
+      } else forward()
+      reply()
+    }
+  })
+  t.after(() => delayed?.())
+  const tasks = new Tasks()
+  const base = tasks.tasks[1]
+  const at = Date.now()
+  const earlier = Array.from({ length: 32 }, (_, index) => ({
+    ...base, key: `claude:older-${index}`, id: `older-${index}`, folder: path.resolve('another-project'),
+    state: 'idle', updatedAt: at - 15 * 86_400_000 - index
+  }))
+  const recent = [
+    { ...base, folder: '' },
+    { ...tasks.tasks[2], folder: path.resolve('another-project') }
+  ]
+  const hidden = ['archived', 'removed'].map(state => ({ ...base, key: `claude:${state}`, folder: path.resolve(state) }))
+  tasks.tasks = [...recent, ...earlier, ...hidden]
+  tasks.groups = { get: () => ({ visibility: { 'claude:archived': 'archived', 'claude:removed': 'removed' } }) }
+  tasks.phone = conversations(tasks, {
+    history: async () => ({ entries: [{ id: 1, at, kind: 'agent', text: 'An earlier conversation' }] })
+  })
+  const host = await device('Sharing computer', 'computer', { account: signedIn('token-all-sessions'), tasks })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the sharing computer')
+  const desktop = await device('Other computer')
+  const phone = await device('Phone', 'phone')
+  await add(host, desktop)
+  await add(host, phone)
+  const hostId = host.state().me.device
+  const view = viewer => viewer.remoteTasks().find(report => report.device === hostId)
+  await host.setShareAllSessions(true)
+  assert.equal(host.state().sharedFolder, undefined)
+  assert.equal(host.state().shareAllSessions, true)
+  for (const viewer of [desktop, phone]) {
+    await until(() => view(viewer)?.sessionCatalog?.more, 'the shared session catalog')
+    assert.deepEqual(view(viewer).tasks.map(task => task.key), recent.map(task => task.key))
+    await viewer.loadMoreSessions(hostId)
+    assert.equal(view(viewer).tasks.length, recent.length + 30)
+    assert.equal(view(viewer).sessionCatalog.more, true)
+  }
+  const older = earlier[0].key
+  assert.equal((await desktop.readSession(hostId, older)).activity[0].text, 'An earlier conversation')
+  assert.equal((await phone.readPhoneReport(hostId, { kind: 'session', task: older })).activity[0].text, 'An earlier conversation')
+  await desktop.loadMoreSessions(hostId)
+  assert.deepEqual(new Set(view(desktop).tasks.map(task => task.key)), new Set([...recent, ...earlier].map(task => task.key)))
+  assert.equal(view(desktop).sessionCatalog.more, false)
+
+  holdFor = phone.state().me.device
+  const loading = assert.rejects(phone.loadMoreSessions(hostId), /unavailable/i)
+  await held.promise
+  await host.setShareAllSessions(false)
+  await until(() => view(phone)?.phoneReports !== true && view(phone)?.tasks.length === 0, 'the stopped sharing update')
+  await loading
+  delayed()
+  delayed = undefined
+  await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: older }), /unavailable/i)
+  assert.equal(view(phone).sessionCatalog, undefined)
+})
+
+test('enabling one device on a paused desktop keeps the other devices view-only', async t => {
+  const { device, add } = await cloudflareWorld(t)
+  const tasks = new Tasks()
+  tasks.phone = conversations(tasks)
+  const host = await device('Previously paused computer', 'computer', { account: signedIn('token-control-migration'), tasks })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the managing computer')
+  await host.setShareAllSessions(true)
+  const laptop = await device('Laptop')
+  const spare = await device('Spare computer')
+  await add(host, laptop, true)
+  await add(host, spare, true)
+  await host.setActOnThis(true)
+  await host.setActOnThis(false)
+  const setting = peer => host.state().devices.find(device => device.device === peer.state().me.device).remoteControl
+  assert.equal(setting(laptop), false)
+  assert.equal(setting(spare), false)
+  await host.setControlAccess(laptop.state().me.device, true, true)
+  assert.equal(setting(laptop), true)
+  assert.equal(setting(spare), false)
+  const id = host.state().me.device
+  const task = tasks.tasks[0].key
+  await until(() => laptop.remoteTasks().find(host => host.device === id)?.canAct, 'the new per-device grant')
+  await until(() => spare.remoteTasks().some(host => host.device === id && host.online && host.canAct === false), 'the spare computer’s view-only report')
+  await assert.rejects(spare.act(id, { what: 'stop', task }), /view.only/i)
+  await laptop.act(id, { what: 'stop', task })
+  assert.deepEqual(tasks.done, [['stop', task]])
+})
+
 test('paired computers control each other and phones can answer a current Codex choice in the shared folder', async t => {
   const { device, add } = await cloudflareWorld(t)
   const tasks = new Tasks()

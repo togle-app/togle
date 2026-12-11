@@ -2303,6 +2303,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
 }) {
   const [menu, setMenu] = useState<{ at: Point; group?: string; task?: string }>()
   const [editing, setEditing] = useState<RemoteTaskGroup>()
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
   const foldKey = `device:${device.device}`
   const isFolded = folded.has(foldKey)
   const listId = `device-tasks-${device.device}`
@@ -2363,7 +2364,14 @@ function RemoteDeviceGroups({ device, now, selected, connected, folded, toggleFo
               </div> : <p className="group-empty">No tasks in this group yet.</p>}
             </TaskGroupCard>
           })}
-        </div> : !device.updateRequired && <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
+        </div> : !device.updateRequired && !device.sessionCatalog?.more && <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
+        {reachable && device.sessionCatalog?.more && <button className="link task-earlier-toggle" type="button" disabled={loadingEarlier}
+          onClick={() => {
+            setLoadingEarlier(true)
+            void api.reachLoadMoreSessions(device.device).catch(error => problem(errorText(error))).finally(() => setLoadingEarlier(false))
+          }}>
+          {loadingEarlier ? 'Loading…' : 'Show earlier sessions'}
+        </button>}
         </>}
       </div>
       {canArrange && menu && !!menuItems.length && <PointMenu at={menu.at} label={chosenTask ? `Move ${chosenTask.title}` : `Change ${chosenGroup?.name}`}

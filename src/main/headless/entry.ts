@@ -165,7 +165,12 @@ async function serve(shutdown: AbortController): Promise<void> {
       },
       'host-join-invitation': async body => {
         const host = running().reach
-        await host.joinInvitation(word(request(body).invitation, 'the invitation', 1200))
+        const { invitation, user, access } = request(body)
+        if (typeof user !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(user) ||
+            typeof access !== 'string' || !/^[A-Za-z0-9_.-]{20,4096}$/.test(access)) {
+          throw new Error('Sign in with the same Togle account before pairing this server.')
+        }
+        await host.joinInvitation(word(invitation, 'the invitation', 1200), { who: () => ({ user }), token: async () => access })
         return statusOf(host)
       },
       'host-cancel-invitation': async () => { running().reach.cancelInvitation(); return {} },

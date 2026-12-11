@@ -196,6 +196,8 @@ export interface DeviceTasks {
   chatFollow?: true
   /** An opted-in host shares recent conversations with paired computers. */
   desktopReports?: boolean
+  /** A desktop sharing its full session list can supply earlier rows on request. */
+  sessionCatalog?: import('./session-pages').SessionCatalog
   attachments?: boolean
   fileActions?: boolean
   /** Whether this host shares provider-wide usage with this reader. */
@@ -246,6 +248,7 @@ export interface ReachState {
   needsInvitation?: boolean
   joiningInvitation?: boolean
   waitingForRecovery?: boolean
+  shareAllSessions?: true
   sharedFolder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean

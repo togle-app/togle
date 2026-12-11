@@ -48,6 +48,7 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
       if (request.url === '/v1/invitations/admission' && enroll) {
         const invite = invitations.get(body.invitation)
         assert.ok(invite)
+        if (!who || who !== invite.account) return response.writeHead(403).end()
         const { guest, at, signature } = body
         assert.ok(signed(guest.sign, 'togle-courier-invitation-proof-v1\n' +
           JSON.stringify({ origin, invitation: body.invitation, guest, at }), signature))
@@ -164,7 +165,7 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
             if (enroll && frame.t === 'invite-open') {
               const room = randomBytes(16).toString('base64url') + '.' + 's'.repeat(86)
               const expiresAt = now() + 60_000
-              invitations.set(room, { opener: ws, inviter: member.device, owner: member.owner, session: frame.session, expiresAt })
+              invitations.set(room, { opener: ws, inviter: member.device, owner: member.owner, account: member.account, session: frame.session, expiresAt })
               send({ t: 'ok', id: frame.id, room, expiresAt })
               return
             }

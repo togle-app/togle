@@ -5,12 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { rolldown } from 'rolldown'
 import { installers, pinnedReleaseKey } from './release-key.mjs'
+import { accountConfig } from '../src/main/account-config.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
 const require = createRequire(import.meta.url)
 const { version } = require('../package.json')
 const [directory = 'dist', ...options] = process.argv.slice(2)
 const localTest = options.includes('--local-test')
+const account = accountConfig(process.env.TOGLE_ACCOUNT_SUPABASE_URL, process.env.TOGLE_ACCOUNT_SUPABASE_KEY, localTest)
+if (!localTest && !account) throw new Error('Set the Togle account URL and publishable key for Linux host pairing.')
 if (options.some(option => option !== '--local-test')) throw new Error('Usage: node scripts/build-headless.mjs [output] [--local-test]')
 if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) {
   throw new Error('Build the Togle host on Linux x64 or Linux arm64, with Node and native node-pty installed.')
@@ -33,6 +36,7 @@ try {
     resolve: { alias: { '@shared': path.join(root, 'src/shared') } },
     transform: {
       define: {
+        __TOGLE_ACCOUNT_CONFIG__: account ? JSON.stringify(account) : 'undefined',
         __TOGLE_RELEASE_CHANNEL__: JSON.stringify('beta'),
         __TOGLE_HEADLESS_DEV__: JSON.stringify(localTest),
         __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: JSON.stringify(!localTest),

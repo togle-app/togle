@@ -195,7 +195,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
 
 type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string }; external?: true }
 
-export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: PhoneQuery, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
+export async function phoneReport(source: PhoneReportSources, tasks: TaskView[], query: Exclude<PhoneQuery, { kind: 'session-page' }>, includeQueue = false, accountUsage = false, includeTerminalHistory = false, desktop = false, installed: { runner: string; name: string }[] = [], picture?: (source: PictureSource) => string): Promise<BuiltReport | undefined> {
   if (query.kind === 'usage') {
     if (!accountUsage) return { report: { kind: 'usage', agents: [] } }
     const active = new Map(tasks.map(task => [task.runner, task.agent || task.runner]))

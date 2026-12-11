@@ -40,6 +40,7 @@ export type Device = {
   agentUsage?: boolean;
   phoneAccessViaManager?: PhoneAccessLevel;
   chatFollow?: true;
+  moreSessions?: true;
   /** The device is online, but has not supplied this connection's first task list. */
   tasksPending?: boolean;
   tasks: Task[];
@@ -90,6 +91,7 @@ export type PhoneClient = {
   refreshSessions?(scheduled?: boolean): void;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
+  loadMoreSessions?(device: string): Promise<void>;
   readPicture?(device: string, task: string, picture: string, signal?: AbortSignal): Promise<string | null>;
   followChat?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
   canQueueReply?(device: string, task: string): boolean;

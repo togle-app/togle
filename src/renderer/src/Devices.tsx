@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
-import { Field, FormOver, openedInView, Row, Section, Toggle, useOneOpen } from './Rows'
+import { Field, FormOver, openedInView, Row, Section, useOneOpen } from './Rows'
 import { keepAnswer, keptAnswer } from './kept'
 
 // Settings → Devices: view and manage the devices connected through Togle Pro.
@@ -140,55 +140,20 @@ function JoinByInvitation({ reach, busy, run }: PartProps) {
   )
 }
 
-function sharesRecentSessions(reach: ReachState): boolean {
-  return !!reach.sharedFolder && reach.shareSubfolders === true && reach.shareTerminalHistory === true
-}
-
-function ShareSessionsButton({ reach, busy, run }: PartProps) {
-  const folder = reach.sharedFolder
-  const ready = sharesRecentSessions(reach)
-  const current = folder && !ready
-  return (
-    <button className="small" disabled={!!busy} onClick={() => void run(current ? 'share-current' : 'folder', () =>
-      current ? api.reachShareFolder('current', folder) : api.reachShareFolder(true))}>
-      {busy === 'share-current' ? 'Sharing…' : busy === 'folder' ? 'Opening…' : ready ? 'Change folder' : 'Share sessions'}
-    </button>
-  )
-}
-
 function SessionSharing({ reach, busy, run }: PartProps) {
-  const folder = reach.sharedFolder
-  const ready = sharesRecentSessions(reach)
+  const sharing = reach.shareAllSessions || !!reach.sharedFolder
   return (
-    <>
-      <Row label={false} className="reach-sharing" name="Sessions from this computer" note={folder ? (
-        <>
-          <span className="free-text">{folder}</span><br />
-          {reach.shareTerminalHistory ? 'Recent Togle and terminal conversations' : 'Recent Togle-managed sessions'}
-          {reach.shareSubfolders ? ' in this folder and its subfolders.' : ' in this folder.'}
-          {!ready && <> <strong>Share sessions</strong> includes terminal conversations and subfolders.</>}
-        </>
-      ) : 'Share recent conversations in a project folder and its subfolders, including conversations started in a terminal.'}>
-        <div className="row">
-          <ShareSessionsButton reach={reach} busy={busy} run={run} />
-          {folder && <button className="ghost small" disabled={!!busy} onClick={() => void run('stop-sharing', () => api.reachShareFolder(false))}>Stop sharing</button>}
-        </div>
-      </Row>
-      {folder && (
-        <details className="more">
-          <summary>Sharing options</summary>
-          <Toggle name="Include subfolders"
-            note="Share sessions in subfolders and let desktops with Terminal access choose or create folders inside this project."
-            checked={reach.shareSubfolders === true} disabled={!!busy} onChange={on => void run('subfolders', () => api.reachShareSubfolders(on))} />
-          <Toggle name="Include terminal conversations"
-            note="Let paired devices read recent conversations started outside Togle in the shared folder."
-            checked={reach.shareTerminalHistory === true} disabled={!!busy} onChange={on => void run('terminal-history', () => api.reachShareTerminalHistory(on))} />
-          {!ready && <Row label={false} name="Shared folder">
-            <button className="ghost small" disabled={!!busy} onClick={() => void run('folder', () => api.reachShareFolder(true))}>Change folder</button>
-          </Row>}
-        </details>
-      )}
-    </>
+    <Row label={false} className="reach-sharing" name="Sessions from this computer"
+      note={reach.shareAllSessions ? 'Paired devices can view the sessions shown in Agents.'
+        : reach.sharedFolder ? 'One project is shared. Share every project in Agents with the same device permissions.'
+        : 'Share the sessions shown in Agents. Each device’s permissions apply.'}>
+      <div className="row">
+        {!reach.shareAllSessions && <button className="small" disabled={!!busy} onClick={() => void run('share', () => api.reachShareSessions(true))}>
+          {busy === 'share' ? 'Sharing…' : 'Share sessions'}
+        </button>}
+        {sharing && <button className="ghost small" disabled={!!busy} onClick={() => void run('stop-sharing', () => api.reachShareSessions(false))}>Stop sharing</button>}
+      </div>
+    </Row>
   )
 }
 
@@ -265,8 +230,8 @@ function Member({ reach, busy, run }: PartProps) {
             </label>
           )}
           {!device.me && device.role === 'computer' && reach.terminalPeers && (
-            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!reach.actOnThis || !reach.sharedFolder || !device.remoteControl))}
-              title={device.remoteControl ? 'Lets this desktop start tasks in the shared folder, use agent terminals, and approve supported requests.' : 'Enable Remote control for this desktop first.'}
+            <button className="quiet-action" disabled={!!busy || (!reach.terminalPeers.includes(device.device) && (!(reach.shareAllSessions || reach.sharedFolder) || !device.remoteControl))}
+              title={device.remoteControl ? 'Lets this desktop start tasks and use agent terminals in the work folder.' : 'Enable Remote control for this desktop first.'}
               onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !reach.terminalPeers?.includes(device.device)))}>
               {reach.terminalPeers.includes(device.device) ? 'Revoke Terminal access' : 'Allow remote Terminal'}
             </button>
@@ -289,10 +254,6 @@ function Member({ reach, busy, run }: PartProps) {
         )}
         </Fragment>
       ))}
-      {reach.devices.filter(device => (device.me || manages) && device.phoneAccess?.length).map(host => (
-        <HostPhoneControls key={host.device} host={host} reach={reach} busy={busy} run={run} />
-      ))}
-      <Toggle name="Other devices may act on this computer" note="Only devices you allow can act here. Turn this off to make shared sessions view-only for all devices." checked={reach.actOnThis} disabled={!!busy} onChange={(on) => void run('act', () => api.reachActOnThis(on))} />
       {(manages || reach.canPairDevices) && <AddDevice reach={reach} busy={busy} run={run} />}
       {manages && reach.account && <SaveRecoveryKey key={reach.me?.device} reach={reach} busy={busy} run={run} />}
       {!!reach.acted.length && (
@@ -306,32 +267,6 @@ function Member({ reach, busy, run }: PartProps) {
         </Row>
       )}
     </>
-  )
-}
-
-function HostPhoneControls({ host, reach, busy, run }: PartProps & { host: ReachDevice }) {
-  const phones = host.phoneAccess?.flatMap(item => {
-    const phone = reach.devices.find(device => device.device === item.device && device.role === 'phone')
-    return phone ? [{ ...item, name: phone.name }] : []
-  })
-  if (!phones?.length) return null
-  return (
-    <details className="more reach-host-phone-access">
-      <summary>Phone access on {host.name}</summary>
-      {phones.map(({ device, name, access }) => (
-        <Row key={device} label={false} name={name}
-          note={access === 'chat'
-            ? host.me && !reach.actOnThis ? 'Approved for Chat and task controls. Remote actions are paused here.' : 'Can reply, answer questions and stop shared tasks.'
-            : access === 'control' ? 'Task controls allowed.' : 'View only.'}>
-          <div className="row">
-            {access !== 'chat' && <button className="small" disabled={!!busy || !host.online}
-              onClick={() => void run('host-phone-access', () => api.reachHostPhoneAccess(host.device, device, true))}>Allow replies and task controls</button>}
-            {access !== 'view' && <button className="ghost small" disabled={!!busy || !host.online}
-              onClick={() => void run('host-phone-access', () => api.reachHostPhoneAccess(host.device, device, false))}>Make view only</button>}
-          </div>
-        </Row>
-      ))}
-    </details>
   )
 }
 
@@ -491,7 +426,6 @@ function AddDevice({ reach, busy, run }: PartProps) {
   }
   const cancel = (): void => { if (adding) void run('cancel-add', () => api.reachCancelAdd()) }
   if (reach.invite) return <PairingInvite key={reach.invite.code} invite={reach.invite} busy={!!busy} cancel={cancel} />
-  const shareAfterPairing = adding?.stage === 'added' && adding.role === 'phone' && !sharesRecentSessions(reach)
   return (
     <>
       <Row label={false} name="Add a device" note={adding?.stage === 'added' ? `${adding.name} was added.${adding.message ? ` ${adding.message}` : ''}` : adding?.stage === 'failed' ? adding.message : 'Create an invitation for your phone, computer, or server.'}>
@@ -499,14 +433,6 @@ function AddDevice({ reach, busy, run }: PartProps) {
           <button className="small" disabled={!!busy || reach.connection !== 'on' || reach.link !== 'member'} onClick={() => void run('invite', () => api.reachInvite())}>Show invitation</button>
         </div>
       </Row>
-      {shareAfterPairing && (
-        <Row label={false} className="reach-pairing-share" name="See this computer’s sessions on your phone"
-          note={reach.sharedFolder ? (
-            <>Share recent conversations in <span className="free-text">{reach.sharedFolder}</span> and its subfolders, including terminal conversations.</>
-          ) : 'Choose a project folder to share recent conversations in it and its subfolders.'}>
-          <ShareSessionsButton reach={reach} busy={busy} run={run} />
-        </Row>
-      )}
     </>
   )
 }

@@ -12,7 +12,7 @@ In-app updates and command-line installs require `togle-update.json` and `togle-
 
 ## Togle account sign-in and the Pro waitlist
 
-Build each desktop installer with `TOGLE_ACCOUNT_SUPABASE_URL` and `TOGLE_ACCOUNT_SUPABASE_KEY` set to the shared Studio account project's HTTPS origin and public publishable key (or legacy anon key). The main-process build embeds these values. An unconfigured build supports local work and shows that account sign-in is unavailable. Set both values before publishing a release that advertises sign-in.
+Build each desktop installer and Linux host archive with `TOGLE_ACCOUNT_SUPABASE_URL` and `TOGLE_ACCOUNT_SUPABASE_KEY` set to the shared account project's HTTPS origin and publishable key or legacy anon key. These public values let the app sign in and pair using the same account. An unconfigured desktop build supports local work. Release the sign-in-capable Linux host before enforcing account sign-in for server invitations on the relay. Already paired hosts reconnect using their device keys.
 
 On that project, configure email OTP, allow the redirect URL `https://togle.app`, and install the shared Togle confirmation and sign-in email templates. The desktop asks for this redirect to select its code-only email. Apply the authenticated `my_pro_waitlist`, `join_pro_waitlist` and `leave_pro_waitlist` RPCs. Verify a fresh sign-in, joining, leaving and sign-out in Settings → Accounts. The account service is independent of the development courier.
 

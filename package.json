@@ -25,7 +25,7 @@
     "dev": "electron-vite dev --watch",
     "clean": "node scripts/build.cjs clean --all",
     "build": "node scripts/build.cjs build",
-    "build:linux-host": "node scripts/build-headless.mjs",
+    "build:linux-host": "node --experimental-strip-types scripts/build-headless.mjs",
     "start": "electron-vite preview",
     "open": "node scripts/open-app.cjs",
     "pack": "node scripts/build.cjs package --dir",

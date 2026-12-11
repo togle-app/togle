@@ -119,11 +119,8 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     if (mode !== 'now' && mode !== 'when-idle') throw new Error('Choose how to update the host.')
     return reach.updateHost(text(device, 'The device', 40), text(version, 'The version', 80), mode)
   })
-  handle('reach:host-phone-access', (host, phone, allow) => {
-    if (typeof allow !== 'boolean') throw new Error('Choose whether this phone can reply and control tasks.')
-    return reach.setHostPhoneAccess(text(host, 'The host', 40), text(phone, 'The phone', 40), allow)
-  })
   handle('reach:remote-tasks', () => reach.remoteTasks())
+  handle('reach:more-sessions', device => reach.loadMoreSessions(text(device, 'The device', 22)))
   handle('reach:device-notifications', async (device, on) => {
     if (typeof on !== 'boolean') throw new Error('Choose whether to show notifications for this device.')
     await reach.setDeviceNotifications(text(device, 'The device', 22), on)
@@ -180,7 +177,6 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   handle('reach:cancel-add', () => { reach.cancelAdd(); return reach.state() })
   handle('reach:remove', async (device) => { await reach.remove(text(device, 'The device', 40)); return reach.state() })
-  handle('reach:act-on-this', async (on) => { await reach.setActOnThis(on === true); return reach.state() })
   handle('reach:chat-access', async (device, allow) => {
     if (typeof allow !== 'boolean') throw new Error('Choose whether to allow Chat replies.')
     await reach.setChatAccess(text(device, 'The device', 40), allow)
@@ -188,7 +184,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   })
   handle('reach:control-access', async (device, allow) => {
     if (typeof allow !== 'boolean') throw new Error('Choose whether to allow remote control.')
-    await reach.setControlAccess(text(device, 'The device', 40), allow)
+    await reach.setControlAccess(text(device, 'The device', 40), allow, true)
     return reach.state()
   })
   handle('reach:usage-access', async (device, allow) => {
@@ -200,6 +196,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
     if (!peer || typeof allow !== 'boolean') throw new Error('Choose a paired desktop.')
+    let workFolder: string | undefined
     if (allow) {
       const options = {
         type: 'warning' as const, title: 'Allow remote Terminal?', message: `Allow remote Terminal from ${peer.name}?`,
@@ -209,47 +206,23 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       const parent = BrowserWindow.getFocusedWindow()
       const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
       if (answer.response !== 1) return reach.state()
+      if (reach.state().shareAllSessions && !reach.state().sharedFolder) {
+        const pick = { title: 'Choose a work folder for remote Terminal', buttonLabel: 'Use folder', properties: ['openDirectory'] as ['openDirectory'] }
+        const selected = await (parent ? dialog.showOpenDialog(parent, pick) : dialog.showOpenDialog(pick))
+        if (selected.canceled || !selected.filePaths[0]) return reach.state()
+        workFolder = await realpath(selected.filePaths[0])
+      }
     }
-    await reach.setTerminalAccess(target, allow)
+    await reach.setTerminalAccess(target, allow, workFolder)
     return reach.state()
   })
   handle('reach:terminal', (device, request) => {
     if (!terminalRequest(request)) throw new Error('Invalid terminal request.')
     return reach.remoteTerminal(text(device, 'The host', 40), request)
   })
-  handle('reach:share-folder', async (choose, currentFolder) => {
-    if (choose === false) await reach.setSharedFolder(null)
-    else if (choose === 'current') {
-      if (typeof currentFolder !== 'string') throw new Error('Choose a shared folder first.')
-      await reach.shareRecentSessions(currentFolder, true)
-    }
-    else {
-      const { sharedFolder, shareSubfolders, shareTerminalHistory } = reach.state()
-      const options = {
-        title: 'Choose a project folder to share', buttonLabel: 'Share sessions',
-        ...(sharedFolder ? { defaultPath: sharedFolder } : {}),
-        properties: ['openDirectory'] as ['openDirectory']
-      }
-      const parent = BrowserWindow.getFocusedWindow()
-      const selected = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options))
-      if (!selected.canceled && selected.filePaths[0]) {
-        const folder = await realpath(selected.filePaths[0])
-        if (sharedFolder) await reach.setSharedFolder(folder, { includeSubfolders: shareSubfolders, includeTerminalHistory: shareTerminalHistory })
-        else await reach.shareRecentSessions(folder)
-      }
-    }
-    return reach.state()
-  })
-  handle('reach:share-subfolders', async on => {
-    const folder = reach.state().sharedFolder
-    if (typeof on !== 'boolean' || !folder) throw new Error('Choose a shared folder first.')
-    await reach.setSharedFolder(folder, { includeSubfolders: on })
-    return reach.state()
-  })
-  handle('reach:share-terminal-history', async on => {
-    const { sharedFolder, shareSubfolders } = reach.state()
-    if (typeof on !== 'boolean' || !sharedFolder) throw new Error('Choose a shared folder first.')
-    await reach.setSharedFolder(sharedFolder, { includeSubfolders: shareSubfolders, includeTerminalHistory: on })
+  handle('reach:share-sessions', async on => {
+    if (typeof on !== 'boolean') throw new Error('Choose whether to share sessions.')
+    await reach.setShareAllSessions(on)
     return reach.state()
   })
   handle('reach:act', async (device, act) => {

@@ -199,6 +199,10 @@ export function Workspace({
     [kept],
   );
 
+  const loadMoreSessions = useCallback(async (device: string) => {
+    await client.current?.loadMoreSessions?.(device);
+  }, []);
+
   useEffect(() => {
     // Only this client's authorized snapshots can seed an offline view. A fresh
     // authoritative list replaces it, including an empty list or a removed peer.
@@ -680,6 +684,7 @@ export function Workspace({
             devices={devices}
             active={tab === 'Agents' && !activeSession}
             loadReport={loadReport}
+            loadMoreSessions={loadMoreSessions}
             notice={(
               <>
                 {notice}

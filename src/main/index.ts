@@ -2217,7 +2217,7 @@ if (process.argv.includes('--togle-hook')) {
         get: () => runnerGroups.get(),
         change: change => {
           const result = runnerGroups.change(change)
-          reach?.tasksChanged()
+          reach?.tasksChanged(change.kind === 'session-visibility')
           return result
         }
       },

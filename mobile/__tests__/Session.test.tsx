@@ -421,7 +421,7 @@ describe('a session this phone cannot answer or write to', () => {
     const off = await open({ task: working, canReply: false });
     expect(off.words()).toContain('Phone replies are off');
     expect(off.words()).toContain(
-      'Allow Remote control and Chat replies for this phone on Build server.',
+      'On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.',
     );
     await Renderer.act(() => off.tree.unmount());
 
@@ -475,30 +475,33 @@ describe('a session this phone cannot answer or write to', () => {
     await Renderer.act(() => tree.unmount());
   });
 
-  test.each<Device['role']>(['computer', 'server'])('directs %s reply approval to the managing computer', async role => {
+  test.each<Device['role']>(['computer', 'server'])('shows where to grant replies for a %s session', async role => {
     const working: Task = { ...task, state: 'working' };
     const { tree, words } = await open({
       host: { ...host, role, phoneAccessViaManager: 'control', tasks: [working] },
       task: working,
+      canReply: false,
     });
     try {
       expect(words()).toContain('Phone replies are off');
-      expect(words()).toContain('On your managing PC or Mac, open Togle → Settings → Devices → Phone access on Build server.');
+      expect(words()).toContain(role === 'computer'
+        ? 'On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.'
+        : 'Ask the device that manages Build server to share Chat and task controls with this phone.');
     } finally {
       await Renderer.act(() => tree.unmount());
     }
   });
 
-  test('shows why the reply box is unavailable when an approved desktop pauses remote actions', async () => {
+  test('keeps the device permission instructions for a phone that previously held Chat access', async () => {
     const working: Task = { ...task, state: 'working' };
     const { tree, words } = await open({
-      host: { ...host, canAct: false, phoneAccessViaManager: 'chat', tasks: [working] },
+      host: { ...host, role: 'computer', canAct: false, phoneAccessViaManager: 'chat', tasks: [working] },
       task: working,
       canReply: false,
     });
     try {
-      expect(words()).toContain('Remote actions are paused');
-      expect(words()).toContain('Turn on Other devices may act on this computer in Togle’s Devices settings on Build server.');
+      expect(words()).toContain('Phone replies are off');
+      expect(words()).toContain('On Build server, open Togle → Settings → Devices and turn on Remote control and Chat replies for this phone.');
     } finally {
       await Renderer.act(() => tree.unmount());
     }

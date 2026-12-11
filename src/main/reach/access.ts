@@ -1,6 +1,6 @@
 // Who may do what on this host: what each of the person's other devices may see here and do here.
 //
-// A host is a computer or a server that runs agents. It shares the sessions of one folder, and gives every other device
+// A host is a computer or a server that runs agents. It shares its sessions, and gives every other device
 // as much as the person granted that device on this host:
 //
 //   view       the list of the shared sessions             every paired computer and phone
@@ -53,6 +53,7 @@ export interface HostFacts {
   readonly accountPaused: boolean
   readonly connection: string | undefined
   readonly actOnThis: boolean
+  readonly sharesAllSessions?: boolean
   readonly sharedFolder: string | undefined
   readonly shareTerminalSessions: boolean
   readonly terminalHistoryScope: string | null | undefined
@@ -69,7 +70,7 @@ export class HostAccess {
 
   // ---- What this host shares at all -----------------------------------------------------------------------------------
 
-  /** The folder whose sessions are shared: the one chosen in Devices. */
+  /** The work folder for Terminal and new tasks. Older sharing settings also use it to limit the session list. */
   sharingFolder(): string | undefined {
     return this.host.sharedFolder
   }
@@ -80,8 +81,8 @@ export class HostAccess {
 
   /** Recent conversations of terminal sessions are shared too. On a computer that choice counts for the pairing it was made in. */
   get shareTerminalHistory(): boolean {
-    return this.host.terminalHistoryScope !== undefined &&
-      (this.options.kind === 'server' || this.host.terminalHistoryScope === this.host.deviceAccessScope)
+    return this.host.sharesAllSessions === true || (this.host.terminalHistoryScope !== undefined &&
+      (this.options.kind === 'server' || this.host.terminalHistoryScope === this.host.deviceAccessScope))
   }
 
   /** This host shares conversations with a device of that kind, and its agents can report them. Never with a server. */
@@ -89,14 +90,14 @@ export class HostAccess {
     return (role === 'computer' || role === 'phone') && this.options.kind !== 'phone' && !!this.options.tasks?.phone
   }
 
-  /** Conversations of the shared folder go to devices of that kind. */
+  /** Conversations go to devices of that kind when the host has enabled sharing. */
   sharesConversationsWith(role: DeviceKind): boolean {
-    return this.conversationsOn(role) && this.sharesFolder()
+    return this.conversationsOn(role) && (this.host.sharesAllSessions === true || this.sharesFolder())
   }
 
   /** This host takes an answer to an agent's question from another device. */
   takesAnswers(): boolean {
-    return this.options.kind !== 'phone' && this.host.actOnThis && this.sharesFolder()
+    return this.options.kind !== 'phone' && this.host.actOnThis && (this.host.sharesAllSessions === true || this.sharesFolder())
   }
 
   /** This host takes messages into its sessions from another device. */

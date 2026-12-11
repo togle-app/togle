@@ -1588,7 +1588,7 @@ test('a shared-access invitation works across desktop, Android, and a Linux host
     await from.reach.openInvite()
     const invitation = from.reach.state().invite
     assert.ok(invitation)
-    await next.reach.joinInvitation(invitation.code)
+    await next.reach.joinInvitation(invitation.code, accountOptions)
     await until(() => from.reach.state().adding?.stage === 'confirm', 'the invited device to be reviewed')
     assert.equal(from.reach.state().adding.device, next.device)
   }

@@ -28,6 +28,7 @@ type Props = {
   devices: Device[];
   active: boolean;
   loadReport: LoadReport;
+  loadMoreSessions?(device: string): Promise<void>;
   notice?: React.ReactNode;
   /** The line under the heading while no computer is listed. */
   hint?: string;
@@ -45,6 +46,7 @@ export function Agents({
   devices,
   active,
   loadReport,
+  loadMoreSessions,
   notice,
   hint,
   kept,
@@ -118,6 +120,7 @@ export function Agents({
       stackStatus={stackStatus}
       folded={folded}
       toggle={toggle}
+      loadMore={visibleFilter === 'all' && loadMoreSessions ? () => loadMoreSessions(device.device) : undefined}
       onPeek={onPeek && (task => onPeek(device, task))}
       onOpen={task => onOpen(device, task)}
     />
@@ -362,6 +365,7 @@ function DeviceCard({
   stackStatus,
   folded,
   toggle,
+  loadMore,
   onPeek,
   onOpen,
 }: {
@@ -372,10 +376,21 @@ function DeviceCard({
   stackStatus: boolean;
   folded: Record<string, boolean>;
   toggle(key: string): void;
+  loadMore?(): Promise<void>;
   onPeek?(task: Task): void;
   onOpen(task: Task): void;
 }) {
   const { s, colors } = useTheme();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState(false);
+  const showEarlier = async (): Promise<void> => {
+    if (!loadMore || loadingMore) return;
+    setLoadingMore(true);
+    setMoreError(false);
+    try { await loadMore(); }
+    catch { setMoreError(true); }
+    finally { setLoadingMore(false); }
+  };
   const deviceKey = JSON.stringify([device.device]);
   const expanded = !folded[deviceKey];
   const canPreview = active && expanded && device.online && !!onPeek;
@@ -405,8 +420,8 @@ function DeviceCard({
   const noSessions = server
     ? device.phoneReports ? 'No recent sessions shared.' : 'Finish setup in the server terminal to share a project folder.'
     : device.phoneReports
-    ? 'No recent sessions shared. Check the shared folder in Togle’s Devices settings on this computer.'
-    : 'On this computer, open Togle → Settings → Devices and share a project folder.';
+    ? 'No recent sessions shared.'
+    : 'Open Togle → Settings → Devices on this computer and choose Share sessions.';
   const [ink, fill] = !device.online
     ? [colors.muted, colors.raised]
     : server
@@ -530,7 +545,7 @@ function DeviceCard({
               </React.Fragment>
             );
           })
-        ) : (
+        ) : device.moreSessions ? null : (
           <Text style={[s.secondary, s.divider, styles.none]}>
             {device.updateRequired
               ? deviceUpdateInstructions(device.role)
@@ -541,6 +556,13 @@ function DeviceCard({
               : 'Shared sessions appear when this device is online.'}
           </Text>
         ))}
+      {expanded && device.online && device.moreSessions && loadMore && (
+        <View style={[s.divider, styles.moreSessions]}>
+          <Button title={loadingMore ? 'Loading…' : 'Show earlier sessions'} link
+            disabled={loadingMore} onPress={showEarlier} />
+          {moreError && <Text accessibilityRole="alert" style={s.secondary}>Couldn’t load earlier sessions. Try again.</Text>}
+        </View>
+      )}
       {expanded && server && device.updateRequired && (
         <Text
           accessibilityRole="link"
@@ -555,6 +577,7 @@ function DeviceCard({
 }
 
 const styles = StyleSheet.create({
+  moreSessions: { paddingHorizontal: 12, paddingVertical: 6 },
   heading: { gap: 7, marginBottom: 8 },
   usage: { borderRadius: 8 },
   usageHeading: {

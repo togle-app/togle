@@ -25,6 +25,7 @@ import { REQUEST_TIME_ERROR, requestIsFresh } from '@shared/reach-time'
 import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, matchesHistoryPage, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
+import { isSessionCatalog, isSessionPage, SESSION_PAGE_SIZE, sessionOrder, SessionPages, type SessionPageQuery } from '@shared/session-pages'
 import { phoneContinueToken, remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { isPhoneAccessLevel, type HostPhoneAccess } from '@shared/reach'
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
@@ -43,7 +44,7 @@ import { chatReadOptions } from '@shared/chat-cursor-token'
 import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
 import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
-import { answerableQuestion, canMessageFromPhone, hideSecrets, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, shareTasks } from './share'
+import { answerableQuestion, canMessageFromPhone, hideSecrets, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, shareTask } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, isCloudflareInvite, publicDeviceKeys, readCloudflareInvite, readServerRegistration, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
@@ -120,6 +121,7 @@ export interface ReachOptions {
 type CheckStart = { what: 'check-start'; id: string; token: string }
 type UpdateHost = { what: 'update-host'; version: string; mode: HostUpdateMode }
 type SetHostPhoneAccess = { what: 'host-phone-access'; phone: string; allow: boolean }
+type PairingAccount = { who(): { user: string } | undefined; token(): Promise<string | undefined> }
 type AttachmentData = string | Buffer
 type DeviceAction = RemoteAct | RemoteStart | CheckStart | UpdateHost | SetHostPhoneAccess | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
 type Note = DeviceNote<BookData, DeviceAction, ActResult>
@@ -178,7 +180,7 @@ type RunningStart = {
 }
 type FolderReview = { folder: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
-type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
+type SharingSettings = { actOnThis?: boolean; allSessionsScope?: string | null; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
 
 /** The times of joining a saved list keeps for its devices, when what was saved is such a record. */
 function joinedTimes(value: unknown): Record<string, number> | undefined {
@@ -277,13 +279,14 @@ export class Reach extends EventEmitter<{
   private acceptingRecovery = false
   private readonly returningDevices = new Map<string, Pass>()
   private reviewingRecovery?: AbortController
-  private joiningInvite?: { link: CourierLink; room: string; timer: ReturnType<typeof setTimeout>; joining?: Joining; committing?: boolean }
+  private joiningInvite?: { link: CourierLink; room: string; account: string; signedIn: () => boolean; timer: ReturnType<typeof setTimeout>; joining?: Joining; committing?: boolean }
   private preparingInvitation?: AbortController
   private groupRequest?: AbortController
   private standing: ReachState['standing'] = 'alone'
   private addFromAnother = false
   private problem?: string
   private actOnThis = true
+  private allSessionsScope?: string | null
   private sharedFolder?: string
   private shareSubfolders = false
   private shareTerminalSessions = false
@@ -359,6 +362,14 @@ export class Reach extends EventEmitter<{
     reject(error: Error): void
     timer: ReturnType<typeof setTimeout>
   }>()
+  private readonly sessionPages = new SessionPages()
+  private readonly sessionPageReads = new Map<string, {
+    device: string
+    query: SessionPageQuery
+    resolve(): void
+    reject(error: Error): void
+    timer: ReturnType<typeof setTimeout>
+  }>()
   private readonly phoneSends = new Map<string, { request: string; delivery: Promise<PhoneDelivery> }>()
   private readonly sendingToTasks = new Set<string>()
   private sharing?: TaskSharing
@@ -431,6 +442,7 @@ export class Reach extends EventEmitter<{
       get accountPaused() { return reach.accountPaused() },
       get connection() { return reach.link?.welcome?.connection },
       get actOnThis() { return reach.actOnThis },
+      get sharesAllSessions() { return reach.sharesAllSessions() },
       get sharedFolder() { return reach.sharedFolder },
       get shareTerminalSessions() { return reach.shareTerminalSessions },
       get terminalHistoryScope() { return reach.terminalHistoryScope },
@@ -515,6 +527,9 @@ export class Reach extends EventEmitter<{
       await this.loadDeviceAccess(saved?.deviceAccessScope === undefined)
     }
     this.actOnThis = loadSharing && settings?.actOnThis === true
+    if (this.options.kind === 'computer' && settings?.allSessionsScope === this.deviceAccessScope) {
+      this.allSessionsScope = settings.allSessionsScope
+    }
     if (loadSharing && typeof settings?.sharedFolder === 'string' && path.isAbsolute(settings.sharedFolder)) {
       this.sharedFolder = settings.sharedFolder
       this.shareSubfolders = settings.shareSubfolders === true
@@ -578,6 +593,7 @@ export class Reach extends EventEmitter<{
     this.outbox.stop()
     this.deviceSessions?.disconnect()
     this.taskDelivery.clear()
+    this.sessionPages.clear()
     this.chatFollower.close()
     this.chatHost.clear()
     this.chatCursors.clear()
@@ -612,7 +628,8 @@ export class Reach extends EventEmitter<{
         ...(pass.role === 'phone' ? { starts: !!pass.starts }
           : manages && pass.device !== me?.device ? { notifications: !this.mutedNotifications.has(pass.device) } : {}),
         ...(pass.device !== me?.device && this.access.offers('chat', pass.role) ? { chatReplies: this.access.holds('chat', pass.device) } : {}),
-        ...(pass.device !== me?.device && this.access.offers('control', pass.role) ? { remoteControl: this.access.holds('control', pass.device) } : {}),
+        ...(pass.device !== me?.device && this.access.offers('control', pass.role) ?
+          { remoteControl: this.options.kind === 'computer' ? this.access.mayControl(pass.device) : this.access.holds('control', pass.device) } : {}),
         ...(this.access.offers('usage', pass.role) ? { agentUsage: this.access.phoneSeesUsage(pass) } : {}),
         ...(alsoRemoves.length ? { alsoRemoves } : {})
       }
@@ -620,6 +637,7 @@ export class Reach extends EventEmitter<{
     const who = this.options.account?.who()
     return {
       available: true,
+      ...(this.sharesAllSessions() ? { shareAllSessions: true } : {}),
       sharedFolder: this.sharedFolder,
       ...(this.shareSubfolders ? { shareSubfolders: true } : {}),
       ...(this.shareTerminalSessions ? { shareTerminalSessions: true } : {}),
@@ -657,7 +675,7 @@ export class Reach extends EventEmitter<{
       const shared = this.remote.get(device)
       const updateRequired = this.deviceSessions?.updateRequired(device)
       // Keep the cached rows visible while the host confirms the current report.
-      list.push({
+      list.push(this.sessionPages.view({
         device, name: pass.name, role: pass.role, online: !updateRequired && this.online.has(device) && (!shared || this.hasCurrentTaskReport(device)),
         tasks: shared?.tasks ?? [], at: shared?.at ?? 0,
         ...(updateRequired ? { updateRequired } : {}),
@@ -666,12 +684,13 @@ export class Reach extends EventEmitter<{
         ...(shared?.phoneChatChanges ? { phoneChatChanges: true } : {}),
         ...(shared?.chatFollow ? { chatFollow: true } : {}),
         ...(shared?.desktopReports ? { desktopReports: true } : {}),
+        ...(shared?.sessionCatalog ? { sessionCatalog: shared.sessionCatalog } : {}),
         ...(shared?.attachments ? { attachments: true } : {}),
         ...(shared?.fileActions ? { fileActions: true } : {}),
         ...(shared?.agentUsage ? { agentUsage: true } : {}),
         ...(shared?.start ? { start: shared.start } : {}),
         ...(shared?.groups ? { groups: shared.groups } : {})
-      })
+      }))
     }
     return list.sort((a, b) => a.name.localeCompare(b.name))
   }
@@ -1031,7 +1050,10 @@ export class Reach extends EventEmitter<{
   }
 
   /** Joins an invitation while leaving any saved group untouched until the encrypted welcome arrives. */
-  async joinInvitation(value: string): Promise<void> {
+  async joinInvitation(value: string, signIn: PairingAccount | undefined = this.options.account): Promise<void> {
+    const account = signIn?.who()?.user
+    if (!account || !signIn) throw new Error('Sign in with the same Togle account as the device that invited you.')
+    const signedIn = () => signIn.who()?.user === account
     const invite = readCloudflareInvite(value)
     let identity = this.identity
     if (!invite || !identity) throw new Error('That isn’t a complete invitation. Copy it again from the other device.')
@@ -1057,14 +1079,14 @@ export class Reach extends EventEmitter<{
     const link = new CourierLink({
       url: this.options.courier + '/pair', identity, kind: this.options.kind, open: this.options.open, delays: this.options.delays,
       admission: async signal => {
-        const token = this.options.kind === 'server' ? undefined : await this.options.account?.token()
-        if (this.options.kind !== 'server' && !token) throw new Error('Sign in with the managing computer’s Togle account.')
+        const token = await signIn.token()
+        if (!token || !signedIn()) throw new Error('Sign in with the same Togle account as the device that invited you.')
         return requestCloudflarePair(this.options.courier, room, identity, this.options.kind, token, signal)
       }
     })
     const timer = setTimeout(() => this.endCloudflareInvitation('This invitation expired. Ask for a new one.'), 10 * 60_000)
     timer.unref?.()
-    const attempt = { link, room, timer } as NonNullable<Reach['joiningInvite']>
+    const attempt: NonNullable<Reach['joiningInvite']> = { link, room, account, signedIn, timer }
     this.joiningInvite = attempt
     if (this.recoveryNotice) this.link?.stop()
     this.problem = undefined
@@ -1126,9 +1148,8 @@ export class Reach extends EventEmitter<{
     const book = Book.joined(this.identity!.device, welcome.adder, welcome.book, this.now)
     const me = book?.trusted(this.identity!.device, this.now)
     const credential = me && acceptRelayPass(welcome.relayPass, welcome.adder, me, this.now)
-    const account = this.options.kind === 'server' ? undefined : this.options.account?.who()?.user
     if (!book || !credential || attempt.link.welcome?.owner !== welcome.adder.device ||
-        (this.options.kind !== 'server' && account !== credential.account)) {
+        credential.account !== attempt.account || !attempt.signedIn()) {
       throw new Error('The managing computer’s invitation could not be verified.')
     }
     if (this.book && !this.book.allowsRecovery(welcome.book, welcome.adder, credential.account,
@@ -1138,7 +1159,7 @@ export class Reach extends EventEmitter<{
     // The pass says when the managing computer added this device. Another time than the saved pass names means it was removed
     // and added again. Passes from a managing computer older than that field name none, and then nothing here changes.
     const returning = this.book?.get(this.identity!.device)?.joinedAt === me!.joinedAt
-    if (!await this.installCloudflareMembership(book, credential, () => this.joiningInvite === attempt, undefined, returning)) return
+    if (!await this.installCloudflareMembership(book, credential, () => this.joiningInvite === attempt && attempt.signedIn(), undefined, returning)) return
     if (confirmation) attempt.link.say({ t: 'room-say', room: attempt.room, data: confirmation })
     this.endCloudflareInvitation()
     this.link?.start()
@@ -1378,8 +1399,8 @@ export class Reach extends EventEmitter<{
     return this.saveDeviceAccess('chat', { device, on })
   }
 
-  setControlAccess(device: string, on: boolean): Promise<void> {
-    return this.saveDeviceAccess('control', { device, on })
+  setControlAccess(device: string, on: boolean, resumePausedDesktop = false): Promise<void> {
+    return this.saveDeviceAccess('control', { device, on, resumePausedDesktop })
   }
 
   setUsageAccess(device: string, on: boolean): Promise<void> {
@@ -1415,7 +1436,7 @@ export class Reach extends EventEmitter<{
     }))
   }
 
-  private saveDeviceAccess(kind: DeviceAccessKind | DeviceAccessKind[], change?: { device: string; on: boolean },
+  private saveDeviceAccess(kind: DeviceAccessKind | DeviceAccessKind[], change?: { device: string; on: boolean; resumePausedDesktop?: boolean },
     authorized?: () => boolean): Promise<void> {
     const kinds = typeof kind === 'string' ? [kind] : kind
     const book = this.book
@@ -1434,13 +1455,17 @@ export class Reach extends EventEmitter<{
       }
       const previousChat = this.access.grants('chat')
       const changed = new Set<DeviceAccessKind>()
+      const grantFromPausedDesktop = change?.on && change.resumePausedDesktop && this.options.kind === 'computer' && !this.actOnThis
       try {
         for (const kind of kinds) {
           if (authorized && !authorized()) throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
           const saved = this.access.grants(kind)
           if (!change && !saved) continue
-          const devices = new Set(saved?.devices.filter(device => book.get(device)))
-          const blocked = new Set(saved?.blocked?.filter(device => book.get(device)))
+          // A desktop-wide pause previously made every device view-only. Only restore the grant the person turns on now.
+          const paused = grantFromPausedDesktop && kind === 'control'
+          const devices = new Set(paused ? [] : saved?.devices.filter(device => book.get(device)))
+          const blocked = new Set(paused ? book.list().filter(peer => peer.device !== this.identity?.device).map(peer => peer.device)
+            : saved?.blocked?.filter(device => book.get(device)))
           if (change?.on) {
             devices.add(change.device)
             blocked.delete(change.device)
@@ -1460,6 +1485,7 @@ export class Reach extends EventEmitter<{
           if (book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
           this.deviceAccess[kind] = access
           changed.add(kind)
+          if (paused) await this.saveSharingSettings({ actOnThis: true, expectedBook: book })
           if (kind === 'control') this.terminalHost.check()
         }
       } catch (error) {
@@ -1497,13 +1523,29 @@ export class Reach extends EventEmitter<{
     }
   }
 
-  async setTerminalAccess(device: string | undefined, on: boolean): Promise<void> {
+  async setTerminalAccess(device: string | undefined, on: boolean, workFolder?: string): Promise<void> {
     const target = device ?? this.managingDesktop()
     if (!this.options.tasks?.terminal || !target || !isDeviceId(target) || target === this.identity?.device)
       throw new Error('Choose a paired desktop.')
     if (on && (this.standing !== 'member' || this.book?.trusted(target, this.now)?.role !== 'computer')) throw new Error('Choose a paired desktop.')
-    if (on && (!this.access.mayControl(target) || !this.access.sharingFolder())) throw new Error('Share a folder and enable remote control for this desktop first.')
-    await this.saveSharingSettings({ terminalAccess: { device: target, on } })
+    const folder = this.options.kind === 'computer' && this.sharesAllSessions() && workFolder && path.isAbsolute(workFolder) ? path.resolve(workFolder) : undefined
+    if (on && (!this.access.mayControl(target) || (!folder && !this.access.sharingFolder()))) throw new Error('Choose a work folder and enable remote control for this desktop first.')
+    await this.saveSharingSettings({
+      ...(on && folder ? { sharedFolder: folder, shareSubfolders: true, expectedBook: this.book } : {}),
+      terminalAccess: { device: target, on }
+    })
+  }
+
+  private sharesAllSessions(): boolean {
+    return this.options.kind === 'computer' && this.allSessionsScope === this.deviceAccessScope
+  }
+
+  /** Share the same session list a person opens on this computer. */
+  async setShareAllSessions(on: boolean): Promise<void> {
+    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.legacyBinding || this.accountPaused())
+      throw new Error('Pair this computer before sharing sessions.')
+    if (!on) return this.setSharedFolder(null)
+    await this.saveSharingSettings({ allSessionsScope: this.deviceAccessScope, expectedBook: this.book })
   }
 
   async setSharedFolder(folder: string | null, options: {
@@ -1552,12 +1594,14 @@ export class Reach extends EventEmitter<{
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
     sharedFolder?: string | null
     expectedFolder?: string
+    expectedBook?: Book
     terminalAccess?: { device: string; on: boolean; managingOnly?: true }
   }): Promise<void> {
     const book = this.book
     const scopedServer = this.options.kind === 'server'
     const groupChanged = (): void => {
       if (scopedServer && book !== this.book) throw new Error('This server’s device group changed. Open setup again.')
+      if (change.expectedBook && change.expectedBook !== this.book) throw new Error('The device group changed. Open Devices and try again.')
       if (change.expectedFolder !== undefined && (book !== this.book || this.sharedFolder !== change.expectedFolder))
         throw new Error('The shared folder changed. Check it and try again.')
     }
@@ -1565,10 +1609,13 @@ export class Reach extends EventEmitter<{
       groupChanged()
       const actOnThis = change.actOnThis ?? this.actOnThis
       const sharedFolder = change.sharedFolder === undefined ? this.sharedFolder : change.sharedFolder ?? undefined
+      const allSessionsScope = change.sharedFolder === null ? undefined :
+        change.allSessionsScope === undefined ? this.allSessionsScope : change.allSessionsScope
       const shareSubfolders = change.shareSubfolders ?? this.shareSubfolders
       const shareTerminalSessions = change.shareTerminalSessions ?? this.shareTerminalSessions
       const shareTerminalHistory = (this.options.kind === 'computer' ? !!sharedFolder : shareTerminalSessions) &&
-        (change.shareTerminalHistory ?? (sharedFolder === this.sharedFolder && this.access.shareTerminalHistory))
+        (change.shareTerminalHistory ?? (sharedFolder === this.sharedFolder && this.terminalHistoryScope !== undefined &&
+          (scopedServer || this.terminalHistoryScope === this.deviceAccessScope)))
       const terminalHistoryScope = shareTerminalHistory ? this.deviceAccessScope : undefined
       const owner = this.managingDesktop()
       const terminalPeers = new Set(change.sharedFolder === null || this.terminalOwner !== owner
@@ -1585,6 +1632,7 @@ export class Reach extends EventEmitter<{
       const terminalJoined = this.joinedNow(terminalPeers)
       await this.options.store.write(FILES.settings, {
         actOnThis, sharedFolder,
+        ...(allSessionsScope !== undefined ? { allSessionsScope } : {}),
         ...(shareSubfolders ? { shareSubfolders } : {}),
         ...(shareTerminalSessions ? { shareTerminalSessions } : {}),
         ...(shareTerminalHistory ? { shareTerminalHistory } : {}),
@@ -1594,6 +1642,7 @@ export class Reach extends EventEmitter<{
       })
       groupChanged()
       this.actOnThis = actOnThis
+      this.allSessionsScope = allSessionsScope
       this.sharedFolder = sharedFolder
       this.shareSubfolders = shareSubfolders
       this.shareTerminalSessions = shareTerminalSessions
@@ -1611,7 +1660,11 @@ export class Reach extends EventEmitter<{
   }
 
   /** Share the first change right away and combine changes that arrive between snapshots. */
-  tasksChanged(): void {
+  tasksChanged(visibilityChanged = false): void {
+    if (visibilityChanged && this.sharesAllSessions()) {
+      this.sharingRevision++
+      this.terminalHost.check()
+    }
     this.shareTasks(true)
     this.chatHost.changed()
   }
@@ -1893,7 +1946,39 @@ export class Reach extends EventEmitter<{
     if (this.options.kind !== 'computer' || (role !== 'computer' && role !== 'server') || !this.connectedDevice(device, role) ||
         !this.hasCurrentTaskReport(device)) return false
     const shared = this.remote.get(device)
-    return shared?.desktopReports === true && shared.tasks.some(item => item.key === task && (item.mine || item.canRead === true))
+    return shared?.desktopReports === true && this.sessionPages.view(shared).tasks.some(item => item.key === task && (item.mine || item.canRead === true))
+  }
+
+  async loadMoreSessions(device: string): Promise<void> {
+    const host = this.sessionPageHost(device)
+    const query = this.sessionPages.query(host)
+    if (!query || [...this.sessionPageReads.values()].some(read => read.device === device)) return
+    const n = randomBytes(12).toString('base64url')
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.finishSessionPage(n), 15_000)
+      timer.unref?.()
+      this.sessionPageReads.set(n, { device, query, resolve, reject, timer })
+      void this.send(device, { kind: 'phone-read', n, at: this.now, query }).catch(() => this.finishSessionPage(n))
+    })
+  }
+
+  private sessionPageHost(device: string): DeviceTasks | undefined {
+    if (this.accountPaused() || this.legacyBinding || !this.connectedDevice(device, 'computer') || !this.hasCurrentTaskReport(device)) return
+    const host = this.remote.get(device)
+    if (host?.desktopReports && host.sessionCatalog) return host
+  }
+
+  private finishSessionPage(n: string, report?: unknown): void {
+    const read = this.sessionPageReads.get(n)
+    if (!read) return
+    this.sessionPageReads.delete(n)
+    clearTimeout(read.timer)
+    const host = this.sessionPageHost(read.device)
+    if (!host || host.sessionCatalog?.id !== read.query.catalog) return read.resolve()
+    if (!isSessionPage(report, read.query)) return read.reject(new Error('The earlier sessions are unavailable. Try again.'))
+    this.sessionPages.append(host, report)
+    this.emit('changed')
+    read.resolve()
   }
 
   followChat(token: string, device: string, task: string, recent?: unknown): boolean {
@@ -1980,6 +2065,8 @@ export class Reach extends EventEmitter<{
       if (!this.canReadSession(read.device, read.task)) this.finishSessionRead(n)
     for (const [n, read] of this.usageReads)
       if (!this.canReadAgentUsage(read.device)) this.finishUsageRead(n)
+    for (const [n, read] of this.sessionPageReads)
+      if (this.sessionPageHost(read.device)?.sessionCatalog?.id !== read.query.catalog) this.finishSessionPage(n)
     this.terminalHost.check()
     for (const device of this.terminalStreams.keys())
       if (!this.terminalLink(device)) this.terminalStreams.delete(device)
@@ -2799,7 +2886,7 @@ export class Reach extends EventEmitter<{
   } = {}): Promise<void> {
     const peer = this.taskPeer(pass.device)
     // A publication queued behind a full reply reads the tasks after that reply.
-    const read = peer.sending && updated ? () => this.localTasks() : updated
+    const read = peer.sending && updated ? () => this.viewableTasks() : updated
     const publish = () => this.publishTasks(pass, peer, read, revision, deltaFrom, resume, replyChecks)
     const sending = peer.sending ? peer.sending.catch(() => undefined).then(publish) : publish()
     peer.sending = sending
@@ -2823,21 +2910,26 @@ export class Reach extends EventEmitter<{
     const desktopChat = canAct && desktopReports && this.access.takesChatFrom('computer', 'send-message') && this.access.takesReplies()
     const receiptLookup = replyChecks ? this.matchReplyReceipts(pass, replyChecks).catch(() => []) : undefined
     // A phone is told the sessions of a host that shares conversations with phones, and nothing of any other.
-    const list = !canView || (phone && !reports) ? [] : await (updated ? updated() : this.localTasks())
+    const list = !canView || (phone && !reports) ? [] : await (updated ? updated() : this.viewableTasks())
     if (!current() || canView !== this.access.mayView(pass)) return
     const terminalAllowed = pass.role === 'computer' && this.access.mayUseTerminal(pass.device)
     const controls = terminalAllowed ? { device: pass.device, revision, approve: !!this.options.tasks?.approve, yolo: !!this.options.tasks?.setYolo } : undefined
+    const root = this.access.sharingFolder()
+    const terminalTasks = controls && root ? this.sharesAllSessions() ? await this.tasksInFolder(list, root) : list : []
+    const terminalKeys = new Set(terminalTasks.map(task => task.key))
     const chatRole = this.access.holdsAs('chat', pass.device)
     const chatAllowed = chatRole !== undefined
     const phoneControls = pass.role === 'computer' && this.access.hasPhoneControls(pass)
     const allowAttachments = desktopReports && !!this.options.attachmentFolder && chatRole !== 'phone'
-    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recentTasks(list, this.now) : this.reportTasks(list), choices, canAct && this.access.takesReplies() && chatAllowed)
-      : phone ? [] : shareTasks(list, this.now, choices, desktopChat && chatAllowed, controls)
+    const recent = recentTasks(list, this.now)
+    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recent : this.reportTasks(list), choices, canAct && this.access.takesReplies() && chatAllowed)
+      : phone ? [] : recent.map(task => shareTask(task, choices, desktopChat && chatAllowed,
+        terminalKeys.has(task.key) ? controls : undefined))
     const desktopHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
     const terminalHandoff = desktopHandoff || this.access.mayContinueFromPhone(pass) ? this.options.tasks?.terminalHandoff : undefined
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
     const terminals = terminalAllowed
-      ? new Set(list.filter(task => task.mine && (task.terminal ||
+      ? new Set(terminalTasks.filter(task => task.mine && (task.terminal ||
         (task.screen && canOpenRemoteTaskScreen(task.runner, task.state, task.setup)))).map(task => task.key))
       : undefined
     await Promise.all(tasks.map(async task => {
@@ -2858,16 +2950,15 @@ export class Reach extends EventEmitter<{
         if (token) task.handoff = { kind: 'saved', token }
         return
       }
-      if (offer?.needsTerminal && !terminalAllowed) return
+      if (offer?.needsTerminal && !terminalKeys.has(task.key)) return
       if (offer) task.handoff = offer.kind === 'saved' && offer.token && local?.runner === 'claude' &&
-        terminalAllowed && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
+        terminalKeys.has(task.key) && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
       if (offer?.kind === 'terminal' && offer.token && !offer.interrupts) task.takeOverToken = offer.token
     }))
     const start = terminalAllowed ? await this.startOffer(pass.device) : undefined
     const receipts = receiptLookup && await receiptLookup
     if (!current() || canView !== this.access.mayView(pass) || chatRole !== this.access.holdsAs('chat', pass.device) ||
         (pass.role === 'computer' && phoneControls !== this.access.hasPhoneControls(pass))) return
-    const root = this.access.sharingFolder()
     const groups = root && pass.role === 'computer' && this.options.tasks?.groups
       ? this.groupList(recentTasks(list, this.now), root).map(row => row.group) : undefined
     const agentUsage = reports ? this.access.phoneSeesUsage(pass) : desktopReports && this.access.managerSeesUsage(pass)
@@ -2882,7 +2973,9 @@ export class Reach extends EventEmitter<{
       ...(reports && (canManagePhones || managerIsHere) ? { phoneAccessViaManager: this.access.phoneAccessLevel(pass.device) } : {}),
       ...(allowAttachments ? { attachments: true } : {}),
       ...(terminalAllowed && this.options.attachmentFolder ? { fileActions: true } : {}),
-      ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}) }
+      ...(desktopReports ? { desktopReports: true } : {}), ...(start ? { start } : {}), ...(groups ? { groups } : {}),
+      ...(this.sharesAllSessions() && (reports || desktopReports) ?
+        { sessionCatalog: { id: this.sessionCatalogId(), more: list.length > recent.length } } : {}) }
     const { report, snapshot } = prepareTaskReport({ tasks, ...settings })
     const requestedBase = resume?.base ?? deltaFrom
     // A request that names a report proves the reader has that version, even if its receipt was lost.
@@ -2949,9 +3042,27 @@ export class Reach extends EventEmitter<{
 
   private async localTasks(view?: 'managed'): Promise<TaskView[]> {
     const folder = this.access.sharingFolder()
-    const server = this.options.kind === 'server'
     if (!folder) return []
-    const tasks = await this.options.tasks!.list(view)
+    return this.tasksInFolder(this.withSessionVisibility(await this.options.tasks!.list(view)), folder)
+  }
+
+  private async viewableTasks(view?: 'managed'): Promise<TaskView[]> {
+    if (!this.sharesAllSessions()) return this.localTasks(view)
+    return this.withSessionVisibility(await this.options.tasks!.list(view))
+  }
+
+  private withSessionVisibility(tasks: TaskView[]): TaskView[] {
+    if (!this.sharesAllSessions()) return tasks
+    const visibility = this.options.tasks?.groups?.get().visibility ?? {}
+    return tasks.filter(task => !visibility[task.key])
+  }
+
+  private sessionCatalogId(): string {
+    return createHash('sha256').update(`${this.startEpoch}:${this.deviceAccessScope}:${this.sharingRevision}`).digest('base64url')
+  }
+
+  private async tasksInFolder(tasks: TaskView[], folder: string): Promise<TaskView[]> {
+    const server = this.options.kind === 'server'
     if (!path.isAbsolute(folder)) return []
     const workspace = path.resolve(folder)
     const eligible = tasks.filter(task => (!server || task.mine || this.shareTerminalSessions) && path.isAbsolute(task.folder))
@@ -2996,7 +3107,7 @@ export class Reach extends EventEmitter<{
     this.sharing = sharing
     sharing.timer.unref?.()
     let list: Promise<TaskView[]> | undefined
-    const read = () => list ??= this.localTasks()
+    const read = () => list ??= this.viewableTasks()
     for (const pass of ready) void this.sendTasks(pass, { updated: read, revision }).catch(() => undefined)
   }
 
@@ -3086,6 +3197,7 @@ export class Reach extends EventEmitter<{
           ...(note.phoneReports === true && note.phoneChatChanges === true ? { phoneChatChanges: true } : {}),
           ...(note.chatFollow === true ? { chatFollow: true } : {}),
           ...(this.options.kind === 'computer' && note.desktopReports === true ? { desktopReports: true } : {}),
+          ...(isSessionCatalog(note.sessionCatalog) ? { sessionCatalog: note.sessionCatalog } : {}),
           ...(this.options.kind === 'computer' && note.attachments === true ? { attachments: true } : {}),
           ...(this.options.kind === 'computer' && note.fileActions === true ? { fileActions: true } : {}),
           ...(this.options.kind === 'computer' && note.agentUsage === true ? { agentUsage: true } : {}),
@@ -3285,6 +3397,7 @@ export class Reach extends EventEmitter<{
         const expired = note.error === 'request-time'
         if (this.sessionReads.get(note.n)?.device === pass.device) this.finishSessionRead(note.n, note.report, receivedAt, expired)
         if (this.usageReads.get(note.n)?.device === pass.device) this.finishUsageRead(note.n, note.report, expired)
+        if (this.sessionPageReads.get(note.n)?.device === pass.device) this.finishSessionPage(note.n, note.report)
         return
       }
       case 'terminal-request':
@@ -3339,7 +3452,8 @@ export class Reach extends EventEmitter<{
     const now = this.now
     if (!this.access.mayRead(pass) || !isPhoneQuery(query) ||
       typeof n !== 'string' || !n.length || n.length > 40 || !Number.isFinite(at)) return
-    if (pass.role === 'computer' && (query.kind === 'usage' ? !this.access.managerSeesUsage(pass) : query.view !== 'chat')) return
+    if (pass.role === 'computer' && (query.kind === 'usage' && !this.access.managerSeesUsage(pass) ||
+        query.kind === 'session' && query.view !== 'chat')) return
     const key = `${pass.device}:${query.kind}`
     const queue: ReportQueue = this.reporting.get(key) ?? { reads: [], active: new Set() }
     if (queue.reads.some(read => read.n === n)) return
@@ -3381,15 +3495,28 @@ export class Reach extends EventEmitter<{
     retry = true): ReturnType<typeof phoneReport> {
     const desktopUsage = this.access.managerSeesUsage(pass)
     if (!allowed()) return
+    if (query.kind === 'session-page') {
+      if (!this.sharesAllSessions() || query.catalog !== this.sessionCatalogId()) return
+      const list = await this.viewableTasks().catch(() => undefined)
+      if (!list || !allowed() || query.catalog !== this.sessionCatalogId()) return
+      const live = new Set(recentTasks(list, this.now).map(task => task.key))
+      const after = query.after
+      const remaining = list.filter(task => !live.has(task.key) && (!after || sessionOrder(after, task) < 0)).sort(sessionOrder)
+      const page = remaining.slice(0, SESSION_PAGE_SIZE)
+      const last = page.at(-1)
+      return { report: { kind: 'session-page', catalog: query.catalog,
+        tasks: sharePhoneSummaries(page, false).map(task => ({ ...task, canRead: true })),
+        ...(last && remaining.length > page.length ? { next: { key: last.key, updatedAt: last.updatedAt } } : {}) } }
+    }
     const accountUsage = desktopUsage || this.access.phoneSeesUsage(pass)
     if (query.kind === 'usage' && !accountUsage) {
       if (pass.role === 'phone') return { report: { kind: 'usage', agents: [] } }
       return
     }
     const includeTerminalHistory = this.access.shareTerminalHistory && query.kind === 'session'
-    const local = await this.localTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
+    const local = await this.viewableTasks(query.kind === 'session' && !includeTerminalHistory ? 'managed' : undefined).catch((): TaskView[] => [])
     if (!allowed()) return
-    const tasks = includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
+    const tasks = this.sharesAllSessions() ? local : includeTerminalHistory ? recentTasks(local, this.now) : this.reportTasks(local)
     const shareQueue = () => pass.role === 'phone' &&
       this.access.holds('control', pass.device) && this.access.holds('chat', pass.device)
     const includeQueue = shareQueue()
@@ -3441,7 +3568,7 @@ export class Reach extends EventEmitter<{
     let reading = this.pictureBytes.get(act.picture)
     if (!reading) {
       // This grant represents a message in a recently reported, scoped conversation. Check its task again before reading the file.
-      const task = (await this.localTasks()).find(item => item.key === act.task && (item.mine || this.access.shareTerminalHistory))
+      const task = (await this.viewableTasks()).find(item => item.key === act.task && (item.mine || this.access.shareTerminalHistory))
       if (!task || !allowed()) return null
       const source = offered.source
       reading = source.kind === 'file' ? readAttachmentPicture(source.value, profile, { conversationFolder: !task.mine ? task.folder : undefined }) :
@@ -3692,7 +3819,7 @@ export class Reach extends EventEmitter<{
           if (!root || !this.options.tasks?.start) return fail()
           this.groupAccess(pass, root, act.task)
         } else {
-          const task = (await this.localTasks()).find(item => item.key === act.task)
+          const task = (await (scope === 'terminal' ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task)
           if (!task || (scope === 'terminal' ? !task.mine || (!task.screen && !task.terminal) : !canMessageFromPhone(task))) return fail()
         }
         if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision ||
@@ -3730,7 +3857,8 @@ export class Reach extends EventEmitter<{
     if (!tasks || !act || typeof act !== 'object' || ('task' in act && typeof act.task !== 'string')) return answer(false, 'That task is not here.')
     try {
       const revision = this.sharingRevision
-      const task = 'task' in act ? (await this.localTasks()).find((item) => item.key === act.task) : undefined
+      const needsWorkFolder = act.what === 'allow-once' || act.what === 'set-yolo'
+      const task = 'task' in act ? (await (needsWorkFolder ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task) : undefined
       if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision || phoneControls !== this.access.hasPhoneControls(pass))
         return answer(false, 'Remote access to this task is unavailable.')
       let what: string
