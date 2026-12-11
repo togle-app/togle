@@ -75,6 +75,8 @@ The parts are in `src/main/reach/`:
 
 Current clients on Cloudflare use their paired identities to authenticate a Noise KK handshake. Each reconnect creates fresh keys for the two directions, and the receiver rejects duplicate encrypted records. Desktop, Linux hosts, and Android share the session implementation. Initial roster exchange and traffic with older clients use the existing pair key. Once a client has verified a peer's signed Noise capability, it requires a Noise session for application messages with that peer. [Noise Protocol Framework](https://noiseprotocol.org/noise.html)
 
+The sending device keeps a short mailbox for task updates, Linux host update status, and supported action refusals. After reconnecting, it encrypts a pending message with the new session keys and waits for the recipient's receipt. The relay forwards the encrypted packets in memory. Chat replies use the device's saved outbox for longer interruptions.
+
 **First setup and recovery.** Each managing computer proves possession of its own key and creates an isolated group. One Togle account supplies Pro access to multiple groups. Account access alone does not grant any device’s permissions or reserve a first-computer slot. The managing computer can add devices, and paired devices can use the agent controls each host enables. Recovery proves possession of the saved key for the old group and binds the proof to the replacement’s fresh challenge and new recovery public key. The relay replaces only that group atomically. The saved old key expires when recovery succeeds.
 
 When the managing computer reconnects and the relay asks it to restore an account-backed directory, it sends signed passes for the devices it still trusts. The relay checks current account membership and removals before adding offline devices to its directory. The managing computer and signed pairing records stay in place during this repair.
@@ -100,6 +102,8 @@ The messages between Togle and the courier are in [`src/shared/courier-protocol.
 Start the desktop app or the Linux host with `TOGLE_REACH_TIMINGS=1` to log local connection timings. Look for `[reach timing]` in the desktop process output or the host's `host.log`. Connection entries show actual retry wait, admission, WebSocket upgrade, challenge, and proof durations. After an open Cloudflare connection drops, the first retry uses about 250 ms with jitter and later retries back off.
 
 On desktop, `tasks-ready` records the time from the start of a connection or reconnect to the first accepted remote task list. Android can capture the same duration through the phone client's optional timing callback. The sample contains only the device type and duration.
+
+A relay that advertises readiness metrics also receives one timing bucket when a viewer accepts its first task list on a connection. The aggregate record includes the device type, the timing bucket, and whether the viewer had previously received a list.
 
 A fresh, visible desktop conversation also records the time from receipt on the desktop connection to arrival in the renderer, the React commit, and the next frame after a paint opportunity. These timings contain durations and outcomes without session content or device identifiers.
 

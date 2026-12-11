@@ -1446,6 +1446,7 @@ test('desktop and Android time the first accepted task list on connection and re
   assert.ok(book.add(serverPass))
   const keys = new Map([[manager.device, pairKey(manager, serverPass)], [phoneIdentity.device, pairKey(phoneIdentity, serverPass)]])
   const held = new Map()
+  const readiness = []
   let holding = true
   const relay = await fastCourier(Date.now, (box, forward, reply) => {
     if (holding && box.from === server.device) {
@@ -1458,7 +1459,7 @@ test('desktop and Android time the first accepted task list on connection and re
     }
     forward()
     reply()
-  }, true)
+  }, true, false, { readiness: (sample, kind) => readiness.push({ sample, kind }) })
   const options = (identity, pass, timing) => {
     const store = memoryStore()
     store.values.set('reach-identity', identity)
@@ -1489,11 +1490,18 @@ test('desktop and Android time the first accepted task list on connection and re
     await until(() => held.size === 2, 'both task lists to be held')
     assert.equal(desktopTimings.length, count - 1)
     assert.equal(phoneTimings.length, count - 1)
+    assert.equal(readiness.length, 2 * (count - 1), 'a held task list cannot count as ready')
     await wait(60)
     holding = false
     for (const forward of held.values()) forward()
     held.clear()
     await until(() => desktopTimings.length === count && phoneTimings.length === count, 'both viewers to record readiness')
+    await until(() => readiness.length === 2 * count, 'the relay to receive both readiness buckets')
+    for (const { sample, kind } of readiness.slice(-2)) {
+      assert.ok(kind === 'computer' || kind === 'phone')
+      assert.deepEqual(Object.keys(sample).sort(), ['bucketMs', 'reconnect', 't'])
+      assert.equal(sample.reconnect, count === 2)
+    }
     const phoneTask = phone.remoteTasks().find(row => row.device === server.device)?.tasks[0]
     assert.deepEqual(phoneTask?.waitingOn, { monitors: 1, shells: 1 })
     assert.equal(phoneTask?.monitors, undefined)

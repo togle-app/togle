@@ -35,9 +35,11 @@ For a loopback smoke test, configure with `npm run configure -- --development` u
 
 Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Set the service addresses as above, then run `npm run configure` and `npm run ios` from `mobile/` to build and launch the simulator app.
 
+For a local iPhone test, connect the phone to the Mac, open `ios/Togle.xcworkspace` and select the Apple team in the Togle target’s Signing & Capabilities tab. Select the phone as the run destination and run Togle. Xcode supports testing on a personal device with an Apple Account. Pair with a host using the same Togle account and check Chat, approvals, and reconnect. [Apple personal-device testing](https://developer.apple.com/help/account/basics/about-your-developer-account/)
+
 ## Expo builds and updates
 
-Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile to build for TestFlight. The `production` profile builds for Google Play and the App Store. Configure the account environment variables above for each build environment. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git.
+Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile and Togle’s Apple Developer Program team to build for TestFlight. The `production` profile builds for Google Play and the App Store. Configure the account environment variables above for each build environment. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git. [Apple distribution membership](https://developer.apple.com/help/account/membership/programs-overview/)
 
 Android and iOS release builds check for signed Expo updates at launch and can open while an update downloads for a later launch. The native build selects `beta` by default. The production Expo Build profile sets `TOGLE_MOBILE_UPDATE_CHANNEL=production`. Each platform and channel has its own runtime in `updates/config.json`. Change the runtime when native code or dependencies need a new app build. On iOS, `npm run configure` generates `Expo.plist` with the selected runtime and public signing certificate.
 

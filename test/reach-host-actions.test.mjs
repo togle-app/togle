@@ -14,6 +14,57 @@ const folderFor = async t => {
   return folder
 }
 
+test('a refusal lost during a reconnect reaches the phone without repeating its action', { timeout: 15_000 }, async t => {
+  const noteOf = observeNotes(t)
+  let lost
+  let hostId
+  const { relay, device, add } = await cloudflareWorld(t, {
+    deliver: (box, forward, reply) => {
+      const packet = noteOf(box)
+      const result = packet?.kind === 'mail' ? packet.message : packet
+      if (!lost && box.from === hostId && result?.kind === 'acted' && result.ok === false) {
+        lost = packet
+        reply()
+        return
+      }
+      forward()
+      reply()
+    }
+  })
+  const folder = await folderFor(t)
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[2], folder, state: 'working', pending: [] }
+  tasks.tasks = [task]
+  tasks.phone = {}
+  tasks.phoneMessage = async () => 'sent'
+  let attempts = 0
+  tasks.stop = async () => {
+    attempts++
+    throw new Error('The agent did not accept Stop.')
+  }
+  const owner = await device('Group manager', 'computer', { account: signedIn('token-mailbox') })
+  await owner.connectAccount()
+  const host = await device('Action host', 'server', { tasks })
+  const phone = await device('Chat phone', 'phone')
+  await add(owner, host)
+  await add(owner, phone)
+  hostId = host.state().me.device
+  await shareFolder(host, folder)
+  await host.setDeviceControl(phone.state().me.device, true)
+  await until(() => phone.remoteTasks().some(peer => peer.device === hostId && peer.tasks.some(row => row.canStop)), 'the phone can stop the task')
+
+  const outcome = phone.act(hostId, { what: 'stop', task: task.key }).then(
+    () => 'confirmed', error => error.message,
+  )
+  await until(() => lost, 'the rejected action result to be lost')
+  relay.dropAll()
+  let result
+  outcome.then(value => { result = value })
+  await until(() => result, 'the same refusal to arrive on the new connection', 4000)
+  assert.equal(result, 'The agent did not accept Stop.')
+  assert.equal(attempts, 1)
+})
+
 test('a remote action checks the relay while saving its receipt and waits for both results', { timeout: 15_000 }, async t => {
   // The relay's answer to the host's question "is this sender online" can be held here.
   const questions = []

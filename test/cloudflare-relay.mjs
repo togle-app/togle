@@ -21,7 +21,7 @@ export const fixtureServerRegistration = `enrolled.${'s'.repeat(86)}`
 export const fixtureRecoveryGrant = `recovery.${'r'.repeat(86)}`
 
 export async function fastCourier(now = Date.now, deliver = (_box, forward, reply) => { forward(); reply() }, reconnect = false, registerServers = false,
-  { restore, guest, recoveryConfigured, recover, decline, handoff, enroll, devices, accounts = new Map([[ACCESS, ACCOUNT]]) } = {}) {
+  { restore, guest, recoveryConfigured, recover, decline, handoff, enroll, devices, readiness, accounts = new Map([[ACCESS, ACCOUNT]]) } = {}) {
   const sockets = new WebSocketServer({ noServer: true })
   const members = new Map()
   const memberKinds = new Map()
@@ -148,6 +148,7 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
                 return
               }
               send({ t: 'welcome', member: true, owner: member.owner, connection: 'on', online: [...members.keys()],
+                ...(readiness && member.kind !== 'server' ? { taskReadiness: true } : {}),
                 ...(restore && member.device === member.owner ? { restoreRoster: true } : {}),
                 ...(recoveryConfigured && member.device === member.owner ? { recoveryConfigured: true } : {}) })
               for (const peer of members.values()) peer.send(JSON.stringify({ t: 'online', device: member.device, online: true }))
@@ -160,6 +161,10 @@ export async function fastCourier(now = Date.now, deliver = (_box, forward, repl
               members.set(member.device, ws)
               memberKinds.set(member.device, member.kind)
               memberOwners.set(member.device, member.owner)
+              return
+            }
+            if (readiness && frame.t === 'tasks-ready') {
+              readiness(frame, member.kind)
               return
             }
             if (enroll && frame.t === 'invite-open') {

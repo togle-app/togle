@@ -5,8 +5,8 @@ import { TASK_REPORT_WAIT_MS, type TaskListCurrent, type TaskListDelta, type Tas
 export type DeliveryStamp = { stream: string; sequence: number }
 export type TaskDeliveryNote = (TaskListReport | TaskListDelta | TaskListCurrent) & { delivery?: DeliveryStamp }
 export type TaskDeliveryAck = { kind: 'task-delivery-ack'; delivery: DeliveryStamp; appliedAt?: number }
-export type TaskDeliveryFeatures = { taskDelivery?: 2; taskReportAck?: true }
-export const TASK_DELIVERY_FEATURES = { taskDelivery: 2, taskReportAck: true } as const
+export type TaskDeliveryFeatures = { taskDelivery?: 2; taskReportAck?: true; deviceMailbox?: 1 }
+export const TASK_DELIVERY_FEATURES = { taskDelivery: 2, taskReportAck: true, deviceMailbox: 1 } as const
 export type TaskDeliveryOptions = { replay: boolean; report?: { at: number; confirm: () => void } }
 
 export function isTaskDeliveryNote(note: { kind: string }): note is TaskDeliveryNote {
@@ -28,6 +28,7 @@ const RECEIVED_WINDOW = 128
 const RECEIVED_STREAMS = 4
 
 type Pending = {
+  mail?: true
   resend?: () => void
   confirm: (applied: boolean) => void
   reportAt?: number
@@ -37,6 +38,7 @@ type Pending = {
 type Received = { latest: number; sequences: number[] }
 type Peer = {
   enabled?: true
+  mailbox?: true
   confirmsReports?: true
   stream?: string
   sequence: number
@@ -44,7 +46,7 @@ type Peer = {
   received: Map<string, Received>
 }
 
-/** A short buffer of sealed task reports. The relay's reply and the peer's receipt are independent. */
+/** A short mailbox on the sender. Each peer acknowledges the sequence it received. */
 export class TaskDelivery {
   private readonly peers = new Map<string, Peer>()
   private pending = 0
@@ -78,6 +80,15 @@ export class TaskDelivery {
     return this.peers.get(device)?.confirmsReports === true
   }
 
+  advertiseMailbox(device: string, capable: boolean): void {
+    const peer = capable ? this.peer(device) : this.peers.get(device)
+    if (!peer) return
+    peer.mailbox = capable ? true : undefined
+    if (!capable) for (const [sequence, pending] of peer.pending) {
+      if (pending.mail) this.remove(peer, sequence)
+    }
+  }
+
   /** Wait for an authenticated capability advertisement on the new connection. */
   suspend(device?: string): void {
     if (device === undefined) {
@@ -109,15 +120,36 @@ export class TaskDelivery {
     const peer = this.peers.get(device)
     if (!peer?.enabled || (!replay && !report) || peer.pending.size >= PENDING_PER_PEER || this.pending >= PENDING_TOTAL)
       return transmit(seal())
-    const stream = peer.stream ??= randomBytes(12).toString('base64url')
-    const sequence = ++peer.sequence
-    const stamp = { stream, sequence }
+    const stamp = this.stamp(peer)
     const box = seal(stamp)
     if (box.box.length >= MAX_FRAME_BYTES) return transmit(box)
+    const receipt = this.track(peer, stamp, () => transmit(seal(stamp, box)), allowed, { replay, report })
+    const sent = transmit(box)
+    return Promise.race([report ? sent.then(() => receipt) : sent, receipt])
+  }
+
+  /** Keep a small response until the recipient's next authenticated connection. */
+  mail(device: string, transmit: (stamp: DeliveryStamp) => Promise<void>, allowed: () => boolean): boolean {
+    const peer = this.peers.get(device)
+    if (!peer?.mailbox || peer.pending.size >= PENDING_PER_PEER || this.pending >= PENDING_TOTAL || !allowed()) return false
+    const stamp = this.stamp(peer)
+    const attempt = () => transmit(stamp)
+    this.track(peer, stamp, attempt, allowed, { replay: true }, true)
+    if (peer.enabled) void attempt().catch(() => undefined)
+    return true
+  }
+
+  private stamp(peer: Peer): DeliveryStamp {
+    return { stream: peer.stream ??= randomBytes(12).toString('base64url'), sequence: ++peer.sequence }
+  }
+
+  private track(peer: Peer, { sequence }: DeliveryStamp, transmit: () => Promise<void>, allowed: () => boolean,
+    { replay, report }: TaskDeliveryOptions, mail?: true): Promise<void> {
     const expiresAt = Date.now() + KEEP_MS
     let settle!: () => void
     const receipt = new Promise<void>(resolve => { settle = resolve })
     const confirm = (applied: boolean) => {
+      clearTimeout(wait)
       if (applied) report?.confirm()
       settle()
     }
@@ -125,8 +157,7 @@ export class TaskDelivery {
       if (!peer.enabled || !peer.pending.has(sequence)) return
       if (Date.now() >= expiresAt || !allowed()) return this.remove(peer, sequence)
       clearTimeout(retry)
-      // Keep the delivery receipt id, but seal under the current session after a reconnect.
-      try { void transmit(seal(stamp, box)).catch(() => undefined) } catch { /* resume when the peer is ready */ }
+      try { void transmit().catch(() => undefined) } catch { /* resume when the peer is ready */ }
     }
     const retry = replay ? setTimeout(resend, RETRY_MS) : undefined
     const expire = setTimeout(() => this.remove(peer, sequence), replay ? KEEP_MS : TASK_REPORT_WAIT_MS)
@@ -136,9 +167,8 @@ export class TaskDelivery {
     expire.unref?.()
     wait?.unref?.()
     this.pending++
-    peer.pending.set(sequence, { resend: replay ? resend : undefined, confirm, reportAt: report?.at, retry, expire })
-    const sent = transmit(box)
-    return Promise.race([report ? sent.then(() => receipt) : sent, receipt]).finally(() => clearTimeout(wait))
+    peer.pending.set(sequence, { mail, resend: replay ? resend : undefined, confirm, reportAt: report?.at, retry, expire })
+    return receipt
   }
 
   confirm(device: string, value: unknown, appliedAt?: unknown): void {
@@ -150,8 +180,8 @@ export class TaskDelivery {
     const applied = pending.reportAt !== undefined && pending.reportAt === appliedAt
     this.remove(peer, stamp.sequence, applied)
     // Once a newer report is current, older publications cannot help the reader catch up.
-    if (applied) for (const sequence of peer.pending.keys()) {
-      if (sequence < stamp.sequence) this.remove(peer, sequence)
+    if (applied) for (const [sequence, older] of peer.pending) {
+      if (sequence < stamp.sequence && !older.mail) this.remove(peer, sequence)
     }
   }
 

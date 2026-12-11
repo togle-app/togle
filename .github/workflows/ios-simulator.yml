@@ -6,15 +6,21 @@ on:
     paths:
       - .github/workflows/ios-simulator.yml
       - .nvmrc
+      - mobile/App.tsx
+      - mobile/app.json
       - mobile/Gemfile
+      - mobile/device-core/**
       - mobile/ios/**
       - mobile/package.json
       - mobile/package-lock.json
       - mobile/scripts/bundle-ios.sh
       - mobile/scripts/configure.mjs
       - mobile/scripts/ios-update-plist.mjs
+      - mobile/src/**
       - mobile/updates/certificate.pem
       - mobile/updates/config.json
+      - src/main/reach/**
+      - src/shared/**
   workflow_dispatch:
 
 permissions:

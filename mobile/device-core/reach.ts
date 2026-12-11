@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { isDeviceId, type Box } from '@shared/courier-protocol'
 import { probeActionReceipt } from '../../src/shared/action-receipts'
-import { readDeviceNote, type DeviceNote } from '../../src/shared/device-note'
+import { readDeviceNote, receiveDeviceMail, type DeviceNote } from '../../src/shared/device-note'
 import { readChatPicture } from '../../src/shared/attachment-read'
 import { pictureId, type AttachmentAction, type PictureChunk } from '../../src/shared/remote-attachments'
 import { PairingApproval } from '../../src/shared/pairing-approval'
@@ -139,7 +139,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
   constructor(options: ReachOptions) {
     super()
     this.options = options
-    if (options.timing) this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing)
+    this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing, () => this.link)
     this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
       (device, task) => this.queuedReplyReadiness(device, task), (device, message) => this.act(device, message))
     if (options.deviceSessions !== false) this.deviceSessions = new DeviceSessions({
@@ -1271,6 +1271,13 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       return
     }
     if (this.deviceSessions && !protectedBySession && note.kind !== 'book') return
+    if (note.kind === 'mail') {
+      const message = receiveDeviceMail(pass.device, note, this.taskDelivery, delivery => {
+        void this.send(pass.device, { kind: 'task-delivery-ack', delivery }).catch(() => undefined)
+      })
+      if (!message) return
+      note = message
+    }
     if (note.kind === 'task-delivery-ack') {
       this.taskDelivery.confirm(pass.device, note.delivery)
       return
@@ -1297,6 +1304,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         if (note.actionReceiptResume === true && book.trusted(pass.device, this.now)) this.receiptResumePeers.add(pass.device)
         else this.receiptResumePeers.delete(pass.device)
         if (changed) this.taskDelivery.forgetRemoved(device => book.wasRemoved(device))
+        if (book.trusted(pass.device, this.now)) this.taskDelivery.advertiseMailbox(pass.device, note.deviceMailbox === 1)
         if (book.trusted(pass.device, this.now)) this.deviceSessions?.observeBook(pass.device, note.noise === 1)
         if (!this.deviceSessions && this.online.has(pass.device) && book.trusted(pass.device, this.now))
           this.taskDelivery.advertise(pass.device, note.taskDelivery === 2)

@@ -14,7 +14,7 @@ import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, MAX_RESTORE_PASSES, type Box, type DeviceKind } from '@shared/courier-protocol'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '@shared/action-receipts'
-import { ATTACHMENT_HEADER_BYTES, readDeviceNote, type DeviceNote } from '@shared/device-note'
+import { ATTACHMENT_HEADER_BYTES, canMail, readDeviceNote, receiveDeviceMail, type DeviceMail, type DeviceNote } from '@shared/device-note'
 import { PairingApproval, type PairingApprovalNote } from '@shared/pairing-approval'
 import { DeviceSessions, isSessionNote } from '@shared/device-sessions'
 import type { AdmissionTiming, ConnectionTiming } from '@shared/reach-timing'
@@ -65,7 +65,7 @@ import {
 import { isTaskList, taskReportTime } from '@shared/task-summaries'
 import {
   isTaskDeliveryNote, TASK_DELIVERY_FEATURES, TaskDelivery,
-  type TaskDeliveryNote, type TaskDeliveryOptions
+  type DeliveryStamp, type TaskDeliveryNote, type TaskDeliveryOptions
 } from '@shared/task-delivery'
 
 /** Where Reach keeps what it must remember, encrypted by the system's keystore in the app. */
@@ -391,7 +391,7 @@ export class Reach extends EventEmitter<{
     super()
     this.options = options
     this.access = new HostAccess(options, this.accessFacts())
-    if (options.timing) this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing)
+    if (options.kind === 'computer') this.taskReadiness = new TaskReadinessTiming(options.kind, options.timing, () => this.link)
     this.startReceipts = new StartReceipts(options.store, () => this.now)
     this.outbox = new ReplyOutbox(options.store, () => this.now, () => this.emit('changed'),
       (device, task) => this.queuedReplyReadiness(device, task), async (device, message) => (await this.requestAct(device, message)).delivery)
@@ -731,7 +731,8 @@ export class Reach extends EventEmitter<{
       const snapshot = JSON.stringify(status)
       if (!only && this.sentHostUpdates.get(device) === snapshot) continue
       this.sentHostUpdates.set(device, snapshot)
-      void this.send(device, { kind: 'host-update', status, at: this.now }).catch(() => {
+      void this.sendMail(device, { kind: 'host-update', status, at: this.now }, () => this.sentHostUpdates.get(device) === snapshot &&
+        status.canUpdate === (current.canUpdate && this.access.mayManageHost(device))).catch(() => {
         if (this.sentHostUpdates.get(device) === snapshot) this.sentHostUpdates.delete(device)
       })
     }
@@ -2725,6 +2726,19 @@ export class Reach extends EventEmitter<{
       ...(this.options.kind === 'computer' && member.role !== 'phone' ? TASK_SYNC_FEATURES : {}) }
   }
 
+  private sendMail(device: string, message: DeviceMail, allowed: () => boolean): Promise<void> {
+    const identity = this.identity
+    const book = this.book
+    const transmit = (delivery: DeliveryStamp) => {
+      if (this.deviceSessions && !this.deviceSessions.channel(device)) return Promise.resolve()
+      return this.send(device, { kind: 'mail', delivery, message })
+    }
+    if (canMail(message) && this.taskDelivery.mail(device, transmit, () =>
+      this.identity === identity && this.book === book && !!book?.trusted(device, this.now) &&
+      !this.legacyBinding && !this.accountPaused() && allowed())) return Promise.resolve()
+    return this.send(device, message)
+  }
+
   private async send(device: string, note: Note, timeout?: number, taskDelivery?: TaskDeliveryOptions): Promise<void> {
     const book = this.book
     const identity = this.identity
@@ -3253,6 +3267,13 @@ export class Reach extends EventEmitter<{
       return
     }
     if (this.deviceSessions && !protectedBySession && note.kind !== 'book') return
+    if (note.kind === 'mail') {
+      const message = receiveDeviceMail(pass.device, note, this.taskDelivery, delivery => {
+        void this.send(pass.device, { kind: 'task-delivery-ack', delivery }).catch(() => undefined)
+      })
+      if (!message) return
+      note = message
+    }
     if (note.kind === 'task-delivery-ack') {
       this.taskDelivery.confirm(pass.device, note.delivery, note.appliedAt)
       return
@@ -3291,6 +3312,7 @@ export class Reach extends EventEmitter<{
           for (const device of this.online) if (book.wasRemoved(device)) this.deviceSessions?.disconnect(device)
         }
         const member = book.trusted(pass.device, this.now)
+        if (member) this.taskDelivery.advertiseMailbox(pass.device, note.deviceMailbox === 1)
         if (member && note.actionReceiptResume === true) this.receiptResumePeers.add(pass.device)
         else this.receiptResumePeers.delete(pass.device)
         if (member) this.deviceSessions?.observeBook(pass.device, note.noise === 1)
@@ -3748,6 +3770,10 @@ export class Reach extends EventEmitter<{
     const act = note.act
     const answer = (ok: boolean, message?: string, result?: ActResult): Promise<void> => {
       if (ok && !result && canRecoverActionReceipt(act.what)) this.actionReceipts.remember(pass.device, note.n, note.at + ACT_FRESH_MS)
+      if (!ok && !result && act && canRecoverActionReceipt(act.what)) {
+        return this.sendMail(pass.device, { kind: 'acted', n: note.n, ok: false, message, at: this.now },
+          () => this.access.mayControl(pass.device) && requestIsFresh(note.at, this.now, ACT_FRESH_MS)).catch(() => undefined)
+      }
       return this.send(pass.device, { kind: 'acted', n: note.n, ok, ...(message ? { message } : {}), ...result, at: this.now }).catch(() => undefined)
     }
     if (typeof note.n !== 'string' || !note.n.length || note.n.length > 40 || !Number.isFinite(note.at)) return

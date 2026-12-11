@@ -4,17 +4,48 @@ import type { PhoneQuery, WirePhoneReport } from './phone-report'
 import type { PairingApprovalNote } from './pairing-approval'
 import type { RemoteTerminalFrame, RemoteTerminalRequest } from './remote-terminal'
 import type { TaskListRequest, TaskSyncFeatures } from './task-changes'
-import type { TaskDeliveryAck, TaskDeliveryFeatures, TaskDeliveryNote } from './task-delivery'
+import type { DeliveryStamp, TaskDelivery, TaskDeliveryAck, TaskDeliveryFeatures, TaskDeliveryNote } from './task-delivery'
+import { isHostUpdateStatus } from './update-release'
 import type { HostUpdateStatus } from './updates'
 import { LARGE_ATTACHMENT_CHUNK } from './remote-attachments'
 
 export const ATTACHMENT_HEADER_BYTES = 2_048
+const MAIL_MESSAGE_CHARS = 4_000
+
+export type DeviceMail =
+  | { kind: 'host-update'; status: HostUpdateStatus; at: number }
+  | { kind: 'acted'; n: string; ok: false; message?: string; at: number }
+
+type MailNote = { kind: 'mail'; delivery: DeliveryStamp; message: DeviceMail }
+
+/** Mail contains state and action results. Executable requests use their dedicated receipt paths. */
+export function receiveDeviceMail(device: string, note: MailNote, delivery: TaskDelivery,
+  confirm: (stamp: DeliveryStamp) => void): DeviceMail | undefined {
+  const message = note.message
+  if (!message || !Number.isFinite(message.at)) return
+  let accepted: DeviceMail
+  if (message.kind === 'host-update' && isHostUpdateStatus(message.status)) {
+    accepted = { kind: message.kind, status: message.status, at: message.at }
+  } else if (message.kind === 'acted' && message.ok === false && typeof message.n === 'string' && message.n.length > 0 &&
+      message.n.length <= 40 && (message.message === undefined || (typeof message.message === 'string' && message.message.length <= MAIL_MESSAGE_CHARS))) {
+    accepted = { kind: message.kind, n: message.n, ok: false, message: message.message, at: message.at }
+  } else return
+  const receipt = delivery.receive(device, note.delivery)
+  if (!receipt) return
+  confirm(receipt.delivery)
+  if (receipt.first) return accepted
+}
+
+export function canMail(message: DeviceMail): boolean {
+  return message.kind === 'host-update' || (message.message?.length ?? 0) <= MAIL_MESSAGE_CHARS
+}
 
 /** Messages inside an encrypted device connection. Each client handles the actions it supports. */
 export type DeviceNote<Book, Action, Result extends object> =
   | ({ kind: 'book'; book: Book; relayPass?: RelayPass; noise?: 1; actionReceiptResume?: true } & TaskSyncFeatures & TaskDeliveryFeatures)
   | TaskDeliveryNote
   | TaskDeliveryAck
+  | MailNote
   | TaskListRequest
   | ChatFollowNote
   | PairingApprovalNote

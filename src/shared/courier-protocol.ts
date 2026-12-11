@@ -22,6 +22,8 @@ export const KEEP_MS = 24 * 3600_000
 export const ROOM_MS = 10 * 60_000
 
 export type DeviceKind = 'computer' | 'server' | 'phone'
+export const TASK_READY_BUCKETS_MS = [250, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 'over-60000'] as const
+export type TaskReadySample = { t: 'tasks-ready'; bucketMs: typeof TASK_READY_BUCKETS_MS[number]; reconnect: boolean }
 
 /** A box one device locked for another. The courier reads from and to; nonce and box open only on the two devices. */
 export interface Box { from: string; to: string; nonce: string; box: string }
@@ -42,6 +44,7 @@ export type Up =
   /** The challenge, signed with the device's key. A computer signing in also gives the account's access token. */
   | { t: 'prove'; signature: string; account?: string; pairOnly?: boolean; activate?: GroupActivation; recover?: GroupRecovery }
   | { t: 'send'; id: string; box: Box; keep?: boolean }
+  | TaskReadySample
   /** A computer adds a device to the account, once the person added it there. */
   | { t: 'enroll'; id: string; device: string; sign: string; agree: string; kind: DeviceKind; room?: string; approvedBy?: string }
   /** A computer removes a device from the account. */
@@ -67,7 +70,7 @@ export type Down =
    * and whether the connection is on. `first`: a computer signing in started the account's devices. `group`: a computer
    * signed in to an account that has devices already, so it is added from one of them.
    */
-  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; restoreRoster?: true; online: string[]; connection?: Connection; autoPong?: true }
+  | { t: 'welcome'; member: boolean; first?: boolean; group?: boolean; owner?: string; recoveryConfigured?: boolean; restoreRoster?: true; online: string[]; connection?: Connection; autoPong?: true; taskReadiness?: true }
   | { t: 'refused'; code: RefusedCode; message: string }
   | { t: 'box'; box: Box; at: number }
   | { t: 'ok'; id: string; queued?: boolean; devices?: DeviceSeen[]; room?: string; session?: string; expiresAt?: number }

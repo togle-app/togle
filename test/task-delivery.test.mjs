@@ -69,3 +69,45 @@ test('task delivery distinguishes reordered updates from replays', () => {
   assert.equal(recipient.receive('host', stamp(2)), undefined)
   assert.equal(recipient.receive('another host', stamp(2))?.first, true)
 })
+
+test('the device mailbox holds a result while its peer is away and replays it under the next connection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const delivery = new TaskDelivery()
+  const sent = []
+  let allowed = true
+  let session = 0
+  t.after(() => delivery.clear())
+
+  const send = async stamp => { sent.push({ stamp, session }) }
+  const current = () => allowed
+  assert.equal(delivery.mail('controller', send, current), false, 'older clients keep the direct send')
+  delivery.advertiseMailbox('controller', true)
+  delivery.suspend('controller')
+  assert.equal(delivery.mail('controller', send, current), true)
+  t.mock.timers.tick(800)
+  assert.deepEqual(sent, [], 'there is no box for an offline peer yet')
+
+  session = 1
+  delivery.advertise('controller', true, true)
+  assert.equal(sent.length, 1)
+  const first = sent[0]
+  const report = { at: 3, confirm() {} }
+  const seal = stamp => ({ box: 'later task report', stamp })
+  await delivery.send('controller', seal, async box => {
+    delivery.confirm('controller', box.stamp, report.at)
+  }, current, { replay: true, report })
+  delivery.suspend('controller')
+  session = 2
+  delivery.advertise('controller', true, true)
+  assert.deepEqual(sent[1], { stamp: first.stamp, session: 2 }, 'a task report receipt does not remove a different message')
+  delivery.confirm('controller', first.stamp)
+  delivery.suspend('controller')
+  delivery.advertise('controller', true)
+  assert.equal(sent.length, 2)
+
+  delivery.suspend('controller')
+  assert.equal(delivery.mail('controller', send, current), true)
+  allowed = false
+  delivery.advertise('controller', true)
+  assert.equal(sent.length, 2, 'revoked permission discards queued content')
+})
