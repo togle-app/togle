@@ -140,6 +140,72 @@ test('the last turns first: older ones are left out, and all of them can be aske
   assert.equal(everything.entries.length, 30)
 })
 
+test('local and remote Chat can page through a saved Claude conversation beyond the cold read window', async () => {
+  const n = 103
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const gap = line({ type: 'system', data: 'x'.repeat(1024 * 1024) }).repeat(25)
+  const messages = ['First question.', 'First answer.', 'Recent question.', 'Recent answer.']
+  write(n, line(asked(n, [{ type: 'text', text: messages[0] }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }])) +
+    line(said(n, [{ type: 'text', text: messages[1] }])) + gap +
+    line(asked(n, messages[2])) + line(said(n, [{ type: 'text', text: messages[3] }])))
+  const task = { key: `claude:${id(n)}`, id: id(n), folder: dir, mine: true, runner: 'claude' }
+  const source = {
+    detail: async () => ({ task, log: [] }),
+    history: (_key, all, session, before) => claudeConversation(session, all, before),
+    model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
+    limits: () => []
+  }
+  const query = { kind: 'session', task: task.key, view: 'chat', since: null, cursorToken: true }
+  const read = async (desktop, asking = query) => (await phoneReport(source, [task], asking, false, false, false, desktop))?.report
+  const local = await claudeConversation(id(n))
+  assert.deepEqual(local.entries.map(entry => entry.text), messages.slice(2))
+  const recent = await read(false)
+  assert.deepEqual(recent.activity.map(entry => entry.text), messages.slice(2))
+  assert.equal(recent.history.earlier, local.earlier)
+
+  // Evict the entire conversation. An earlier read only has its cursor and the saved transcript, as after a restart.
+  for (let other = 110; other < 117; other++) {
+    write(other, line(asked(other, 'Other session.')))
+    await claudeConversation(id(other))
+  }
+  const older = { session: recent.history.session, recorded: true, before: recent.history.earlier }
+  const page = await read(false, { ...query, older })
+  assert.ok(page, 'the older cursor still works after eviction')
+  assert.deepEqual(page.activity.map(entry => entry.text), messages.slice(0, 2))
+  assert.equal(page.history.earlier, undefined)
+  assert.deepEqual((await read(true, { ...query, older })).activity, page.activity)
+  const earlier = await claudeConversation(id(n), true, local.earlier)
+  assert.deepEqual(earlier.entries.map(entry => entry.text), messages.slice(0, 2))
+  assert.equal(earlier.more, false)
+  assert.deepEqual(await T.claudePicture(id(n), earlier.entries[0].images[0]), { type: 'image/png', data: png })
+  assert.deepEqual((await claudeConversation(id(n))).entries, local.entries)
+  assert.equal(await claudeConversation(id(116), true, local.earlier), null, 'another transcript cannot use this cursor')
+})
+
+test('remote Chat pages through multiple replies recorded on one JSONL line without skipping or repeating any', async () => {
+  const n = 104
+  const messages = ['Question.', ...Array.from({ length: 58 }, (_, index) => `Reply ${index + 1}.`)]
+  write(n, line(asked(n, messages[0])) + line(said(n, messages.slice(1).map(text => ({ type: 'text', text })))))
+  const task = { key: `claude:${id(n)}`, id: id(n), folder: dir, mine: true, runner: 'claude' }
+  const source = {
+    detail: async () => ({ task, log: [] }),
+    history: (_key, all, session, before) => claudeConversation(session, all, before),
+    model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
+    limits: () => []
+  }
+  const query = { kind: 'session', task: task.key, view: 'chat', since: null, cursorToken: true }
+  const read = async older => (await phoneReport(source, [task], { ...query, older })).report
+  const recent = await read()
+  const previous = await read({ session: recent.history.session, recorded: true, before: recent.history.earlier })
+  const first = await read({ session: recent.history.session, recorded: true, before: previous.history.earlier })
+  const activity = [...first.activity, ...previous.activity, ...recent.activity]
+  assert.equal(first.history.earlier, undefined)
+  assert.deepEqual(activity.map(entry => entry.text), messages)
+  assert.deepEqual(activity.map(entry => entry.id), (await claudeConversation(id(n))).entries.map(entry => entry.id))
+})
+
 test('a command whose result never came is not shown as running once something was asked after it', async () => {
   write(5, line(asked(5, 'Run it.')) + line(said(5, [{ type: 'tool_use', id: 'x1', name: 'Bash', input: { command: 'sleep 100' } }])) + line(asked(5, 'Never mind, stop.')))
   assert.equal((await claudeConversation(id(5))).entries[1].status, 'failed')

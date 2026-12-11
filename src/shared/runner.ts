@@ -226,6 +226,8 @@ export interface PlanItem {
 export interface LogEntry {
   id: number
   at: number
+  /** Cursor for the saved history strictly before this entry, when the agent supports paging. */
+  historyBefore?: string
   /**
    * `you` said it, `agent` answered, `command` ran, `files` changed, `step` is anything else the agent did (see `step`), `asked`
    * is a request that waits, `note` is anything else worth saying.
@@ -449,6 +451,9 @@ export interface TaskHistory {
   questions?: import('./codex-questions').CodexQuestion[]
   /** Whether turns before these were left out: the rest can be asked for. */
   more: boolean
+  /** Cursor for the next older page and, on a page read, the cursor that selected this page. */
+  earlier?: string
+  before?: string
   /**
    * What the person typed that the agent has in its own queue and has not taken in yet (Claude Code's: typed on its screen or sent from
    * Chat, the same queue), oldest first. It is not in `entries` until the agent takes it in. Chat shows it as the queue the agent's screen shows.

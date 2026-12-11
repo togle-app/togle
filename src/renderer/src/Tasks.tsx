@@ -1498,7 +1498,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // The conversation as its agent keeps it, also of what was said before Togle opened the task; else what happened while Togle watched.
   // Read only while Chat is what shows: the agent's screen (open, or closed with Terminal picked) needs none of it.
   const webShown = !sessionShown && !(task.mine && !!task.screen && view === 'session' && !task.terminal)
-  const { history, loaded: historyLoaded, all, showAll } = useHistory(task, webShown)
+  const { history, loaded: historyLoaded, all, showEarlier, historyExpanded } = useHistory(task, webShown)
   const model = useModel(task)
   const modelWords = modelLine(model)
   // Until the agent's record is read (the first time), nothing is shown rather than Togle's own log for a moment: the record is
@@ -1561,11 +1561,22 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const tailKey = tailEntries.map((entry) => `${entry.id}`).join(',')
   // "Show earlier" brings turns in above what is in view, and what is in view stays where it is: the first part of the
   // conversation, and where it was in the window, are kept until the earlier turns are in.
-  const kept = useRef<{ part: Element; top: number } | null>(null)
+  const kept = useRef<{ part: Element; top: number; height: number; scroll: number } | null>(null)
+  const earlierInFlight = useRef(false)
+  const [earlierState, setEarlierState] = useState<'reading' | 'failed'>()
+  const hasEarlier = !!history?.earlier || (!!history?.more && !all)
   const showEarlierTurns = (): void => {
-    const part = logBox.current?.querySelector('.turn, .thread-day')
-    if (part) kept.current = { part, top: part.getBoundingClientRect().top }
-    showAll()
+    if (earlierInFlight.current) return
+    const box = logBox.current
+    const part = box?.querySelector('.turn')
+    if (box && part) kept.current = { part, top: part.getBoundingClientRect().top, height: box.scrollHeight, scroll: box.scrollTop }
+    if (!history?.earlier) { void showEarlier(); return }
+    earlierInFlight.current = true
+    setEarlierState('reading')
+    void showEarlier().then(() => setEarlierState(undefined), () => {
+      kept.current = null
+      setEarlierState('failed')
+    }).finally(() => { earlierInFlight.current = false })
   }
   useLayoutEffect(() => {
     const box = logBox.current
@@ -1576,10 +1587,12 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
       return
     }
     if (box && kept.current) {
+      if (earlierState === 'reading') return
       if (kept.current.part.isConnected) box.scrollTop += kept.current.part.getBoundingClientRect().top - kept.current.top
+      else box.scrollTop = kept.current.scroll + box.scrollHeight - kept.current.height
       kept.current = null
     } else if (stick.current) toEnd()
-  }, [shown.length, lastShown?.id, lastShown?.status, tailKey, task.pending.length, running, task.state, toEnd, historyLoaded, webShown])
+  }, [shown.length, lastShown?.id, lastShown?.status, tailKey, task.pending.length, running, task.state, toEnd, historyLoaded, webShown, earlierState])
   // The questions asked, from the same entries the thread draws (with the messages just sent): a rail beside the conversation from the third on.
   const prompts = useMemo(() => promptsOf(withSent), [withSent])
   const railShown = prompts.length >= 3
@@ -2064,15 +2077,17 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
             threadScrolls.set(task.key, { top: box.scrollTop, stick: stick.current })
             setAway(left > 160)
             // Scrolled while earlier turns were on their way: the place they were asked from is not gone back to.
-            kept.current = null
+            if (kept.current && Math.abs(box.scrollTop - kept.current.scroll) > 1) kept.current = null
           }}
         >
-          {history?.more && !all && <button type="button" className="link task-earlier-turns" onClick={showEarlierTurns}>Show earlier</button>}
+          {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={earlierState === 'reading'} onClick={showEarlierTurns}>
+            {earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
+          {hasEarlier && earlierState === 'failed' && <p className="hint" role="status">Earlier messages are unavailable. Try again.</p>}
           {withSent.length === 0 && !readingConversation && task.mine && <p className="hint">{task.screen ? 'Nothing said yet. Pick Terminal to see its screen.' : 'Nothing yet.'}</p>}
           {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
           {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
               A message just sent is at its end at once, with its ticks. */}
-          <Thread entries={withSent} confirmedEntries={shown} state={task.turnOver ? 'idle' : task.state} active={webShown}
+          <Thread entries={withSent} confirmedEntries={shown} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
             taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} />
         </div>
         {spot && <QuoteFloat spot={spot} onQuote={() => quote(spot.text)} />}
@@ -2087,7 +2102,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
             onClose={() => setMessageMenu(null)}
           />
         )}
-        {railShown && <ThreadRail key={task.key} prompts={prompts} log={logBox} onEarlier={history?.more && !all ? showEarlierTurns : undefined} onLeaveEnd={() => { stick.current = false }} />}
+        {railShown && <ThreadRail key={task.key} prompts={prompts} log={logBox} onEarlier={hasEarlier ? showEarlierTurns : undefined} onLeaveEnd={() => { stick.current = false }} />}
         {away && (
           <button
             type="button"

@@ -68,7 +68,7 @@ export interface ClaudeOptions {
   /** Accepted prompts, read from the session history by default. */
   input?: JobContext['input']
   /** A session's conversation, for the Chat view: read from its file when left out. */
-  conversation?: (session: string, all: boolean) => Promise<TaskHistory | null>
+  conversation?: (session: string, all: boolean, before?: string) => Promise<TaskHistory | null>
   /** How long a task that Togle runs may do nothing before it is put to rest, in milliseconds: a day when left out. */
   restMs?: number
   /** When a session was last written (its file's time): read from the file when left out. */
@@ -600,8 +600,8 @@ export class ClaudeBackend implements Backend {
   }
 
   /** A session's conversation as its file keeps it: what the Chat view shows, also of what was said before Togle opened it. */
-  history(id: string, all: boolean): Promise<TaskHistory | null> {
-    return (this.options.conversation ?? claudeConversation)(id, all)
+  history(id: string, all: boolean, before?: string): Promise<TaskHistory | null> {
+    return (this.options.conversation ?? claudeConversation)(id, all, before)
   }
 
   /** The model and the effort of the session's last answer, from the end of its file. */

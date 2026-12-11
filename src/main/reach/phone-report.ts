@@ -13,7 +13,7 @@ import type { PictureSource } from './attachments'
 
 export interface PhoneReportSources {
   detail(key: string): Promise<TaskDetail>
-  history(key: string, all: boolean, sessionId: string): Promise<TaskHistory | null>
+  history(key: string, all: boolean, sessionId: string, before?: string): Promise<TaskHistory | null>
   picture?(key: string, id: string): Promise<{ type: string; data: string } | null>
   model(key: string, sessionId: string): Promise<ModelInfo | null>
   usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage>
@@ -120,7 +120,7 @@ function clipReply(words: string, limit: number): string {
 
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
 function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string,
-  queued?: AgentQueuedPrompt[]): { entries: PhoneActivity[]; earlier?: string } {
+  queued?: AgentQueuedPrompt[], continuation?: string): { entries: PhoneActivity[]; earlier?: string } {
   const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
   const { message: max, reply: maxReply } = chatTextLimits(chat, longReplies)
   const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
@@ -190,7 +190,9 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
     shown.push(entry)
     first = rows[index].from
   }
-  return { entries: shown.reverse(), ...(first && (more || index >= 0) ? { earlier: historyBoundary(first) } : {}) }
+  const earlier = first && index >= 0 ? first.historyBefore ?? historyBoundary(first) :
+    continuation ?? (first && more ? first.historyBefore ?? historyBoundary(first) : undefined)
+  return { entries: shown.reverse(), earlier }
 }
 
 type BuiltReport = { report: WirePhoneReport; cursor?: ChatCursor & { token: string }; external?: true }
@@ -225,7 +227,7 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const older = query.older
   if (older && older.session !== session) return
   const saved = (older ? older.recorded : query.view === 'chat' || !task.mine || task.runner === 'hermes' || !detail.log.length)
-    ? source.history(task.key, !!older, sessionId).catch(error => {
+    ? source.history(task.key, !!older, sessionId, older?.before).catch(error => {
       if (error instanceof ReportSessionChanged) throw error
       return null
     }) : null
@@ -237,12 +239,14 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   ])
   const livePreview = record === HISTORY_PENDING
   const history = livePreview ? null : record
-  const recorded = !!history?.entries.length
-  const log = recorded ? history!.entries : detail.log
-  const boundary = older ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
+  const fromFile = !!older && history?.before === older.before
+  const recorded = !!history?.entries.length || !!history?.earlier || fromFile
+  const log = recorded && history ? history.entries : detail.log
+  const boundary = older && !fromFile ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
   const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
-    query.longReplies === true, picture, task.mine && !older && query.view === 'chat' ? history?.queued : undefined)
+    query.longReplies === true, picture, task.mine && !older && query.view === 'chat' ? history?.queued : undefined,
+    !older || fromFile ? history?.earlier : undefined)
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.
   const cursor = !older && query.since !== undefined
     ? page.entries.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url')) : undefined

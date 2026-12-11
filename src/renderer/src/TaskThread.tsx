@@ -27,6 +27,8 @@ const MODEL_AGAIN_MS = 5_000
 
 /** The conversations read last, by task (and whether all of it was read): one opened again shows at once and is read again behind it. */
 const readBefore = new Map<string, TaskHistory | null>()
+const expandedHistory = new WeakSet<TaskHistory>()
+const readingEarlier = new Set<string>()
 /** How many are kept: a long conversation is not small. */
 const KEEP_READINGS = 8
 function keepReading(key: string, history: TaskHistory | null): void {
@@ -38,11 +40,11 @@ function keepReading(key: string, history: TaskHistory | null): void {
 /**
  * A task's conversation as its agent keeps it, read when the task changes and every few seconds while it works, and only while
  * the Chat view is on screen (`on`): in Terminal nothing reads it, and a Codex or Hermes conversation is not small. `history` is
- * null when the agent keeps none to read: the window then shows what happened while Togle watched. `showAll` brings the turns
+ * null when the agent keeps none to read: the window then shows what happened while Togle watched. `showEarlier` brings the turns
  * before the last ones. A conversation read before shows at once (`loaded`) while it is read again; a read that fails keeps
  * what is shown.
  */
-export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 'runner' | 'sessionId'>, on: boolean): { history: TaskHistory | null; loaded: boolean; all: boolean; showAll: () => void } {
+export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 'runner' | 'sessionId'>, on: boolean) {
   // Earlier turns, once asked for, stay in view when the person leaves the task and comes back.
   const [all, setAll] = useKeptState(`open:all:${task.key}`, false)
   const session = JSON.stringify([task.key, task.sessionId])
@@ -58,8 +60,18 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
       void api.runnerHistory(task.key, all).then(
         (found) => {
           if (!live) return
-          const history = found && Array.isArray(found.entries) ? found : null
-          if (!history?.entries.length && readBefore.get(reading)?.entries.length) return
+          let history = found && Array.isArray(found.entries) ? found : null
+          const previous = readBefore.get(reading)
+          if (!history?.entries.length && previous?.entries.length) return
+          // The recent window moves as the agent writes. Keep earlier pages when the saved record still overlaps.
+          const first = history?.entries[0]?.historyBefore
+          if (history && first && previous && (expandedHistory.has(previous) || readingEarlier.has(reading))) {
+            const overlap = previous.entries.findIndex(entry => entry.historyBefore === first)
+            if (overlap >= 0) {
+              history = { ...history, entries: [...previous.entries.slice(0, overlap), ...history.entries], more: previous.more, earlier: previous.earlier }
+              expandedHistory.add(history)
+            }
+          }
           keepReading(reading, history)
           setRead(previous => !history?.entries.length && previous?.session === session && previous.history?.entries.length
             ? previous : { session, reading, history })
@@ -80,7 +92,26 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
   }, [task.key, task.runner, task.updatedAt, all, working, on, reading, session])
   // Asked for all of it: the turns shown stay until all of it is read, unless all of it was read before.
   const shown = read?.reading === reading ? read : readBefore.has(reading) ? { reading, history: readBefore.get(reading) ?? null } : read?.session === session ? read : null
-  return { history: shown?.history ?? null, loaded: !!shown, all, showAll: () => setAll(true) }
+  const showEarlier = async (): Promise<void> => {
+    const before = shown?.history?.earlier
+    if (!before) { setAll(true); return }
+    if (readingEarlier.has(reading)) return
+    readingEarlier.add(reading)
+    try {
+      const page = await api.runnerHistory(task.key, true, before)
+      const current = readBefore.get(reading)
+      if (!current || current.earlier !== before || page?.before !== before || page.earlier === before)
+        throw new Error('Earlier messages are unavailable.')
+      const ids = new Set(current.entries.map(entry => entry.id))
+      const history = { ...current, entries: [...page.entries.filter(entry => !ids.has(entry.id)), ...current.entries],
+        more: page.more, earlier: page.earlier }
+      expandedHistory.add(history)
+      keepReading(reading, history)
+      setRead(previous => previous?.reading === reading ? { session, reading, history } : previous)
+    } finally { readingEarlier.delete(reading) }
+  }
+  return { history: shown?.history ?? null, loaded: !!shown, all, showEarlier,
+    historyExpanded: !!shown?.history && expandedHistory.has(shown.history) }
 }
 
 /** The model and effort each task was last read with: a task shown again says them at once, and they are read again behind. */

@@ -165,7 +165,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   })
   handle('runners:list', () => hub.list())
   handle('runners:detail', (key) => hub.detail(word(key, 'The task')))
-  handle('runners:history', (key, all) => hub.history(word(key, 'The task'), all === true))
+  handle('runners:history', (key, all, before) => {
+    if (before !== undefined && (typeof before !== 'string' || !/^[\w-]{43}$/.test(before))) return null
+    return hub.history(word(key, 'The task'), all === true, undefined, before)
+  })
   handle('runners:step', (key, more) => hub.step(word(key, 'The task'), word(more, 'The step').slice(0, 300)))
   handle('runners:groups', () => deps.groups?.get() ?? NO_GROUPS)
   handle('runners:groups-change', (change) => (deps.groups ? deps.groups.change(change as GroupChange) : NO_GROUPS))

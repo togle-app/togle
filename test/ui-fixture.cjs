@@ -864,12 +864,19 @@ module.exports = function install(fixture) {
   api.runnerTasks = async () => clone(runnerTasks.map(runnerView)).sort((a, b) => runnerRank(a) - runnerRank(b) || b.updatedAt - a.updatedAt)
   api.runnerDetail = async key => { const found = runnerFind(key); return clone({ task: runnerView(found), log: found.log }) }
   // A conversation as its agent keeps it: a task given `history` has it (its last turns, and with `all` the older ones too); any other has none to read.
-  api.runnerHistory = async (key, all) => {
-    record('runnerHistory', [key, all === true])
+  api.runnerHistory = async (key, all, before) => {
+    record('runnerHistory', before ? [key, all === true, before] : [key, all === true])
     const found = runnerFind(key)
     if (!found.history) return null
+    if (before) {
+      const page = found.history.pages?.[before]
+      if (fixture.holdLocalHistory) await new Promise(resolve => { releaseEarlierHistory = resolve })
+      return page ? clone(page) : null
+    }
     const queued = found.history.queued?.map((text, index) => ({ id: Number.MAX_SAFE_INTEGER - index, at: found.updatedAt, text }))
-    return clone({ entries: all && found.history.older ? [...found.history.older, ...found.history.entries] : found.history.entries, more: !!found.history.older && all !== true, ...(queued?.length ? { queued } : {}), ...(found.history.questions ? { questions: found.history.questions } : {}) })
+    return clone({ entries: all && found.history.older ? [...found.history.older, ...found.history.entries] : found.history.entries,
+      more: !!found.history.earlier || (!!found.history.older && all !== true), earlier: found.history.earlier,
+      ...(queued?.length ? { queued } : {}), ...(found.history.questions ? { questions: found.history.questions } : {}) })
   }
   // What a step holds (what a command printed, a thought's words), as a task given `history.details` keeps it by the step's key.
   api.runnerStep = async (key, more) => {

@@ -2298,7 +2298,7 @@ if (process.argv.includes('--togle-hook')) {
         },
         phone: {
           detail: key => hubForReach.detail(key, 'report'),
-          history: (key, all, sessionId) => hubForReach.history(key, all, sessionId),
+          history: (key, all, sessionId, before) => hubForReach.history(key, all, sessionId, before),
           picture: (key, id) => hubForReach.picture(key, id),
           model: (key, sessionId) => hubForReach.model(key, sessionId),
           usage: (runner, sessionId, view) => hubForReach.usage(runner, sessionId, view),

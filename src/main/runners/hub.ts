@@ -1045,17 +1045,17 @@ export class RunnerHub {
    * A task's conversation as its agent keeps it, for the Chat view; null when the agent keeps none Togle can read (the window then
    * shows what happened while Togle watched). A task Togle runs is read by the session it is in now: a cleared one is another.
    */
-  async history(key: string, all: boolean, sessionId?: string): Promise<TaskHistory | null> {
+  async history(key: string, all: boolean, sessionId?: string, before?: string): Promise<TaskHistory | null> {
     const owned = this.owned.get(key)
     const kept = await this.recordOf(key)
     if (sessionId !== undefined && kept?.id !== sessionId) throw new ReportSessionChanged()
     if (!kept?.backend.history) return null
     const { backend, id, updatedAt } = kept
     const reads = this.historyReads.get(backend) ?? new Map<string, Promise<TaskHistory | null>>()
-    const readKey = JSON.stringify([id, updatedAt, all])
+    const readKey = JSON.stringify([id, updatedAt, all, before])
     let reading = reads.get(readKey)
     if (!reading) {
-      reading = kept.backend.history(id, all).catch(() => null).finally(() => { reads.delete(readKey) })
+      reading = kept.backend.history(id, all, before).catch(() => null).finally(() => { reads.delete(readKey) })
       reads.set(readKey, reading)
       this.historyReads.set(backend, reads)
     }

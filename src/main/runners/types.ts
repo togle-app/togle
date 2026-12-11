@@ -171,7 +171,7 @@ export interface Backend {
    * The conversation of a task as the agent keeps it (its last turns, or all of them with `all`), or null when the agent keeps
    * none Togle can read. Left out by an agent that tells none: the window then shows what happened while Togle watched.
    */
-  history?(id: string, all: boolean): Promise<TaskHistory | null>
+  history?(id: string, all: boolean, before?: string): Promise<TaskHistory | null>
   /**
    * What a step of that conversation holds, to show when it is opened (what a command printed, the words of a thought), by the
    * key the step came with (`LogEntry.more`). Null when nothing is kept under that key. Only a key the agent's own reading of

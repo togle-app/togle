@@ -4761,6 +4761,51 @@ async function checkReplyHistory(T, agent) {
   ui.window.destroy()
 }
 
+async function checkLocalEarlierHistory(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { holdLocalHistory: true })
+  const thread = 'document.querySelector(".task-log")'
+  const earlier = '.task-earlier-turns'
+  const cursor = id => String(id).padStart(43, '0')
+  const started = Date.now() - 60_000
+  const entries = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => {
+    const id = first + index
+    return { id, kind: 'you', text: `Saved prompt ${id}.`, at: started + id * 1000, historyBefore: cursor(id) }
+  })
+  const key = 'claude:local-pages'
+  const history = { entries: entries(25, 48), earlier: cursor(25), pages: {
+    [cursor(25)]: { entries: entries(13, 24), more: true, before: cursor(25), earlier: cursor(13) },
+    [cursor(13)]: { entries: entries(1, 12), more: false, before: cursor(13) }
+  } }
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    const task = { key, runner: 'claude', title: 'Saved local Chat', state: 'working', terminal: false, history }
+    await ui.evaluate(`window.togleUITest.terminalTask(${JSON.stringify(task)}, '')`)
+    await ui.task(task.title)
+    await ui.wait(`${thread}?.textContent.includes('Saved prompt 48.') && !!document.querySelector('${earlier}')`)
+    await ui.evaluate(`${thread}.scrollTop = 0`)
+    await ui.paint()
+    const firstTurn = `${thread}.querySelector('[data-turn="25"]').getBoundingClientRect().top`
+    const top = await ui.evaluate(firstTurn)
+    await ui.click(earlier, 'Show earlier')
+    await ui.wait(`document.querySelector('${earlier}')?.disabled`)
+    assert.deepEqual((await ui.calls('runnerHistory')).filter(call => call.args[2]).map(call => call.args[2]), [cursor(25)])
+    const update = { updatedAt: Date.now(), history: { ...history, entries: entries(26, 49), earlier: cursor(26) } }
+    await ui.evaluate(`window.togleUITest.setTask(${JSON.stringify(key)}, ${JSON.stringify(update)})`)
+    await ui.wait(`${thread}.textContent.includes('Saved prompt 49.') && ${thread}.textContent.includes('Saved prompt 25.')`)
+    await ui.evaluate('window.togleUITest.releaseEarlierHistory()')
+    await ui.wait(`${thread}.textContent.includes('Saved prompt 13.') && ${thread}.textContent.includes('Saved prompt 49.')`)
+    const moved = Math.abs(await ui.evaluate(firstTurn) - top)
+    assert.ok(moved <= 2, `the same turn stays in place after the older page arrives (moved ${moved}px)`)
+    await ui.evaluate(`${thread}.scrollTop = 0`)
+    await ui.click(earlier, 'Show earlier')
+    await ui.wait(`document.querySelector('${earlier}')?.disabled`)
+    await ui.evaluate('window.togleUITest.releaseEarlierHistory()')
+    await ui.wait(`${thread}.textContent.includes('Saved prompt 1.') && !document.querySelector('${earlier}')`)
+    assert.equal(await ui.evaluate(`${thread}.querySelectorAll('.you-row').length`), 49)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
 async function checkPushTerminal(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, liveTerminal: true, terminalWatchOnSync: true })
   await ui.click('.workspace-nav button', 'Agents')
@@ -5755,6 +5800,7 @@ app.whenReady().then(async () => {
     await go(checkCodexQuestions)
     await go(checkUserMessageFormatting)
     await go(checkReplyHistory)
+    await go(checkLocalEarlierHistory)
     await go(checkPaste)
     await go(checkPictures)
     await go(checkPictureFromAnotherProfile)

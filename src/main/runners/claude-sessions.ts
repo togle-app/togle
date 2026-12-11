@@ -2,6 +2,7 @@
 // the same in the folder of each other account it is used with (~/.claude-work). Read from the files Claude Code writes as
 // it goes, never its sign-in; only the start and the end of each file, for its id, folder, title and what was asked.
 // Keys and passwords in a title are taken out.
+import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import type { AgentQueuedPrompt, LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
 import { tidyPlan } from '@shared/plan-items'
@@ -412,8 +413,10 @@ export async function claudeSessionCost(id: string): Promise<import('./usage').R
 
 // ---- A session's conversation, for the Chat view ----
 
-// The most of a session's file read (its end, when it is longer), the longest words or command kept, and the most entries held.
+// The recent read window and the smaller read for an earlier page. A run of metadata or a large record can need a wider seek.
 const READ_MOST = 24 * 1048576
+const PAGE_BYTES = 2 * 1048576
+const PAGE_ENTRIES = 400
 const WORDS_MOST = 20_000
 const COMMAND_MOST = 2_000
 const ENTRIES_MOST = 8_000
@@ -437,6 +440,31 @@ interface Place {
   length: number
 }
 
+const CURSOR_MARK = Buffer.from('TGLCH1')
+const CURSOR_PREFIX = CURSOR_MARK.toString('base64url')
+
+// Keep the same 43-character cursor the desktop and phone already carry. Bind the position to this transcript incarnation.
+function historyCursor(transcript: string, place: Place, row: number): string {
+  const cursor = Buffer.alloc(32)
+  CURSOR_MARK.copy(cursor)
+  cursor.writeBigUInt64BE(BigInt(place.offset), 6)
+  cursor.writeUInt32BE(place.length, 14)
+  cursor.writeUInt32BE(row, 18)
+  createHash('sha256').update(transcript).update(cursor.subarray(0, 22)).digest().copy(cursor, 22, 0, 10)
+  return cursor.toString('base64url')
+}
+
+function historyPosition(transcript: string, before: string, size: number): (Place & { row: number }) | undefined {
+  if (!/^[\w-]{43}$/.test(before)) return
+  const cursor = Buffer.from(before, 'base64url')
+  const offset = Number(cursor.readBigUInt64BE(6))
+  const length = cursor.readUInt32BE(14)
+  const row = cursor.readUInt32BE(18)
+  if (!Number.isSafeInteger(offset) || offset + length > size || length > PICTURE_LINE_MOST || row > length) return
+  const position = { offset, length, row }
+  if (historyCursor(transcript, position, row) === before) return position
+}
+
 /** A tool that waits for its result: its entry when it has one, when it was called, and what it was. */
 interface Waiting {
   entry?: LogEntry
@@ -452,7 +480,10 @@ interface ListedTask extends PlanItem {
 }
 
 /** What is read of a session so far: its entries, and how far into its file. */
-export interface Conversation {
+interface Conversation {
+  transcript: string
+  line: Place
+  row: number
   entries: LogEntry[]
   /** Tools that wait for their result, by the id Claude Code gave the call. */
   tools: Map<string, Waiting>
@@ -462,20 +493,23 @@ export interface Conversation {
   tasks: Map<string, ListedTask>
   /** How many things on it were finished, in all: the order in which they were. */
   finishedCount: number
-  /** What they typed while Claude Code worked, that it has not taken in yet (see feedConversation). Oldest first. */
+  /** What they typed while Claude Code worked, that it has not taken in yet. Oldest first. */
   queued: AgentQueuedPrompt[]
-  nextQueued: number
-  next: number
+  /** First complete record in the read window, used to continue across records without messages. */
+  start: number
   /** Where in the file the next line starts. */
   offset: number
   /** Whether what came before was left out: a file longer than is read, or more entries than are kept. */
   cut: boolean
 }
 
-export const newConversation = (): Conversation => ({ entries: [], tools: new Map(), places: new Map(), tasks: new Map(), finishedCount: 0, queued: [], nextQueued: 0, next: 1, offset: 0, cut: false })
+const newConversation = (transcript: string): Conversation => ({ transcript, line: { offset: 0, length: 0 }, row: 0,
+  entries: [], tools: new Map(), places: new Map(), tasks: new Map(), finishedCount: 0, queued: [], start: 0, offset: 0, cut: false })
 
 function push(state: Conversation, kind: LogEntry['kind'], text: string, at: number, more: Partial<LogEntry> = {}): LogEntry {
-  const entry: LogEntry = { id: state.next++, at, kind, text, ...more }
+  // Each row's ordinal fits within the byte length of its JSON record. Appending or re-reading a slice preserves its ID.
+  const entry: LogEntry = { id: state.line.offset + state.row + 1, at, kind, text, ...more,
+    historyBefore: historyCursor(state.transcript, state.line, state.row) }
   state.entries.push(entry)
   if (state.entries.length > ENTRIES_MOST) {
     const dropped = new Set(state.entries.splice(0, state.entries.length - ENTRIES_MOST))
@@ -665,158 +699,205 @@ function ended(state: Conversation, call: string, waiting: Waiting, r: Json, blo
   }
 }
 
-/**
- * Reads lines of a session's file into its conversation: what they asked, what Claude Code answered, the commands it ran (with
- * how each ended and how long it took), the files it changed, and what else it did: the files it read, its searches, what it
- * looked up on the web, the helpers it gave work to, its checklist, its thinking, and its other tools by name. `places` says
- * where each line is in the file, for what is read again when a step is opened. What a helper agent did itself is left out.
- */
-export function feedConversation(state: Conversation, lines: string[], places?: Place[]): void {
-  lines.forEach((line, index) => {
-    const r = parse(line)
-    if (!r || r.isSidechain) return
-    const stamp = Date.parse(str(r.timestamp))
-    const at = Number.isFinite(stamp) ? stamp : 0
-    // What they type while Claude Code works waits in its queue, which is where Chat shows it (as the agent's screen does), not in the
-    // conversation. The line that says what became of it settles it: the turn takes it in (an attachment: it is theirs from there, at
-    // the time they typed it), they take it back (it goes), a finished task or another session sent it (it goes), or it starts a turn
-    // of its own (its message line, further on, is it).
-    if (r.type === 'queue-operation') {
-      if (r.operation === 'enqueue') {
-        const words = theirWords(str(r.content))
-        if (words) {
-          // Queue entries have their own IDs so they never match a recorded prompt or shift another queued prompt.
-          state.queued.push({ id: Number.MAX_SAFE_INTEGER - state.nextQueued++, text: words, at })
-          if (state.queued.length > QUEUED_MOST) state.queued.shift()
-        }
-      // They take it back: the Up arrow on the screen gives the queue back to the prompt, one "popAll" line for each message (measured on
-      // Claude Code 2.1.328; a "remove" that is not an absorption is the same). It is theirs again, in the prompt, and is queued again when they press Enter.
-      } else if (r.operation === 'popAll' || (r.operation === 'remove' && r.reason !== 'absorbed_mid_turn')) {
-        if (r.operation === 'popAll' && r.content === undefined) state.queued.length = 0
-        else unqueue(state, theirWords(str(r.content)))
+/** Read one transcript record. A page boundary can fall between the blocks of a single record. */
+function feedLine(state: Conversation, line: string, place: Place, until = Infinity): boolean {
+  const r = parse(line)
+  if (!r) return false
+  if (r.isSidechain) return true
+  state.line = place
+  state.row = 0
+  const stamp = Date.parse(str(r.timestamp))
+  const at = Number.isFinite(stamp) ? stamp : 0
+  // What they type while Claude Code works waits in its queue, which is where Chat shows it (as the agent's screen does), not in the
+  // conversation. The line that says what became of it settles it: the turn takes it in (an attachment: it is theirs from there, at
+  // the time they typed it), they take it back (it goes), a finished task or another session sent it (it goes), or it starts a turn
+  // of its own (its message line, further on, is it).
+  if (r.type === 'queue-operation') {
+    if (r.operation === 'enqueue') {
+      const words = theirWords(str(r.content))
+      if (words) {
+        // Queue entries have their own IDs so they never match a recorded prompt or shift another queued prompt.
+        state.queued.push({ id: Number.MAX_SAFE_INTEGER - place.offset, text: words, at })
+        if (state.queued.length > QUEUED_MOST) state.queued.shift()
       }
-      return
+    // They take it back: the Up arrow on the screen gives the queue back to the prompt, one "popAll" line for each message (measured on
+    // Claude Code 2.1.328; a "remove" that is not an absorption is the same). It is theirs again, in the prompt, and is queued again when they press Enter.
+    } else if (r.operation === 'popAll' || (r.operation === 'remove' && r.reason !== 'absorbed_mid_turn')) {
+      if (r.operation === 'popAll' && r.content === undefined) state.queued.length = 0
+      else unqueue(state, theirWords(str(r.content)))
     }
-    const command = queuedCommand(r)
-    if (command) {
-      const waiting = unqueue(state, command.words)
-      if (command.theirs && command.words) push(state, 'you', command.words.slice(0, WORDS_MOST), waiting?.at ?? at,
-        waiting ? { id: waiting.id } : undefined)
-      return
-    }
-    if (!isObject(r.message)) return
-    const place = places?.[index]
-    const content = r.message.content
-    const blocks = blocksOf(content)
-    if (r.type === 'user') {
-      if (said(r)) {
-        const words = theirWords(textOf(content))
-        // Words that waited in the queue and then started this turn are this line.
-        const waiting = unqueue(state, words)
-        // The pictures in it (one pasted, a screenshot), each read again from this line when the window shows it.
-        const pictures = place ? blocks.flatMap((block, position) => (pictureSource(block) ? [`image:${place.offset}#${position}`] : [])) : []
-        push(state, 'you', words.slice(0, WORDS_MOST), at, {
-          ...(waiting ? { id: waiting.id } : {}), ...(pictures.length ? { images: pictures } : {})
-        })
-        for (const picture of pictures) state.places.set(picture, place as Place)
-        return
-      }
-      // A prompt that something else sent (a scheduled wakeup, a loop) waits in the queue as the person's words do, and starts a turn of its own
-      // with a line that is not theirs (a system prompt): it still takes that prompt out of the queue. Without this it stayed in the Queued card for
-      // good, as a message the person never typed (the queue's enqueue line says nothing of who sent it).
-      unqueue(state, theirWords(textOf(content)))
-      const results = blocks.filter((block) => block.type === 'tool_result')
-      for (const block of results) {
-        const call = str(block.tool_use_id)
-        const waiting = state.tools.get(call)
-        if (!waiting) continue
-        state.tools.delete(call)
-        ended(state, call, waiting, r, block, results.length === 1, at, place)
-      }
-    } else if (r.type === 'assistant') {
-      let thoughts = 0
-      blocks.forEach((block, position) => {
-        if (block.type === 'text') {
-          const words = str(block.text).trim()
-          if (words && !NOT_SAID.test(words)) push(state, 'agent', words.slice(0, WORDS_MOST), at)
-        } else if (block.type === 'thinking') thought(state, r, block, position, thoughts++ === 0, at, place)
-        else if (block.type === 'tool_use') called(state, block, at)
+    return true
+  }
+  const command = queuedCommand(r)
+  if (command) {
+    const waiting = unqueue(state, command.words)
+    if (command.theirs && command.words) push(state, 'you', command.words.slice(0, WORDS_MOST), waiting?.at ?? at,
+      waiting ? { id: waiting.id } : undefined)
+    return true
+  }
+  if (!isObject(r.message)) return true
+  const content = r.message.content
+  const blocks = blocksOf(content)
+  if (r.type === 'user') {
+    if (said(r)) {
+      const words = theirWords(textOf(content))
+      // Words that waited in the queue and then started this turn are this line.
+      const waiting = unqueue(state, words)
+      // The pictures in it (one pasted, a screenshot), each read again from this line when the window shows it.
+      const pictures = blocks.flatMap((block, position) => (pictureSource(block) ? [`image:${place.offset}#${position}`] : []))
+      push(state, 'you', words.slice(0, WORDS_MOST), at, {
+        ...(waiting ? { id: waiting.id } : {}), ...(pictures.length ? { images: pictures } : {})
       })
+      for (const picture of pictures) state.places.set(picture, place)
+      return true
     }
-  })
+    // A prompt that something else sent (a scheduled wakeup, a loop) waits in the queue as the person's words do, and starts a turn of its own
+    // with a line that is not theirs (a system prompt): it still takes that prompt out of the queue. Without this it stayed in the Queued card for
+    // good, as a message the person never typed (the queue's enqueue line says nothing of who sent it).
+    unqueue(state, theirWords(textOf(content)))
+    const results = blocks.filter((block) => block.type === 'tool_result')
+    for (const [position, block] of results.entries()) {
+      if (position >= until) break
+      state.row = position
+      const call = str(block.tool_use_id)
+      const waiting = state.tools.get(call)
+      if (!waiting) continue
+      state.tools.delete(call)
+      ended(state, call, waiting, r, block, results.length === 1, at, place)
+    }
+  } else if (r.type === 'assistant') {
+    let thoughts = 0
+    blocks.forEach((block, position) => {
+      if (position >= until) return
+      state.row = position
+      if (block.type === 'text') {
+        const words = str(block.text).trim()
+        if (words && !NOT_SAID.test(words)) push(state, 'agent', words.slice(0, WORDS_MOST), at)
+      } else if (block.type === 'thinking') thought(state, r, block, position, thoughts++ === 0, at, place)
+      else if (block.type === 'tool_use') called(state, block, at)
+    })
+  }
+  return true
 }
 
 /** The last turns of what is read, or all of them (up to a limit). */
-export function snapshotConversation(state: Conversation, all: boolean): TaskHistory {
-  return { ...lastTurns(state.entries, all, state.cut), ...(state.queued.length ? { queued: state.queued.map(entry => ({ ...entry, text: entry.text.slice(0, WORDS_MOST) })) } : {}) }
+function snapshotConversation(state: Conversation, all: boolean, beforeEntry?: number): TaskHistory {
+  const page = beforeEntry !== undefined
+  const start = page ? Math.max(0, beforeEntry - PAGE_ENTRIES) : 0
+  const history = lastTurns(page ? state.entries.slice(start, beforeEntry) : state.entries, all, state.cut || start > 0)
+  if (history.more) history.earlier = history.entries[0]?.historyBefore ?? historyCursor(state.transcript, { offset: state.start, length: 0 }, 0)
+  if (!page && state.queued.length) history.queued = state.queued.map(entry => ({ ...entry, text: entry.text.slice(0, WORDS_MOST) }))
+  return history
 }
 
-/** Reads what a session's file gained since `state.offset` (only whole lines: the last may be half written). */
-async function readInto(file: string, size: number, state: Conversation): Promise<void> {
-  const trimmed = state.offset === 0 && size > READ_MOST
-  const from = trimmed ? size - READ_MOST : state.offset
+/** Read a bounded range and use the preceding byte to tell whether the first line is complete. */
+async function readRange(file: string, from: number, to: number, state: Conversation, stop?: Place & { row: number }): Promise<void> {
+  const begin = from > 0 ? from - 1 : from
   const handle = await fs.open(file, 'r')
   let buffer: Buffer
   try {
-    buffer = Buffer.alloc(size - from)
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, from)
+    buffer = Buffer.alloc(to - begin)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, begin)
     buffer = buffer.subarray(0, bytesRead)
   } finally {
     await handle.close()
   }
-  // Each whole line with where it is in the file, counted in bytes: what a step holds is read again from there.
-  const lines: string[] = []
-  const places: Place[] = []
-  // A byte order mark before the first line is not part of it.
-  let at = from === 0 && buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0
-  // Read from the middle of the file, its first line is cut: it is left out.
-  let skip = trimmed
+  const partial = begin < from && buffer[0] !== 10
+  const firstEnd = partial ? buffer.indexOf(10, 1) : -1
+  const bom = from === 0 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
+  let at = firstEnd >= 0 ? firstEnd + 1 : bom ? 3 : from - begin
+  state.start = begin + at
+  if (partial && firstEnd < 0) {
+    state.offset = state.start
+    return
+  }
   for (let end = buffer.indexOf(10, at); end >= 0; end = buffer.indexOf(10, at)) {
-    if (skip) skip = false
-    else {
-      lines.push(buffer.toString('utf8', at, end))
-      places.push({ offset: from + at, length: end - at })
-    }
+    const length = end - at
+    if (length <= PICTURE_LINE_MOST) feedLine(state, buffer.toString('utf8', at, end), { offset: begin + at, length })
     at = end + 1
   }
-  if (trimmed) state.cut = true
-  feedConversation(state, lines, places)
-  // A last line with no newline yet that is whole already (a file that does not end with one) is taken too.
-  const rest = buffer.toString('utf8', at).trim()
-  if (!skip && rest && parse(rest)) {
-    feedConversation(state, [rest], [{ offset: from + at, length: buffer.length - at }])
-    at = buffer.length
-  }
-  state.offset = from + at
+  // A file can end with a whole record without a newline. Older reads include the ending record only for a mid-record cursor.
+  const length = buffer.length - at
+  if (length > 0 && length <= PICTURE_LINE_MOST && (!stop || (stop.row > 0 && begin + at === stop.offset)) &&
+    feedLine(state, buffer.toString('utf8', at).trim(), { offset: begin + at, length }, stop?.row)) at = buffer.length
+  state.offset = begin + at
 }
 
-const conversations = new Map<string, { file: string; ino: number; state: Conversation }>()
+type SavedConversation = { file: string; transcript: string; state: Conversation; earlierPlaces: Map<string, Place> }
+const conversations = new Map<string, SavedConversation>()
 // One look at a session's file at a time: two at once would read the same lines twice.
 const reading = new Map<string, Promise<unknown>>()
 
-async function readConversation(id: string, all: boolean): Promise<TaskHistory | null> {
+async function readEarlier(held: SavedConversation, before: string, size: number): Promise<TaskHistory | null> {
+  const position = historyPosition(held.transcript, before, size)
+  if (!position) return null
+  // Seek before the requested row. Only read through its JSON record when the row is inside it.
+  const end = position.offset + (position.row > 0 ? position.length : 0)
+  const read = async (most: number) => {
+    const state = newConversation(held.transcript)
+    const from = Math.max(0, position.offset - most)
+    state.cut = from > 0
+    await readRange(held.file, from, end, state, position)
+    if (!state.entries.length && state.start >= position.offset) state.start = from
+    return state
+  }
+  // Prefer the already parsed window when it has entries before the cursor, including completed tool results.
+  let state = held.state
+  let index = state.entries.findIndex(entry => entry.historyBefore === before)
+  if (index < 0 || (index === 0 && state.cut)) {
+    state = await read(PAGE_BYTES)
+    if (!state.entries.length && state.cut) state = await read(PICTURE_LINE_MOST)
+    index = state.entries.length
+  }
+  const page = snapshotConversation(state, false, index)
+  for (const entry of page.entries) {
+    for (const key of [...(entry.images ?? []), ...(entry.more ? [entry.more] : [])]) {
+      const place = state.places.get(key)
+      if (place) held.earlierPlaces.set(key, place)
+    }
+  }
+  while (held.earlierPlaces.size > ENTRIES_MOST) held.earlierPlaces.delete(held.earlierPlaces.keys().next().value!)
+  return { ...page, before }
+}
+
+async function readConversation(id: string, all: boolean, before?: string): Promise<TaskHistory | null> {
   const found = await findClaudeTranscript(id, { allowEmpty: true })
   const held = conversations.get(id)
   if (!found) {
     conversations.delete(id)
     return null
   }
-  const { file, stat: { ino, size } } = found
+  const { file, stat: { ino, size, birthtimeMs } } = found
+  const transcript = JSON.stringify([id, file, ino, birthtimeMs])
   // Re-read from the start when a transcript is replaced or shortened.
-  const state = held?.file === file && held.ino === ino && size >= held.state.offset ? held.state : newConversation()
-  if (size > state.offset) await readInto(file, size, state)
+  const kept = held?.transcript === transcript && size >= held.state.offset ? held :
+    { file, transcript, state: newConversation(transcript), earlierPlaces: new Map<string, Place>() }
   conversations.delete(id)
-  conversations.set(id, { file, ino, state })
+  conversations.set(id, kept)
   while (conversations.size > CONVERSATIONS_KEPT) conversations.delete(conversations.keys().next().value!)
-  return snapshotConversation(state, all)
+  if (before?.startsWith(CURSOR_PREFIX)) return readEarlier(kept, before, size)
+  const { state } = kept
+  if (size > state.offset) {
+    const from = Math.max(state.offset, size - READ_MOST)
+    const appended = state.offset > 0 && from === state.offset
+    if (from > state.offset) {
+      kept.state = newConversation(transcript)
+      kept.state.cut = true
+    }
+    const start = kept.state.start
+    await readRange(file, from, size, kept.state)
+    if (appended) kept.state.start = start
+  }
+  return snapshotConversation(kept.state, all)
 }
 
 /**
  * The conversation of a Claude Code session as the session's file keeps it, for the Chat view: its last turns, or all (up to a
- * limit). Only what the file gained since the last look is read. Null when Claude Code has kept no file under this id.
+ * limit). Recent reads use what the file gained since the last look. An earlier cursor seeks into the saved file as needed.
  */
-export function claudeConversation(id: string, all = false): Promise<TaskHistory | null> {
-  const run = (reading.get(id) ?? Promise.resolve()).then(() => readConversation(id, all), () => readConversation(id, all))
+export function claudeConversation(id: string, all = false, before?: string): Promise<TaskHistory | null> {
+  const read = () => readConversation(id, all, before)
+  const run = (reading.get(id) ?? Promise.resolve()).then(read, read)
   reading.set(id, run)
   void run.finally(() => {
     if (reading.get(id) === run) reading.delete(id)
@@ -827,7 +908,7 @@ export function claudeConversation(id: string, all = false): Promise<TaskHistory
 /** The line of a session's file where its conversation found what a key names, read again; null when it is not held any more. */
 async function lineAt(id: string, key: string, most = DETAIL_LINE_MOST): Promise<Json | null> {
   const held = conversations.get(id)
-  const place = held?.state.places.get(key)
+  const place = held?.state.places.get(key) ?? held?.earlierPlaces.get(key)
   if (!held || !place || place.length > most) return null
   const handle = await fs.open(held.file, 'r').catch(() => null)
   if (!handle) return null
