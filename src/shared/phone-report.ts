@@ -271,10 +271,37 @@ export const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionRep
 
 type ChatPage = Pick<PhoneSessionReport, 'activity' | 'history'>
 
-/** An empty live page for the same conversation leaves the cached rows and their cursor usable. */
+/** Keep the saved conversation while the host can only read a temporary live log. */
 export function shouldKeepCachedChatRows(report: ChatPage, cached: ChatPage): boolean {
-  return report.activity.length === 0 && cached.activity.length > 0 && report.history?.recorded === false &&
-    report.history.session === cached.history?.session
+  return report.history?.recorded === false && report.history.session === cached.history?.session &&
+    (cached.history.recorded || (report.activity.length === 0 && cached.activity.length > 0))
+}
+
+/** Rows already seen before the first row of an overlapping page. Queued prompts can disappear independently. */
+export function chatRowsBefore(previous: ChatPage, current: ChatPage): PhoneActivity[] | undefined {
+  const first = current.activity[0]
+  if (!first || first.queued || !sameHistory(previous.history, current.history)) return
+  const index = previous.activity.findIndex(entry => !entry.queued && entry.kind === first.kind && entry.at === first.at &&
+    (first.id === undefined ? entry.text === first.text : entry.id === first.id))
+  if (index >= 0) return previous.activity.slice(0, index).filter(entry => !entry.queued)
+}
+
+/** A live page can advance without taking the rows the reader already saw off screen. */
+export function keepChatHistory(report: PhoneSessionReport, shown?: PhoneSessionReport, previousPage?: PhoneSessionReport,
+  loadedEarlier = false): PhoneSessionReport {
+  const history = report.history
+  if (!history?.earlier || !shown) return report
+  let previous = shown
+  let prefix = chatRowsBefore(previous, report)
+  // Keep automatic history bounded. Falling back to an actual page keeps its older cursor usable.
+  if (!loadedEarlier && prefix && prefix.length + report.activity.length > CHAT_PAGE_ENTRIES * 4) {
+    if (!previousPage) return report
+    previous = previousPage
+    prefix = chatRowsBefore(previous, report)
+  }
+  if (!prefix || (!prefix.length && previous.history?.earlier === history.earlier)) return report
+  return { ...report, activity: [...prefix, ...report.activity],
+    history: { session: history.session, recorded: history.recorded, earlier: previous.history?.earlier } }
 }
 
 /** Restore unchanged content from the page the reader already has. */

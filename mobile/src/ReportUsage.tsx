@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
-import { sameHistory, shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
+import { chatRowsBefore, keepChatHistory, sameHistory, shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
 import { resetCountdown } from '../../src/shared/runner-usage';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport, PhoneUsage } from './phone-report';
@@ -20,7 +20,8 @@ export type LoadReport = {
  */
 type KeptReport = {
   report: PhoneReport;
-  expanded?: PhoneSessionReport;
+  shown?: PhoneSessionReport;
+  loadedEarlier?: true;
   lastRead?: { revision: string; at: number };
 };
 export type KeptReports = Map<string, KeptReport>;
@@ -30,25 +31,7 @@ const CHAT_REOPEN_FRESH_MS = 1_000;
 export const reportKey = (device: string, session?: string) =>
   JSON.stringify([device, session ?? '']);
 
-const visibleReport = (entry?: KeptReport) => entry?.expanded ?? entry?.report;
-
-/** Keep rows that have moved off the recent page while the reader has older messages open. */
-function rowsBefore(previous: PhoneSessionReport, recent: PhoneSessionReport) {
-  if (!sameHistory(previous.history, recent.history)) return;
-  const first = recent.activity[0];
-  if (!first) return;
-  const overlap = previous.activity.findIndex(entry => entry.kind === first.kind && entry.at === first.at &&
-    (first.id === undefined ? entry.text === first.text : entry.id === first.id));
-  if (overlap !== -1) return previous.activity.slice(0, overlap);
-}
-
-function keepEarlier(report: PhoneReport, previous?: PhoneSessionReport): PhoneSessionReport | undefined {
-  if (!previous || report.kind !== 'session' || !report.history) return;
-  const prefix = rowsBefore(previous, report);
-  if (!prefix) return;
-  return { ...report, activity: [...prefix, ...report.activity],
-    history: { ...report.history, earlier: previous.history?.earlier } };
-}
+const visibleReport = (entry?: KeptReport) => entry?.shown ?? entry?.report;
 
 export function keepReport(
   kept: KeptReports,
@@ -59,17 +42,22 @@ export function keepReport(
   // The preview and the open conversation can both receive the same reply.
   const cached = kept.get(key);
   kept.delete(key);
-  const entry = cached?.report === report ? cached : {
-    report,
-    expanded: keepEarlier(report, cached?.expanded),
-    lastRead: revision === undefined ? undefined : { revision, at: Date.now() },
-  };
+  let entry: KeptReport;
+  if (cached?.report === report) entry = cached;
+  else {
+    const previous = visibleReport(cached);
+    const history = cached?.report.kind === 'session' && report.kind === 'session' && previous?.kind === 'session'
+      ? keepChatHistory(report, previous, cached.report, cached.loadedEarlier) : undefined;
+    const shown = history === report ? undefined : history;
+    entry = { report, shown, loadedEarlier: shown ? cached?.loadedEarlier : undefined,
+      lastRead: revision === undefined ? undefined : { revision, at: Date.now() } };
+  }
   kept.set(key, entry);
   for (const oldest of kept.keys()) {
     if (kept.size <= KEPT_MOST) break;
     kept.delete(oldest);
   }
-  return entry.expanded ?? entry.report;
+  return entry.shown ?? entry.report;
 }
 
 /** Where the reading of a report stands: the computer shares none, it is on its way, it is here, or it could not be read. */
@@ -177,12 +165,12 @@ export function usePhoneReportState(
         if (!cached || current?.kind !== 'session' || !current.history || page.kind !== 'session' ||
           page.task !== session || !sameHistory(initial.history, page.history) || page.history?.before !== before ||
           page.history.earlier === before) throw new Error('Earlier messages are unavailable.');
-        const prefix = rowsBefore(initial, current);
+        const prefix = initial === current ? [] : chatRowsBefore(initial, current);
         if (!prefix) throw new Error('The conversation changed while reading earlier messages.');
         const expanded = { ...current, activity: [...page.activity, ...prefix, ...current.activity],
           history: { ...current.history, earlier: page.history.earlier } };
         // The recent page and its cursor remain the base for compact live replies.
-        kept.set(keptKey, { ...cached, expanded });
+        kept.set(keptKey, { ...cached, shown: expanded, loadedEarlier: true });
         setReport(expanded);
       } catch (error) {
         if (viewing) setEarlierState(error instanceof ReportReadCanceled ? undefined :

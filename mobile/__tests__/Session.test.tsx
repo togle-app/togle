@@ -135,12 +135,16 @@ test('Android Chat loads earlier pages on demand while live messages keep arrivi
 
     const updated = report([4, 5], { session, recorded: true, earlier: 'c'.repeat(43), cursor: ['d'.repeat(43), 'e'.repeat(43)] });
     await Renderer.act(async () => publish({ report: updated }));
+    expect(renderedMessages()).toEqual(['Message 3', 'Message 4', 'Message 5']);
     await Renderer.act(async () => finish(report([2], { session, recorded: true, before, earlier: oldest })));
     expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5']);
     expect(kept.get(reportKey(host.device, task.key))?.report).toBe(updated);
 
     const latest = report([5, 6], { session, recorded: true, earlier: 'd'.repeat(43), cursor: ['e'.repeat(43), 'f'.repeat(43)] });
     await Renderer.act(async () => publish({ report: latest }));
+    expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5', 'Message 6']);
+    const preview = report([7], { session, recorded: false, cursor: ['g'.repeat(43)] });
+    await Renderer.act(async () => publish({ report: preview }));
     expect(renderedMessages()).toEqual(['Message 2', 'Message 3', 'Message 4', 'Message 5', 'Message 6']);
     await Renderer.act(async () => button().props.onPress());
     expect(loadReport).toHaveBeenLastCalledWith(host.device, { kind: 'session', view: 'chat', task: task.key,

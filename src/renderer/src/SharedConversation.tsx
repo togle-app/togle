@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { fillRecentReport, recentChatCursor, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
+import { chatRowsBefore, fillRecentReport, keepChatHistory, recentChatCursor, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -43,24 +43,18 @@ function readingFor(key: string): Reading {
 
 function applyConversation(reading: Reading, report: PhoneSessionReport, revision: number, receivedAt?: number): PhoneSessionReport {
   const previous = reading.report
+  const previousPage = reading.recent
   reading.timing = !previous && receivedAt !== undefined ? { receivedAt, rendererAt: reachTime() } : undefined
   // A short live log may be available while the agent's saved record is being reopened or written.
   const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
     ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
-  const keepRecorded = previous?.history?.recorded && report.history?.recorded === false && previous.history.session === report.history.session
-  const keepRows = previous && (keepRecorded || shouldKeepCachedChatRows(report, previous))
-  if (!keepRows || report.livePreview) reading.recent = report.history?.cursor ? report : undefined
+  const keepRows = previous && shouldKeepCachedChatRows(report, previous)
+  if (!keepRows || report.livePreview) reading.recent = report
+  const current = { ...report, usage }
   reading.report = keepRows
-    ? { ...report, usage, history: previous.history, activity: previous.activity }
-    : { ...report, usage }
-  if (!keepRows && reading.expanded && previous && sameHistory(previous.history, report.history)) {
-    const first = report.activity[0]
-    const overlap = first?.id === undefined ? -1 : previous.activity.findIndex(entry =>
-      entry.id === first.id && entry.kind === first.kind && entry.at === first.at)
-    if (overlap >= 0) reading.report = { ...reading.report, activity: [...previous.activity.slice(0, overlap), ...report.activity],
-      history: { ...report.history!, earlier: previous.history!.earlier } }
-    else reading.expanded = false
-  } else if (!sameHistory(previous?.history, reading.report.history)) reading.expanded = false
+    ? { ...current, history: previous.history, activity: previous.activity }
+    : keepChatHistory(current, previous, previousPage, reading.expanded)
+  if (reading.report === current) reading.expanded = false
   reading.revision = revision
   reading.readAt = Date.now()
   return reading.report
@@ -97,10 +91,8 @@ async function readEarlier(device: string, task: string): Promise<void> {
       !sameHistory(history, page.history) || page.history?.before !== before)
       throw new Error('Earlier messages are unavailable.')
     // A live update may have moved the recent page while the earlier page was loading.
-    const first = latest.activity[0]
-    const overlap = latest === current ? 0 : first ? current.activity.findIndex(entry => entry.kind === first.kind &&
-      entry.at === first.at && (first.id === undefined ? entry.text === first.text : entry.id === first.id)) : -1
-    const keep = overlap < 0 ? current.activity : current.activity.slice(0, overlap)
+    const keep = latest === current ? [] : chatRowsBefore(current, latest)
+    if (!keep) throw new Error('The conversation changed while reading earlier messages.')
     reading.expanded = true
     reading.timing = undefined
     return reading.report = { ...latest, activity: [...page.activity, ...keep, ...latest.activity],

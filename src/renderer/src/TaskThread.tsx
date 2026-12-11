@@ -1032,7 +1032,8 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
  * one quiet line for all the work, "Worked for 4m 8s · Changed 4 files, ran 5 commands", which opens to what it did and what it
  * said along the way; then the answer, with when it came and Copy. The turn going on, and one that ended with no answer, show what
  * the agent says in the open and each stretch of work as its line; the stretch it is at says what it does now, and its step ticks
- * under it. Of a long turn only the latest parts are in the open. The agent's checklist is by the reply box (`PlanCard`).
+ * under it. Shared chats start with their loaded messages visible. Long local turns initially open just their latest parts.
+ * The agent's checklist is by the reply box (`PlanCard`).
  *
  * A reply makes the task work at once. `confirmedEntries` holds the agent's record so an older turn stays folded and the
  * timer waits for the new turn to appear. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
@@ -1121,7 +1122,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
         // A page requested by the reader can start partway through a long turn.
         const reveal = showEarlier && index === 0
         inside.push(
-          <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}${reveal ? ':shown' : ''}`} initiallyOpen={reveal}
+          <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}${reveal ? ':shown' : ''}`} initiallyOpen={remote || reveal}
             label="Earlier in this turn" clauses={sentenceOf(early.flatMap((part) => part.run ?? []), false)}>
             <PartsView parts={early} taskKey={taskKey} live={false} isNew={() => false} remote={remote} />
           </Fold>
