@@ -182,11 +182,6 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setDeviceControl(text(device, 'The device', 40), allow)
     return reach.state()
   })
-  handle('reach:usage-access', async (device, allow) => {
-    if (typeof allow !== 'boolean') throw new Error('Choose whether to share agent usage.')
-    await reach.setUsageAccess(text(device, 'The phone', 40), allow)
-    return reach.state()
-  })
   handle('reach:terminal-access', async (device, allow) => {
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
@@ -201,7 +196,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       const parent = BrowserWindow.getFocusedWindow()
       const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
       if (answer.response !== 1) return reach.state()
-      if (reach.state().shareAllSessions && !reach.state().sharedFolder) {
+      if (!reach.state().sharedFolder) {
         const pick = { title: 'Choose a work folder for remote Terminal', buttonLabel: 'Use folder', properties: ['openDirectory'] as ['openDirectory'] }
         const selected = await (parent ? dialog.showOpenDialog(parent, pick) : dialog.showOpenDialog(pick))
         if (selected.canceled || !selected.filePaths[0]) return reach.state()
@@ -214,11 +209,6 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:terminal', (device, request) => {
     if (!terminalRequest(request)) throw new Error('Invalid terminal request.')
     return reach.remoteTerminal(text(device, 'The host', 40), request)
-  })
-  handle('reach:share-sessions', async on => {
-    if (typeof on !== 'boolean') throw new Error('Choose whether to share sessions.')
-    await reach.setShareAllSessions(on)
-    return reach.state()
   })
   handle('reach:act', async (device, act) => {
     const given = (act ?? {}) as Record<string, unknown>

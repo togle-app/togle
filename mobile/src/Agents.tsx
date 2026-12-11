@@ -296,7 +296,7 @@ function DeviceUsage({
             ? device.agentUsage === true
               ? 'No agent usage reported yet.'
               : device.agentUsage === false
-              ? 'Allow Agent usage for this phone on the host.'
+              ? 'Agent usage is private on this device.'
               : 'This device isn’t sharing agent usage.'
             : 'Usage is unavailable while this device is offline.'}
         </Text>
@@ -421,7 +421,7 @@ function DeviceCard({
     ? device.phoneReports ? 'No recent sessions shared.' : 'Finish setup in the server terminal to share a project folder.'
     : device.phoneReports
     ? 'No recent sessions shared.'
-    : 'Open Togle → Settings → Devices on this computer and choose Share sessions.';
+    : 'This computer hasn’t shared any sessions yet.';
   const [ink, fill] = !device.online
     ? [colors.muted, colors.raised]
     : server

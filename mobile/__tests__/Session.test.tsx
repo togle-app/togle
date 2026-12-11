@@ -572,11 +572,13 @@ describe('reading a conversation', () => {
       await Renderer.act(async () => { tree = Renderer.create(element(load)); });
       const toggle = () => labelled(tree, 'Session details').find(node => typeof node.props.onPress === 'function')!;
       const navigation = () => tree.root.findByProps({ testID: 'session-navigation-band' });
-      const divider = () => StyleSheet.flatten(navigation().props.style);
+      const header = () => StyleSheet.flatten(navigation().props.style);
       const thread = tree.root.findByType(ScrollView);
       const scrollToEnd = jest.spyOn(thread.instance, 'scrollToEnd');
       expect(toggle().props.accessibilityState.expanded).toBe(false);
-      expect(divider().borderBottomWidth).toBe(1);
+      const collapsed = header();
+      expect(collapsed).toMatchObject({ elevation: 4, shadowOffset: { width: 0, height: 3 } });
+      expect(collapsed.borderBottomWidth).toBeUndefined();
       expect(wordsOf(tree)).toContain(task.title);
       expect(wordsOf(tree)).not.toContain('Sonnet · high');
       await Renderer.act(async () => {
@@ -587,10 +589,10 @@ describe('reading a conversation', () => {
         await toggle().props.onPress();
       });
       expect(toggle().props.accessibilityState.expanded).toBe(true);
-      expect(divider().borderBottomWidth).toBe(1);
+      expect(header()).toEqual(collapsed);
       const borders = navigation().findAllByType(View)
         .filter(node => StyleSheet.flatten(node.props.style)?.borderBottomWidth === 1);
-      expect(borders).toHaveLength(1);
+      expect(borders).toHaveLength(0);
       expect(wordsOf(tree)).toContain('Sonnet · high');
       expect(wordsOf(tree)).toContain('123 tokens');
       expect(wordsOf(tree).flat(Infinity)).toContain('Weekly');
@@ -598,7 +600,7 @@ describe('reading a conversation', () => {
       expect(scrollToEnd).not.toHaveBeenCalled();
       await Renderer.act(async () => toggle().props.onPress());
       expect(toggle().props.accessibilityState.expanded).toBe(false);
-      expect(divider().borderBottomWidth).toBe(1);
+      expect(header()).toEqual(collapsed);
       expect(wordsOf(tree)).not.toContain('Sonnet · high');
       expect(load).toHaveBeenCalledTimes(1);
     } finally {
@@ -942,7 +944,7 @@ describe('reading a conversation', () => {
     await Renderer.act(() => second.tree.unmount());
   });
 
-  test('read-only conversation pictures load when opened and cancel when dismissed', async () => {
+  test('read-only Chat shows an inline thumbnail and shares its pending load with the preview', async () => {
     const readOnly = { ...task, mine: false, canRead: true };
     const picture = 'a'.repeat(43);
     const uri = 'data:image/png;base64,iVBORw0KGgo=';
@@ -950,22 +952,47 @@ describe('reading a conversation', () => {
       kind: 'you', text: '', attachments: [{ name: 'Screenshot.png', picture }],
     }] });
     let finish!: (value: string) => void;
-    const loadPicture = jest.fn((_id: string, _signal: AbortSignal) => new Promise<string>(resolve => { finish = resolve; }));
+    const loadPicture = jest.fn((_id: string, _signal: AbortSignal, _maxBytes?: number) =>
+      new Promise<string>(resolve => { finish = resolve; }));
     let tree!: Renderer.ReactTestRenderer;
     await Renderer.act(async () => {
       tree = Renderer.create(element(read, { task: readOnly, host: { ...host, tasks: [readOnly] },
         canReply: false, loadPicture }));
     });
-    expect(loadPicture).not.toHaveBeenCalled();
+    expect(loadPicture).toHaveBeenCalledWith(picture, expect.anything(), 1024 * 1024);
     expect(wordsOf(tree)).toContain('Read-only conversation');
     const press = (title: string) => tree.root.findAllByType(Button).find(node => node.props.title === title)!.props.onPress();
     await Renderer.act(async () => press('View Screenshot.png'));
-    expect(loadPicture).toHaveBeenCalledWith(picture, expect.anything());
+    expect(loadPicture).toHaveBeenCalledTimes(1);
     await Renderer.act(async () => finish(uri));
-    expect(tree.root.findAllByType(Image).some(image => image.props.source?.uri === uri)).toBe(true);
+    expect(tree.root.findAllByType(Image).some(image => image.props.source?.uri === uri && image.props.accessibilityLabel === 'Screenshot.png')).toBe(true);
     await Renderer.act(async () => press('Close'));
-    expect(loadPicture.mock.calls).toHaveLength(1);
+    const inline = tree.root.findAllByType(Image).find(image => image.props.testID === 'chat-picture-thumbnail');
+    expect(inline?.props.source.uri).toBe(uri);
+    const thumbnail = labelled(tree, 'View Screenshot.png').find(node => typeof node.props.onPress === 'function')!;
+    await Renderer.act(async () => thumbnail.props.onPress());
+    expect(loadPicture).toHaveBeenCalledTimes(1);
+    await Renderer.act(() => tree.unmount());
     expect(loadPicture.mock.calls[0][1].aborted).toBe(true);
+  });
+
+  test('a large picture loads on tap and its download cancels when the preview closes', async () => {
+    const picture = 'a'.repeat(43);
+    const read = jest.fn().mockResolvedValue({ ...report, activity: [{
+      kind: 'you', text: '', attachments: [{ name: 'Large.png', picture }],
+    }] });
+    const loadPicture = jest.fn((_id: string, _signal: AbortSignal, maxBytes?: number) =>
+      maxBytes ? Promise.resolve(null) : new Promise<string>(() => {}));
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => { tree = Renderer.create(element(read, { loadPicture })); });
+    const press = (title: string) => tree.root.findAllByType(Button).find(node => node.props.title === title)!.props.onPress();
+    await Renderer.act(async () => press('View Large.png'));
+    expect(loadPicture).toHaveBeenCalledTimes(2);
+    const [, signal, maxBytes] = loadPicture.mock.calls[1];
+    expect(maxBytes).toBeUndefined();
+    expect(signal.aborted).toBe(false);
+    await Renderer.act(async () => press('Close'));
+    expect(signal.aborted).toBe(true);
     await Renderer.act(() => tree.unmount());
   });
 

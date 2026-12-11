@@ -182,12 +182,11 @@ test('new devices are view-only on a host that allows remote actions', async t =
   const viewer = await device('Beta laptop')
   await add(host, viewer)
   const remote = () => viewer.remoteTasks().find(item => item.device === host.state().me.device)
-  await until(() => remote()?.at, 'the initial empty host report')
-  assert.deepEqual(remote().tasks, [])
+  const visible = tasks.tasks.map(task => task.key)
+  await until(() => remote()?.at, 'the initial host report')
+  assert.deepEqual(remote().tasks.map(task => task.key), visible)
   assert.equal(host.state().actOnThis, false)
   await host.setSharedFolder(tasks.tasks[0].folder)
-  await until(() => remote()?.tasks.length === 1, 'the selected folder report')
-  assert.equal(remote().tasks[0].key, tasks.tasks[0].key)
   assert.equal(store.files.get('reach-settings').sharedFolder, tasks.tasks[0].folder)
   const task = tasks.tasks[0].key
   const hostId = host.state().me.device
@@ -212,13 +211,13 @@ test('new devices are view-only on a host that allows remote actions', async t =
   await assert.rejects(host.confirmAdd(viewerId, true), /Review the device/)
   await host.confirmAdd(pending.device, true)
   const granted = () => controller.remoteTasks().find(peer => peer.device === hostId)
-  await until(() => granted()?.canAct && granted().tasks.length === 1, 'the explicitly approved controls')
+  await until(() => granted()?.canAct, 'the explicitly approved controls')
   assert.equal(host.state().devices.find(peer => peer.device === pending.device).chatReplies, true)
   // Granting control right after adding is the same as granting it in Devices later.
   const explicit = await device('Beta explicit controller')
   await add(host, explicit, true)
   const explicitGrant = () => explicit.remoteTasks().find(peer => peer.device === hostId)
-  await until(() => explicitGrant()?.canAct && explicitGrant().tasks.length === 1, 'the controls granted at pairing')
+  await until(() => explicitGrant()?.canAct, 'the controls granted at pairing')
   assert.deepEqual(host.state().terminalPeers, [])
   assert.equal(granted().tasks[0].remoteTerminal, undefined)
   assert.equal(granted().start, undefined)
@@ -228,7 +227,7 @@ test('new devices are view-only on a host that allows remote actions', async t =
   await controller.act(hostId, { what: 'stop', task })
   assert.deepEqual(tasks.done, [['stop', task]])
   await host.setSharedFolder(null)
-  await until(() => remote()?.tasks.length === 0, 'the folder to stop sharing')
+  assert.deepEqual(remote().tasks.map(task => task.key), visible, 'removing the Terminal folder preserves the session list')
 })
 
 test('legacy permissions survive upgrade and per-device revocation blocks pending actions', { timeout: 30_000 }, async t => {

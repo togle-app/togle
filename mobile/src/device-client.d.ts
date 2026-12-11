@@ -92,7 +92,7 @@ export type PhoneClient = {
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
   loadMoreSessions?(device: string): Promise<void>;
-  readPicture?(device: string, task: string, picture: string, signal?: AbortSignal): Promise<string | null>;
+  readPicture?(device: string, task: string, picture: string, signal?: AbortSignal, maxBytes?: number): Promise<string | null>;
   followChat?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
   canQueueReply?(device: string, task: string): boolean;
   queueReply?(device: string, task: string, message: PhoneReply): Promise<void>;

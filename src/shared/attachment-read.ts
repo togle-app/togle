@@ -10,14 +10,16 @@ export function attachmentChunkBytes(data: unknown): Uint8Array | undefined {
 
 /** Assemble one picture while access still holds. Each chunk must describe the same picture. */
 export async function readChatPicture(allowed: () => boolean,
-  fetchChunk: (offset: number, largeChunks: boolean, current: () => boolean) => Promise<PictureChunk<string | Uint8Array> | null | undefined>): Promise<string | null> {
+  fetchChunk: (offset: number, largeChunks: boolean, current: () => boolean) => Promise<PictureChunk<string | Uint8Array> | null | undefined>,
+  maxBytes = ATTACHMENT_BYTES): Promise<string | null> {
   if (!allowed()) return null
   let failed = false
   const current = () => !failed && allowed()
   const read = async (offset: number, largeChunks: boolean) => {
     const chunk = await fetchChunk(offset, largeChunks, current)
     if (!current() || !chunk || !previewType(chunk.type) || !Number.isSafeInteger(chunk.size) ||
-        chunk.size <= 0 || chunk.size > ATTACHMENT_BYTES || (chunk.largeChunks === true && (!largeChunks || !(chunk.data instanceof Uint8Array)))) return
+        chunk.size <= 0 || chunk.size > Math.min(maxBytes, ATTACHMENT_BYTES) ||
+        (chunk.largeChunks === true && (!largeChunks || !(chunk.data instanceof Uint8Array)))) return
     const chunkSize = chunk.largeChunks === true ? LARGE_ATTACHMENT_CHUNK : ATTACHMENT_CHUNK
     const bytes = attachmentChunkBytes(chunk.data)
     if (bytes?.length === Math.min(chunkSize, chunk.size - offset)) return { type: chunk.type, size: chunk.size, bytes, chunkSize }

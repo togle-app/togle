@@ -1,5 +1,5 @@
-import React, { memo, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Modal, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { splitQuote } from '../../src/shared/quote';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
@@ -11,8 +11,54 @@ import { Button, useTheme } from './ui';
 
 export { activityKey };
 
-export type LoadPicture = (id: string, signal: AbortSignal) => Promise<string | null>;
+export type LoadPicture = (id: string, signal: AbortSignal, maxBytes?: number) => Promise<string | null>;
 type OpenPicture = (attachment: ChatAttachment) => void;
+type InlinePictures = ReadonlyMap<string, string | null>;
+const INLINE_PICTURE_LIMIT = 4;
+const INLINE_PICTURE_BYTES = 1024 * 1024;
+
+/** Start with the latest attachments. Opening an earlier or larger picture loads it on demand. */
+function recentPictureIds(activity: PhoneActivity[]): string {
+  const ids = new Set<string>();
+  for (const entry of activity.slice(-32).reverse()) {
+    for (const { picture } of entry.attachments ?? []) {
+      if (picture) ids.add(picture);
+      if (ids.size === INLINE_PICTURE_LIMIT) return [...ids].join(',');
+    }
+  }
+  return [...ids].join(',');
+}
+
+function useInlinePictures(ids: string, load?: LoadPicture): InlinePictures | undefined {
+  const cache = useRef<{ load: LoadPicture; pictures: Map<string, string | null> } | undefined>(undefined);
+  const [shown, setShown] = useState<{ load: LoadPicture; pictures: InlinePictures }>();
+  useEffect(() => {
+    if (!load || !ids) {
+      cache.current = undefined;
+      setShown(undefined);
+      return;
+    }
+    const requested = ids.split(',');
+    const previous = cache.current?.load === load ? cache.current.pictures : undefined;
+    const pictures = new Map([...(previous ?? [])].filter(([id]) => requested.includes(id)));
+    cache.current = { load, pictures };
+    const show = () => setShown({ load, pictures: new Map(pictures) });
+    show();
+    const reading = new AbortController();
+    void (async () => {
+      for (const id of requested) {
+        if (reading.signal.aborted) return;
+        if (pictures.has(id)) continue;
+        const uri = await load(id, reading.signal, INLINE_PICTURE_BYTES).catch(() => null);
+        if (reading.signal.aborted) return;
+        pictures.set(id, uri);
+        show();
+      }
+    })();
+    return () => reading.abort();
+  }, [ids, load]);
+  return shown?.load === load ? shown?.pictures : undefined;
+}
 
 export type Answer = {
   request: string;
@@ -69,6 +115,7 @@ function YouCard({
   queued,
   attachments,
   openPicture,
+  inlinePictures,
   problem,
   onRetry,
   onRemove,
@@ -81,6 +128,7 @@ function YouCard({
   queued?: true;
   attachments?: ChatAttachment[];
   openPicture?: OpenPicture;
+  inlinePictures?: InlinePictures;
   problem?: string;
   onRetry?(): void;
   onRemove?(): void;
@@ -120,11 +168,15 @@ function YouCard({
         </Text>
       )}
       {!!text && <ChatText text={text} />}
-      {attachments?.map((file, index) => file.picture && openPicture ? (
-        <Button key={index} title={`View ${file.name}`} link onPress={() => openPicture(file)} />
-      ) : (
-        <Text key={index} style={s.secondary}>{file.name}</Text>
-      ))}
+      {!!attachments?.length && (
+        <View style={styles.attachments}>
+          {attachments.map((file, index) => file.picture && openPicture ? (
+            <PictureThumb key={index} file={file} uri={inlinePictures?.get(file.picture)} open={openPicture} />
+          ) : (
+            <Text key={index} style={s.secondary}>{file.name}</Text>
+          ))}
+        </View>
+      )}
       {delivery === 'failed' && (
         <>
           {!!problem && <Text style={s.error}>{problem}</Text>}
@@ -138,7 +190,9 @@ function YouCard({
   );
 }
 
-const Message = memo(function HostMessage({ entry, agent, openPicture }: { entry: PhoneActivity; agent?: string; openPicture?: OpenPicture }) {
+const Message = memo(function HostMessage({ entry, agent, openPicture, inlinePictures }: {
+  entry: PhoneActivity; agent?: string; openPicture?: OpenPicture; inlinePictures?: InlinePictures;
+}) {
   const { s } = useTheme();
   if (entry.kind === 'you') {
     const quoted = splitQuote(entry.text);
@@ -151,6 +205,7 @@ const Message = memo(function HostMessage({ entry, agent, openPicture }: { entry
         queued={entry.queued}
         attachments={entry.attachments}
         openPicture={openPicture}
+        inlinePictures={inlinePictures}
       />
     );
   }
@@ -205,7 +260,8 @@ const History = memo(function HostConversation({
   answers,
   agent,
   openPicture,
-}: HistoryProps & { openPicture?: OpenPicture }) {
+  inlinePictures,
+}: HistoryProps & { openPicture?: OpenPicture; inlinePictures?: InlinePictures }) {
   const receipts = placeAnswers(activity, answers);
   const items: ThreadItem[] = [];
   const addAnswers = (position: number) => {
@@ -231,7 +287,7 @@ const History = memo(function HostConversation({
       key: entry.id === undefined ? 'at:' + index : activityKey(entry),
       yours: entry.kind === 'you',
       moves: entry.kind !== 'you',
-      node: <Message entry={entry} agent={agent} openPicture={openPicture} />,
+      node: <Message entry={entry} agent={agent} openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
     });
   });
   addAnswers(activity.length);
@@ -254,6 +310,8 @@ export function ChatThread({
   loadPicture?: LoadPicture;
 }) {
   const [picture, setPicture] = useState<ChatAttachment>();
+  const recent = useMemo(() => recentPictureIds(activity), [activity]);
+  const inline = useInlinePictures(recent, loadPicture);
   useEffect(() => {
     if (!loadPicture) setPicture(undefined);
   }, [loadPicture]);
@@ -280,27 +338,48 @@ export function ChatThread({
     activity.length > 0 || answers.some(answer => answer.phase !== 'failed');
   return (
     <>
-      <History activity={activity} answers={answers} agent={agent} openPicture={loadPicture ? setPicture : undefined} />
+      <History activity={activity} answers={answers} agent={agent} openPicture={loadPicture ? setPicture : undefined} inlinePictures={inline} />
       <ThreadRows items={outgoing} followsHistory={hasHistory} />
       {picture?.picture && loadPicture && (
         <PicturePreview key={picture.picture} name={picture.name} id={picture.picture}
+          preview={inline?.get(picture.picture) ?? undefined}
+          pending={recent.split(',').includes(picture.picture) && !inline?.has(picture.picture)}
           loadPicture={loadPicture} close={() => setPicture(undefined)} />
       )}
     </>
   );
 }
 
-function PicturePreview({ name, id, loadPicture, close }: { name: string; id: string; loadPicture: LoadPicture; close(): void }) {
+function PictureThumb({ file, uri, open }: { file: ChatAttachment; uri?: string | null; open: OpenPicture }) {
+  const { colors } = useTheme();
+  const [broken, setBroken] = useState<string>();
+  const title = `View ${file.name}`;
+  if (!uri || broken === uri) return <Button title={title} link onPress={() => open(file)} />;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={() => open(file)}
+      style={[styles.pictureThumb, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+      <Image testID="chat-picture-thumbnail" accessible={false} source={{ uri }} style={styles.pictureThumbImage}
+        resizeMode="contain" onError={() => setBroken(uri)} />
+    </Pressable>
+  );
+}
+
+function PicturePreview({ name, id, preview, pending, loadPicture, close }: {
+  name: string; id: string; preview?: string; pending: boolean; loadPicture: LoadPicture; close(): void;
+}) {
   const { colors, s } = useTheme();
   const [uri, setUri] = useState<string | null>();
+  const [failed, setFailed] = useState(false);
+  const source = failed ? null : preview ?? uri;
   useEffect(() => {
+    if (preview || pending) return;
     const reading = new AbortController();
     loadPicture(id, reading.signal).then(
       value => { if (!reading.signal.aborted) setUri(value); },
       () => { if (!reading.signal.aborted) setUri(null); },
     );
     return () => reading.abort();
-  }, [id, loadPicture]);
+  }, [id, loadPicture, pending, preview]);
   return (
     <Modal onRequestClose={close} testID="chat-picture">
       <View style={[styles.picturePage, { backgroundColor: colors.bg }]}>
@@ -308,9 +387,9 @@ function PicturePreview({ name, id, loadPicture, close }: { name: string; id: st
           <Text style={[s.text, s.grow]} numberOfLines={1}>{name}</Text>
           <Button title="Close" link onPress={close} />
         </View>
-        {uri ? (
-          <Image source={{ uri }} style={s.grow} resizeMode="contain" accessibilityLabel={name} onError={() => setUri(null)} />
-        ) : uri === undefined ? (
+        {source ? (
+          <Image source={{ uri: source }} style={s.grow} resizeMode="contain" accessibilityLabel={name} onError={() => setFailed(true)} />
+        ) : source === undefined ? (
           <ActivityIndicator accessibilityLabel="Loading picture" color={colors.accent} />
         ) : (
           <Text style={s.secondary} accessibilityLiveRegion="polite">Could not load this picture.</Text>
@@ -391,6 +470,9 @@ const styles = StyleSheet.create({
   },
   receipt: { marginLeft: 'auto' },
   quoted: { paddingLeft: 9, borderLeftWidth: 2 },
+  attachments: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 },
+  pictureThumb: { width: 192, maxWidth: '100%', height: 112, borderWidth: 1, borderRadius: 7, overflow: 'hidden' },
+  pictureThumbImage: { width: '100%', height: '100%' },
   reply: { gap: 4, paddingTop: 10, paddingBottom: 5, paddingHorizontal: 2 },
   author: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   work: { paddingTop: 10, paddingHorizontal: 2 },

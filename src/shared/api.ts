@@ -324,11 +324,9 @@ export interface TogleApi {
   reachCancelAdd(): Promise<import('./reach').ReachState>
   reachRemove(device: string): Promise<import('./reach').ReachState>
   /** Whether other devices may act on this computer. */
-  reachShareSessions(on: boolean): Promise<import('./reach').ReachState>
   reachLoadMoreSessions(device: string): Promise<void>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
-  reachUsageAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
   /** Acts on a shared task, or returns the delivery receipt for a message to a Linux host. */

@@ -248,7 +248,6 @@ export interface ReachState {
   needsInvitation?: boolean
   joiningInvitation?: boolean
   waitingForRecovery?: boolean
-  shareAllSessions?: true
   sharedFolder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean

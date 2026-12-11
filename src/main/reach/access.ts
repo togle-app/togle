@@ -9,7 +9,8 @@
 //   reply      a message into a session                    it may control, and holds Chat
 //   terminal   the agent's own screen, Allow once, YOLO,   it may control, and holds Terminal. Computers only
 //              new tasks, folders and groups
-//   usage      the agents' usage and limits                the managing computer, and a phone that holds Usage
+//   usage      the agents' usage and limits                the managing computer, desktop viewers on phones,
+//                                                          and phones with a Usage grant on servers
 //
 // A device that another device added with its own access (its pass says pairedBy) holds Control and Chat wherever the
 // device that added it holds them, until this host turns them off for it. With a phone on the way it holds them as a
@@ -53,7 +54,6 @@ export interface HostFacts {
   readonly accountPaused: boolean
   readonly connection: string | undefined
   readonly actOnThis: boolean
-  readonly sharesAllSessions?: boolean
   readonly sharedFolder: string | undefined
   readonly shareTerminalSessions: boolean
   readonly terminalHistoryScope: string | null | undefined
@@ -70,7 +70,7 @@ export class HostAccess {
 
   // ---- What this host shares at all -----------------------------------------------------------------------------------
 
-  /** The work folder for Terminal and new tasks. Older sharing settings also use it to limit the session list. */
+  /** The work folder for Terminal and new tasks. It also scopes a server's session list. */
   sharingFolder(): string | undefined {
     return this.host.sharedFolder
   }
@@ -79,10 +79,9 @@ export class HostAccess {
     return path.isAbsolute(this.sharingFolder() ?? '')
   }
 
-  /** Recent conversations of terminal sessions are shared too. On a computer that choice counts for the pairing it was made in. */
+  /** Computers share terminal conversations with their Agents list. Servers choose whether to share them. */
   get shareTerminalHistory(): boolean {
-    return this.host.sharesAllSessions === true || (this.host.terminalHistoryScope !== undefined &&
-      (this.options.kind === 'server' || this.host.terminalHistoryScope === this.host.deviceAccessScope))
+    return this.options.kind === 'computer' || (this.options.kind === 'server' && this.host.terminalHistoryScope !== undefined)
   }
 
   /** This host shares conversations with a device of that kind, and its agents can report them. Never with a server. */
@@ -90,14 +89,14 @@ export class HostAccess {
     return (role === 'computer' || role === 'phone') && this.options.kind !== 'phone' && !!this.options.tasks?.phone
   }
 
-  /** Conversations go to devices of that kind when the host has enabled sharing. */
+  /** Computers share the Agents list. Servers share conversations from their selected folder. */
   sharesConversationsWith(role: DeviceKind): boolean {
-    return this.conversationsOn(role) && (this.host.sharesAllSessions === true || this.sharesFolder())
+    return this.conversationsOn(role) && (this.options.kind === 'computer' || this.sharesFolder())
   }
 
   /** This host takes an answer to an agent's question from another device. */
   takesAnswers(): boolean {
-    return this.options.kind !== 'phone' && this.host.actOnThis && (this.host.sharesAllSessions === true || this.sharesFolder())
+    return this.options.kind !== 'phone' && this.host.actOnThis && (this.options.kind === 'computer' || this.sharesFolder())
   }
 
   /** This host takes messages into its sessions from another device. */
@@ -112,9 +111,9 @@ export class HostAccess {
 
   // ---- What a device holds here -----------------------------------------------------------------------------------------
 
-  /** This host has that grant to give to a device of that kind: Devices shows the switch for it. */
+  /** This host can give that grant to a device of that kind. */
   offers(kind: DeviceAccessKind, role: DeviceKind): boolean {
-    if (kind === 'usage') return role === 'phone' && this.conversationsOn('phone')
+    if (kind === 'usage') return this.options.kind === 'server' && role === 'phone' && this.conversationsOn('phone')
     if (kind === 'control') return !!this.options.tasks && this.options.kind !== 'phone' && (role === 'computer' || role === 'phone')
     return this.conversationsOn('phone') && !!this.options.tasks?.phoneMessage &&
       (role === 'phone' || (role === 'computer' && this.conversationsOn('computer')))
@@ -229,9 +228,11 @@ export class HostAccess {
       !!this.options.tasks?.status
   }
 
-  /** A phone sees usage with the Usage grant. */
+  /** A phone that can view a desktop sees its usage. Linux servers grant it separately. */
   phoneSeesUsage(pass: Pass): boolean {
-    return pass.role === 'phone' && this.holds('usage', pass.device)
+    return pass.role === 'phone' && (this.options.kind === 'computer'
+      ? this.sharesConversationsWith('phone') && this.mayView(pass)
+      : this.holds('usage', pass.device))
   }
 
   // ---- The managing computer ----------------------------------------------------------------------------------------------

@@ -84,9 +84,9 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
       await ready
       if (!closed) await phone.loadMoreSessions(device)
     },
-    async readPicture(device, task, picture, signal) {
+    async readPicture(device, task, picture, signal, maxBytes) {
       await ready
-      return closed ? null : phone.readPicture(device, task, picture, signal)
+      return closed ? null : phone.readPicture(device, task, picture, signal, maxBytes)
     },
     followChat(device, task, recent, update) {
       if (!closed) return phone.followChat(device, task, recent, update)

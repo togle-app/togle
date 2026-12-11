@@ -1,12 +1,12 @@
 # Togle for Android and iOS
 
-Togle’s React Native app for following paired devices. Sign in with your Togle account. On the managing computer, open Togle → Settings → Devices → Add a device and choose **Show invitation**. In Agents on your phone, select **Scan QR code**, point the camera at the invitation, then approve the phone on the computer. Choose **Share sessions** and pick a project folder to see its recent conversations on the phone, including conversations started in a terminal and sessions in subfolders. Agents also shows sessions shared by your other paired devices. To-do opens a session in Agents when it has a question you can answer.
+Togle’s React Native app for following paired devices. Sign in with your Togle account. On the managing computer, open Togle → Settings → Devices → Add a device and choose **Show invitation**. In Agents on your phone, select **Scan QR code**, point the camera at the invitation, then approve the phone on the computer. Agents shows the visible sessions from your paired desktops and the sessions your Linux hosts share. To-do opens a session in Agents when it has a question you can answer.
 
 **Paste invitation** accepts the text from **Copy invitation** on the computer and works without camera access. The Android scanner uses Google Play services. On iOS the scanner uses VisionKit on supported devices and asks for camera access when you scan.
 
-Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. With activity sharing enabled on an online host, a session shows its recent conversation, work summaries, model and measured usage. In landscape, use **Details** to fold or unfold the model, status and usage.
+Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. On an online host, a shared session shows its recent conversation, work summaries, model and measured usage. In landscape, use **Details** to fold or unfold the model, status and usage.
 
-On a desktop host, use **Settings → Devices → Agent usage** beside the phone to share provider totals and account limits. On a Linux host, run `togle-beta usage-access` to find the phone's ID, then `togle-beta usage-access allow <device ID>`.
+Provider totals and account limits from paired desktop hosts appear in Agents. On a Linux host, run `togle-beta usage-access` to find the phone's ID, then `togle-beta usage-access allow <device ID>`.
 
 When the host has an older page of the shared conversation, **Show earlier** loads it at the top of Chat. New messages keep arriving while you read.
 

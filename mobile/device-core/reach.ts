@@ -691,7 +691,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     return (await this.requestAct(device, act)).delivery
   }
 
-  async readPicture(device: string, task: string, picture: string, signal?: AbortSignal): Promise<string | null> {
+  async readPicture(device: string, task: string, picture: string, signal?: AbortSignal, maxBytes?: number): Promise<string | null> {
     if (!pictureId(picture)) return null
     const allowed = () => !this.stopped && !signal?.aborted && this.canReadPhoneReport(device, { kind: 'session', task, view: 'chat' })
     return readChatPicture(allowed, async (offset, largeChunks, current) => {
@@ -700,7 +700,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       const reply = await this.requestAct(device, { what: 'attachment-picture', task, picture, offset,
         ...(binary ? { binary: true, ...(largeChunks ? { largeChunks: true } : {}) } : {}) })
       return reply.picture
-    })
+    }, maxBytes)
   }
 
   private async requestAct(device: string, act: RemoteAct | PictureRead): Promise<ActResult> {

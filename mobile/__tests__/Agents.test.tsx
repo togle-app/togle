@@ -81,11 +81,11 @@ test('a computer with several folders keeps a fold for each', async () => {
   await Renderer.act(() => tree.unmount());
 });
 
-test('an empty computer lists the sharing action until sharing is enabled', async () => {
+test('an empty computer describes whether shared sessions are available', async () => {
   const host = device([]);
   const { tree, words, update } = await show([host]);
   try {
-    expect(words()).toContain('Open Togle → Settings → Devices on this computer and choose Share sessions.');
+    expect(words()).toContain('This computer hasn’t shared any sessions yet.');
     await update([{ ...host, phoneReports: true }]);
     expect(words()).toContain('No recent sessions shared.');
   } finally {
@@ -221,7 +221,7 @@ test('a host can show installed agent usage without sessions, and withdrawing ac
   const { tree, words, press, update } = await show([host], load);
   try {
     await press('Agent usage');
-    expect(words()).toContain('Allow Agent usage for this phone on the host.');
+    expect(words()).toContain('Agent usage is private on this device.');
     expect(load).not.toHaveBeenCalled();
     await update([{ ...host, agentUsage: true }]);
     expect(words()).toContain('123 tokens');

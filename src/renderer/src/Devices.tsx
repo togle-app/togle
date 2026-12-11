@@ -131,23 +131,6 @@ function JoinByInvitation({ reach, busy, run }: PartProps) {
   )
 }
 
-function SessionSharing({ reach, busy, run }: PartProps) {
-  const sharing = reach.shareAllSessions || !!reach.sharedFolder
-  return (
-    <Row label={false} className="reach-sharing" name="Sessions from this computer"
-      note={reach.shareAllSessions ? 'Paired devices can view the sessions shown in Agents.'
-        : reach.sharedFolder ? 'One project is shared. Share every project in Agents with the same device permissions.'
-        : 'Share the sessions shown in Agents. Each device’s permissions apply.'}>
-      <div className="row">
-        {!reach.shareAllSessions && <button className="small" disabled={!!busy} onClick={() => void run('share', () => api.reachShareSessions(true))}>
-          {busy === 'share' ? 'Sharing…' : 'Share sessions'}
-        </button>}
-        {sharing && <button className="ghost small" disabled={!!busy} onClick={() => void run('stop-sharing', () => api.reachShareSessions(false))}>Stop sharing</button>}
-      </div>
-    </Row>
-  )
-}
-
 /** What removing a device does, said before it is done: the device is cut off, and so is every device that was added from it. */
 function removalWords(device: ReachDevice, devices: ReachDevice[]): string {
   const names = (device.alsoRemoves ?? []).map(id => devices.find(other => other.device === id)?.name).filter((name): name is string => !!name)
@@ -165,9 +148,8 @@ function Member({ reach, busy, run }: PartProps) {
       {connection && <Row label={false} name="Connection" note={connection} />}
       {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
       {(manages || reach.canPairDevices) && <AddDevice reach={reach} busy={busy} run={run} />}
-      <SessionSharing reach={reach} busy={busy} run={run} />
       {reach.devices.map(device => {
-        const hasOptions = !device.me && (manages || device.notifications !== undefined || device.agentUsage !== undefined ||
+        const hasOptions = !device.me && (manages || device.notifications !== undefined ||
           (device.role === 'computer' && reach.terminalPeers !== undefined))
         const open = hasOptions && optionsDevice === device.device
         return (
@@ -233,18 +215,9 @@ function DeviceOptions({ device, reach, busy, run }: PartProps & { device: Reach
             }} />
         </Row>
       )}
-      {device.agentUsage !== undefined && (
-        <Row name="Agent usage" note="Share this computer’s agent usage and account limits.">
-          <input type="checkbox" role="switch" className="switch" aria-label={`Share agent usage with ${device.name}`}
-            checked={device.agentUsage} disabled={!!busy} onChange={event => {
-              const on = event.target.checked
-              void run(`usage-${device.device}`, () => api.reachUsageAccess(device.device, on))
-            }} />
-        </Row>
-      )}
       <div className="row">
         {terminal && (
-          <button className="quiet-action" disabled={!!busy || (!hasTerminal && (!(reach.shareAllSessions || reach.sharedFolder) || !device.remoteControl))}
+          <button className="quiet-action" disabled={!!busy || (!hasTerminal && !device.remoteControl)}
             title={device.remoteControl ? 'Lets this desktop use agent terminals in the work folder.' : 'Turn on Allow control for this desktop first.'}
             onClick={() => void run(`terminal-${device.device}`, () => api.reachTerminalAccess(device.device, !hasTerminal))}>
             {hasTerminal ? 'Revoke Terminal access' : 'Allow remote Terminal'}
@@ -414,7 +387,9 @@ function PairingApproval({ reach, busy, run }: PartProps) {
       <span className="note">{ROLE_WORDS[adding.role ?? 'computer']}</span>
       {canChooseControl ? (
         <>
-          <span className="note">Allow Chat replies and task controls. Leave off for view-only access.</span>
+          <span className="note">
+            This device can view shared sessions{adding.role === 'phone' ? ' and usage' : ''}. Allow control to enable Chat replies and task controls.
+          </span>
           <ControlSwitch name={adding.name ?? 'this device'} checked={allowControl} disabled={disabled} onChange={setAllowControl} />
         </>
       ) : adding.canShareAccess ? <span className="note">It will share this computer’s access to your devices.</span>

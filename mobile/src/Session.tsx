@@ -219,7 +219,7 @@ function SessionHeader({
   return (
     <View
       onLayout={onLayout}
-      style={compact ? undefined : [styles.headerBand, { borderColor: colors.line }]}
+      style={compact ? undefined : [styles.headerBand, { backgroundColor: colors.surface }]}
     >
       <View style={[styles.header, { paddingHorizontal: side }]}>
         {compact ? (
@@ -730,7 +730,7 @@ export function Session({
       >
         <View
           testID="session-navigation-band"
-          style={compactHeader ? [styles.headerBand, { borderColor: colors.line }] : undefined}
+          style={compactHeader ? [styles.headerBand, { backgroundColor: colors.surface }] : undefined}
         >
           <SessionNavigation
             host={host.name}
@@ -1058,7 +1058,14 @@ const styles = StyleSheet.create({
   continueButton: { alignSelf: 'flex-start', marginTop: 8 },
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
-  headerBand: { borderBottomWidth: 1 },
+  headerBand: {
+    zIndex: 1,
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.14,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 3 },
+  },
   detailsPanel: { flexGrow: 0 },
   header: { paddingBottom: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },

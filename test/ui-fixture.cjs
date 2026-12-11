@@ -612,18 +612,12 @@ module.exports = function install(fixture) {
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
     if (fixture.hostPhoneAccess) {
-      reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false, agentUsage: false })
+      reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
       const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
       for (const host of hosts) host.phoneAccess = [{ device: 'phone', access: 'view' }]
     }
     if (fixture.phoneSharing) {
       Object.assign(reach, { actOnThis: false, canManageDevices: false, canPairDevices: true })
-      api.reachShareSessions = async on => {
-        record('reachShareSessions', [on])
-        reach = { ...reach, sharedFolder: undefined, shareAllSessions: on || undefined }
-        reachChanged()
-        return clone(reach)
-      }
     }
     let terminalLease = 'x'.repeat(22)
     const terminalStream = 's'.repeat(22)

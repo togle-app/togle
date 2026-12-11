@@ -497,10 +497,10 @@ export function Workspace({
 
   const chatClient = client.current;
   const pictureClient = activeSession && connected && host?.phoneReports && grant ? chatClient : undefined;
-  const loadPicture = useCallback(async (picture: string, signal: AbortSignal) => {
+  const loadPicture = useCallback(async (picture: string, signal: AbortSignal, maxBytes?: number) => {
     const current = () => !signal.aborted && pictureClient === client.current && !!key && grants.get(key) === grant;
     if (!selected || !pictureClient?.readPicture || !current()) return null;
-    const result = await pictureClient.readPicture(selected.host, selected.task, picture, signal);
+    const result = await pictureClient.readPicture(selected.host, selected.task, picture, signal, maxBytes);
     return current() ? result : null;
   }, [pictureClient, selected, key, grants, grant]);
   const canQueue = useMemo(() => phone?.standing === 'member' && !accessBlocked &&

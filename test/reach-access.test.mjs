@@ -95,7 +95,7 @@ function may({ access, book, connected }, device) {
     access.maySetPhoneAccess(device) && 'manage-phones',
     access.mayContinueFromPhone(pass) && 'continue',
     control && access.hasPhoneControls(pass) && 'as-phone'
-  ].filter(Boolean).join(' ') || 'nothing'
+  ].filter(Boolean).sort().join(' ') || 'nothing'
 }
 
 /** With nothing granted: every computer and phone views and reads, the managing computer also sees usage, a server nothing. */
@@ -108,7 +108,7 @@ const NEW_PHONE = { device: 'new-phone', role: 'phone', pairedBy: 'desktop' }
 // something else than with nothing granted.
 const ROWS = [
   // On the desktop, a paired computer that shares a folder.
-  ['nothing granted: computers and phones view and read, the managing computer also sees usage, a server gets nothing', {},
+  ['nothing granted: computers and phones can read sessions, and phones and the manager see usage', {},
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
   ['the laptop holds Control: so do the devices the laptop added, a phone among them as a phone', { control: ['laptop'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
@@ -120,7 +120,7 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones answers replies', {
     laptop: 'view read control reply',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply as-phone'
+    'laptop-phone': 'view read control reply continue as-phone'
   }],
   ['Chat without Control gives nothing', { chat: ['laptop'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
@@ -145,17 +145,13 @@ const ROWS = [
   }],
   ['the phone holds Control and Chat', { control: ['phone'], chat: ['phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    phone: 'view read control reply as-phone',
+    phone: 'view read control reply continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ["a computer that holds Control through a phone and Terminal by name has a computer's controls", { control: ['phone'], terminal: ['phone-guest'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     phone: 'view read control as-phone',
     'phone-guest': 'view read control terminal'
-  }],
-  ['the phone holds Usage', { usage: ['phone'] },
-    'folder conversations-to-computers conversations-to-phones answers replies', {
-    phone: 'view read usage'
   }],
   ['the managing computer holds Control: it may also update this host', { control: ['manager'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
@@ -168,11 +164,11 @@ const ROWS = [
   ['the host turned Control and Chat off for the devices that others added', { control: ['laptop', 'phone'], chat: ['laptop', 'phone'], blocked: ['laptop-guest', 'laptop-phone', 'phone-guest'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     laptop: 'view read control reply',
-    phone: 'view read control reply as-phone'
+    phone: 'view read control reply continue as-phone'
   }],
   ['a phone this host added itself holds Control and Chat here without a grant', { added: [NEW_PHONE] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    'new-phone': 'view read control reply as-phone'
+    'new-phone': 'view read control reply continue as-phone'
   }],
   ['until the host turns that off for it', { added: [NEW_PHONE], blocked: ['new-phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
@@ -189,14 +185,14 @@ const ROWS = [
   // What the host itself has switched on or off.
   ['"Other devices may act on this computer" is off: nobody controls, whatever was granted', { ...EVERYTHING, acts: false },
     'folder conversations-to-computers conversations-to-phones', {}],
-  ['no folder is shared: nothing to read, reply to or open in Terminal', { ...EVERYTHING, folder: false },
-    'nothing', {
-    manager: 'view control usage manage',
-    laptop: 'view control',
-    phone: 'view control as-phone',
-    'laptop-guest': 'view control',
-    'laptop-phone': 'view control as-phone',
-    'phone-guest': 'view control as-phone'
+  ['a desktop without a Terminal folder still shares conversations and Chat controls', { ...EVERYTHING, folder: false },
+    'conversations-to-computers conversations-to-phones answers replies', {
+    manager: 'view read control reply usage manage manage-phones',
+    laptop: 'view read control reply',
+    phone: 'view read control reply continue as-phone',
+    'laptop-guest': 'view read control reply',
+    'laptop-phone': 'view read control reply continue as-phone',
+    'phone-guest': 'view read control reply as-phone'
   }],
   ['the laptop and the phone are offline: they read nothing and the laptop has no Terminal', { ...EVERYTHING, offline: ['laptop', 'phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
@@ -204,7 +200,7 @@ const ROWS = [
     laptop: 'view control reply',
     phone: 'view control reply as-phone',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply as-phone',
+    'laptop-phone': 'view read control reply continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ['this host is not connected to the group: nobody reads, no Terminal, no managing', { ...EVERYTHING, connection: undefined },
@@ -220,16 +216,16 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply usage',
     laptop: 'view read control reply',
-    phone: 'view read control reply as-phone',
+    phone: 'view read control reply continue as-phone',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply as-phone',
+    'laptop-phone': 'view read control reply continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ["the laptop's pass ran out: the devices it added lose everything. Reach asks no rule about the laptop itself any more", { ...EVERYTHING, expired: ['laptop'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply usage manage manage-phones',
     laptop: 'view control reply',
-    phone: 'view read control reply as-phone',
+    phone: 'view read control reply continue as-phone',
     'laptop-guest': 'nothing',
     'laptop-phone': 'nothing',
     'phone-guest': 'view read control reply as-phone'
@@ -244,38 +240,18 @@ const ROWS = [
     'laptop-guest': 'view read control',
     'laptop-phone': 'view read control as-phone'
   }],
-  ['a computer shares the recent conversations of terminal sessions', { control: ['laptop'], terminalHistoryScope: null },
-    'folder conversations-to-computers conversations-to-phones answers replies history', {
-    laptop: 'view read control',
-    'laptop-guest': 'view read control',
-    'laptop-phone': 'view read control as-phone'
-  }],
-  ['but not when that choice was made for an earlier pairing', { control: ['laptop'], terminalHistoryScope: 'pairing-1' },
-    'folder conversations-to-computers conversations-to-phones answers replies', {
-    laptop: 'view read control',
-    'laptop-guest': 'view read control',
-    'laptop-phone': 'view read control as-phone'
-  }],
-  ['a phone can continue a saved session on a computer that shares its history', { control: ['phone'], chat: ['phone'], terminalHistoryScope: null },
-    'folder conversations-to-computers conversations-to-phones answers replies history', {
-    phone: 'view read control reply continue as-phone',
-    'phone-guest': 'view read control reply as-phone'
-  }],
-  ['a phone needs the computer to share its session history', { control: ['phone'], chat: ['phone'] },
-    'folder conversations-to-computers conversations-to-phones answers replies', {
-    phone: 'view read control reply as-phone',
-    'phone-guest': 'view read control reply as-phone'
-  }],
   // On the managing computer.
   ['on the managing computer, nothing granted', { me: 'manager' },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
   ['on the managing computer, a phone it added with its own access', { me: 'manager', added: [{ device: 'new-phone', role: 'phone', pairedBy: 'manager' }] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    'new-phone': 'view read control reply as-phone'
+    'new-phone': 'view read control reply continue as-phone'
   }],
   // On a server.
   ['on a server, nothing granted', { me: 'server' },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
+  ['on a server, the phone holds Usage', { me: 'server', usage: ['phone'] },
+    'folder conversations-to-computers conversations-to-phones answers replies', { phone: 'view read usage' }],
   ['on a server, the managing computer holds Control, Chat and Terminal', { me: 'server', control: ['manager'], chat: ['manager'], terminal: ['manager'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply terminal usage manage manage-phones'
@@ -337,8 +313,16 @@ const ROWS = [
 for (const [situation, setup, offered, differs] of ROWS) {
   test(`access: ${situation}`, () => {
     const world = host(setup)
-    assert.equal(offers(world), offered, 'what the host offers')
-    const expected = Object.fromEntries(world.others.map(device => [device, differs[device] ?? UNGRANTED[device] ?? VIEWER]))
+    const desktop = world.book.get(setup.me ?? 'desktop').role === 'computer'
+    assert.equal(offers(world), desktop ? `${offered} history` : offered, 'what the host offers')
+    const expected = Object.fromEntries(world.others.map(device => {
+      const access = differs[device] ?? UNGRANTED[device] ?? VIEWER
+      const desktopUsage = desktop && offered.includes('conversations-to-phones') &&
+        world.book.get(device).role === 'phone' && access.startsWith('view')
+      const permissions = access.split(' ')
+      if (desktopUsage) permissions.push('usage')
+      return [device, permissions.sort().join(' ')]
+    }))
     assert.deepEqual(Object.fromEntries(world.others.map(device => [device, may(world, device)])), expected)
   })
 }
@@ -381,9 +365,10 @@ test('access: a grant counts for the membership it was given to', () => {
 
 test('access: which grants a host has to give, by the kind of device', () => {
   const beta = 'control: computer phone, chat: computer phone, usage: phone'
-  assert.equal(switches(host()), beta)
+  const desktop = 'control: computer phone, chat: computer phone'
+  assert.equal(switches(host()), desktop)
   assert.equal(switches(host({ me: 'server' })), beta)
-  assert.equal(switches(host({ folder: false, acts: false })), beta, 'the switches do not depend on what is shared now')
+  assert.equal(switches(host({ folder: false, acts: false })), desktop, 'the available grants do not depend on a work folder')
   assert.equal(switches(host({ me: 'phone', tasks: false })), 'none')
   assert.equal(switches(host({ me: 'phone' })), 'none', 'a phone gives nothing, whatever it is given')
   assert.equal(host().access.sharesConversationsWith('server'), false, 'conversations are never shared with a server')

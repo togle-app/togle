@@ -2205,16 +2205,18 @@ test('a phone follows an external conversation and opens only its shared picture
   }
   const task = { key: 'codex:external', id: 'external', runner: 'codex', agent: 'Codex', title: 'Read-only chat', folder,
     state: 'idle', updatedAt: Date.now(), mine: false, pending: [], commandsRunning: false, line: '' }
+  const managed = { ...task, key: 'codex:managed', id: 'managed', mine: true }
   const log = [{ kind: 'you', id: 1, at: Date.now(), text: `Screenshots "${shared}" "${outside}" "${invalid}"` }]
+  const visibility = {}
   let historyReads = 0
   const host = new Reach({ ...options(manager, book.get(manager.device)), attachmentFolder: profile,
-    tasks: { list: async () => [task], phone: { detail: async () => ({ task, log: [] }),
+    tasks: { list: async () => [task, managed], groups: { get: () => ({ visibility }) },
+      phone: { detail: async key => key === managed.key ? { task: managed, log } : { task, log: [] },
       history: async () => { historyReads++; return { entries: [...log] } }, model: async () => null,
       usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] } } })
   const phone = new PhoneReach(options(viewer, phonePass))
   t.after(async () => { host.stop(); await phone.stop(); await relay.close() })
   await host.start()
-  await host.shareRecentSessions(folder)
   await phone.start()
   const view = () => phone.remoteTasks().find(item => item.device === manager.device)
   await until(() => view()?.chatFollow && view().tasks.some(row => row.key === task.key && row.canRead && !row.canSend), 'the read-only task')
@@ -2232,6 +2234,16 @@ test('a phone follows an external conversation and opens only its shared picture
   assert.equal(await phone.readPicture(manager.device, task.key, unshared.picture), null)
   assert.equal(await phone.readPicture(manager.device, task.key, disguised.picture), null)
   assert.equal(await phone.readPicture(manager.device, 'codex:another', screenshot.picture), null)
+
+  const managedReport = await phone.readPhoneReport(manager.device, { kind: 'session', task: managed.key, view: 'chat' })
+  const [managedPicture, otherFolder, textFile] = managedReport.activity[0].attachments
+  const chunks = t.mock.method(host, 'pictureChunk')
+  assert.equal(await phone.readPicture(manager.device, managed.key, managedPicture.picture, undefined, 64 * 1024), null)
+  assert.equal(chunks.mock.callCount(), 1, 'the preview stops after the first chunk reports a large image')
+  assert.ok(await phone.readPicture(manager.device, managed.key, managedPicture.picture) === 'data:image/png;base64,' + image.toString('base64'))
+  assert.equal(await phone.readPicture(manager.device, managed.key, otherFolder.picture), null)
+  assert.equal(await phone.readPicture(manager.device, managed.key, textFile.picture), null)
+  chunks.mock.restore()
 
   const reads = historyReads
   await until(() => historyReads > reads, 'the open transcript to be checked again')
@@ -2253,7 +2265,8 @@ test('a phone follows an external conversation and opens only its shared picture
   const loading = phone.readPicture(manager.device, task.key, screenshot.picture)
   try {
     await firstChunk.promise
-    await host.setSharedFolder(null)
+    visibility[task.key] = 'archived'
+    host.tasksChanged(true)
     await until(() => !view()?.tasks.some(row => row.key === task.key), 'the phone to lose view access')
   } finally {
     release.resolve()

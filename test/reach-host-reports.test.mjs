@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { Tasks, cloudflareWorld, memoryStore, observeNotes, shareFolder, signedIn, until } from './host-harness.mjs'
-import { PhoneMessageNotDispatched, ReportSessionChanged, decodeSessionReport, fillRecentReport } from './.build/togle.mjs'
+import { NO_GROUPS, PhoneMessageNotDispatched, ReportSessionChanged, decodeSessionReport, fillRecentReport } from './.build/togle.mjs'
 
 /** What the agents of a beta host say about a conversation when a phone or a computer opens it. Tests replace what they check. */
 const conversations = (tasks, extra = {}) => ({
@@ -49,9 +49,13 @@ test('desktop session sharing follows the Agents list across projects and loads 
   ]
   const hidden = ['archived', 'removed'].map(state => ({ ...base, key: `claude:${state}`, folder: path.resolve(state) }))
   tasks.tasks = [...recent, ...earlier, ...hidden]
-  tasks.groups = { get: () => ({ visibility: { 'claude:archived': 'archived', 'claude:removed': 'removed' } }) }
+  const visibility = { 'claude:archived': 'archived', 'claude:removed': 'removed' }
+  tasks.groups = { get: () => ({ ...NO_GROUPS, visibility }) }
+  tasks.status = async () => [{ runner: 'codex', name: 'Codex', installed: true }]
   tasks.phone = conversations(tasks, {
-    history: async () => ({ entries: [{ id: 1, at, kind: 'agent', text: 'An earlier conversation' }] })
+    history: async () => ({ entries: [{ id: 1, at, kind: 'agent', text: 'An earlier conversation' }] }),
+    usage: async () => ({ kind: 'tokens', period: '7d', total: 34 }),
+    limits: () => [{ label: 'Weekly', usedPercent: 17 }]
   })
   const host = await device('Sharing computer', 'computer', { account: signedIn('token-all-sessions'), tasks })
   await host.connectAccount()
@@ -62,9 +66,7 @@ test('desktop session sharing follows the Agents list across projects and loads 
   await add(host, phone)
   const hostId = host.state().me.device
   const view = viewer => viewer.remoteTasks().find(report => report.device === hostId)
-  await host.setShareAllSessions(true)
   assert.equal(host.state().sharedFolder, undefined)
-  assert.equal(host.state().shareAllSessions, true)
   for (const viewer of [desktop, phone]) {
     await until(() => view(viewer)?.sessionCatalog?.more, 'the shared session catalog')
     assert.deepEqual(view(viewer).tasks.map(task => task.key), recent.map(task => task.key))
@@ -75,20 +77,29 @@ test('desktop session sharing follows the Agents list across projects and loads 
   const older = earlier[0].key
   assert.equal((await desktop.readSession(hostId, older)).activity[0].text, 'An earlier conversation')
   assert.equal((await phone.readPhoneReport(hostId, { kind: 'session', task: older })).activity[0].text, 'An earlier conversation')
+  assert.equal(view(phone).agentUsage, true)
+  assert.equal(view(phone).canAct, false)
+  const usage = await phone.readPhoneReport(hostId, { kind: 'usage' })
+  assert.equal(usage.agents.find(agent => agent.runner === 'codex').usage.limits[0].usedPercent, 17)
   await desktop.loadMoreSessions(hostId)
   assert.deepEqual(new Set(view(desktop).tasks.map(task => task.key)), new Set([...recent, ...earlier].map(task => task.key)))
   assert.equal(view(desktop).sessionCatalog.more, false)
 
   holdFor = phone.state().me.device
+  const catalog = view(phone).sessionCatalog.id
   const loading = assert.rejects(phone.loadMoreSessions(hostId), /unavailable/i)
   await held.promise
-  await host.setShareAllSessions(false)
-  await until(() => view(phone)?.phoneReports !== true && view(phone)?.tasks.length === 0, 'the stopped sharing update')
+  visibility[older] = 'archived'
+  host.tasksChanged(true)
+  await until(() => view(phone)?.sessionCatalog?.id !== catalog, 'the updated session list')
   await loading
   delayed()
   delayed = undefined
   await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: older }), /unavailable/i)
-  assert.equal(view(phone).sessionCatalog, undefined)
+  assert.deepEqual(view(phone).tasks.map(task => task.key), recent.map(task => task.key))
+  holdFor = undefined
+  await phone.loadMoreSessions(hostId)
+  assert.ok(!view(phone).tasks.some(task => task.key === older))
 })
 
 test('enabling one device on a paused desktop keeps the other devices view-only', async t => {
@@ -100,7 +111,6 @@ test('enabling one device on a paused desktop keeps the other devices view-only'
   const host = await device('Previously paused computer', 'computer', { account: signedIn('token-control-migration'), tasks, store })
   await host.connectAccount()
   await until(() => host.state().connection === 'on', 'the managing computer')
-  await host.setShareAllSessions(true)
   const laptop = await device('Laptop')
   const spare = await device('Spare computer')
   await add(host, laptop, true)
@@ -138,7 +148,7 @@ test('enabling one device on a paused desktop keeps the other devices view-only'
   await until(() => laptop.remoteTasks().some(host => host.device === id && host.canAct === false), 'the revoked control grant')
 })
 
-test('paired computers control each other and phones can answer a current Codex choice in the shared folder', async t => {
+test('paired computers control each other and phones can answer a current Codex choice in a visible session', async t => {
   const { device, add } = await cloudflareWorld(t)
   const tasks = new Tasks()
   const task = tasks.tasks[0]
@@ -148,8 +158,9 @@ test('paired computers control each other and phones can answer a current Codex 
     { id: 'color', text: 'Which color?', options: ['Blue', 'Green'], secret: false, free: false }
   ], offersAlways: false }
   task.pending = [question, command]
-  tasks.tasks.push({ ...task, key: 'codex:outside', folder: path.join(task.folder, 'other'), pending: [question] })
+  tasks.tasks.push({ ...task, key: 'codex:archived', folder: path.join(task.folder, 'other'), pending: [question] })
   tasks.tasks.push({ ...task, key: 'codex:command', pending: [command] })
+  tasks.groups = { get: () => ({ ...NO_GROUPS, visibility: { 'codex:archived': 'archived' } }) }
   const answerChoice = (owned, key, request, choice) => {
     const current = owned.tasks.find(item => item.key === key && item.pending.some(pending => pending.codexInputId === request))
     if (!current) throw new Error('That Codex question is no longer available.')
@@ -187,16 +198,13 @@ test('paired computers control each other and phones can answer a current Codex 
   const requestOn = (viewer, device) => tasksOn(viewer, device)?.find(item => item.key === task.key)?.pending[0]
   const request = await until(() => requestOn(phone, hostId)?.choices && requestOn(phone, hostId), 'listed choices on the phone')
   assert.deepEqual(request, { id: 'one-live-question', kind: 'question', question: 'Which color?', choices: ['Blue', 'Green'] })
-  // Changed from the pilot list (only the Codex question): a beta host gives a phone a summary of every session of its folder
-  // that Togle runs, with the folder name and the time it changed, and the choice inside the session that has it. The sessions
-  // outside the folder and the one Togle only watches (mine: false) are not there.
-  assert.deepEqual(tasksOn(phone, hostId), [{
+  const visible = tasks.tasks.filter(item => item.key !== 'codex:archived').map(item => item.key)
+  assert.deepEqual(tasksOn(phone, hostId).map(item => item.key), visible)
+  assert.deepEqual(tasksOn(phone, hostId).find(item => item.key === task.key), {
     key: task.key, title: task.title, agent: 'Codex', folder: 'infra', state: 'waiting', line: '',
     pending: [request], mine: true, commandsRunning: false, updatedAt: task.updatedAt
-  }, {
-    key: 'codex:command', title: task.title, agent: 'Codex', folder: 'infra', state: 'waiting', line: '',
-    pending: [], mine: true, commandsRunning: false, updatedAt: task.updatedAt
-  }])
+  })
+  assert.deepEqual(tasksOn(phone, hostId).find(item => item.key === 'codex:command').pending, [])
   assert.equal(report(phone, hostId).phoneReports, true, 'a beta host shares its conversations with phones')
   assert.equal(report(phone, hostId).canAct, true)
   for (const what of ['refuse', 'stop', 'end-commands', 'allow']) {
@@ -206,7 +214,7 @@ test('paired computers control each other and phones can answer a current Codex 
   assert.deepEqual(await until(() => requestOn(other, hostId)?.choices && requestOn(other, hostId), 'listed choices on the other computer'), request)
   assert.deepEqual(await until(() => requestOn(host, otherId)?.choices && requestOn(host, otherId), 'the first computer sees the other one’s question'), { ...request, id: otherQuestion.codexInputId })
   assert.equal(tasksOn(other, hostId).find(item => item.key === task.key).pending[1].command, command.command)
-  assert.ok(!tasksOn(other, hostId).some(item => item.key === 'codex:outside'))
+  assert.ok(!tasksOn(other, hostId).some(item => item.key === 'codex:archived'))
   const spareId = spare.state().me.device
   const spareReport = await until(() => report(other, spareId)?.online && report(other, spareId), 'a paired computer before its first task report')
   assert.equal(spareReport.at, 0)
@@ -222,19 +230,19 @@ test('paired computers control each other and phones can answer a current Codex 
   await assert.rejects(phone.act(hostId, act), /doesn’t take answers/)
   await assert.rejects(other.act(hostId, act), /doesn’t take answers/)
   // Changed: the phone keeps the summaries of the sessions (it reads them), but the question and the right to answer go.
-  await until(() => report(phone, hostId)?.canAct === false && tasksOn(phone, hostId)?.length === 2 && !requestOn(phone, hostId), 'the phone to lose the question')
-  assert.deepEqual(tasksOn(phone, hostId).map(item => [item.key, item.pending]), [[task.key, []], ['codex:command', []]])
+  await until(() => report(phone, hostId)?.canAct === false && !requestOn(phone, hostId), 'the phone to lose the question')
+  assert.deepEqual(tasksOn(phone, hostId).map(item => [item.key, item.pending]), visible.map(key => [key, []]))
   await until(() => report(other, hostId)?.canAct === false && !requestOn(other, hostId)?.choices, 'the other desktop sees view-only access')
   await host.setActOnThis(true)
   await until(() => requestOn(phone, hostId)?.choices && requestOn(other, hostId)?.choices, 'both controllers see the choices again')
   for (const choice of [-1, 2, 'Green']) await assert.rejects(other.act(hostId, { ...act, choice }), /Select one/)
-  await assert.rejects(other.act(hostId, { ...act, task: 'codex:outside' }), /no longer available/)
+  await assert.rejects(other.act(hostId, { ...act, task: 'codex:archived' }), /no longer available/)
   await assert.rejects(other.act(hostId, { ...act, request: question.id }), /no longer available/)
   assert.deepEqual(tasks.done, [])
   await other.act(hostId, act)
   await host.act(otherId, { ...act, request: otherQuestion.codexInputId, choice: 0 })
   // Changed: the answered session stays in the phone's list without its question.
-  await until(() => tasksOn(phone, hostId)?.length === 2 && !requestOn(phone, hostId), 'the answered question to disappear from the phone')
+  await until(() => !requestOn(phone, hostId), 'the answered question to disappear from the phone')
   await assert.rejects(phone.act(hostId, act), /no longer available/)
   assert.deepEqual(tasks.done, [[task.key, request.id, 1]])
   assert.deepEqual(otherTasks.done, [[otherTask.key, otherQuestion.codexInputId, 0]])
@@ -262,7 +270,7 @@ test('paired computers control each other and phones can answer a current Codex 
   assert.deepEqual(tasks.done.at(-1), [task.key, phoneQuestion.codexInputId, 1])
 })
 
-test('phone reports are limited to managed sessions in the opted-in folder', async t => {
+test('Linux phone reports are limited to managed sessions in the opted-in folder', async t => {
   // What the host sent to the others, by the number of the read it answers: the reports as they are sealed, before the phone's own
   // decoding. A host answers a read it refuses with a note that has no report. The phone's own Reach seals its notes with its own
   // copy of the channel, so only what the host and the computers send is seen here.
@@ -332,15 +340,19 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   const hostOptions = {
     account: signedIn('token-reports'), tasks, store
   }
-  const host = await device('Reports computer', 'computer', hostOptions)
-  await host.connectAccount()
-  await until(() => host.state().connection === 'on', 'the reports host')
+  const manager = await device('Managing computer', 'computer', { account: hostOptions.account })
+  await manager.connectAccount()
+  await until(() => manager.state().connection === 'on', 'the managing computer')
+  const host = await device('Reports server', 'server', hostOptions)
+  await add(manager, host)
   await host.setSharedFolder(task.folder)
   await host.setActOnThis(false)
   const phone = await device('Reports phone', 'phone')
   const laptop = await device('Reports laptop', 'computer')
-  await add(host, phone, true)
-  await add(host, laptop)
+  await add(manager, phone)
+  await add(manager, laptop)
+  await host.setControlAccess(phone.state().me.device, true)
+  await host.setChatAccess(phone.state().me.device, true)
   const hostId = host.state().me.device
   const report = await until(() => phone.remoteTasks().find(peer => peer.phoneReports && peer.device === hostId), 'the phone’s report capability')
   assert.equal(report.canAct, false)
@@ -532,7 +544,7 @@ test('phone reports are limited to managed sessions in the opted-in folder', asy
   assert.ok(!JSON.stringify(store.files.get('reach-phone-receipts')).includes('Second review'))
   await host.stop()
   await until(() => !phone.state().devices.find(item => item.device === hostId)?.online, 'the host to disconnect')
-  const restarted = await device('Reports computer', 'computer', hostOptions)
+  const restarted = await device('Reports server', 'server', hostOptions)
   assert.equal(restarted.state().me.device, hostId)
   await until(() => phone.remoteTasks().some(peer => peer.device === hostId && peer.online && peer.canAct), 'the restarted host')
   assert.equal(await phone.act(hostId, messageAct), 'queued')
@@ -686,7 +698,7 @@ test('a phone reads the same saved Chat as a desktop, including long replies and
   } finally { release.resolve() }
 })
 
-test('desktop terminal history and agent usage are explicit read-only grants for phones', async t => {
+test('Linux terminal history and agent usage are explicit read-only grants for phones', async t => {
   const { device, add } = await cloudflareWorld(t)
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-share-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
@@ -711,17 +723,14 @@ test('desktop terminal history and agent usage are explicit read-only grants for
     },
     limits: () => [{ label: 'Weekly', usedPercent: 17 }],
   }
-  const host = await device('Desktop sharing host', 'computer', {
-    account: signedIn('token-beta'), tasks,
-  })
-  await host.connectAccount()
-  await until(() => host.state().connection === 'on', 'the desktop host')
-  await host.shareRecentSessions(folder)
-  assert.equal(host.state().shareSubfolders, true)
-  assert.equal(host.state().shareTerminalHistory, true)
-  await host.setSharedFolder(folder, { includeTerminalHistory: false })
+  const manager = await device('Managing computer', 'computer', { account: signedIn('token-beta') })
+  await manager.connectAccount()
+  await until(() => manager.state().connection === 'on', 'the managing computer')
+  const host = await device('Linux sharing host', 'server', { tasks })
+  await add(manager, host)
+  await host.setSharedFolder(folder)
   const phone = await device('View-only Android reader', 'phone')
-  await add(host, phone)
+  await add(manager, phone)
   const hostId = host.state().me.device
   const phoneId = phone.state().me.device
   const snapshot = () => phone.remoteTasks().find(peer => peer.device === hostId)
@@ -746,10 +755,9 @@ test('desktop terminal history and agent usage are explicit read-only grants for
     await until(() => snapshot()?.agentUsage === false, 'the withdrawn usage grant')
   } finally { release.resolve() }
 
-  await assert.rejects(host.shareRecentSessions(path.dirname(folder), true), /shared folder changed/)
   assert.equal(host.state().sharedFolder, folder)
   assert.deepEqual(snapshot().tasks, [])
-  await host.shareRecentSessions(folder, true)
+  await host.setSharedFolder(folder, { includeSubfolders: true, includeTerminal: true, includeTerminalHistory: true })
   const observed = await until(() => snapshot()?.tasks[0], 'the observed session')
   assert.deepEqual(snapshot().tasks.map(item => item.key), [task.key, nested.key])
   assert.equal(observed.canRead, true)
@@ -758,7 +766,7 @@ test('desktop terminal history and agent usage are explicit read-only grants for
   assert.equal(chat.activity[0].text, 'Saved terminal reply')
   assert.deepEqual(chat.usage.readings, ['12 tokens'])
   assert.deepEqual(chat.usage.limits, [])
-  await host.setSharedFolder(folder, { includeTerminalHistory: false })
+  await host.setSharedFolder(folder)
   await until(() => !snapshot()?.tasks.length, 'the withdrawn terminal conversation')
   await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: task.key, view: 'chat' }), /unavailable/)
 })
@@ -770,6 +778,8 @@ test('a paired desktop reads a shared conversation from its host with remote act
   const outside = { ...task, key: 'codex:outside', folder: path.join(task.folder, 'other') }
   const observed = { ...task, key: 'codex:observed', mine: false }
   tasks.tasks.push(outside, observed)
+  const visibility = { [outside.key]: 'archived', [observed.key]: 'removed' }
+  tasks.groups = { get: () => ({ ...NO_GROUPS, visibility }) }
   const at = Date.now()
   const log = [
     { id: 1, at, kind: 'you', text: 'Check the new layout', delivery: 'delivered' },
@@ -820,9 +830,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   const shared = await until(() => other.remoteTasks().find(peer => peer.device === hostId && peer.desktopReports), 'the shared desktop session')
   assert.equal(shared.canAct, false)
   assert.equal(shared.phoneReports, undefined)
-  // Changed: the old test used a computer as a phone that the host shared nothing with, and its `readSession` refused. A phone's own
-  // Reach has no `readSession`, and a beta host does share its conversations with phones: what the phone is refused is a session
-  // that is not in its list, as for the computer below.
+  // Both devices can read the visible conversation. Reads for archived and removed sessions fail on the client and host.
   await until(() => phone.remoteTasks().find(peer => peer.device === hostId)?.phoneReports, 'the phone to receive the shared sessions')
   await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: observed.key }), /unavailable/)
   await assert.rejects(phone.readPhoneReport(hostId, { kind: 'session', task: outside.key }), /unavailable/)
@@ -998,8 +1006,8 @@ test('a paired desktop reads a shared conversation from its host with remote act
     measured: { kind: 'tokens', period: 'session', total: 305 }
   }, 'sharing this session alone keeps broader cost and limits private')
   const readsBeforeScopeChange = details.length
-  // The host still checks the scope when a session changes between listing and opening it.
-  task.folder = outside.folder
+  // The host checks current visibility even while the reader still has the previous session list.
+  visibility[task.key] = 'archived'
   await assert.rejects(other.readSession(hostId, task.key), /conversation is unavailable/)
   assert.equal(details.length, readsBeforeScopeChange)
   removed.add(readerId)

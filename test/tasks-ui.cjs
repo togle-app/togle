@@ -1622,7 +1622,7 @@ async function checkReach(T, agent) {
   await ui.evaluate("window.togle.reachDeviceJoined('phone')")
   const approval = '#settings-devices [aria-label="Add this device?"]'
   await ui.wait(`!!document.querySelector(${JSON.stringify(approval)})`)
-  assert.match((await texts(ui, approval))[0], /Allow Chat replies and task controls/)
+  assert.match((await texts(ui, approval))[0], /Allow control to enable Chat replies and task controls/)
   assert.deepEqual(await texts(ui, `${approval} button`), ['Add device', 'Cancel'])
   assert.equal(await ui.evaluate(`document.querySelector('${approval} [role="switch"]').checked`), false)
   await ui.click(`${approval} button`, 'Add device')
@@ -1668,12 +1668,9 @@ async function checkReach(T, agent) {
 
 async function checkPhoneSharing(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, phoneSharing: true })
-  const sharing = '#settings-devices .reach-sharing'
   const approval = '#settings-devices [aria-label="Add this device?"]'
   try {
     await ui.click('.shell-settings', 'Settings')
-    await ui.wait(`!!document.querySelector('${sharing}')`)
-    assert.deepEqual(await texts(ui, `${sharing} button`), ['Share sessions'])
     await ui.click('#settings-devices button', 'Show invitation')
     await ui.wait("!!document.querySelector('#settings-devices [aria-label=\"Device pairing invitation\"]')")
     await ui.evaluate("window.togle.reachDeviceJoined('phone')")
@@ -1684,13 +1681,8 @@ async function checkPhoneSharing(T, agent) {
     await ui.wait("document.querySelector('#settings-devices')?.innerText.includes('was added.')")
     assert.deepEqual((await ui.calls('reachConfirmAdd')).map(call => call.args), [['phone', true]])
 
-    await ui.click(`${sharing} button`, 'Share sessions')
-    await ui.wait(`document.querySelector('${sharing} .note')?.innerText.includes('sessions shown in Agents')`)
-    assert.deepEqual(await texts(ui, `${sharing} button`), ['Stop sharing'])
-    assert.equal(await ui.evaluate("document.querySelector('#settings-devices').innerText.includes('Sharing options')"), false)
-    await ui.click(`${sharing} button`, 'Stop sharing')
-    await ui.wait(`document.querySelector('${sharing} button')?.textContent.trim() === 'Share sessions'`)
-    assert.deepEqual((await ui.calls('reachShareSessions')).map(call => call.args), [[true], [false]])
+    const settings = (await texts(ui, '#settings-devices')).join(' ')
+    assert.doesNotMatch(settings, /Sessions from this computer|Share sessions|Stop sharing/)
     assert.deepEqual(ui.errors, [])
   } finally {
     ui.window.destroy()
@@ -1713,7 +1705,10 @@ async function checkHostPhoneAccess(T, agent) {
     await ui.wait(`document.querySelector('${control}')?.checked === false`)
     assert.deepEqual((await ui.calls('reachControlAccess')).map(call => call.args), [['phone', true], ['phone', false]])
     await ui.click('#settings-devices button', 'Options for Travel phone')
-    await ui.wait(`!!document.querySelector('${usage}')`)
+    const options = '#settings-devices [aria-label="Options for Travel phone"][role="group"]'
+    await ui.wait(`!!document.querySelector('${options} button')`)
+    assert.equal(await ui.evaluate(`!!document.querySelector('${usage}')`), false)
+    assert.deepEqual(await texts(ui, `${options} button`), ['Remove'])
     assert.deepEqual(ui.errors, [])
   } finally { ui.window.destroy() }
 }

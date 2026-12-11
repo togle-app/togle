@@ -180,7 +180,7 @@ type RunningStart = {
 }
 type FolderReview = { folder: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
-type SharingSettings = { actOnThis?: boolean; allSessionsScope?: string | null; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
+type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
 
 /** The times of joining a saved list keeps for its devices, when what was saved is such a record. */
 function joinedTimes(value: unknown): Record<string, number> | undefined {
@@ -286,7 +286,6 @@ export class Reach extends EventEmitter<{
   private addFromAnother = false
   private problem?: string
   private actOnThis = true
-  private allSessionsScope?: string | null
   private sharedFolder?: string
   private shareSubfolders = false
   private shareTerminalSessions = false
@@ -442,7 +441,6 @@ export class Reach extends EventEmitter<{
       get accountPaused() { return reach.accountPaused() },
       get connection() { return reach.link?.welcome?.connection },
       get actOnThis() { return reach.actOnThis },
-      get sharesAllSessions() { return reach.sharesAllSessions() },
       get sharedFolder() { return reach.sharedFolder },
       get shareTerminalSessions() { return reach.shareTerminalSessions },
       get terminalHistoryScope() { return reach.terminalHistoryScope },
@@ -527,9 +525,6 @@ export class Reach extends EventEmitter<{
       await this.loadDeviceAccess(saved?.deviceAccessScope === undefined)
     }
     this.actOnThis = loadSharing && settings?.actOnThis === true
-    if (this.options.kind === 'computer' && settings?.allSessionsScope === this.deviceAccessScope) {
-      this.allSessionsScope = settings.allSessionsScope
-    }
     if (loadSharing && typeof settings?.sharedFolder === 'string' && path.isAbsolute(settings.sharedFolder)) {
       this.sharedFolder = settings.sharedFolder
       this.shareSubfolders = settings.shareSubfolders === true
@@ -637,7 +632,6 @@ export class Reach extends EventEmitter<{
     const who = this.options.account?.who()
     return {
       available: true,
-      ...(this.sharesAllSessions() ? { shareAllSessions: true } : {}),
       sharedFolder: this.sharedFolder,
       ...(this.shareSubfolders ? { shareSubfolders: true } : {}),
       ...(this.shareTerminalSessions ? { shareTerminalSessions: true } : {}),
@@ -1551,7 +1545,7 @@ export class Reach extends EventEmitter<{
     if (!this.options.tasks?.terminal || !target || !isDeviceId(target) || target === this.identity?.device)
       throw new Error('Choose a paired desktop.')
     if (on && (this.standing !== 'member' || this.book?.trusted(target, this.now)?.role !== 'computer')) throw new Error('Choose a paired desktop.')
-    const folder = this.options.kind === 'computer' && this.sharesAllSessions() && workFolder && path.isAbsolute(workFolder) ? path.resolve(workFolder) : undefined
+    const folder = this.sharesAllSessions() && workFolder && path.isAbsolute(workFolder) ? path.resolve(workFolder) : undefined
     if (on && (!this.access.mayControl(target) || (!folder && !this.access.sharingFolder()))) throw new Error('Choose a work folder and enable remote control for this desktop first.')
     await this.saveSharingSettings({
       ...(on && folder ? { sharedFolder: folder, shareSubfolders: true, expectedBook: this.book } : {}),
@@ -1560,15 +1554,7 @@ export class Reach extends EventEmitter<{
   }
 
   private sharesAllSessions(): boolean {
-    return this.options.kind === 'computer' && this.allSessionsScope === this.deviceAccessScope
-  }
-
-  /** Share the same session list a person opens on this computer. */
-  async setShareAllSessions(on: boolean): Promise<void> {
-    if (this.options.kind !== 'computer' || this.standing !== 'member' || this.legacyBinding || this.accountPaused())
-      throw new Error('Pair this computer before sharing sessions.')
-    if (!on) return this.setSharedFolder(null)
-    await this.saveSharingSettings({ allSessionsScope: this.deviceAccessScope, expectedBook: this.book })
+    return this.options.kind === 'computer'
   }
 
   async setSharedFolder(folder: string | null, options: {
@@ -1603,20 +1589,8 @@ export class Reach extends EventEmitter<{
     }
   }
 
-  /** Explicitly share a project's recent conversations, including sessions started in a terminal. */
-  async shareRecentSessions(folder: string, useCurrent = false): Promise<void> {
-    if (this.options.kind !== 'computer' || !path.isAbsolute(folder))
-      throw new Error('Choose a local folder to share.')
-    if (useCurrent) {
-      await this.saveSharingSettings({ expectedFolder: folder, shareSubfolders: true, shareTerminalHistory: true })
-    } else {
-      await this.setSharedFolder(folder, { includeSubfolders: true, includeTerminalHistory: true })
-    }
-  }
-
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
     sharedFolder?: string | null
-    expectedFolder?: string
     expectedBook?: Book
     terminalAccess?: { device: string; on: boolean; managingOnly?: true }
   }): Promise<void> {
@@ -1625,15 +1599,11 @@ export class Reach extends EventEmitter<{
     const groupChanged = (): void => {
       if (scopedServer && book !== this.book) throw new Error('This server’s device group changed. Open setup again.')
       if (change.expectedBook && change.expectedBook !== this.book) throw new Error('The device group changed. Open Devices and try again.')
-      if (change.expectedFolder !== undefined && (book !== this.book || this.sharedFolder !== change.expectedFolder))
-        throw new Error('The shared folder changed. Check it and try again.')
     }
     const save = this.savingSharing.then(async () => {
       groupChanged()
       const actOnThis = change.actOnThis ?? this.actOnThis
       const sharedFolder = change.sharedFolder === undefined ? this.sharedFolder : change.sharedFolder ?? undefined
-      const allSessionsScope = change.sharedFolder === null ? undefined :
-        change.allSessionsScope === undefined ? this.allSessionsScope : change.allSessionsScope
       const shareSubfolders = change.shareSubfolders ?? this.shareSubfolders
       const shareTerminalSessions = change.shareTerminalSessions ?? this.shareTerminalSessions
       const shareTerminalHistory = (this.options.kind === 'computer' ? !!sharedFolder : shareTerminalSessions) &&
@@ -1655,7 +1625,6 @@ export class Reach extends EventEmitter<{
       const terminalJoined = this.joinedNow(terminalPeers)
       await this.options.store.write(FILES.settings, {
         actOnThis, sharedFolder,
-        ...(allSessionsScope !== undefined ? { allSessionsScope } : {}),
         ...(shareSubfolders ? { shareSubfolders } : {}),
         ...(shareTerminalSessions ? { shareTerminalSessions } : {}),
         ...(shareTerminalHistory ? { shareTerminalHistory } : {}),
@@ -1665,7 +1634,6 @@ export class Reach extends EventEmitter<{
       })
       groupChanged()
       this.actOnThis = actOnThis
-      this.allSessionsScope = allSessionsScope
       this.sharedFolder = sharedFolder
       this.shareSubfolders = shareSubfolders
       this.shareTerminalSessions = shareTerminalSessions
@@ -3594,7 +3562,7 @@ export class Reach extends EventEmitter<{
       const task = (await this.viewableTasks()).find(item => item.key === act.task && (item.mine || this.access.shareTerminalHistory))
       if (!task || !allowed()) return null
       const source = offered.source
-      reading = source.kind === 'file' ? readAttachmentPicture(source.value, profile, { conversationFolder: !task.mine ? task.folder : undefined }) :
+      reading = source.kind === 'file' ? readAttachmentPicture(source.value, profile, { conversationFolder: task.folder }) :
         (this.options.tasks?.phone?.picture?.(task.key, source.value) ?? Promise.resolve(null)).then(found => {
           if (!found || !previewType(found.type) || found.data.length > Math.ceil(ATTACHMENT_BYTES / 3) * 4) return null
           const bytes = Buffer.from(found.data, 'base64')
