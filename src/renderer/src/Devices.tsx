@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
-import { Field, FormOver, Row, Section, Toggle, useOneOpen } from './Rows'
+import { Field, FormOver, openedInView, Row, Section, Toggle, useOneOpen } from './Rows'
 import { keepAnswer, keptAnswer } from './kept'
 
 // Settings → Devices: view and manage the devices connected through Togle Pro.
@@ -192,16 +192,27 @@ function SessionSharing({ reach, busy, run }: PartProps) {
   )
 }
 
+/** What removing a device does, said before it is done: the device is cut off, and so is every device that was added from it. */
+function removalWords(device: ReachDevice, devices: ReachDevice[]): string {
+  const names = (device.alsoRemoves ?? []).map(id => devices.find(other => other.device === id)?.name).filter((name): name is string => !!name)
+  const others = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} were added from it and are removed too. `
+    : names.length ? `${names[0]} was added from it and is removed too. ` : ''
+  return `Removing ${device.name} cuts it off from your other devices. ${others}A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.`
+}
+
 /** One of the person's devices: the connection, the list with Remove, what others may do here, and adding a device. */
 function Member({ reach, busy, run }: PartProps) {
   const manages = reach.canManageDevices === true
+  // Removing a device is asked about first: it cuts the device off, and the devices added from it with it.
+  const [removing, setRemoving] = useState('')
   return (
     <>
       <Row label={false} name="Connection" note={connectionWords(reach)} />
       {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
       <SessionSharing reach={reach} busy={busy} run={run} />
       {reach.devices.map((device) => (
-        <Row key={device.device} label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
+        <Fragment key={device.device}>
+        <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
           {device.role === 'server' && device.updateRequired &&
             <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
           {manages && !device.updateRequired && device.update?.canUpdate && device.update.available && device.update.phase !== 'queued' && device.update.phase !== 'installing' && (
@@ -261,11 +272,22 @@ function Member({ reach, busy, run }: PartProps) {
             </button>
           )}
           {!device.me && manages && (
-            <button className="quiet-action" aria-label={`Remove ${device.name}`} disabled={!!busy} onClick={() => void run(`remove-${device.device}`, () => api.reachRemove(device.device))}>
+            <button className="quiet-action" aria-label={`Remove ${device.name}`} aria-expanded={removing === device.device} disabled={!!busy}
+              onClick={() => setRemoving(removing === device.device ? '' : device.device)}>
               {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}
             </button>
           )}
         </Row>
+        {removing === device.device && !device.me && manages && (
+          <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${device.name}?`}>
+            <p className="hint">{removalWords(device, reach.devices)}</p>
+            <div className="row">
+              <button className="primary small" disabled={!!busy} onClick={() => { setRemoving(''); void run(`remove-${device.device}`, () => api.reachRemove(device.device)) }}>Remove</button>
+              <button className="ghost small" onClick={() => setRemoving('')}>Keep</button>
+            </div>
+          </div>
+        )}
+        </Fragment>
       ))}
       {reach.devices.filter(device => (device.me || manages) && device.phoneAccess?.length).map(host => (
         <HostPhoneControls key={host.device} host={host} reach={reach} busy={busy} run={run} />

@@ -38,6 +38,8 @@ export interface ReachDevice {
   agentUsage?: boolean
   /** A phone may type to agents and start tasks (set when it was added). */
   starts?: boolean
+  /** On the managing computer: the devices added from this one with its access. Removing it removes them too. */
+  alsoRemoves?: string[]
 }
 
 /** A request on another device's task, as that device shares it: the command always whole. */

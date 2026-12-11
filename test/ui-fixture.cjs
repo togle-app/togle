@@ -456,7 +456,7 @@ module.exports = function install(fixture) {
       available: true, link: 'member', connection: 'on', standing: 'member', canManageDevices: true, me: { device: 'pc', name: 'Windows PC', role: 'computer' },
       devices: [
         { device: 'pc', name: 'Windows PC', role: 'computer', me: true, online: true },
-        { device: 'mac', name: 'MacBook', role: 'computer', me: false, online: true },
+        { device: 'mac', name: 'MacBook', role: 'computer', me: false, online: true, alsoRemoves: ['travel'] },
         { device: 'srv', name: 'build-server', role: 'server', me: false, online: true },
         { device: 'travel', name: 'Travel laptop', role: 'computer', me: false, online: false }
       ],
@@ -842,7 +842,9 @@ module.exports = function install(fixture) {
     }
     api.reachRemove = async device => {
       record('reachRemove', [device])
-      reach = { ...reach, devices: reach.devices.filter(item => item.device !== device) }
+      // As Reach does: the devices that were added from the removed one go with it.
+      const gone = [device, ...(reach.devices.find(item => item.device === device)?.alsoRemoves ?? [])]
+      reach = { ...reach, devices: reach.devices.filter(item => !gone.includes(item.device)) }
       const index = remote.findIndex(item => item.device === device)
       if (index >= 0) remote.splice(index, 1)
       reachChanged()

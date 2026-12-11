@@ -1621,9 +1621,28 @@ async function checkReach(T, agent) {
   await ui.click(`${approval} button`, 'Add with view only')
   await ui.wait("[...document.querySelectorAll('#settings-devices .reach-device')].some(e=>e.textContent==='Travel phone')")
   assert.deepEqual((await ui.calls('reachConfirmAdd')).map(call => call.args), [['gpu', false], ['phone', false]])
+  // Remove asks first, and says which devices were added from this one and go with it.
+  const removal = '#settings-devices [role="group"][aria-label="Remove MacBook?"]'
   await ui.click('#settings-devices button', 'Remove MacBook')
+  await ui.wait(`!!document.querySelector(${JSON.stringify(removal)})`)
+  assert.equal((await texts(ui, `${removal} .hint`))[0], 'Removing MacBook cuts it off from your other devices. Travel laptop was added from it and is removed too. A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.')
+  assert.deepEqual(await texts(ui, `${removal} button`), ['Remove', 'Keep'])
+  await ui.click(`${removal} button`, 'Keep')
+  await ui.wait(`!document.querySelector(${JSON.stringify(removal)})`)
+  assert.deepEqual(await ui.calls('reachRemove'), [], 'Keep removes nothing')
+  assert.equal(await ui.evaluate("[...document.querySelectorAll('#settings-devices .reach-device')].some(e=>e.textContent==='MacBook')"), true)
+  // A device nothing was added from says only what happens to itself.
+  await ui.click('#settings-devices button', 'Remove build-server')
+  assert.equal((await texts(ui, '#settings-devices [role="group"][aria-label="Remove build-server?"] .hint'))[0], 'Removing build-server cuts it off from your other devices. A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.')
+  // One question is open at a time: asking about another device closes the first.
+  await ui.click('#settings-devices button', 'Remove MacBook')
+  await ui.wait(`!!document.querySelector(${JSON.stringify(removal)})`)
+  assert.equal(await ui.evaluate("document.querySelectorAll('#settings-devices [role=\"group\"][aria-label^=\"Remove \"]').length"), 1)
+  await ui.capture('reach-remove')
+  await ui.click(`${removal} button`, 'Remove')
   await ui.wait("![...document.querySelectorAll('#settings-devices .reach-device')].some(e=>e.textContent==='MacBook')")
   assert.deepEqual((await ui.calls('reachRemove')).map(call => call.args), [['mac']])
+  assert.equal(await ui.evaluate("[...document.querySelectorAll('#settings-devices .reach-device')].some(e=>e.textContent==='Travel laptop')"), false, 'the device added from it went with it')
   await ui.capture('reach-devices')
   assert.deepEqual(ui.errors, [], 'no errors in the console')
   ui.window.destroy()

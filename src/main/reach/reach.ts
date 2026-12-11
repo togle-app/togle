@@ -602,6 +602,7 @@ export class Reach extends EventEmitter<{
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => {
       const phoneAccess = pass.device === me?.device && this.access.setsPhoneAccessHere()
         ? this.access.phoneAccessRoster() : manages ? this.currentHostPhoneAccess(pass.device) : undefined
+      const alsoRemoves = manages && pass.device !== me?.device ? this.branchOf(this.book!, pass.device).slice(1) : []
       return {
         device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
         online: pass.device === this.identity?.device ? this.link?.state === 'member' : this.online.has(pass.device),
@@ -612,7 +613,8 @@ export class Reach extends EventEmitter<{
           : manages && pass.device !== me?.device ? { notifications: !this.mutedNotifications.has(pass.device) } : {}),
         ...(pass.device !== me?.device && this.access.offers('chat', pass.role) ? { chatReplies: this.access.holds('chat', pass.device) } : {}),
         ...(pass.device !== me?.device && this.access.offers('control', pass.role) ? { remoteControl: this.access.holds('control', pass.device) } : {}),
-        ...(this.access.offers('usage', pass.role) ? { agentUsage: this.access.phoneSeesUsage(pass) } : {})
+        ...(this.access.offers('usage', pass.role) ? { agentUsage: this.access.phoneSeesUsage(pass) } : {}),
+        ...(alsoRemoves.length ? { alsoRemoves } : {})
       }
     })
     const who = this.options.account?.who()
@@ -1316,6 +1318,15 @@ export class Reach extends EventEmitter<{
 
   // ---- The group ------------------------------------------------------------------------------------------------------
 
+  /** A device, then every device that was added from it with its access, and from those. Removing the first removes them all. */
+  private branchOf(book: Book, device: string): string[] {
+    const branch = new Set([device])
+    for (const parent of branch) for (const pass of book.list()) {
+      if (pass.pairedBy === parent && pass.device !== this.identity?.device) branch.add(pass.device)
+    }
+    return [...branch]
+  }
+
   /** Removes a device from the person's devices, at this computer. Other computers stop accepting it as they hear. */
   remove(device: string): Promise<void> {
     return this.changeMembership(async () => {
@@ -1327,12 +1338,9 @@ export class Reach extends EventEmitter<{
       if (!book.manages(identity.device)) throw new Error('Remove devices on the computer that manages this group.')
 
       // Revoke descendants first so a partial failure can be retried from the original device.
-      const branch = new Set([device])
-      for (const parent of branch) for (const pass of book.list()) {
-        if (pass.pairedBy === parent && pass.device !== identity.device) branch.add(pass.device)
-      }
+      const branch = this.branchOf(book, device)
       try {
-        for (const member of [...branch].reverse()) {
+        for (const member of branch.reverse()) {
           if (this.book !== book || this.link !== link) throw new Error('The device group changed. Try again in Devices.')
           await link.request({ t: 'forget', device: member })
           if (this.book !== book || this.link !== link) throw new Error('The device group changed. Try again in Devices.')

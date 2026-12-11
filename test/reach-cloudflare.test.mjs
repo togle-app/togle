@@ -1647,6 +1647,12 @@ test('a shared-access invitation works across desktop, Android, and a Linux host
   assert.equal(relay.deliveries.some(box => [box.from, box.to].includes(host.device) &&
     [box.from, box.to].includes(other.device)), false, 'server ancestors only travel in signed rosters')
 
+  // Before it removes a device, the managing computer says which devices were added from it and go with it.
+  const listed = device => manager.reach.state().devices.find(peer => peer.device === device.device)
+  assert.deepEqual(listed(source).alsoRemoves, [phone.device, laptop.device])
+  assert.deepEqual(listed(host).alsoRemoves, [viaServer.device])
+  assert.equal(listed(other).alsoRemoves, undefined)
+  assert.equal(accessOn(host, source).alsoRemoves, undefined, 'only the managing computer removes devices')
   await manager.reach.remove(source.device)
   for (const device of [source, phone, laptop]) {
     assert.equal(manager.reach.state().devices.some(peer => peer.device === device.device), false)
