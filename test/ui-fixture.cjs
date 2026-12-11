@@ -468,7 +468,11 @@ module.exports = function install(fixture) {
         if (!peer.me && peer.role === 'computer') Object.assign(peer, { chatReplies: true, remoteControl: true })
       }
       Object.assign(reach.devices.find(peer => peer.device === 'mac'), { chatReplies: false, notifications: true })
+      reach.devices.find(peer => peer.device === 'srv').notifications = true
       reach.terminalPeers = []
+    }
+    if (fixture.hostUpdate) reach.devices.find(peer => peer.device === 'srv').update = {
+      current: '0.1.0-beta.47', available: '0.1.0-beta.48', phase: 'available', canUpdate: true
     }
     const remote = [{ device: 'srv', name: 'build-server', role: 'server', online: true, canAct: true, desktopReports: true, at: Date.now(), tasks: [
       { key: 'codex:apply', title: 'Apply the staging plan', agent: 'Codex', folder: 'infra', state: 'waiting', line: 'The plan is ready. 3 resources change and none are destroyed.', pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', danger: 'It changes what runs in a live environment.' }], mine: true, commandsRunning: false, updatedAt: Date.now() },
@@ -840,6 +844,19 @@ module.exports = function install(fixture) {
       record('reachControlAccess', [device, allow])
       reach = { ...reach, devices: reach.devices.map(peer => peer.device === device
         ? { ...peer, remoteControl: allow, chatReplies: peer.chatReplies === undefined ? undefined : allow } : peer) }
+      reachChanged()
+      return clone(reach)
+    }
+    api.reachDeviceNotifications = async (device, allow) => {
+      record('reachDeviceNotifications', [device, allow])
+      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device ? { ...peer, notifications: allow } : peer) }
+      reachChanged()
+      return clone(reach)
+    }
+    api.reachHostUpdate = async (device, version, mode) => {
+      record('reachHostUpdate', [device, version, mode])
+      reach = { ...reach, devices: reach.devices.map(peer => peer.device === device
+        ? { ...peer, update: { ...peer.update, phase: mode === 'now' ? 'installing' : 'queued' } } : peer) }
       reachChanged()
       return clone(reach)
     }

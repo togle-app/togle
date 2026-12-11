@@ -1476,9 +1476,10 @@ test('desktop and Android time the first accepted task list on connection and re
   }))
   const phone = new PhoneReach(options(phoneIdentity, phonePass, sample => phoneTimings.push(sample)))
   const task = { key: 'codex:timing', id: 'timing', runner: 'codex', agent: 'Codex', title: 'Ready', folder: os.tmpdir(),
-    state: 'working', mine: true, updatedAt: Date.now(), pending: [], commandsRunning: false, line: 'Working' }
+    state: 'working', mine: true, updatedAt: Date.now(), pending: [], commandsRunning: false, line: '', turnOver: true,
+    monitors: [{ id: 'monitor', label: 'Background monitor' }], shells: [{ id: 'shell', label: 'Background shell' }] }
   const host = new Reach({ ...options(server, serverPass), account: undefined,
-    tasks: { list: async () => [task] } })
+    tasks: { list: async () => [task], phone: {} } })
   t.after(async () => { desktop.stop(); host.stop(); await phone.stop(); await relay.close() })
   relay.allowServer()
   await host.start()
@@ -1493,6 +1494,10 @@ test('desktop and Android time the first accepted task list on connection and re
     for (const forward of held.values()) forward()
     held.clear()
     await until(() => desktopTimings.length === count && phoneTimings.length === count, 'both viewers to record readiness')
+    const phoneTask = phone.remoteTasks().find(row => row.device === server.device)?.tasks[0]
+    assert.deepEqual(phoneTask?.waitingOn, { monitors: 1, shells: 1 })
+    assert.equal(phoneTask?.monitors, undefined)
+    assert.equal(phoneTask?.shells, undefined)
     for (const [samples, device] of [[desktopTimings, 'computer'], [phoneTimings, 'phone']]) {
       const sample = samples.at(-1)
       assert.deepEqual(Object.keys(sample).sort(), ['device', 'elapsedMs', 'kind'])

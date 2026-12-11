@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES } from '../../src/shared/reach';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
-import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, type SessionFilter } from '../../src/shared/session-filters';
+import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '../../src/shared/session-filters';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Turn } from './motion';
@@ -84,15 +84,7 @@ export function Agents({
     : online
     ? online + ' of ' + devices.length + ' devices online'
     : many(devices.length, 'paired device');
-  const counts = { all: 0, waiting: 0, working: 0, recent: 0 };
-  for (const host of devices) {
-    for (const task of host.tasks) {
-      counts.all++;
-      if (task.state === 'waiting' || task.state === 'working')
-        counts[task.state]++;
-      if (matchesSessionFilter(task, 'recent', now)) counts.recent++;
-    }
-  }
+  const counts = sessionFilterCounts(devices.flatMap(host => host.tasks), now);
   const ordered = [...devices].sort(
     (a, b) =>
       Number(b.tasks.length > 0) - Number(a.tasks.length > 0) ||
@@ -502,52 +494,48 @@ function DeviceCard({
                   </Pressable>
                 )}
                 {!(folder && folded[key]) &&
-                  items.map(item => (
-                    <Pressable
-                      key={item.key}
-                      accessibilityRole="button"
-                      accessibilityHint={
-                        'Opens the conversation on ' + device.name
-                      }
-                      onPressIn={canPreview ? () => schedulePreview(item.key) : undefined}
-                      onPressOut={canPreview ? () => cancelPreview(item.key) : undefined}
-                      onPress={() => { cancelPreview(item.key); onOpen(item); }}
-                      android_ripple={{ color: colors.line }}
-                      style={({ pressed }) => [
-                        styles.row,
-                        side,
-                        compact && styles.rowCompact,
-                        s.divider,
-                        pressed &&
-                          Platform.OS !== 'android' && {
-                            backgroundColor: colors.raised,
-                          },
-                      ]}
-                    >
-                      <AgentMark agent={item.agent} size={compact ? 27 : 31} />
-                      <View style={s.grow}>
-                        <Text style={[s.title, compact && styles.titleCompact]}>
-                          {item.title}
-                        </Text>
-                        <Text style={[s.meta, styles.sub]}>
-                          {agentName(item.agent) +
-                            (item.folder ? ' · ' + item.folder : '')}
-                        </Text>
-                        <SessionUpdated at={item.updatedAt} />
-                        {stackStatus && (
-                          <View style={styles.stackedStatus}>
-                            <StatusPill state={item.state} setup={item.setup} active={active} />
-                          </View>
+                  items.map(item => {
+                    const stacked = stackStatus || !!item.waitingOn;
+                    const status = <StatusPill task={item} online={device.online} active={active} />;
+                    return (
+                      <Pressable
+                        key={item.key}
+                        accessibilityRole="button"
+                        accessibilityHint={'Opens the conversation on ' + device.name}
+                        onPressIn={canPreview ? () => schedulePreview(item.key) : undefined}
+                        onPressOut={canPreview ? () => cancelPreview(item.key) : undefined}
+                        onPress={() => { cancelPreview(item.key); onOpen(item); }}
+                        android_ripple={{ color: colors.line }}
+                        style={({ pressed }) => [
+                          styles.row,
+                          side,
+                          compact && styles.rowCompact,
+                          s.divider,
+                          pressed &&
+                            Platform.OS !== 'android' && {
+                              backgroundColor: colors.raised,
+                            },
+                        ]}
+                      >
+                        <AgentMark agent={item.agent} size={compact ? 27 : 31} />
+                        <View style={s.grow}>
+                          <Text style={[s.title, compact && styles.titleCompact]}>
+                            {item.title}
+                          </Text>
+                          <Text style={[s.meta, styles.sub]}>
+                            {agentName(item.agent) +
+                              (item.folder ? ' · ' + item.folder : '')}
+                          </Text>
+                          <SessionUpdated at={item.updatedAt} />
+                          {stacked && <View style={styles.stackedStatus}>{status}</View>}
+                        </View>
+                        {!stacked && status}
+                        {!compact && (
+                          <Icon name="right" color={colors.muted} size={15} />
                         )}
-                      </View>
-                      {!stackStatus && (
-                        <StatusPill state={item.state} setup={item.setup} active={active} />
-                      )}
-                      {!compact && (
-                        <Icon name="right" color={colors.muted} size={15} />
-                      )}
-                    </Pressable>
-                  ))}
+                      </Pressable>
+                    );
+                  })}
               </React.Fragment>
             );
           })

@@ -35,7 +35,8 @@ export function readDeviceNote<T>(plain: Buffer): T {
   const length = plain.length - end - 1
   if (end <= 1 || end - 1 > ATTACHMENT_HEADER_BYTES || length <= 0 || length > LARGE_ATTACHMENT_CHUNK)
     throw new Error('That attachment chunk is invalid.')
-  const note = JSON.parse(plain.subarray(1, end).toString('utf8'))
+  // Hermes can return a plain Uint8Array when slicing a Buffer subclass.
+  const note = JSON.parse(Buffer.from(plain.subarray(1, end)).toString('utf8'))
   const bytes = plain.subarray(end + 1)
   if (note?.kind === 'act' && note.act?.what === 'attachment-chunk' && note.act.data === undefined) note.act.data = bytes
   else if (note?.kind === 'acted' && note.ok === true && note.picture && typeof note.picture === 'object' &&

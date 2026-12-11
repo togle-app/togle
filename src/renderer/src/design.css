@@ -338,7 +338,7 @@ button.icon:hover, button.icon.active { background: var(--raised); color: var(--
 .tasks-search > svg { flex: none; }
 .tasks-search input { flex: 1; min-width: 0; height: 30px; padding: 0; border: 0; outline: none; background: none; color: var(--ink); font: inherit; font-size: 12px; }
 .tasks-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.tasks-filters button { min-height: 26px; padding: 0 8px; border-radius: 7px; color: var(--muted); font-size: 11px; }
+.tasks-filters button { min-height: 26px; padding: 0 4px; border-radius: 7px; color: var(--muted); font-size: 11px; }
 .tasks-filters button[aria-pressed="true"] { border-color: var(--togle); background: var(--togle-soft); color: var(--togle); }
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .agent-usage-list { flex: none; min-width: 0; overflow: clip; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
@@ -984,7 +984,7 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 /* Other devices (Togle Studio): their tasks under their names, and the one mention at the end of the list. */
 .task-device { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .task-remote-device { border-top: 1px solid var(--line); padding-top: 10px; }
-.task-device > .tasks-head { position: sticky; z-index: 1; top: 0; min-width: 0; padding: 3px 2px; background: var(--surface); box-shadow: 0 6px 12px -9px var(--shadow); }
+.task-device > .tasks-head { position: sticky; z-index: 1; top: 0; min-width: 0; padding: 3px 2px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .device-task-content:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .task-project-head .group-new-task { flex: none; width: 25px; height: 25px; }
 .device-fold[aria-expanded="false"] .fold-chevron { transform: rotate(-90deg); }

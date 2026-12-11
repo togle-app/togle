@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
 import { Field, FormOver, openedInView, Row, Section, useOneOpen } from './Rows'
 import { keepAnswer, keptAnswer } from './kept'
@@ -142,6 +142,7 @@ function removalWords(device: ReachDevice, devices: ReachDevice[]): string {
 function Member({ reach, busy, run }: PartProps) {
   const manages = reach.canManageDevices === true
   const [optionsDevice, setOptionsDevice] = useState('')
+  const [removingDevice, setRemovingDevice] = useState('')
   const connection = connectionWords(reach)
   return (
     <>
@@ -149,9 +150,20 @@ function Member({ reach, busy, run }: PartProps) {
       {reach.canReconnectDevices && <ReconnectDevices key={reach.me?.device} busy={busy} run={run} />}
       {(manages || reach.canPairDevices) && <AddDevice reach={reach} busy={busy} run={run} />}
       {reach.devices.map(device => {
-        const hasOptions = !device.me && (manages || device.notifications !== undefined ||
-          (device.role === 'computer' && reach.terminalPeers !== undefined))
+        const hasOptions = !device.me && device.role === 'computer' &&
+          (device.notifications !== undefined || reach.terminalPeers !== undefined)
         const open = hasOptions && optionsDevice === device.device
+        const canRemove = manages && !device.me
+        const removing = canRemove && removingDevice === device.device
+        const remove = canRemove && (
+          <button className="quiet-action" aria-label={`Remove ${device.name}`} aria-expanded={removing} disabled={!!busy}
+            onClick={() => {
+              if (!open) setOptionsDevice('')
+              setRemovingDevice(removing ? '' : device.device)
+            }}>
+            {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}
+          </button>
+        )
         return (
           <Fragment key={device.device}>
             <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
@@ -161,12 +173,27 @@ function Member({ reach, busy, run }: PartProps) {
               )}
               {device.role === 'server' && device.updateRequired &&
                 <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
-              {hasOptions && (
+              {device.role === 'server' && device.notifications !== undefined &&
+                <DeviceNotifications device={device} busy={busy} run={run} inline />}
+              {hasOptions ? (
                 <button className="quiet-action" aria-label={`Options for ${device.name}`} aria-expanded={open}
-                  onClick={() => setOptionsDevice(open ? '' : device.device)}>Options</button>
-              )}
+                  onClick={() => {
+                    setRemovingDevice('')
+                    setOptionsDevice(open ? '' : device.device)
+                  }}>Options</button>
+              ) : remove}
             </Row>
-            {open && <DeviceOptions device={device} reach={reach} busy={busy} run={run} />}
+            {open && <DeviceOptions device={device} reach={reach} busy={busy} run={run} remove={remove} />}
+            {manages && device.role === 'server' && <HostUpdate device={device} busy={busy} run={run} />}
+            {removing && (
+              <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${device.name}?`}>
+                <p className="hint">{removalWords(device, reach.devices)}</p>
+                <div className="row">
+                  <button className="primary small" disabled={!!busy} onClick={() => { setRemovingDevice(''); void run(`remove-${device.device}`, () => api.reachRemove(device.device)) }}>Remove</button>
+                  <button className="ghost small" onClick={() => setRemovingDevice('')}>Keep</button>
+                </div>
+              </div>
+            )}
           </Fragment>
         )
       })}
@@ -197,24 +224,40 @@ function ControlSwitch({ name, checked, disabled, chat = true, onChange }: {
   )
 }
 
-function DeviceOptions({ device, reach, busy, run }: PartProps & { device: ReachDevice }) {
-  const [removing, setRemoving] = useState(false)
-  const terminal = device.role === 'computer' ? reach.terminalPeers : undefined
-  const hasTerminal = terminal?.includes(device.device) === true
+function DeviceNotifications({ device, busy, run, inline }: Pick<PartProps, 'busy' | 'run'> & { device: ReachDevice; inline?: true }) {
+  const note = 'Show approval requests and questions from this device.'
+  const control = <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
+    checked={device.notifications === true} disabled={!!busy} onChange={event => {
+      const on = event.target.checked
+      void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
+    }} />
+  return inline
+    ? <label className="reach-device-switch" title={note}><span>Allow notifications</span>{control}</label>
+    : <Row name="Notifications" note={note}>{control}</Row>
+}
+
+function HostUpdate({ device, busy, run }: Pick<PartProps, 'busy' | 'run'> & { device: ReachDevice }) {
   const update = device.update
   const version = update?.available
+  if (device.updateRequired || !update?.canUpdate || !version || update.phase === 'queued' || update.phase === 'installing') return null
+  return (
+    <div className="setting-detail" role="group" aria-label={`Update ${device.name}`}>
+      <div className="row">
+        <button className="small" disabled={!!busy || !device.online}
+          onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'now'))}>Update now</button>
+        <button className="ghost small" disabled={!!busy || !device.online}
+          onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'when-idle'))}>Update when idle</button>
+      </div>
+    </div>
+  )
+}
+
+function DeviceOptions({ device, reach, busy, run, remove }: PartProps & { device: ReachDevice; remove: ReactNode }) {
+  const terminal = reach.terminalPeers
+  const hasTerminal = terminal?.includes(device.device) === true
   return (
     <div ref={openedInView} className="setting-detail" role="group" aria-label={`Options for ${device.name}`}>
-      {device.notifications !== undefined && (
-        <Row name="Notifications" note="Show approval requests and questions from this device.">
-          <input type="checkbox" role="switch" className="switch" aria-label={`Notifications from ${device.name}`}
-            checked={device.notifications} disabled={!!busy}
-            onChange={event => {
-              const on = event.target.checked
-              void run(`notifications-${device.device}`, () => api.reachDeviceNotifications(device.device, on))
-            }} />
-        </Row>
-      )}
+      {device.notifications !== undefined && <DeviceNotifications device={device} busy={busy} run={run} />}
       <div className="row">
         {terminal && (
           <button className="quiet-action" disabled={!!busy || (!hasTerminal && !device.remoteControl)}
@@ -223,30 +266,8 @@ function DeviceOptions({ device, reach, busy, run }: PartProps & { device: Reach
             {hasTerminal ? 'Revoke Terminal access' : 'Allow remote Terminal'}
           </button>
         )}
-        {reach.canManageDevices && !device.updateRequired && update?.canUpdate && version && update.phase !== 'queued' && update.phase !== 'installing' && (
-          <>
-            <button className="small" disabled={!!busy || !device.online}
-              onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'now'))}>Update now</button>
-            <button className="ghost small" disabled={!!busy || !device.online}
-              onClick={() => void run(`update-${device.device}`, () => api.reachHostUpdate(device.device, version, 'when-idle'))}>Update when idle</button>
-          </>
-        )}
-        {reach.canManageDevices && (
-          <button className="quiet-action" aria-label={`Remove ${device.name}`} aria-expanded={removing} disabled={!!busy}
-            onClick={() => setRemoving(!removing)}>
-            {busy === `remove-${device.device}` ? 'Removing…' : 'Remove'}
-          </button>
-        )}
+        {remove}
       </div>
-      {removing && reach.canManageDevices && (
-        <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${device.name}?`}>
-          <p className="hint">{removalWords(device, reach.devices)}</p>
-          <div className="row">
-            <button className="primary small" disabled={!!busy} onClick={() => { setRemoving(false); void run(`remove-${device.device}`, () => api.reachRemove(device.device)) }}>Remove</button>
-            <button className="ghost small" onClick={() => setRemoving(false)}>Keep</button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

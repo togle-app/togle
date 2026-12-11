@@ -7,6 +7,7 @@ import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRe
 import type { RemoteTask, RemoteTaskGroup } from '@shared/reach'
 import type { TaskReport } from '@shared/task-changes'
 import { hideCommandSecrets, hideSecrets } from '@shared/secret-redaction'
+import { waitingOnBackground } from '@shared/session-status'
 
 export { hideSecrets }
 
@@ -120,6 +121,7 @@ export function canMessageFromPhone(task: TaskView): boolean {
 export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = false): RemoteTask[] {
   return tasks.map(task => {
     const question = choices ? answerableQuestion(task) : undefined
+    const waitingOn = waitingOnBackground(task)
     return {
       key: task.key,
       title: clip(hideSecrets(task.title || 'A task'), 160),
@@ -127,6 +129,7 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       folder: clip(hideSecrets(path.basename(task.folder.replace(/[\\/]+$/, ''))), 120),
       state: task.state,
       ...(task.setup ? { setup: task.setup } : {}),
+      ...(waitingOn ? { waitingOn } : {}),
       line: '',
       pending: question ? [question] : [],
       mine: task.mine,

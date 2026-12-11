@@ -3,7 +3,8 @@ import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQU
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
-import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, type SessionFilter } from '@shared/session-filters'
+import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
+import { backgroundCount, backgroundWaitText, waitingOnBackground } from '@shared/session-status'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
@@ -220,21 +221,14 @@ function useRemoteTasks(member: boolean | undefined): DeviceTasks[] | undefined 
 const chipMark = (state: TaskView['state'], schedule?: string): MarkKind => (state === 'idle' ? (schedule ? 'resting' : 'done') : state)
 
 type TaskStatus = Pick<TaskView, 'state' | 'setup' | 'signedOut' | 'schedule'> & Pick<RemoteTask, 'monitors' | 'shells' | 'turnOver'>
-const backgroundCount = (items: TaskStatus['monitors'], noun: string): string =>
-  Array.isArray(items) && items.length ? `${items.length} ${noun}${items.length === 1 ? '' : 's'}` : ''
 const backgroundLabels = (items: TaskStatus['monitors']): string[] =>
   Array.isArray(items) ? items.flatMap(item => typeof item?.label === 'string' ? [item.label] : []) : []
-const waitsOn = (task: TaskStatus): string => [backgroundCount(task.monitors, 'monitor'), backgroundCount(task.shells, 'shell')].filter(Boolean).join(' and ')
-
-/** The turn ended and background work still runs. */
-const watching = (task: TaskStatus): boolean => !task.signedOut &&
-  (task.state === 'idle' || (task.state === 'working' && task.turnOver === true)) && !!waitsOn(task)
-const markOf = (task: TaskStatus): MarkKind => watching(task) ? 'watching' : chipMark(task.state, task.schedule)
+const markOf = (task: TaskStatus): MarkKind => waitingOnBackground(task) ? 'watching' : chipMark(task.state, task.schedule)
 
 function TaskStateChip({ task, lastReported = false }: { task: TaskStatus; lastReported?: boolean }) {
-  const looking = watching(task)
+  const looking = waitingOnBackground(task)
   const state = looking ? 'watching' : task.signedOut ? 'failed' : task.state
-  const label = looking ? `Waiting on ${waitsOn(task)}` : task.setup ? 'Setup needed' : task.signedOut ? 'Signed out' : STATE_WORDS[task.state]
+  const label = looking ? `Waiting on ${backgroundWaitText(looking)}` : task.setup ? 'Setup needed' : task.signedOut ? 'Signed out' : STATE_WORDS[task.state]
   const details = looking ? [...backgroundLabels(task.monitors), ...backgroundLabels(task.shells)] : []
   if (lastReported) details.unshift('Last reported by the host')
   return <span className="state-chip" data-state={state} title={details.length ? details.join('\n') : undefined}>
@@ -243,9 +237,9 @@ function TaskStateChip({ task, lastReported = false }: { task: TaskStatus; lastR
 }
 
 function TaskBackgroundHints({ task }: { task: TaskStatus }) {
-  if (watching(task)) return null
-  const monitors = backgroundCount(task.monitors, 'monitor')
-  const shells = backgroundCount(task.shells, 'shell')
+  if (waitingOnBackground(task)) return null
+  const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
+  const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
   return <>
     {monitors && <span className="hint monitors-hint" title={backgroundLabels(task.monitors).join('\n')}>waiting on {monitors}</span>}
     {shells && <span className="hint shells-hint" title={backgroundLabels(task.shells).join('\n')}>{shells} running</span>}
@@ -286,7 +280,7 @@ interface Counted {
   working: number
   fresh: number
 }
-const countsOf = (tasks: (TaskStatus & Pick<TaskView, 'fresh'>)[]): Counted => ({ waiting: tasks.filter(needsYou).length, working: tasks.filter((task) => task.state === 'working' && !watching(task)).length, fresh: tasks.filter(isFresh).length })
+const countsOf = (tasks: (TaskStatus & Pick<TaskView, 'fresh'>)[]): Counted => ({ waiting: tasks.filter(needsYou).length, working: tasks.filter((task) => task.state === 'working' && !waitingOnBackground(task)).length, fresh: tasks.filter(isFresh).length })
 interface TaskGroup {
   key: string
   kind: GroupKind
@@ -569,7 +563,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const [error, setError] = useState('')
   const [loaded, setLoaded] = useState(() => keptAnswer(KEPT_TASKS) !== undefined)
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<SessionFilter>('all')
+  const [filter, setFilter] = useKeptState<SessionFilter>('agents.filter', 'all')
   const query = search.trim().toLowerCase()
   const [filteredFolds, setFilteredFolds] = useState<Set<string>>(() => new Set())
   // The person's own arrangement of the list, and what they are doing to it: a group folded, a task dragged (where it is
@@ -740,11 +734,16 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   }))
   const visibleFilter = activeTasks.length || activeDevices.some(device => device.tasks.length) ? filter : 'all'
   const filtering = !!query || visibleFilter !== 'all'
-  const localMatches = filtering ? activeTasks.filter(task =>
-    matchesSessionFilter(task, visibleFilter, now) && matchesSession(query, task.title, agentOf(task))) : []
-  const displayedDevices = filtering ? activeDevices.map(device => ({
+  const searchedLocal = query ? activeTasks.filter(task => matchesSession(query, task.title, agentOf(task))) : activeTasks
+  const searchedDevices = query ? activeDevices.map(device => ({
     ...device,
-    tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now) && matchesSession(query, task.title, task.agent))
+    tasks: device.tasks.filter(task => matchesSession(query, task.title, task.agent))
+  })) : activeDevices
+  const filterCounts = sessionFilterCounts([...searchedLocal, ...searchedDevices.flatMap(device => device.tasks)], now)
+  const localMatches = filtering ? searchedLocal.filter(task => matchesSessionFilter(task, visibleFilter, now)) : []
+  const displayedDevices = filtering ? searchedDevices.map(device => ({
+    ...device,
+    tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now))
   })).filter(device => device.tasks.length || device.updateRequired || (remoteConnected && device.online && device.sessionCatalog?.more))
     : activeDevices
   const noMatches = filtering && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
@@ -1003,7 +1002,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
               title={value === 'recent' ? RECENT_SESSION_HINT : undefined} onClick={() => {
                 setFilter(value)
                 setFilteredFolds(new Set())
-              }}>{label}</button>)}
+              }}>{value === 'all' ? label : `${label} ${filterCounts[value]}`}</button>)}
           </div>
         </header>
         <div className="tasks-list-scroll" ref={listScroller} onScroll={event => {
@@ -1254,12 +1253,13 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
   // and waiting for a reply, it says why; idle for a long time, it says since when.
   const standing = elsewhere ? '' : stoppedHere ? (local?.signedOut ? `signed out${local.fix ? ` · sign in with ${local.fix}` : ''}` : task.state === 'failed' ? `stopped by an error${task.line ? ': ' + task.line : ''}` : local?.screen ? 'stopped · open it to go on' : 'stopped · reply to go on') : task.state === 'waiting' ? (task.waitingFor && !task.pending.length ? 'waiting on its screen' : 'waiting') : task.state === 'working' ? 'working' : task.state === 'failed' ? 'stopped by an error' : task.state === 'stopped' ? 'stopped' : old ? `idle · ${ago(task.updatedAt, now)}` : 'idle'
   // A command it started still runs in the background: said after how it stands, as Claude Code's own screen says it.
-  const shells = backgroundCount(task.shells, 'shell')
+  const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
   // A monitor it started still watches (the CI runs it waits on, say): it goes on by itself when there is something, so it is working, and the row says what for.
-  const monitors = backgroundCount(task.monitors, 'monitor')
+  const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
   // Not working and not idle, but waiting on what it started: the row says only that ("waiting on 1 shell"), and the mark is its own.
-  const detail = watching(task) && !elsewhere && !stoppedHere
-    ? `waiting on ${waitsOn(task)}`
+  const wait = waitingOnBackground(task)
+  const detail = wait && !elsewhere && !stoppedHere
+    ? `waiting on ${backgroundWaitText(wait)}`
     : [standing, monitors && !elsewhere && !stoppedHere ? `waiting on ${monitors}` : '', shells && !elsewhere && !stoppedHere ? `${shells} running` : ''].filter(Boolean).join(' · ')
   // A scheduled job's row is the job: its schedule, when it runs next (or that it runs now), and its last run when that failed.
   const job = local?.schedule ? [task.state === 'failed' ? 'last run failed' : '', local.schedule, task.state === 'working' ? 'running now' : local.nextRun ? `next ${nextTime(local.nextRun, now)}` : ''].filter(Boolean).join(' · ') : ''

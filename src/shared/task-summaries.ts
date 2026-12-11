@@ -1,5 +1,6 @@
 import type { RemoteRequest, RemoteTask } from './reach'
 import { CONNECTOR_TOOL_NAME } from './runner'
+import type { BackgroundWait } from './session-status'
 
 export const RECEIVED_TASK_LIMIT = 60
 
@@ -48,6 +49,13 @@ function request(value: unknown): value is RemoteRequest {
 const background = (value: unknown): boolean =>
   value === undefined || (Array.isArray(value) && value.every(item => record(item) && text(item.label)))
 
+export function readBackgroundWait(value: unknown): BackgroundWait | undefined {
+  if (!record(value)) return
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  const { monitors, shells } = value
+  if (count(monitors) && count(shells) && (monitors || shells)) return { monitors, shells }
+}
+
 function handoff(value: unknown): boolean {
   return value === undefined || (record(value) && (value.kind === 'terminal' || value.kind === 'background' || value.kind === 'saved') &&
     (value.interrupts === undefined || value.interrupts === true) && (value.needsTerminal === undefined || value.needsTerminal === true) &&
@@ -63,6 +71,7 @@ function task(value: unknown): value is RemoteTask {
     Array.isArray(pending) && pending.every(request) && new Set(pending.map(item => item.id)).size === pending.length &&
     (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&
     (value.waitingFor === undefined || text(value.waitingFor)) && background(value.monitors) && background(value.shells) &&
+    (value.waitingOn === undefined || !!readBackgroundWait(value.waitingOn)) &&
     [value.turnOver, value.terminal, value.canRead, value.remoteTerminal, value.canSend, value.canStop].every(flag) &&
     (value.canRefuse === undefined || value.canRefuse === false) &&
     (value.canEndCommands === undefined || value.canEndCommands === false) &&

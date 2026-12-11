@@ -1,6 +1,6 @@
 import type { PhoneChatAction, Request, Task } from '../src/device-client'
 import { phoneContinueToken } from '../../src/shared/reach'
-import { isTaskList } from '../../src/shared/task-summaries'
+import { isTaskList, readBackgroundWait } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
 
@@ -39,8 +39,11 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
     const updatedAt = typeof item.updatedAt === 'number' && Number.isSafeInteger(item.updatedAt) &&
       item.updatedAt > 0 && item.updatedAt <= 8.64e15 ? item.updatedAt : 0
     const continueToken = !item.mine && item.canRead === true ? phoneContinueToken(item.handoff) : undefined
+    const waitingOn = readBackgroundWait(item.waitingOn)
     result.set(item.key, {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
+      ...(item.setup === 'model-provider' || item.setup === 'terminal-build' ? { setup: item.setup } : {}),
+      ...(waitingOn ? { waitingOn } : {}),
       line: item.line, mine: item.mine, updatedAt, commandsRunning: item.commandsRunning === true,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
       ...(item.canRead === true ? { canRead: true } : {}),

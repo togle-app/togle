@@ -1,7 +1,7 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { TasksReadyTiming } from '../../src/shared/task-readiness';
-import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult } from '../../src/shared/reach';
+import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult, RemoteTask } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
 
@@ -12,13 +12,11 @@ export type Request = {
   choices?: string[];
 };
 
-export type Task = {
+export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn'> & {
   key: string;
   title: string;
   agent: string;
   folder: string;
-  state: 'working' | 'waiting' | 'stopped' | 'idle' | 'failed';
-  setup?: 'model-provider' | 'terminal-build';
   line: string;
   mine: boolean;
   canRead?: boolean;

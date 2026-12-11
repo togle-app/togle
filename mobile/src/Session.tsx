@@ -12,6 +12,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { deviceUpdateInstructions } from '../../src/shared/reach';
+import { backgroundWaitText, waitingOnBackground } from '../../src/shared/session-status';
 import {
   ChatDock,
   ChatQueue,
@@ -58,7 +59,7 @@ const wordsOf = (failure: unknown, otherwise: string) =>
 const EMPTY_QUEUED: QueuedRemoteReply[] = [];
 
 const statuses: Record<Task['state'], string> = {
-  waiting: 'Waiting',
+  waiting: 'Waiting for you',
   working: 'Working',
   stopped: 'Stopped',
   idle: 'Idle',
@@ -81,25 +82,31 @@ export function SessionUpdated({ at }: { at?: number }) {
 }
 
 export function StatusPill({
-  state,
-  setup,
+  task,
   active = true,
+  online = true,
+  announce = false,
 }: {
-  state: Task['state'];
-  setup?: Task['setup'];
+  task?: Task;
   active?: boolean;
+  online?: boolean;
+  announce?: boolean;
 }) {
   const { colors, s } = useTheme();
+  if (!task && online) return null;
+  const wait = task && waitingOnBackground(task);
+  const state = !online ? 'stopped' : task?.setup ? 'failed' : wait ? 'watching' : task?.state ?? 'idle';
+  const label = !online ? 'Offline' : task?.setup ? 'Setup needed' : wait ? `Waiting on ${backgroundWaitText(wait)}` : statuses[task?.state ?? 'idle'];
   const palette = {
     waiting: [colors.wait, colors.amber],
     working: [colors.accent, colors.tint],
+    watching: [colors.accent, colors.tint],
     idle: [colors.good, colors.green],
     stopped: [colors.muted, colors.raised],
     failed: [colors.danger, colors.dangerSoft],
   };
   const [ink, fill] = palette[state];
-  // Waiting is a dot, Idle a ring, Working a ring open on one side. Each side of the open ring is named, so that no
-  // colour for the whole edge can close it again.
+  // The open ring spins during an active turn. Other states use still marks.
   const mark =
     state === 'working'
       ? [
@@ -111,7 +118,7 @@ export function StatusPill({
             borderLeftColor: ink,
           },
         ]
-      : state === 'idle'
+      : state === 'idle' || state === 'watching'
       ? [styles.ring, { borderColor: ink }]
       : [{ backgroundColor: ink }, state === 'stopped' && styles.square];
   return (
@@ -121,7 +128,7 @@ export function StatusPill({
       ) : (
         <View style={[styles.dot, mark]} />
       )}
-      <Text style={[s.tiny, { color: ink }]}>{setup ? 'Setup needed' : statuses[state]}</Text>
+      <Text style={[s.tiny, styles.pillLabel, { color: ink }]} accessibilityLiveRegion={announce ? 'polite' : undefined}>{label}</Text>
     </View>
   );
 }
@@ -193,6 +200,7 @@ function SessionHeader({
   task,
   title,
   compact,
+  showStatus,
   agent,
   details,
   updatedAt,
@@ -204,6 +212,7 @@ function SessionHeader({
   task?: Task;
   title: string;
   compact: boolean;
+  showStatus: boolean;
   agent: string;
   details?: PhoneSessionReport;
   updatedAt?: number;
@@ -231,7 +240,7 @@ function SessionHeader({
           <Text accessibilityRole="header" numberOfLines={2} style={[s.h1, styles.title]}>{title}</Text>
         )}
         <View testID="session-identity" style={styles.identity}>
-          {task && <StatusPill state={task.state} setup={task.setup} active={active} />}
+          {showStatus && <StatusPill task={task} online={host.online} active={active} announce />}
           <View style={styles.agent}>
             <AgentMark agent={agent} size={19} bare />
             <Text style={[s.small, { color: colors.ink }]}>{agent}</Text>
@@ -468,6 +477,7 @@ export function Session({
       task={task}
       title={sessionTitle}
       compact={compactHeader}
+      showStatus={fixedHeader}
       agent={displayName}
       details={details}
       updatedAt={updatedAt}
@@ -730,7 +740,7 @@ export function Session({
       >
         <View
           testID="session-navigation-band"
-          style={compactHeader ? [styles.headerBand, { backgroundColor: colors.surface }] : undefined}
+          style={!fixedHeader ? [styles.headerBand, { backgroundColor: colors.surface }] : undefined}
         >
           <SessionNavigation
             host={host.name}
@@ -741,6 +751,11 @@ export function Session({
             onBack={onBack}
             onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
           />
+          {!fixedHeader && (task || !host.online) && (
+            <View style={[styles.statusLine, { paddingHorizontal: side }]}>
+              <StatusPill task={task} online={host.online} active={active} announce />
+            </View>
+          )}
           {compactHeader && detailsOpen && (
             <ScrollView style={[styles.detailsPanel, { maxHeight: Math.max(44, (height - keyboard.space) * 0.28) }]}
               keyboardShouldPersistTaps="handled">
@@ -1069,6 +1084,7 @@ const styles = StyleSheet.create({
   detailsPanel: { flexGrow: 0 },
   header: { paddingBottom: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  statusLine: { paddingBottom: 7, alignItems: 'flex-start' },
   back: {
     minHeight: 44,
     flexDirection: 'row',
@@ -1155,12 +1171,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
+  pillLabel: { flexShrink: 1 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   ring: { borderWidth: 1.5 },
   openRing: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     borderRightColor: 'transparent',
   },
   square: { borderRadius: 1 },

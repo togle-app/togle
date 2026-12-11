@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
+import { readChatPicture } from '../../src/shared/attachment-read';
+import { readDeviceNote } from '../../src/shared/device-note';
+import { Bytes } from '../device-core/bytes.mjs';
 import { createPhoneClient } from '../device-core/native-client.mjs';
 import { readTaskSummaries } from '../device-core/task-summaries';
 import { taskReportToken } from '../../src/shared/task-changes';
@@ -22,6 +25,20 @@ jest.mock('../../src/main/reach/crypto', () => ({
   lock: (_key, from, to, note) => ({ from, to, note }), unlock: (_key, box) => box.note,
 }));
 jest.mock('../../src/main/reach/pairing', () => ({}));
+
+test('binary chat pictures decode when a Hermes byte slice loses its Buffer methods', async () => {
+  class HermesBytes extends Bytes {
+    static get [Symbol.species]() { return Uint8Array; }
+  }
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDPsAAAAASUVORK5CYII=';
+  const data = Bytes.from(png, 'base64');
+  const header = { kind: 'acted', ok: true, n: 'picture-request',
+    picture: { type: 'image/png', size: data.length, largeChunks: true } };
+  const frame = new HermesBytes(Bytes.concat([Bytes.from(`\0${JSON.stringify(header)}\0`), data]));
+  expect(frame.subarray(1, 2)).not.toBeInstanceOf(Bytes);
+  const uri = readChatPicture(() => true, async () => readDeviceNote(frame).picture);
+  await expect(uri).resolves.toBe(`data:image/png;base64,${png}`);
+});
 
 test.each(['reach-identity', 'reach-book'])('closing during the %s read prevents late initialization', async key => {
   const { Reach } = jest.requireActual('../device-core/reach');
@@ -117,6 +134,25 @@ test('the phone confirms only task reports that are current and usable as a chan
       [host, { kind: 'task-delivery-ack', delivery: missing }],
     ]);
     expect(accepted).toHaveBeenCalledTimes(1);
+  } finally {
+    await phone.stop();
+  }
+});
+
+test('a phone keeps a background wait through a status update and clears it when active work resumes', async () => {
+  const { phone, host, receive } = pairedPhone();
+  const watching = { ...task, pending: [], state: 'working', updatedAt: 1, commandsRunning: false,
+    waitingOn: { monitors: 1, shells: 1 } };
+  const row = () => phone.remoteTasks().find(device => device.device === host).tasks[0];
+  try {
+    await receive({ kind: 'tasks', at: 1, tasks: [watching] });
+    expect(row()).toMatchObject({ state: 'working', waitingOn: { monitors: 1, shells: 1 } });
+    await receive({ kind: 'task-changes', base: 1, at: 2, changed: [], status: [{ key: task.key, updatedAt: 2 }] });
+    expect(row()).toMatchObject({ updatedAt: 2, waitingOn: { monitors: 1, shells: 1 } });
+    const { waitingOn, ...resumed } = watching;
+    await receive({ kind: 'task-changes', base: 2, at: 3, changed: [{ ...resumed, updatedAt: 3 }] });
+    expect(row()).toMatchObject({ updatedAt: 3, state: 'working' });
+    expect(row()).not.toHaveProperty('waitingOn');
   } finally {
     await phone.stop();
   }

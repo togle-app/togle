@@ -1486,6 +1486,12 @@ async function checkAgentsSearch(T, agent) {
   const server = '.task-remote-device[aria-label="Agent tasks on build-server"]'
   const search = '.tasks-toolbar input[type="search"]'
   const rows = () => texts(ui, '.tasks-list .task-copy strong')
+  const filters = () => texts(ui, '.tasks-filters button')
+  const chooseFilter = async name => {
+    const label = (await filters()).find(text => text === name || text.startsWith(name + ' '))
+    assert.ok(label, `filter ${name} is displayed`)
+    await ui.click('.tasks-filters button', label)
+  }
   try {
     await ui.click('.workspace-nav button', 'Agents')
     await ui.wait(`!!document.querySelector('${server} .task-row')`)
@@ -1494,6 +1500,8 @@ async function checkAgentsSearch(T, agent) {
       terminal: false, mine: true, state: 'working', line: ''
     }))
     extra.push({ ...extra[0], key: 'codex:search-old', title: 'Long-running search fixture', updatedAt: Date.now() - 25 * 3600_000 })
+    extra.push({ ...extra[0], key: 'codex:search-watch', title: 'Watching background fixture', updatedAt: Date.now(),
+      turnOver: true, shells: [{ id: 'fixture-shell', label: 'Background job' }] })
     await ui.evaluate(`for (const task of ${JSON.stringify(extra)}) window.togleUITest.terminalTask(task, '')`)
     await ui.wait(`document.querySelectorAll('${local} .task-row').length >= 22`)
     ui.window.setContentSize(1024, 390)
@@ -1519,6 +1527,18 @@ async function checkAgentsSearch(T, agent) {
     assert.ok(Math.abs(onServer.server - onServer.top) < 1, 'the next device heading sticks under the toolbar')
     assert.ok(onServer.local < onServer.top, 'the computer heading scrolls away with its section')
     assert.notEqual(await ui.evaluate("getComputedStyle(document.querySelector('.tasks-toolbar')).boxShadow"), 'none')
+    for (const heading of [`${local} .tasks-head`, `${server} .tasks-head`]) {
+      assert.deepEqual(await ui.evaluate(`(() => {
+        const style = getComputedStyle(document.querySelector(${JSON.stringify(heading)}))
+        return [style.boxShadow, style.borderBottomWidth]
+      })()`), ['none', '1px'])
+    }
+
+    await ui.fill(search, 'watching background fixture')
+    assert.deepEqual(await filters(), ['All', 'Waiting 0', 'Working 0', 'Recent 1'])
+    await chooseFilter('Working')
+    assert.deepEqual(await rows(), [])
+    await chooseFilter('All')
 
     await ui.fill(search, '  NiGhTlY rEpOrT  ')
     assert.deepEqual(await rows(), ['Write the nightly report'])
@@ -1526,15 +1546,22 @@ async function checkAgentsSearch(T, agent) {
     assert.ok((await rows()).includes('Search fixture 0'), 'agent names match local sessions')
     assert.ok((await rows()).includes('Apply the staging plan'), 'agent names match remote sessions')
     assert.ok(!(await rows()).includes('Write the nightly report'))
-    await ui.click('.tasks-filters button', 'Waiting')
+    await chooseFilter('Waiting')
     assert.ok((await rows()).includes('Apply the staging plan'))
     assert.ok(!(await rows()).includes('Search fixture 0'), 'search combines with the session filter')
-    await ui.click('.tasks-filters button', 'Working')
+    await chooseFilter('Working')
     assert.ok((await rows()).includes('Long-running search fixture'))
-    await ui.click('.tasks-filters button', 'Recent')
+    await chooseFilter('Recent')
     assert.ok((await rows()).includes('Search fixture 0'))
     assert.ok(!(await rows()).includes('Long-running search fixture'))
-    await ui.click('.tasks-filters button', 'All')
+    for (const name of ['Recent', 'Waiting', 'Working', 'All']) {
+      await chooseFilter(name)
+      await ui.click('.workspace-nav button', 'To-do')
+      await ui.wait("!document.querySelector('.tasks-toolbar')")
+      await ui.click('.workspace-nav button', 'Agents')
+      await ui.wait(`document.querySelector('.tasks-filters button[aria-pressed="true"]')?.textContent?.split(' ')[0] === ${JSON.stringify(name)}`)
+    }
+    await chooseFilter('All')
     await ui.fill(search, 'no such session')
     assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matching sessions.'])
     await ui.fill(search, '')
@@ -1547,11 +1574,12 @@ async function checkAgentsSearch(T, agent) {
 
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, hostUpdate: true })
   await ui.click('.workspace-nav button', 'Agents')
   await ui.wait("[...document.querySelectorAll('.task-device .tasks-label')].some(e=>e.textContent==='build-server · server')")
   assert.deepEqual(await texts(ui, '.task-local-device .tasks-head .tasks-label'), ['This computer'])
   assert.deepEqual(await texts(ui, '.tasks-head-actions button'), ['New group', 'New task'])
+  assert.equal(await ui.evaluate("new Set([...document.querySelectorAll('.tasks-filters button')].map(button => button.offsetTop)).size"), 1)
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy strong'), ['Apply the staging plan', 'Write the nightly report'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy > span'), ['Codex · waiting', 'Hermes · working'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .task-project-where'), ['Update required'])
@@ -1664,7 +1692,17 @@ async function checkReach(T, agent) {
     const knob = toggle.getBoundingClientRect()
     return label.right < knob.left && label.top < knob.bottom && knob.top < label.bottom
   })()`), true, 'the switch and its label fit on the same line')
-  assert.deepEqual(await texts(ui, '#settings-devices .reach-device-switch span'), ['Allow control', 'Allow control'])
+  assert.deepEqual(await texts(ui, '#settings-devices .reach-device-switch span'), ['Allow control', 'Allow notifications', 'Allow control'])
+  const serverNotifications = '#settings-devices input[aria-label="Notifications from build-server"]'
+  const serverUpdate = '#settings-devices [aria-label="Update build-server"]'
+  assert.equal(await ui.evaluate("!!document.querySelector('#settings-devices button[aria-label=\"Options for build-server\"]')"), false)
+  assert.equal(await ui.evaluate(`document.querySelector('${serverNotifications}').checked`), true)
+  await ui.click(serverNotifications, 'Notifications from build-server')
+  await ui.wait(`document.querySelector('${serverNotifications}')?.checked === false`)
+  assert.deepEqual((await ui.calls('reachDeviceNotifications')).map(call => call.args), [['srv', false]])
+  await ui.click(`${serverUpdate} button`, 'Update when idle')
+  await ui.wait(`!document.querySelector('${serverUpdate}')`)
+  assert.deepEqual((await ui.calls('reachHostUpdate')).map(call => call.args), [['srv', '0.1.0-beta.48', 'when-idle']])
   assert.equal(await ui.evaluate("!!document.querySelector('[aria-label=\"Notifications from MacBook\"]')"), false)
   await ui.click(controlSwitch, 'Allow control for MacBook')
   await ui.wait(`document.querySelector(${JSON.stringify(controlSwitch)})?.checked === false`)
@@ -1713,7 +1751,6 @@ async function checkReach(T, agent) {
   assert.deepEqual(await ui.calls('reachRemove'), [], 'Keep removes nothing')
   assert.equal(await ui.evaluate("[...document.querySelectorAll('#settings-devices .reach-device')].some(e=>e.textContent==='MacBook')"), true)
   // A device nothing was added from says only what happens to itself.
-  await ui.click('#settings-devices button', 'Options for build-server')
   await ui.click('#settings-devices button', 'Remove build-server')
   assert.equal((await texts(ui, '#settings-devices [role="group"][aria-label="Remove build-server?"] .hint'))[0], 'Removing build-server cuts it off from your other devices. A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.')
   // One question is open at a time: asking about another device closes the first.
@@ -1769,11 +1806,14 @@ async function checkHostPhoneAccess(T, agent) {
     await ui.click(control, 'Allow control for Travel phone')
     await ui.wait(`document.querySelector('${control}')?.checked === false`)
     assert.deepEqual((await ui.calls('reachControlAccess')).map(call => call.args), [['phone', true], ['phone', false]])
-    await ui.click('#settings-devices button', 'Options for Travel phone')
-    const options = '#settings-devices [aria-label="Options for Travel phone"][role="group"]'
-    await ui.wait(`!!document.querySelector('${options} button')`)
+    assert.equal(await ui.evaluate("!!document.querySelector('#settings-devices button[aria-label=\"Options for Travel phone\"]')"), false)
+    await ui.click('#settings-devices button', 'Remove Travel phone')
+    const removal = '#settings-devices [aria-label="Remove Travel phone?"][role="group"]'
+    await ui.wait(`!!document.querySelector('${removal} button')`)
     assert.equal(await ui.evaluate(`!!document.querySelector('${usage}')`), false)
-    assert.deepEqual(await texts(ui, `${options} button`), ['Remove'])
+    assert.deepEqual(await texts(ui, `${removal} button`), ['Remove', 'Keep'])
+    await ui.click(`${removal} button`, 'Keep')
+    assert.deepEqual(await ui.calls('reachRemove'), [])
     assert.deepEqual(ui.errors, [])
   } finally { ui.window.destroy() }
 }

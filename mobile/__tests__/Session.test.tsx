@@ -13,6 +13,7 @@ import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
 import type { Device, Request, Task } from '../src/device-client';
+import { Spin } from '../src/motion';
 import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
 import { reportKey, type KeptReports } from '../src/ReportUsage';
 import { Session } from '../src/Session';
@@ -559,6 +560,32 @@ describe('reading a conversation', () => {
   const labelled = (tree: Renderer.ReactTestRenderer, label: string) =>
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
+
+  test('landscape shows the host status and only animates an active turn with Details closed', async () => {
+    const before = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
+    const landscape = { width: 852, height: 450, scale: 1, fontScale: 1 };
+    await Renderer.act(() => Dimensions.set({ window: landscape, screen: landscape }));
+    const load = jest.fn(() => new Promise<PhoneSessionReport>(() => {}));
+    const working = { ...task, state: 'working' as const };
+    const waiting = { ...working, waitingOn: { monitors: 1, shells: 1 } };
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(element(load, { task: waiting })); });
+      const nav = () => tree.root.findByProps({ testID: 'session-navigation-band' });
+      const words = () => nav().findAllByType(Text).map(node => node.props.children);
+      expect(words()).toContain('Waiting on 1 monitor and 1 shell');
+      expect(nav().findAllByType(Spin)).toHaveLength(0);
+      await Renderer.act(() => tree.update(element(load, { task: working })));
+      expect(words()).toContain('Working');
+      expect(nav().findByType(Spin).props.on).toBe(true);
+      await Renderer.act(() => tree.update(element(load, { task: working, host: { ...host, online: false } })));
+      expect(words()).toContain('Offline');
+      expect(nav().findAllByType(Spin)).toHaveLength(0);
+    } finally {
+      await Renderer.act(() => tree?.unmount());
+      await Renderer.act(() => Dimensions.set(before));
+    }
+  });
 
   test('landscape keeps the title and a details toggle visible while Chat is scrolled', async () => {
     const before = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };

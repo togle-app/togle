@@ -139,6 +139,28 @@ test('a filter with nothing in it says so and leads back to all agents', async (
   await Renderer.act(() => tree.unmount());
 });
 
+test('the Waiting filter shows sessions that need the user and the Working filter shows active turns', async () => {
+  const host = device([
+    { ...task('background', 'website', 'working'), waitingOn: { monitors: 1, shells: 1 } },
+    task('active', 'website', 'working'),
+    task('approval', 'website', 'waiting'),
+  ]);
+  const { tree, words, press } = await show([host]);
+  try {
+    expect(words()).toContain('Waiting on 1 monitor and 1 shell');
+    expect(words()).toContain('Waiting for you');
+    await press('Waiting 1');
+    expect(words()).toContain('Task approval');
+    expect(words()).not.toContain('Task background');
+    expect(words()).not.toContain('Task active');
+    await press('Working 1');
+    expect(words()).toContain('Task active');
+    expect(words()).not.toContain('Task background');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
 test('Recent shows only sessions updated in the last 24 hours', async () => {
   const now = Date.now();
   const { tree, words, press } = await show([device([

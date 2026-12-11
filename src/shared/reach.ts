@@ -5,6 +5,7 @@ import type { PhoneDelivery } from './phone-report'
 import type { AgentSetupIssue, BackgroundShell, TaskState } from './runner'
 import type { TodoRef } from './todo'
 import type { FileOffer } from './remote-attachments'
+import type { BackgroundWait } from './session-status'
 import type { HostUpdateStatus } from './updates'
 
 export type PhoneAccessLevel = 'view' | 'control' | 'chat'
@@ -79,6 +80,8 @@ export interface RemoteTask {
   /** Background work reported by the host, with labels safe to show on another device. */
   monitors?: Pick<BackgroundShell, 'label'>[]
   shells?: Pick<BackgroundShell, 'label'>[]
+  /** A background wait shared with phones, which only need counts. */
+  waitingOn?: BackgroundWait
   /** The conversation can accept the next message while its background work continues. */
   turnOver?: boolean
   /** Togle runs it there, so it can be refused and stopped from here. */
