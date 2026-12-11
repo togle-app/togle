@@ -268,6 +268,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   private requests = 0
   private sawWaiting = false
   private stopped = false
+  private closing = false
   /** When Esc was last pressed (or is being pressed) for Stop. */
   private escapedAt = 0
   private over = false
@@ -450,7 +451,9 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     this.context.over(this)
   }
 
-  async permission(event: Record<string, unknown>, gone: AbortSignal): Promise<HookVerdict> {
+  async permission(event: Record<string, unknown>, gone: AbortSignal): Promise<HookVerdict | undefined> {
+    if (gone.aborted) return null
+    if (this.closing) return
     const session = text(event.session_id)
     if (session) this.current = session
     // Claude Code shows one question at a time and posts a request as its question is shown: one that comes now means the
@@ -470,8 +473,8 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     if (this.last === 'idle') this.set('working')
     this.context.look()
     const answer = await asked
-    // Dropped (answered on the screen, the task stopped, Togle quit): Claude Code has its answer or decides on its own screen.
-    if (answer.kind === 'cancelled') return null
+    // A closed host can take the request again when it starts. A decision already made on the screen needs no retry.
+    if (answer.kind === 'cancelled') return this.closing ? undefined : null
     return verdictOf(answer, request, rule, input, tool).verdict
   }
 
@@ -702,6 +705,7 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
 
   /** Lets go of the screen and of what waits. The session goes on, and Togle hears it again when it asks. */
   async close(): Promise<void> {
+    this.closing = true
     this.cancelRequests()
     await this.hide()
   }

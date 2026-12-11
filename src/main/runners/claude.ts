@@ -467,7 +467,7 @@ export class ClaudeBackend implements Backend {
     let task = row ? this.jobs.get(row.id) : undefined
     if (row && !task) {
       await this.prepareHook(row.id)
-      task = this.take(context, row, options.folder)
+      task = this.jobs.get(row.id) ?? this.take(context, row, options.folder)
     }
     task ??= await this.begin(context, id, options)
     await task.show()
@@ -704,14 +704,14 @@ export class ClaudeBackend implements Backend {
     return {
       permission: async (event, gone) => {
         const task = await this.hearing(job)
-        return task ? task.permission(event, gone) : null
+        return task?.permission(event, gone)
       }
     }
   }
 
   /** For a key made before its task is: nothing is decided until the task is there. */
   private waiting(): HookTarget {
-    return { permission: () => Promise.resolve(null) }
+    return { permission: () => Promise.resolve(undefined) }
   }
 
   private async hearing(job: string): Promise<ClaudeJob | undefined> {
@@ -719,7 +719,14 @@ export class ClaudeBackend implements Backend {
     if (have) return have
     const row = (await this.rows(0).catch(() => [] as AgentRow[])).filter(isJob).find((candidate) => candidate.id === job)
     if (!row) return undefined
-    const task = this.take(await this.context(), row)
+    return this.adoptJob(await this.context(), row)
+  }
+
+  /** The job list and a hook callback can find the same worker during startup. Keep the handle Chat already uses. */
+  private adoptJob(context: JobContext, row: JobRow): ClaudeJob {
+    const existing = this.jobs.get(row.id)
+    if (existing) return existing
+    const task = this.take(context, row)
     this.adopt?.(task)
     return task
   }
@@ -829,7 +836,7 @@ export class ClaudeBackend implements Backend {
         if (!this.options.ownsProcess) await this.dismiss(known)
         continue
       }
-      if (row.pid) adopt(this.take(context, row))
+      if (row.pid) this.adoptJob(context, row)
     }
     this.ticking()
   }
@@ -871,8 +878,8 @@ export class ClaudeBackend implements Backend {
       for (const known of this.known.values()) {
         const row = rows.find((candidate) => candidate.id === known.job)
         if (row?.pid && !this.jobs.has(known.job)) {
-          const task = this.take(await this.context(), row)
-          this.adopt?.(task)
+          await this.prepareHook(known.job)
+          this.adoptJob(await this.context(), row)
         }
       }
     } catch {

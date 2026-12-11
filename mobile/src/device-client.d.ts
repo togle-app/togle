@@ -1,16 +1,11 @@
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { TasksReadyTiming } from '../../src/shared/task-readiness';
-import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult, RemoteTask } from '../../src/shared/reach';
+import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult, RemoteRequest, RemoteTask } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
 
-export type Request = {
-  id: string;
-  kind: 'question' | 'command' | 'edit';
-  question?: string;
-  choices?: string[];
-};
+export type Request = RemoteRequest;
 
 export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn'> & {
   key: string;
@@ -67,6 +62,7 @@ export type DeviceStore = {
 
 export type PhoneChatAction =
   | { what: 'send-message'; id: string; createdAt?: number; text: string }
+  | { what: 'allow-once' | 'refuse-approval'; request: string; token: string }
   | { what: 'take-over'; token: string }
   | {
       what: 'manage-queue';

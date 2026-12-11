@@ -1,5 +1,5 @@
 const CONTROLS = new Set([
-  'refuse', 'stop', 'end-commands', 'reply-choice', 'allow-once', 'set-yolo', 'manage-queue', 'take-over', 'host-phone-access'
+  'refuse', 'stop', 'end-commands', 'reply-choice', 'allow-once', 'refuse-approval', 'set-yolo', 'manage-queue', 'take-over', 'host-phone-access'
 ])
 const MAX_RECEIPTS = 256
 const RECEIPT_WAIT_MS = 1_500

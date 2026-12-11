@@ -15,7 +15,17 @@ const state = (value: unknown): value is Task['state'] =>
 function request(value: unknown): Request[] {
   if (!record(value) || !id(value.id)) return []
   const kind = value.kind
-  if (kind === 'command' || kind === 'edit') return [{ id: value.id, kind }]
+  if (kind === 'command' || kind === 'edit') {
+    if (typeof value.approval !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.approval) ||
+        !text(value.folder, 1000) || !value.folder.trim()) return [{ id: value.id, kind }]
+    const details = kind === 'command' && text(value.command, 8000) && value.command.trim() ? { command: value.command }
+      : kind === 'edit' && Array.isArray(value.files) && value.files.length > 0 && value.files.length <= 20 &&
+        value.files.every(file => text(file, 400) && file.trim()) ? { files: value.files }
+      : undefined
+    if (!details) return [{ id: value.id, kind }]
+    return [{ id: value.id, kind, ...details, folder: value.folder, approval: value.approval,
+      ...(text(value.danger, 1000) ? { danger: value.danger } : {}) }]
+  }
   if (kind !== 'question' || !text(value.question, 1000) || !value.question.trim() ||
     !Array.isArray(value.choices) || !value.choices.length || value.choices.length > 10 ||
     !value.choices.every(label => text(label, 200) && !!label.trim())) return []
@@ -58,6 +68,10 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
 export function canUsePhoneChat(task: Task | undefined, action: PhoneChatAction): boolean {
   if (!task) return false
   if (action.what === 'take-over') return !task.mine && task.canRead === true && !!task.handoff?.token && task.handoff.token === action.token
+  if (action.what === 'allow-once' || action.what === 'refuse-approval') {
+    return task.mine && task.canSend === true && task.state === 'waiting' &&
+      task.pending.some(request => request.id === action.request && request.approval === action.token)
+  }
   return task.mine && task.canSend === true && (action.what !== 'stop' || task.canStop === true)
 }
 

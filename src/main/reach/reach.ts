@@ -3,7 +3,7 @@
 // the courier carries it and reads only who it is from and for.
 //
 // Between devices pass: the book (who is in the group, renewed passes, removals), the tasks a computer shares, and acts
-// on a task from another device. A desktop with Terminal access can approve a single request after reviewing it in Chat.
+// on a task from another device. A desktop with Terminal access or a phone with Chat access can review a request in Chat.
 //
 // Hosted device access is limited to the beta accounts authorized by the relay.
 import { EventEmitter } from 'node:events'
@@ -82,7 +82,7 @@ export interface ReachTasks {
   reviewFolder?(folder: string, checkAccess: () => void): Promise<HostedTerminal>
   groups?: { get(): TaskGroups; change(change: GroupChange): Promise<unknown> | unknown }
   answer(key: string, request: string, decision: 'refuse'): void
-  approve?(key: string, request: string, matches: (request: ViewRequest) => boolean): void
+  decideApproval?(key: string, request: string, decision: 'allow-once' | 'refuse', matches: (request: ViewRequest) => boolean): void
   setYolo?(key: string, enabled: boolean, version: string, allowed: () => boolean): void
   replyChoice(key: string, inputId: string, choice: number): void
   stop(key: string): Promise<void>
@@ -2904,7 +2904,8 @@ export class Reach extends EventEmitter<{
     const list = !canView || (phone && !reports) ? [] : await (updated ? updated() : this.viewableTasks())
     if (!current() || canView !== this.access.mayView(pass)) return
     const terminalAllowed = pass.role === 'computer' && this.access.mayUseTerminal(pass.device)
-    const controls = terminalAllowed ? { device: pass.device, revision, approve: !!this.options.tasks?.approve, yolo: !!this.options.tasks?.setYolo } : undefined
+    const scope = { device: pass.device, revision }
+    const controls = terminalAllowed ? { ...scope, approve: !!this.options.tasks?.decideApproval, yolo: !!this.options.tasks?.setYolo } : undefined
     const root = this.access.sharingFolder()
     const terminalTasks = controls && root ? this.sharesAllSessions() ? await this.tasksInFolder(list, root) : list : []
     const terminalKeys = new Set(terminalTasks.map(task => task.key))
@@ -2913,7 +2914,9 @@ export class Reach extends EventEmitter<{
     const phoneControls = pass.role === 'computer' && this.access.hasPhoneControls(pass)
     const allowAttachments = desktopReports && !!this.options.attachmentFolder && chatRole !== 'phone'
     const recent = recentTasks(list, this.now)
-    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recent : this.reportTasks(list), choices, canAct && this.access.takesReplies() && chatAllowed)
+    const phoneApproval = this.options.tasks?.decideApproval && this.access.mayApproveFromPhone(pass) ? scope : undefined
+    const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recent : this.reportTasks(list),
+      choices, canAct && this.access.takesReplies() && chatAllowed, phoneApproval)
       : phone ? [] : recent.map(task => shareTask(task, choices, desktopChat && chatAllowed,
         terminalKeys.has(task.key) ? controls : undefined))
     const desktopHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
@@ -3836,7 +3839,9 @@ export class Reach extends EventEmitter<{
     if (chatAct && (!this.access.takesChatFrom(pass.role, act.what === 'stop' ? 'send-message' : act.what)))
       return answer(false, 'This device can only select an answer to a Codex question.')
     const phoneContinuation = pass.role === 'phone' && act?.what === 'take-over'
-    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !phoneContinuation) {
+    const approval = act?.what === 'allow-once' || act?.what === 'refuse-approval'
+    const phoneApproval = pass.role === 'phone' && approval
+    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !phoneContinuation && !phoneApproval) {
       return answer(false, pass.role === 'phone' ? 'A phone can only select an answer to a Codex question.' :
         'Ask the host to give this desktop permission to use this control.')
     }
@@ -3848,7 +3853,7 @@ export class Reach extends EventEmitter<{
     if (!tasks || !act || typeof act !== 'object' || ('task' in act && typeof act.task !== 'string')) return answer(false, 'That task is not here.')
     try {
       const revision = this.sharingRevision
-      const needsWorkFolder = act.what === 'allow-once' || act.what === 'set-yolo'
+      const needsWorkFolder = (approval && !phoneApproval) || act.what === 'set-yolo'
       const task = 'task' in act ? (await (needsWorkFolder ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task) : undefined
       if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision || phoneControls !== this.access.hasPhoneControls(pass))
         return answer(false, 'Remote access to this task is unavailable.')
@@ -3946,13 +3951,16 @@ export class Reach extends EventEmitter<{
       else if (!task.mine) return answer(false, 'Togle doesn’t run that task, so it is answered where it runs.')
       // A terminal Togle only watches is answered at its computer. A background task uses the agent's own controls.
       else if (task.terminal && !task.screen) return answer(false, 'That task runs in a terminal. It is answered only at its own computer.')
-      else if (act.what === 'allow-once') {
-        if (pass.role !== 'computer' || !tasks.approve || !this.access.mayUseTerminal(pass.device))
-          return answer(false, 'This host has not granted approval access to your desktop.')
+      else if (approval) {
+        const allowed = phoneApproval ? this.access.mayApproveFromPhone(pass) : this.access.mayUseTerminal(pass.device)
+        if (!tasks.decideApproval || !allowed || (phoneApproval && (task.state !== 'waiting' || !canMessageFromPhone(task))))
+          return answer(false, 'This host has not granted approval access to this device.')
         if (typeof act.request !== 'string' || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'Check the current permission request and try again.')
-        tasks.approve(task.key, act.request, request => remoteApproval(request, task.key, { device: pass.device, revision })?.approval === act.token)
-        what = `Allowed a request once in ${task.title}`
+        const decision = act.what === 'allow-once' ? 'allow-once' : 'refuse'
+        tasks.decideApproval(task.key, act.request, decision, request =>
+          remoteApproval(request, task.key, { device: pass.device, revision })?.approval === act.token)
+        what = decision === 'allow-once' ? `Allowed a request once in ${task.title}` : `Refused a request in ${task.title}`
       }
       else if (act.what === 'set-yolo') {
         if (pass.role !== 'computer' || !tasks.setYolo || !this.access.mayUseTerminal(pass.device))

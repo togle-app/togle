@@ -438,7 +438,7 @@ test('a busy host shares its full task list within the encrypted frame limit', {
       command, raw: command, remoteApprovalId: `review-${index}`, offersAlways: false }]
   }))
   tasks.terminal = async () => { throw new Error('This test only reads the task list') }
-  tasks.approve = () => {}
+  tasks.decideApproval = () => {}
 
   let hostId, ownerId
   // The reports the relay forwards to the desktop, as the frame it receives (the relay's `box` frame). The relay holds the first one.

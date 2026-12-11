@@ -3,9 +3,8 @@
 // which leaves the decision to its own prompt. Togle listens on a port only this computer can reach. Each task gets its own
 // address with a secret in it, so a request is known to come from the Claude Code session Togle started.
 //
-// A request waits here for the person for as long as Claude Code waits for the hook (an hour here). Not answering
-// never allows: when Claude Code gives up, or when Togle quits, the request ends with no decision, and Claude Code's own
-// prompt decides.
+// A request waits here for the person for as long as Claude Code waits for the hook (an hour here). With a persistent
+// address, the callback retries while Togle restarts. When the hook cannot get a decision, Claude Code's own prompt decides.
 //
 // A task that runs in the background goes on when Togle quits, and what Claude Code was given at its start stays what it
 // has (checked with 2.1.323): a running session keeps the address it began with, and one that is stopped and opened again
@@ -23,7 +22,7 @@
 // Like the address, it is read when the session starts: a running session does not pick it up, and one that is stopped and
 // opened again does. A session that has already moved into a copy stays in that copy.
 import { randomBytes } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -34,16 +33,28 @@ export type HookVerdict = { behavior: 'allow'; updatedInput?: Record<string, unk
 
 /** A task that hears its own requests. */
 export interface HookTarget {
-  /** One permission request. `gone` is aborted when Claude Code stops waiting for the answer. */
-  permission(event: Record<string, unknown>, gone: AbortSignal): Promise<HookVerdict>
+  /** One permission request. `undefined` asks the client to retry. `gone` is aborted when it stops waiting. */
+  permission(event: Record<string, unknown>, gone: AbortSignal): Promise<HookVerdict | undefined>
 }
 
 const WAIT_SECONDS = 3_600
 const MAX_BODY = 4 * 1024 * 1024
+const RETRY_HEADER = 'x-togle-hook-retry'
 /** What asks about every use with `asks`: whatever the person's own allow rules say (an ask rule wins over an allow rule). */
 const ASKING = ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 /** The task changes files in the folder it was started in: Claude Code does not move it into a copy of the project (see the top). */
 const SAME_FOLDER = { bgIsolation: 'none' }
+
+function permissionHook(url: string, persistent: boolean) {
+  const command = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe') : '/usr/bin/curl'
+  if (!persistent || !existsSync(command)) return { type: 'http', url, timeout: WAIT_SECONDS }
+  // curl buffers --data-binary @- before posting. A refused connection or an empty 503 can replay the same request.
+  return { type: 'command', command, timeout: WAIT_SECONDS, args: [
+    '--disable', '--silent', '--fail', '--noproxy', '*', '--retry', '45', '--retry-delay', '1', '--retry-connrefused',
+    '--connect-timeout', '1', '--header', `${RETRY_HEADER}: 1`, '--header', 'Content-Type: application/json',
+    '--data-binary', '@-', '--url', url
+  ] }
+}
 
 interface Address {
   port: number
@@ -65,8 +76,7 @@ export class HookServer {
   private starting: Promise<number> | null = null
   private secret = randomBytes(16).toString('hex')
   private readonly targets = new Map<string, HookTarget>()
-  /** Requests that wait for an answer: told "no decision" when the server closes. */
-  private readonly waiting = new Set<{ res: ServerResponse; gone: AbortController }>()
+  private readonly waiting = new Set<{ res: ServerResponse; gone: AbortController; retry: boolean }>()
   private folder: string | null = null
   private taken = false
 
@@ -99,7 +109,7 @@ export class HookServer {
     const settings = path.join(await this.where(), `${id}.json`)
     const at = `http://127.0.0.1:${port}/hook/${this.secret}/${id}/permission`
     const content = {
-      hooks: { PermissionRequest: [{ hooks: [{ type: 'http', url: at, timeout: WAIT_SECONDS }] }] },
+      hooks: { PermissionRequest: [{ hooks: [permissionHook(at, !!this.keep)] }] },
       worktree: SAME_FOLDER,
       showTurnDuration: false,
       spinnerTipsEnabled: false,
@@ -130,10 +140,13 @@ export class HookServer {
     const server = this.server
     this.server = null
     this.starting = null
-    // Each request that waits ends with no decision before the connection does: Claude Code then asks on its own screen.
+    // Existing HTTP hooks fall back to Terminal. New hooks wait for the listener to return.
     for (const request of [...this.waiting]) {
       request.gone.abort()
-      if (!request.res.writableEnded) request.res.end()
+      if (!request.res.writableEnded) {
+        if (request.retry) request.res.statusCode = 503
+        request.res.end()
+      }
     }
     this.waiting.clear()
     this.targets.clear()
@@ -198,9 +211,10 @@ export class HookServer {
       res.end()
       return
     }
+    const retry = req.headers[RETRY_HEADER] === '1'
     const target = this.targets.get(parts[2])
     if (!target) {
-      res.statusCode = 404
+      res.statusCode = retry ? 503 : 404
       res.end()
       return
     }
@@ -224,13 +238,13 @@ export class HookServer {
       return
     }
     const gone = new AbortController()
-    const open = { res, gone }
+    const open = { res, gone, retry }
     this.waiting.add(open)
     res.on('close', () => {
       this.waiting.delete(open)
       if (!res.writableEnded) gone.abort()
     })
-    let verdict: HookVerdict = null
+    let verdict: HookVerdict | undefined = null
     try {
       verdict = await target.permission(event, gone.signal)
     } catch {
@@ -238,6 +252,7 @@ export class HookServer {
     }
     this.waiting.delete(open)
     if (gone.signal.aborted || res.writableEnded) return
+    if (verdict === undefined && retry) res.statusCode = 503
     res.setHeader('content-type', 'application/json')
     res.end(verdict ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: verdict } }) : '')
   }

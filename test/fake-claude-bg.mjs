@@ -174,7 +174,8 @@ async function session(job) {
   let current = rec.sessionId
   // A session the person started themselves has no settings file of Togle's, and no hook.
   const settings = rec.settings ? JSON.parse(fs.readFileSync(rec.settings, 'utf8')) : {}
-  const url = settings.hooks?.PermissionRequest?.[0]?.hooks?.[0]?.url
+  const hook = settings.hooks?.PermissionRequest?.[0]?.hooks?.[0]
+  const url = hook?.url ?? hook?.args?.at(-1)
   const lines = []
   let client = null
   const say = (words) => {

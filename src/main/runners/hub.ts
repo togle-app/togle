@@ -880,13 +880,13 @@ export class RunnerHub {
     this.mine(key).handle.answer(requestId, decision)
   }
 
-  /** Approve only the live request matching the one reviewed on the other device. */
-  approveFromDevice(key: string, requestId: string, matches: (request: ViewRequest) => boolean): void {
+  /** Answer the live request matching the one reviewed on the other device. */
+  decideApproval(key: string, requestId: string, decision: 'allow-once' | 'refuse', matches: (request: ViewRequest) => boolean): void {
     const handle = this.mine(key).handle
     const request = handle.pending.find(item => item.id === requestId)
     if (!request || request.kind === 'question' || !matches(this.withMark(request)))
       throw new Error('That permission request changed or was answered. Check the current request.')
-    handle.answer(request.id, 'allow-once')
+    handle.answer(request.id, decision)
   }
 
   setYolo(key: string, enabled: boolean, version: string, allowed: () => boolean = () => true): void {

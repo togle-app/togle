@@ -17,13 +17,13 @@ const REVIEW_COMMAND = 'Review this command on its computer'
 const COMMAND_CHARS = 8_000
 const shownCommand = (command: string): string => command.length <= COMMAND_CHARS && hideCommandSecrets(command) === command ? command : REVIEW_COMMAND
 
-type TerminalScope = { device: string; revision: number }
-type TerminalControls = TerminalScope & { approve: boolean; yolo: boolean }
+type DeviceScope = { device: string; revision: number }
+type TerminalControls = DeviceScope & { approve: boolean; yolo: boolean }
 const reviewable = (value: string | undefined, limit: number, redact = hideSecrets): value is string => !!value?.trim() && value.length <= limit &&
   !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) && redact(value) === value
 
 /** Share an approval only when the whole command or file list can be reviewed. */
-export function remoteApproval(request: PendingRequest, task: string, { device, revision }: TerminalScope) {
+export function remoteApproval(request: PendingRequest, task: string, { device, revision }: DeviceScope) {
   const { remoteApprovalId, folder, raw, files } = request
   if (!remoteApprovalId || !reviewable(folder, 1_000)) return
   const details = request.kind === 'command' && reviewable(raw, COMMAND_CHARS, hideCommandSecrets) ? { command: raw }
@@ -35,7 +35,7 @@ export function remoteApproval(request: PendingRequest, task: string, { device, 
 }
 
 /** Bind a mode change to this session’s current setting and this desktop’s grant. */
-export function remoteYoloToken(mode: SessionYolo, task: string, { device, revision }: TerminalScope): string {
+export function remoteYoloToken(mode: SessionYolo, task: string, { device, revision }: DeviceScope): string {
   return createHash('sha256').update(JSON.stringify([device, revision, task, mode.version])).digest('base64url')
 }
 
@@ -113,15 +113,20 @@ export function shareTasks(tasks: TaskView[], now = Date.now(), offerChoices = f
   return recentTasks(tasks, now).map(task => shareTask(task, offerChoices, chat, controls))
 }
 
-/** A phone sees the session summary and an eligible choice, with activity fetched separately. */
+/** A phone sees the session summary and the decisions it can make, with activity fetched separately. */
 export function canMessageFromPhone(task: TaskView): boolean {
   return task.mine && !taskHandoffProblem(task)
 }
 
-export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = false): RemoteTask[] {
+export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = false, scope?: DeviceScope): RemoteTask[] {
   return tasks.map(task => {
     const question = choices ? answerableQuestion(task) : undefined
     const waitingOn = waitingOnBackground(task)
+    const approvals = scope && task.state === 'waiting' && canMessageFromPhone(task)
+      ? task.pending.flatMap(request => {
+        const review = remoteApproval(request, task.key, scope)
+        return review ? [{ id: request.id, kind: request.kind, ...review, ...(request.danger ? { danger: hideSecrets(request.danger) } : {}) }] : []
+      }) : []
     return {
       key: task.key,
       title: clip(hideSecrets(task.title || 'A task'), 160),
@@ -131,7 +136,7 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       ...(task.setup ? { setup: task.setup } : {}),
       ...(waitingOn ? { waitingOn } : {}),
       line: '',
-      pending: question ? [question] : [],
+      pending: question ? [question, ...approvals] : approvals,
       mine: task.mine,
       ...(chat && canMessageFromPhone(task) ? {
         canSend: true,

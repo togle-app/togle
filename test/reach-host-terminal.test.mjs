@@ -323,10 +323,10 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   const task = { ...tasks.tasks[2], folder: root, pending: [request, secret, edit] }
   tasks.tasks = [task]
   tasks.terminal = async () => { throw new Error('Chat approval does not need to open a terminal') }
-  tasks.approve = (key, id, matches) => {
+  tasks.decideApproval = (key, id, decision, matches) => {
     const live = task.pending.find(item => item.id === id)
     if (!live || !matches(live)) throw new Error('That request changed or was answered.')
-    tasks.answer(key, id, 'allow-once')
+    tasks.answer(key, id, decision)
   }
   const owner = await device('Approval owner', 'computer', { account: signedIn('token-approval') })
   await owner.connectAccount()
@@ -365,6 +365,77 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   await host.setTerminalAccess(undefined, false)
   await assert.rejects(owner.act(id, { ...allow, token: third.approval }), /not granted approval access/)
   assert.equal(tasks.done.length, 1)
+  assert.deepEqual(relay.errors, [])
+})
+
+test('a phone with Chat access can decide a reviewable approval without Terminal access', async t => {
+  const { relay, device, add } = await cloudflareWorld(t)
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-approval-')))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const tasks = new Tasks()
+  const command = 'cd other-worktree && git status --short'
+  const request = { id: 'review', kind: 'command', command, raw: command, folder, remoteApprovalId: 'first' }
+  const privateRequest = { ...request, id: 'private', raw: 'example-tool password sample-passphrase' }
+  const task = { ...tasks.tasks[2], folder, pending: [request, privateRequest] }
+  tasks.tasks = [task]
+  tasks.phone = {}
+  tasks.phoneMessage = async () => 'sent'
+  tasks.decideApproval = (key, id, decision, matches) => {
+    const live = task.pending.find(item => item.id === id)
+    if (!live || !matches(live)) throw new Error('That request changed or was answered.')
+    tasks.answer(key, id, decision)
+  }
+  const owner = await device('Approval owner', 'computer', { account: signedIn('token-phone-approval') })
+  await owner.connectAccount()
+  await until(() => owner.state().standing === 'member', 'the approval group')
+  const phone = await device('Chat phone', 'phone')
+  const host = await device('Approval host', 'server', { tasks })
+  for (const peer of [phone, host]) await add(owner, peer)
+  await shareFolder(host, folder)
+  const phoneId = phone.state().me.device
+  const hostId = host.state().me.device
+  const summary = () => phone.remoteTasks().find(item => item.device === hostId)?.tasks.find(item => item.key === task.key)
+  await host.setControlAccess(phoneId, true)
+  assert.equal((await until(summary, 'the phone summary')).pending.some(item => !!item.approval), false)
+  await host.setChatAccess(phoneId, true)
+  const seen = await until(() => summary()?.pending.find(item => item.approval), 'the phone approval')
+  assert.equal(seen.command, command)
+  assert.equal(seen.folder, folder)
+  assert.equal(summary().remoteTerminal, undefined)
+  assert.ok(!summary().pending.some(item => item.id === privateRequest.id && item.approval))
+  // Revoke the grant after the phone sends its decision, before the host handles it.
+  const deliver = Promise.withResolvers()
+  let held = false
+  const actOn = host.actOn
+  t.mock.method(host, 'actOn', async function (pass, note) {
+    if (!held && note.act.what === 'allow-once') {
+      held = true
+      await deliver.promise
+    }
+    return actOn.call(this, pass, note)
+  })
+  const allow = { what: 'allow-once', task: task.key, request: request.id, token: seen.approval }
+  const inFlight = phone.act(hostId, allow)
+  const refused = assert.rejects(inFlight, /approval access/)
+  await until(() => held, 'the pending approval in transit')
+  await host.setChatAccess(phoneId, false)
+  deliver.resolve()
+  await refused
+  assert.deepEqual(tasks.done, [])
+  task.pending[0] = { ...request, remoteApprovalId: 'second' }
+  await host.setChatAccess(phoneId, true)
+  const current = await until(() => summary()?.pending.find(item => item.approval && item.approval !== seen.approval), 'a fresh phone approval')
+  await assert.rejects(phone.act(hostId, allow), /changed or was answered/)
+  await phone.act(hostId, { ...allow, token: current.approval })
+  await assert.rejects(phone.act(hostId, { ...allow, token: current.approval }), /changed or was answered/)
+  task.pending.push({ ...request, remoteApprovalId: 'third' })
+  host.tasksChanged()
+  const replacement = await until(() => summary()?.pending.find(item => item.approval && item.approval !== current.approval), 'the next approval')
+  await phone.act(hostId, { ...allow, what: 'refuse-approval', token: replacement.approval })
+  assert.deepEqual(tasks.done, [
+    ['answer', task.key, request.id, 'allow-once'],
+    ['answer', task.key, request.id, 'refuse']
+  ])
   assert.deepEqual(relay.errors, [])
 })
 

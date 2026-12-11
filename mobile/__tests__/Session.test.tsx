@@ -1362,6 +1362,41 @@ describe('pressing something the computer has to do', () => {
     await Renderer.act(() => tree.unmount());
   });
 
+  test('a complete permission request can be answered in Chat on the phone', async () => {
+    let confirm!: () => void;
+    const chat = jest.fn(() => new Promise<undefined>(resolve => { confirm = () => resolve(undefined); }));
+    const command = 'cd other-worktree && git status --short';
+    const request = { kind: 'command' as const, id: 'review', command, folder: '/workspace', approval: 'a'.repeat(43) };
+    const waiting = { ...task, state: 'waiting' as const, pending: [request] };
+    const screen = (pending: Task, canReply = true) => element(chat, { task: pending, canReply });
+    let tree!: Renderer.ReactTestRenderer;
+    const reviewButton = (title: string) => tree.root.findAllByType(Button).find(node => node.props.title === title);
+    await Renderer.act(async () => { tree = Renderer.create(screen(waiting)); });
+    try {
+      expect(wordsOf(tree)).toContain(command);
+      expect(wordsOf(tree)).toContain(request.folder);
+      expect(wordsOf(tree)).not.toContain('Continue on Build server');
+      const allow = reviewButton('Allow once')!.props.onPress;
+      await Renderer.act(async () => { allow(); allow(); });
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(chat).toHaveBeenLastCalledWith({ what: 'allow-once', request: request.id, token: request.approval });
+      expect(reviewButton('Refuse')?.props.disabled).toBe(true);
+      await Renderer.act(async () => confirm());
+      expect(reviewButton('Allow once')).toBeUndefined();
+
+      const replacement = { ...request, approval: 'b'.repeat(43) };
+      const next = { ...waiting, pending: [replacement] };
+      await Renderer.act(async () => tree.update(screen(next)));
+      await Renderer.act(async () => reviewButton('Refuse')!.props.onPress());
+      expect(chat).toHaveBeenLastCalledWith({ what: 'refuse-approval', request: request.id, token: replacement.approval });
+      await Renderer.act(async () => confirm());
+      await Renderer.act(async () => tree.update(screen(waiting, false)));
+      expect(reviewButton('Allow once')).toBeUndefined();
+    } finally {
+      await Renderer.act(async () => tree.unmount());
+    }
+  });
+
   test('Stop looks pressed from the press until the computer says the task changed', async () => {
     let answer!: () => void;
     const chat = jest.fn(

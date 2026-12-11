@@ -374,7 +374,7 @@ async function serve(shutdown: AbortController): Promise<void> {
           return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list(view) : []
         },
         answer: (key, id, decision) => running().hub.answer(key, id, decision),
-        approve: (key, id, matches) => running().hub.approveFromDevice(key, id, matches),
+        decideApproval: (key, id, decision, matches) => running().hub.decideApproval(key, id, decision, matches),
         setYolo: (key, enabled, version, allowed) => running().hub.setYolo(key, enabled, version, allowed),
         terminal: (key, folder, size) => work(() => hostHub.acquireRemoteTerminal(key, folder, size)),
         replyChoice: (key, id, choice) => running().hub.replyChoice(key, id, choice),

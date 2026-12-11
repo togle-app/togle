@@ -2285,7 +2285,7 @@ if (process.argv.includes('--togle-hook')) {
         reviewFolder: (folder, checkAccess) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess),
         terminal: (key, folder, size) => hubForReach.acquireRemoteTerminal(key, folder, size),
         answer: (key, request, decision) => hubForReach.answer(key, request, decision),
-        approve: (key, request, matches) => hubForReach.approveFromDevice(key, request, matches),
+        decideApproval: (key, request, decision, matches) => hubForReach.decideApproval(key, request, decision, matches),
         setYolo: (key, enabled, version, allowed) => hubForReach.setYolo(key, enabled, version, allowed),
         replyChoice: (key, inputId, choice) => hubForReach.replyChoice(key, inputId, choice),
         stop: (key) => hubForReach.stop(key),

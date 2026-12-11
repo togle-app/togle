@@ -6,7 +6,7 @@
 //   view       the list of the shared sessions             every paired computer and phone
 //   read       a session's conversation                    a device that views, while it is connected
 //   control    refuse a request, stop a task, answer       "Other devices may act" is on here, and it holds Control
-//   reply      a message into a session                    it may control, and holds Chat
+//   reply      messages and reviewable phone approvals    it may control, and holds Chat
 //   terminal   the agent's own screen, Allow once, YOLO,   it may control, and holds Terminal. Computers only
 //              new tasks, folders and groups
 //   usage      the agents' usage and limits                the managing computer, desktop viewers on phones,
@@ -203,6 +203,12 @@ export class HostAccess {
   /** The device may send a message into a session. */
   mayReply(pass: Pass): boolean {
     return this.mayControl(pass.device) && this.holds('chat', pass.device) && this.takesReplies() && this.takesChatFrom(pass.role, 'send-message')
+  }
+
+  /** A phone with Chat access can decide a request the host can safely show in full. */
+  mayApproveFromPhone(pass: Pass): boolean {
+    return pass.role === 'phone' && this.host.standing === 'member' && this.host.connection === 'on' &&
+      !this.host.legacyBinding && !this.host.accountPaused && this.mayRead(pass) && this.mayReply(pass)
   }
 
   /** Its controls are a phone's (no Refuse, no End commands): it is a phone, or holds Control through one without Terminal of its own. */

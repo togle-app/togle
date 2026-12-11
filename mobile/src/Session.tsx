@@ -404,6 +404,9 @@ export function Session({
   const [opening, setOpening] = useState<string>();
   const openingToken = useRef<string | undefined>(undefined);
   const stopPending = useRef<symbol | undefined>(undefined);
+  const approvalInFlight = useRef(false);
+  const [decidingApproval, setDecidingApproval] = useState(false);
+  const [decidedApproval, setDecidedApproval] = useState<string>();
   const lastSentDraft = useRef<ChatDraft | undefined>(undefined);
   const sendingIds = useRef(new Set<string>()).current;
   const stopHeld = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -426,9 +429,13 @@ export function Session({
     (!currentAnswer || currentAnswer.phase === 'failed')
       ? request
       : undefined;
+  const review = currentSnapshot && canReply && onChat && task?.mine && task.state === 'waiting'
+    ? task.pending.find(item => item.approval)
+    : undefined;
+  const approval = review?.approval !== decidedApproval ? review : undefined;
   // The agent waits for something this phone was not given: the answer is made on its computer.
   const handBack =
-    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer;
+    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer && !review;
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
@@ -572,6 +579,21 @@ export function Session({
       () => undefined,
     );
     return result.finally(() => setActivityRevision(value => value + 1));
+  }
+
+  function decideApproval(what: 'allow-once' | 'refuse-approval') {
+    const token = approval?.approval;
+    if (!approval || !token || approvalInFlight.current) return;
+    approvalInFlight.current = true;
+    setDecidingApproval(true);
+    setActionError('');
+    act({ what, token, request: approval.id }).then(
+      () => setDecidedApproval(token),
+      failure => setActionError(wordsOf(failure, 'The host did not confirm the decision.')),
+    ).finally(() => {
+      approvalInFlight.current = false;
+      setDecidingApproval(false);
+    });
   }
 
   function deliver(message: SentMessage) {
@@ -917,6 +939,20 @@ export function Session({
                       <Button title="Try again" link onPress={retry} />
                     </View>
                   )}
+                  {approval && (
+                    <Appear on={opened.current} testID="chat-approval" style={card}>
+                      <Text accessibilityRole="header" style={[s.h2, styles.questionTitle]}>
+                        {approval.kind === 'edit' ? 'Allow file changes?' : 'Allow this action?'}
+                      </Text>
+                      {approval.folder && <Text selectable style={s.secondary}>{approval.folder}</Text>}
+                      <Text selectable style={s.message}>{approval.command ?? approval.files?.join('\n')}</Text>
+                      {approval.danger && <Text style={s.secondary}>{approval.danger}</Text>}
+                      <View style={styles.approvalActions}>
+                        <Button title="Allow once" primary disabled={decidingApproval} onPress={() => decideApproval('allow-once')} />
+                        <Button title="Refuse" danger disabled={decidingApproval} onPress={() => decideApproval('refuse-approval')} />
+                      </View>
+                    </Appear>
+                  )}
                   {handBack && (
                     <Appear
                       on={opened.current}
@@ -1130,6 +1166,7 @@ const styles = StyleSheet.create({
   },
   questionTitle: { fontSize: 16, letterSpacing: -0.4 },
   choices: { gap: 12 },
+  approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   choice: {
     flexDirection: 'row',
     justifyContent: 'space-between',

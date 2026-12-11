@@ -2,7 +2,7 @@
 // them again after it quit. A stand-in for Claude Code (fake-claude-bg.mjs) answers the commands as Claude Code 2.1.323 does
 // on this computer; what it does is described at its top.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -13,6 +13,11 @@ workDir('claude-background')
 const T = await import('./.build/togle.mjs')
 
 const fakeBg = path.join(import.meta.dirname, 'fake-claude-bg.mjs')
+const hookOf = settings => JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0]
+const urlOf = settings => {
+  const hook = hookOf(settings)
+  return hook.url ?? hook.args.at(-1)
+}
 const made = []
 const homes = []
 const scratch = () => {
@@ -387,7 +392,7 @@ test('the hook server answers a task that Claude Code asks about, and only that 
 test('without a folder to keep things in, the settings are temporary; a task that is gone for good loses its file', { timeout: 30_000 }, async () => {
   const hooks = new T.HookServer()
   const { key, settings } = await hooks.attach({ permission: async () => ({ behavior: 'allow' }) }, false)
-  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(settings)
   assert.equal(JSON.parse(readFileSync(settings, 'utf8')).permissions, undefined, 'without asks the person\'s own rules stand')
   assert.equal((await fetch(url, { method: 'POST', body: '{}' })).status, 200)
   hooks.detach(key)
@@ -404,7 +409,7 @@ test('with a folder to keep things in, the address and the settings stay from on
   const keep = scratch()
   const first = new T.HookServer(keep)
   const a = await first.attach({ permission: async () => null }, false)
-  const url = JSON.parse(readFileSync(a.settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(a.settings)
   await first.close()
   assert.equal(existsSync(a.settings), true, 'closing the server does not take the settings of a task that goes on')
   assert.ok(existsSync(path.join(keep, 'address.json')))
@@ -413,7 +418,7 @@ test('with a folder to keep things in, the address and the settings stay from on
     const b = await second.attach({ permission: async () => ({ behavior: 'allow' }) }, false, a.key)
     assert.equal(b.key, a.key, 'the same task key')
     assert.equal(b.settings, a.settings)
-    assert.equal(JSON.parse(readFileSync(b.settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url, url, 'the same address, so a session that kept the old one is heard again')
+    assert.equal(urlOf(b.settings), url, 'the same address, so a session that kept the old one is heard again')
     assert.equal(second.portMoved, false)
     assert.equal((await fetch(url, { method: 'POST', body: '{}' })).status, 200)
     await assert.rejects(() => second.attach({ permission: async () => null }, false, '../etc/passwd'), /not a task key/)
@@ -426,14 +431,14 @@ test('when the port of the last run is taken, the address moves, and the setting
   const keep = scratch()
   const first = new T.HookServer(keep)
   const a = await first.attach({ permission: async () => null }, false)
-  const old = new URL(JSON.parse(readFileSync(a.settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url)
+  const old = new URL(urlOf(a.settings))
   await first.close()
   const squatter = net.createServer()
   await new Promise((resolve) => squatter.listen(Number(old.port), '127.0.0.1', resolve))
   const second = new T.HookServer(keep)
   try {
     const b = await second.attach({ permission: async () => null }, false, a.key)
-    const now = new URL(JSON.parse(readFileSync(b.settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url)
+    const now = new URL(urlOf(b.settings))
     assert.notEqual(now.port, old.port)
     assert.equal(second.portMoved, true, 'a task still running from before cannot be heard')
     assert.equal(now.pathname, old.pathname.replace(/\/[0-9a-f]{16}\/permission$/, `/${a.key}/permission`), 'the secret stays')
@@ -447,7 +452,7 @@ test('when the server closes, each request that waits ends with no decision and 
   const hooks = new T.HookServer()
   let gone
   const { settings } = await hooks.attach({ permission: (event, signal) => new Promise((resolve) => { gone = signal; signal.addEventListener('abort', () => resolve({ behavior: 'allow' })) }) }, false)
-  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(settings)
   const request = fetch(url, { method: 'POST', body: JSON.stringify({ tool_name: 'Bash' }) })
   await until(() => gone, 'the request to arrive')
   await hooks.close()
@@ -517,8 +522,9 @@ test('a saved Linux job retains its approval settings when its worker temporaril
     await until(() => events.some(event => event.type === 'ended'), 'the unverified worker to be released')
     isolated = true
     const adopted = []
-    await backend.restore(task => adopted.push(task))
-    assert.deepEqual(adopted.map(task => task.id), [task.id])
+    const adopt = restored => adopted.push(restored)
+    await Promise.all([backend.restore(adopt), backend.restore(adopt)])
+    assert.deepEqual(adopted.map(task => task.id), [task.id], 'one handle receives approvals after overlapping restores')
     assert.equal(readFileSync(settings, 'utf8'), approval)
     assert.equal(adopted[0].supportsYolo, true)
   } finally {
@@ -1558,7 +1564,7 @@ test('quitting Togle leaves the session running, and a new Togle takes it up and
   const jobId = task.screen.job
   const pid = job(home, jobId).pid
   const settings = job(home, jobId).settings
-  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(settings)
   type(task, 'run h')
   await until(() => task.pending.length === 1, 'the request')
   await a.backend.close()
@@ -1577,7 +1583,7 @@ test('quitting Togle leaves the session running, and a new Togle takes it up and
     assert.equal(back.id, task.id)
     assert.equal(back.title, 'Outlives Togle')
     assert.equal(back.terminal, undefined, 'its screen is not open until someone looks')
-    assert.equal(JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url, url, 'the address did not change')
+    assert.equal(urlOf(settings), url, 'the address did not change')
     // The session that asked before Togle quit asks again, and is heard at the address it kept.
     const other = await another(home, jobId)
     other.write('y\r')
@@ -1610,12 +1616,57 @@ test('a remote Claude screen starts at the viewer size before producing output',
   }
 })
 
+test('an approval waiting across a host restart reaches the restored Claude job', { timeout: 40_000 }, async () => {
+  const folder = scratch()
+  const { backend: first, home, keep } = claude()
+  const original = await first.start({ folder, title: 'Check a worktree', prompt: '', asks: true })
+  const other = await first.start({ folder, title: 'Check another worktree', prompt: '', asks: true })
+  const command = 'cd other-worktree && git status --short'
+  const request = task => {
+    const settings = job(home, task.screen.job).settings
+    const hook = hookOf(settings)
+    const event = { session_id: task.id, cwd: folder, tool_name: 'Bash', tool_input: { command } }
+    assert.equal(hook.type, 'command', 'Claude can retry the callback during a restart')
+    return new Promise((resolve, reject) => {
+      const child = execFile(hook.command, hook.args, { timeout: 10_000 }, (error, stdout) => {
+        if (error) reject(new Error('The approval callback exited with code ' + error.code))
+        else resolve(JSON.parse(stdout))
+      })
+      child.stdin.end(JSON.stringify(event))
+    })
+  }
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }
+  let restored
+  try {
+    const waiting = request(original)
+    waiting.catch(() => {})
+    await until(() => original.pending[0]?.command === command, 'the pending worktree approval')
+    await first.close()
+
+    const arriving = request(other)
+    arriving.catch(() => {})
+    const { backend } = claude({ home, keep })
+    restored = backend
+    const task = await backend.resume(original.id)
+    const second = await backend.resume(other.id)
+    await until(() => task.pending[0]?.command === command, 'the worktree approval after restart')
+    await until(() => second.pending[0]?.command === command, 'the approval first sent while offline')
+    task.setYolo(() => true)
+    second.setYolo(() => true)
+    assert.deepEqual(await arriving, allow)
+    assert.deepEqual(await waiting, allow)
+  } finally {
+    await restored?.close()
+    await first.close()
+  }
+})
+
 test('opening a known Claude job restores YOLO approval even when startup restoration was missed', { timeout: 40_000 }, async () => {
   const folder = scratch()
   const { backend: first, home, keep } = claude()
   const session = await first.start({ folder, title: 'Approval test', prompt: '', asks: true })
   const settings = job(home, session.screen.job).settings
-  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(settings)
   await first.close()
   const { backend } = claude({ home, keep })
   try {
@@ -1706,7 +1757,7 @@ test('Claude file and web tools support YOLO and one-time Chat approval', { time
   const { backend, home } = claude()
   const task = await backend.start({ folder, title: 'Read an attachment', prompt: '', asks: true })
   const settings = job(home, task.screen.job).settings
-  const url = JSON.parse(readFileSync(settings, 'utf8')).hooks.PermissionRequest[0].hooks[0].url
+  const url = urlOf(settings)
   const approval = (tool_name, tool_input) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ session_id: task.id, cwd: folder, hook_event_name: 'PermissionRequest', tool_name, tool_input }),
     signal: AbortSignal.timeout(5_000) }).then(reply => reply.json())

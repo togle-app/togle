@@ -53,7 +53,7 @@ export interface RemoteRequest {
   files?: string[]
   /** Where the command runs or the change applies, when offered for remote approval. */
   folder?: string
-  /** Binds Allow once to the exact request shared with this desktop. */
+  /** Binds the decision to the request shared with this device. */
   approval?: string
   /** A question's words, with text that looks like a key or a password hidden. */
   question?: string
@@ -225,7 +225,7 @@ export type RemoteAct = {
   task: string
   request?: string
 } | { what: 'reply-choice'; task: string; request: string; choice: number }
-  | { what: 'allow-once'; task: string; request: string; token: string }
+  | { what: 'allow-once' | 'refuse-approval'; task: string; request: string; token: string }
   | { what: 'set-yolo'; task: string; enabled: boolean; token: string }
   | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string; attachments?: FileOffer[] }
   | { what: 'manage-queue'; task: string; revision: string; action: 'send' | 'remove'; index?: number }
