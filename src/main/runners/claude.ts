@@ -115,8 +115,11 @@ function processIdentity(pid: number, folder: string, interactive: boolean): str
 
 /** Bind the confirmation to the shared Claude session and, where applicable, its running process. */
 export function claudeHandoffOffer(info: TaskInfo): SessionHandoff | undefined {
-  if (process.platform !== 'linux' || info.runner !== 'claude' || !path.isAbsolute(info.folder) ||
+  if (info.runner !== 'claude' || !path.isAbsolute(info.folder) ||
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(info.id)) return
+  const pid = info.pid ?? info.jobPid
+  // Only Linux can verify the identity of a running process for a remote handoff. Saved sessions have no process.
+  if (pid && process.platform !== 'linux') return
   const kind = info.pid ? 'terminal' : info.jobPid ? 'background' : 'saved'
   const savedOptions = info.job ? { needsTerminal: true as const } : {}
   const interrupts = info.state === 'working'
@@ -125,7 +128,6 @@ export function claudeHandoffOffer(info: TaskInfo): SessionHandoff | undefined {
   if (info.state === 'failed' && kind !== 'saved' || info.pid && info.jobPid) return
   try {
     const folder = realpathSync(info.folder)
-    const pid = info.pid ?? info.jobPid
     const identity = pid && processIdentity(pid, folder, kind === 'terminal')
     if (pid && !identity) return
     const token = createHash('sha256').update(JSON.stringify([info.id, kind, info.job, pid, identity, folder, interrupts ? 'working' : info.updatedAt])).digest('base64url')
@@ -495,9 +497,9 @@ export class ClaudeBackend implements Backend {
 
   /** A stopped job is safe for Chat if it will reopen with the host's approval hook and standard permissions. */
   private async phoneJobKey(info: TaskInfo): Promise<string | undefined> {
-    const { keep, jobsFolder } = this.options
+    const { keep, jobsFolder = path.join(claudeHome(this.options.env), claudeFormat.storage.jobDirectory) } = this.options
     const known = info.job ? this.known.get(info.job) : undefined
-    if (!keep || !jobsFolder || info.state === 'failed' || !known?.key || !known.asks ||
+    if (!keep || info.state === 'failed' || !known?.key || !known.asks ||
         known.id !== info.id || known.folder !== info.folder) return
     const record = claudeFormat.read.job(await readClaudeJob(jobsFolder, known.job))
     if (record.sessionId !== info.id || record.cwd !== info.folder ||

@@ -339,13 +339,12 @@ async function serve(shutdown: AbortController): Promise<void> {
     const groups = await hostTaskGroups(storage)
     const keep = path.join(dataFolder, 'agents')
     const told = () => undefined
-    const claude = new ClaudeBackend({ told, keep: path.join(keep, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs })
     const hostHub = hub = new RunnerHub({
       ...taskRecords,
       backends: [
         new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex'), wrapCommand,
           serverPid: () => daemonPid(ownsProcess) }),
-        claude,
+        new ClaudeBackend({ told, keep: path.join(keep, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs }),
         new HermesBackend({ told, keep: path.join(keep, 'hermes'), wrapCommand })
       ],
       changed: () => reach?.tasksChanged(),
@@ -379,7 +378,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         phoneMessage: (key, words, quote) => work(() => hostHub.sendFromPhone(key, words, quote)),
         phoneQueue: (key, revision, action, index) => work(() => hostHub.changePhoneQueue(key, revision, action, index)),
         terminalHandoff: {
-          offer: (task, fromPhone) => claude.handoffOffer(task, fromPhone),
+          offer: (task, fromPhone) => hostHub.handoffOffer(task, fromPhone),
           takeOver: (task, token, allowed, fromPhone) => work(() => hostHub.takeOverFromDevice(task, token, allowed, fromPhone))
         },
         phone: {

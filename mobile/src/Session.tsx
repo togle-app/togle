@@ -219,7 +219,7 @@ function SessionHeader({
   return (
     <View
       onLayout={onLayout}
-      style={[styles.headerBand, { borderColor: colors.line }]}
+      style={compact ? undefined : [styles.headerBand, { borderColor: colors.line }]}
     >
       <View style={[styles.header, { paddingHorizontal: side }]}>
         {compact ? (
@@ -729,22 +729,27 @@ export function Session({
           width > 800 && styles.column,
         ]}
       >
-        <SessionNavigation
-          host={host.name}
-          folder={task?.folder}
-          title={sessionTitle}
-          detailsOpen={detailsOpen}
-          side={side}
-          onBack={onBack}
-          onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
-        />
+        <View
+          testID="session-navigation-band"
+          style={compactHeader ? [styles.headerBand, { borderColor: colors.line }] : undefined}
+        >
+          <SessionNavigation
+            host={host.name}
+            folder={task?.folder}
+            title={sessionTitle}
+            detailsOpen={detailsOpen}
+            side={side}
+            onBack={onBack}
+            onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
+          />
+          {compactHeader && detailsOpen && (
+            <ScrollView style={[styles.detailsPanel, { maxHeight: Math.max(44, (height - keyboard.space) * 0.28) }]}
+              keyboardShouldPersistTaps="handled">
+              {header}
+            </ScrollView>
+          )}
+        </View>
         {fixedHeader && header}
-        {compactHeader && detailsOpen && (
-          <ScrollView style={[styles.detailsPanel, { maxHeight: Math.max(44, (height - keyboard.space) * 0.28) }]}
-            keyboardShouldPersistTaps="handled">
-            {header}
-          </ScrollView>
-        )}
         <View style={s.grow}>
           <ScrollView
             ref={scroll}
@@ -1024,7 +1029,9 @@ export function Session({
           <ReplyNotice
             icon="lock"
             title="Read-only conversation"
-            detail={`Togle is showing the saved history. Continue this session on ${host.name}.`}
+            detail={task.state === 'working' || task.state === 'waiting'
+              ? `This session is still open on ${host.name}. Reply there.`
+              : `Togle is showing the saved history. Continue this session on ${host.name}.`}
             side={side}
           />
         ) : !canReply || managerCanEnableReplies ? (

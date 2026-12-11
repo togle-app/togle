@@ -2292,6 +2292,10 @@ if (process.argv.includes('--togle-hook')) {
         endCommands: (key) => hubForReach.endCommands(key),
         phoneMessage: (key, text, quote) => hubForReach.sendFromPhone(key, text, quote),
         phoneQueue: (key, revision, action, index) => hubForReach.changePhoneQueue(key, revision, action, index),
+        terminalHandoff: {
+          offer: (task, fromPhone) => hubForReach.handoffOffer(task, fromPhone),
+          takeOver: (task, token, allowed, fromPhone) => hubForReach.takeOverFromDevice(task, token, allowed, fromPhone)
+        },
         phone: {
           detail: key => hubForReach.detail(key, 'report'),
           history: (key, all, sessionId) => hubForReach.history(key, all, sessionId),

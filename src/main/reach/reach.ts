@@ -3794,8 +3794,10 @@ export class Reach extends EventEmitter<{
         try {
           await handoff.takeOver(task, act.token, canOpen, phoneContinuation)
         } catch (error) {
-          if (phoneContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED)
-            throw new Error('Continue this session from your managing computer to review the folder, then reply here.')
+          if (phoneContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+            const where = this.options.kind === 'computer' ? 'on its computer' : 'from your managing computer'
+            throw new Error(`Continue this session ${where} to review the folder, then reply here.`)
+          }
           if (error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED && offer.kind === 'saved' &&
               task.runner === 'claude' && tasks.reviewFolder && this.access.mayUseTerminal(pass.device) && canOpen()) {
             const root = this.access.sharingFolder()!

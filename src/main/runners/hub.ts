@@ -571,6 +571,10 @@ export class RunnerHub {
     }
   }
 
+  handoffOffer(task: TaskView, fromPhone: boolean) {
+    return this.options.backends.find(backend => backend.runner === task.runner)?.handoffOffer?.(task, fromPhone)
+  }
+
   async takeOverFromDevice(task: TaskView, token: string, allowed: () => boolean, fromPhone = false): Promise<void> {
     const { key } = task
     if (this.owned.has(key) || this.resuming.has(key)) throw new Error('This session is already being opened in Togle.')

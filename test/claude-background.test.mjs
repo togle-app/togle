@@ -253,7 +253,7 @@ test('remote handoff resumes saved, idle and working background Claude sessions'
 })
 
 test('phone continuation reopens a stopped Togle Claude job with its original settings and Chat', {
-  skip: process.platform !== 'linux', timeout: 45_000
+  timeout: 45_000
 }, async () => {
   const folder = scratch()
   const saved = { id: '5ba73016-141f-4dab-9679-f72dfec697ab', title: 'Saved Togle conversation', cwd: folder, updatedAt: Date.now() }
@@ -268,17 +268,18 @@ test('phone continuation reopens a stopped Togle Claude job with its original se
   execFileSync(process.execPath, [fakeBg, 'stop', jobId], { env: { ...process.env, FAKE_CLAUDE_HOME: home } })
   await until(() => !alive(job(home, jobId).pid), 'the original worker to exit')
 
-  const jobsFolder = scratch()
+  const configDir = scratch()
+  const jobsFolder = path.join(configDir, 'jobs')
   const stateFile = path.join(jobsFolder, jobId, 'state.json')
-  mkdirSync(path.dirname(stateFile))
+  mkdirSync(path.dirname(stateFile), { recursive: true })
   const writeState = options => writeFileSync(stateFile, JSON.stringify({
     sessionId: saved.id, resumeSessionId: saved.id, cwd: folder, state: 'stopped', respawnFlags: ['--settings', settings, ...options]
   }))
   writeState(flags)
   const checking = Promise.withResolvers(), release = Promise.withResolvers()
   let pause = true
-  const { backend } = claude({ home, keep, env: { FAKE_CLAUDE_SAVED_OPTIONS: '1' }, backend: {
-    jobsFolder, stored: async () => [saved], written: async () => {
+  const { backend } = claude({ home, keep, env: { FAKE_CLAUDE_SAVED_OPTIONS: '1', CLAUDE_CONFIG_DIR: configDir }, backend: {
+    stored: async () => [saved], written: async () => {
       if (pause) {
         checking.resolve()
         await release.promise
@@ -291,9 +292,9 @@ test('phone continuation reopens a stopped Togle Claude job with its original se
     const task = (await hub.list()).find(item => item.id === saved.id)
     assert.equal(task.mine, false)
     assert.equal(task.job, jobId)
-    const desktop = await backend.handoffOffer(task, false)
+    const desktop = await hub.handoffOffer(task, false)
     assert.equal(desktop.needsTerminal, true)
-    const phone = await backend.handoffOffer(task, true)
+    const phone = await hub.handoffOffer(task, true)
     assert.deepEqual(phone, { kind: 'saved', token: desktop.token })
     const resume = hub.takeOverFromDevice(task, phone.token, () => true, true)
     const refused = assert.rejects(resume, /session changed/)
@@ -302,7 +303,7 @@ test('phone continuation reopens a stopped Togle Claude job with its original se
     release.resolve()
     await refused
     assert.equal(alive(job(home, jobId).pid), false)
-    assert.equal((await backend.handoffOffer(task, true)).needsTerminal, true)
+    assert.equal((await hub.handoffOffer(task, true)).needsTerminal, true)
 
     pause = false
     writeState(flags)

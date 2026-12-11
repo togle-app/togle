@@ -431,12 +431,12 @@ describe('a session this phone cannot answer or write to', () => {
     await Renderer.act(() => on.tree.unmount());
   });
 
-  test('continue uses the saved session offer and disables the button while the host opens it', async () => {
+  test.each<Device['role']>(['computer', 'server'])('continue uses a saved session offer from a %s and waits for it to open', async role => {
     const token = 'c'.repeat(43);
     const saved: Task = { ...task, mine: false, state: 'idle', canRead: true, handoff: { kind: 'saved', token } };
     let finish!: () => void;
     const chat = jest.fn(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined); }));
-    const { tree, words } = await open({ task: saved, onChat: chat });
+    const { tree, words } = await open({ host: { ...host, role, tasks: [saved] }, task: saved, onChat: chat });
     try {
       const button = tree.root.findAllByType(Button).find(item => item.props.title === 'Continue session');
       expect(button).toBeDefined();
@@ -446,6 +446,18 @@ describe('a session this phone cannot answer or write to', () => {
       expect(tree.root.findAllByType(Button).find(item => item.props.title === 'Opening…')?.props.disabled).toBe(true);
       await Renderer.act(async () => { finish(); });
       expect(chat).toHaveBeenCalledTimes(1);
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('explains why an active conversation without a continuation offer is read-only', async () => {
+    const activeTask: Task = { ...task, mine: false, state: 'working', canRead: true };
+    const { tree, words } = await open({ task: activeTask, onChat: jest.fn() });
+    try {
+      expect(words()).toContain('Read-only conversation');
+      expect(words()).toContain('This session is still open on Build server. Reply there.');
+      expect(tree.root.findAllByType(Button).some(item => item.props.title === 'Continue session')).toBe(false);
     } finally {
       await Renderer.act(() => tree.unmount());
     }
@@ -556,9 +568,12 @@ describe('reading a conversation', () => {
     try {
       await Renderer.act(async () => { tree = Renderer.create(element(load)); });
       const toggle = () => labelled(tree, 'Session details').find(node => typeof node.props.onPress === 'function')!;
+      const navigation = () => tree.root.findByProps({ testID: 'session-navigation-band' });
+      const divider = () => StyleSheet.flatten(navigation().props.style);
       const thread = tree.root.findByType(ScrollView);
       const scrollToEnd = jest.spyOn(thread.instance, 'scrollToEnd');
       expect(toggle().props.accessibilityState.expanded).toBe(false);
+      expect(divider().borderBottomWidth).toBe(1);
       expect(wordsOf(tree)).toContain(task.title);
       expect(wordsOf(tree)).not.toContain('Sonnet · high');
       await Renderer.act(async () => {
@@ -569,6 +584,10 @@ describe('reading a conversation', () => {
         await toggle().props.onPress();
       });
       expect(toggle().props.accessibilityState.expanded).toBe(true);
+      expect(divider().borderBottomWidth).toBe(1);
+      const borders = navigation().findAllByType(View)
+        .filter(node => StyleSheet.flatten(node.props.style)?.borderBottomWidth === 1);
+      expect(borders).toHaveLength(1);
       expect(wordsOf(tree)).toContain('Sonnet · high');
       expect(wordsOf(tree)).toContain('123 tokens');
       expect(wordsOf(tree).flat(Infinity)).toContain('Weekly');
@@ -576,6 +595,7 @@ describe('reading a conversation', () => {
       expect(scrollToEnd).not.toHaveBeenCalled();
       await Renderer.act(async () => toggle().props.onPress());
       expect(toggle().props.accessibilityState.expanded).toBe(false);
+      expect(divider().borderBottomWidth).toBe(1);
       expect(wordsOf(tree)).not.toContain('Sonnet · high');
       expect(load).toHaveBeenCalledTimes(1);
     } finally {

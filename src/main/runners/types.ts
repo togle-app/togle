@@ -1,6 +1,7 @@
 // What the rest of the app can do with a coding agent, whichever agent it is. One backend per agent implements it:
 // see its tasks, start one, answer what it waits for, stop it, and pick it up again later.
 import type { BackgroundShell, Decision, ModelInfo, PendingRequest, RunnerKind, SignInChoice, StepDetail, TaskEvent, TaskHistory, TaskInfo, TaskOffers, TaskState } from '@shared/runner'
+import type { SessionHandoff } from '@shared/reach'
 import type { TerminalSize } from '@shared/remote-terminal'
 
 export type WrapRunnerCommand = (command: string[]) => string[]
@@ -157,6 +158,7 @@ export interface Backend {
   reviewFolder?(folder: string, output?: (chunk: import('./terminal').TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle>
   /** Picks up a task that was started earlier, here or in the agent's own app. */
   resume(id: string, options?: ResumeOptions): Promise<TaskHandle>
+  handoffOffer?(info: TaskInfo, fromPhone: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
   takeOverSession?(info: TaskInfo, token: string, allowed: () => boolean, fromPhone?: boolean): Promise<TaskHandle>
   /**
    * Picks up the tasks Togle ran before and that went on without it, and hands each to `adopt` as it appears: now, and later

@@ -49,6 +49,8 @@ On the managing PC or Mac, open **Settings → Devices → Phone access on [devi
 
 Use **Chat replies** to choose which devices with remote control may send messages to shared sessions. On Linux, run `togle-beta chat-access` to see those settings, then `togle-beta chat-access allow <device ID>` or `togle-beta chat-access revoke <device ID>`. On upgrade, previously paired devices keep their existing access on each host.
 
+On a phone with remote control and Chat replies, choose **Continue session** to reopen an eligible saved Claude Code conversation on a desktop or Linux host that shares its history. If the session is still running outside Togle, the phone shows its conversation and directs replies to the host.
+
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
 ## Running from source

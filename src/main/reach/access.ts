@@ -215,11 +215,11 @@ export class HostAccess {
     return this.holdsTerminal(device) && this.host.connectedDevice(device, 'computer')
   }
 
-  /** A phone may continue a saved terminal session, on a server that shares those sessions with their history. */
+  /** A phone may continue a saved session when it can read the host's shared history and reply. */
   mayContinueFromPhone(pass: Pass): boolean {
-    return pass.role === 'phone' && this.options.kind === 'server' && this.host.shareTerminalSessions && this.shareTerminalHistory &&
-      this.takesReplies() && this.mayView(pass) && this.mayControl(pass.device) &&
-      this.holds('chat', pass.device) && this.host.connectedDevice(pass.device, 'phone')
+    return pass.role === 'phone' && this.shareTerminalHistory &&
+      (this.options.kind === 'computer' || this.host.shareTerminalSessions) &&
+      this.mayRead(pass) && this.mayReply(pass)
   }
 
   /** The managing computer sees the agents' usage here. */

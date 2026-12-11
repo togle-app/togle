@@ -256,8 +256,13 @@ const ROWS = [
     'laptop-guest': 'view read control',
     'laptop-phone': 'view read control as-phone'
   }],
-  ['a phone cannot continue a terminal session on a computer', { control: ['phone'], chat: ['phone'], shareTerminalSessions: true, terminalHistoryScope: null },
+  ['a phone can continue a saved session on a computer that shares its history', { control: ['phone'], chat: ['phone'], terminalHistoryScope: null },
     'folder conversations-to-computers conversations-to-phones answers replies history', {
+    phone: 'view read control reply continue as-phone',
+    'phone-guest': 'view read control reply as-phone'
+  }],
+  ['a phone needs the computer to share its session history', { control: ['phone'], chat: ['phone'] },
+    'folder conversations-to-computers conversations-to-phones answers replies', {
     phone: 'view read control reply as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],

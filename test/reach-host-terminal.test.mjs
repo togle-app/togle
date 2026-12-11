@@ -792,7 +792,7 @@ test('continuing a saved Claude session offers its folder review to the requesti
   assert.deepEqual(relay.errors, [])
 })
 
-test('a phone can continue a saved Claude job through Chat using the existing grants', async t => {
+for (const kind of ['server', 'computer']) test(`a phone can continue a saved Claude job on a ${kind} through Chat using the existing grants`, async t => {
   const { relay, device, add } = await cloudflareWorld(t)
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-continue-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
@@ -827,7 +827,7 @@ test('a phone can continue a saved Claude job through Chat using the existing gr
   }
   const manager = await device('Managing PC', 'computer', { account: signedIn('phone-continue') })
   await manager.connectAccount()
-  const host = await device('Linux host', 'server', { tasks })
+  const host = await device('Session host', kind, { tasks })
   const phone = await device('Phone', 'phone')
   await add(manager, host)
   await add(manager, phone)
@@ -835,7 +835,7 @@ test('a phone can continue a saved Claude job through Chat using the existing gr
   const shared = key => phone.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === key)
   const resume = { what: 'take-over', task: task.key, token }
   const reply = { what: 'send-message', task: task.key, text: 'hi', id: 'b'.repeat(24) }
-  await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: true, includeTerminalHistory: true })
+  await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: kind === 'server', includeTerminalHistory: true })
   await host.setControlAccess(phoneId, true)
   await until(() => shared(task.key)?.canRead, 'saved conversation for reading')
   assert.equal(shared(task.key).handoff, undefined)
@@ -847,7 +847,8 @@ test('a phone can continue a saved Claude job through Chat using the existing gr
   assert.equal(shared(active.key).handoff, undefined)
   await assert.rejects(phone.act(hostId, { ...resume, task: active.key, token: activeToken, interrupt: true }), /Continue this session on its host/)
   await assert.rejects(phone.act(hostId, reply), /Continue this conversation/)
-  await assert.rejects(phone.act(hostId, resume), /review the folder/)
+  await assert.rejects(phone.act(hostId, resume), kind === 'computer'
+    ? /on its computer to review the folder/ : /from your managing computer to review the folder/)
   assert.equal(task.mine, false)
   folderTrusted = true
   pause = true
