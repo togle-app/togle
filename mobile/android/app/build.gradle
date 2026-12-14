@@ -113,8 +113,8 @@ android {
             togleUpdateRuntime: updateRuntime,
         ]
         resValue "string", "togle_update_certificate", updateCertificate
-        versionCode 51
-        versionName "0.1.0-beta.51"
+        versionCode 53
+        versionName "0.1.0-beta.53"
     }
     buildTypes {
         debug {
