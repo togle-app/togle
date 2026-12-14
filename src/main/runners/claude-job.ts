@@ -162,6 +162,8 @@ export class AttachScreen extends TerminalTask {
     if (initial) throw new Error('There is already a draft in Terminal. Send or clear it before replying in Chat.')
     if (!ready() || this.writes !== before) throw new Error('Claude Code’s prompt changed. Check Terminal before sending the reply again.')
     const expected = draftWords(cleanWords(filePathsForTerminal(words)))
+    // Claude interprets backslash followed by Enter as a line break. A space keeps the backslash literal.
+    const spaceBeforeEnter = expected.endsWith('\\')
     let matched = false
     await this.submit(words, async () => {
       if (idle && initial === '') {
@@ -177,7 +179,7 @@ export class AttachScreen extends TerminalTask {
         }
       } else if ((await this.draft()) === null) throw new Error(CLAUDE_REPLY_UNCONFIRMED)
       if (!ready() || this.writes !== before + 1) throw new Error(CLAUDE_REPLY_UNCONFIRMED)
-    })
+    }, spaceBeforeEnter)
     if (!matched) return undefined
     return async () => {
       const draft = await this.draft()

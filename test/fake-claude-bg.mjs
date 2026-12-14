@@ -371,7 +371,11 @@ async function session(job) {
           }
           if (line && (Date.now() - lastTyped < Number(process.env.FAKE_CLAUDE_SUBMIT_AFTER_MS ?? 0) ||
               heard.length >= Number(process.env.FAKE_CLAUDE_DROP_AFTER ?? Infinity))) continue
-          const said = line
+          if (editor === 'backslash' && line.endsWith('\\')) {
+            line = line.slice(0, -1) + '\n'
+            continue
+          }
+          const said = editor === 'backslash' ? line.trimEnd() : line
           line = ''
           // What it heard, as the line it was given (line breaks of a paste among them): the screen's text is wrapped and rewritten on its way.
           write(job, { lastHeard: said, heard: [...heard, said].slice(-100) })

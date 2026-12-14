@@ -440,13 +440,13 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    * A reply sent from a view that has no screen on it: the words as one line, and Enter, as the person would on the screen.
    * A line that starts as a command of the agent's own ("/", "!") is not sent: it asks things on the screen that nobody is looking at.
    */
-  async submit(text: string, beforeEnter?: () => void | Promise<void>): Promise<void> {
+  async submit(text: string, beforeEnter?: () => void | Promise<void>, spaceBeforeEnter = false): Promise<void> {
     const line = oneLine(text)
     if (!line) return
     refuseCommand(line)
     const { keys, pasted } = replyKeys(text, this.pastesLongReplies && this.modesNow.has(BRACKETED_PASTE))
     const printed = this.printed
-    this.write(keys)
+    this.write(keys + (spaceBeforeEnter ? ' ' : ''))
     // Enter a moment after the words: a program that takes a burst of keys as pasted text would hold the Enter in it.
     await new Promise((resolve) => setTimeout(resolve, pasted ? PASTE_THEN_ENTER_MS : this.typedThenEnterMs))
     // Give a slow Claude screen a chance to draw the input before pressing Enter.

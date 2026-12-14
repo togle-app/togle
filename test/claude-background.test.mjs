@@ -920,6 +920,25 @@ for (const editor of ['slow', 'miss', 'approval', 'editing', 'draft', 'picker', 
   })
 }
 
+test('Claude Chat sends a literal final backslash in a short reply and a pasted multiline reply', { timeout: 25_000 }, async () => {
+  const { backend, home } = claude({ env: { FAKE_CLAUDE_EDITOR: 'backslash' } })
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: '', title: 'Reply with a backslash' })
+    const id = task.screen.job
+    await connected(task)
+    const short = 'The reply ends with a backslash\\'
+    const multiline = 'Keep this line break.\\\nKeep the directory spelling C:\\example\\'
+    await task.send(short)
+    assert.deepEqual(job(home, id).heard, [short])
+    await task.send(multiline)
+    assert.deepEqual(job(home, id).heard, [short, multiline])
+    assert.equal(job(home, id).enters, 2)
+    assert.equal(job(home, id).pastes, 1)
+  } finally {
+    await backend.close()
+  }
+})
+
 // A reply as long as Chat's own can be (about 5,400 characters in four paragraphs: far more than one read of 1,024 bytes holds).
 const paragraphOf = (n) => `Paragraph ${n}: ${'the quick brown fox jumps over the lazy dog. '.repeat(30).trim()}`
 const longReply = [1, 2, 3, 4].map(paragraphOf).join('\n\n')
