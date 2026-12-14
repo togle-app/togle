@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { chatRowsBefore, chatView, fillRecentReport, recentChatCursor, recentChatPage, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
-import type { DeviceTasks, RemoteTask } from '@shared/reach'
+import { remoteTaskKey, type DeviceTasks, type RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
 import type { LogEntry, TaskState } from '@shared/runner'
 import { SharedUsageValue, UsageLimits } from './AgentUsage'
 import { Icon } from './Icon'
 import { QuoteFloat, useQuoteSpot } from './Quote'
-import { promptsOf, Thread, type Sending } from './TaskThread'
+import { promptsOf, Thread, useChatResize, type Sending } from './TaskThread'
 import { ThreadRail } from './ThreadRail'
 
 type Reading = {
@@ -22,7 +22,7 @@ type Reading = {
   scroll?: { top: number; latest: boolean }
 }
 const readings = new Map<string, Reading>()
-const readingKey = (device: string, task: string) => JSON.stringify([device, task])
+const readingKey = remoteTaskKey
 
 export const sharesConversation = (device: DeviceTasks, task: RemoteTask): boolean =>
   device.desktopReports === true && (task.mine || task.canRead === true)
@@ -277,8 +277,8 @@ export function sharedEntries(activity: readonly PhoneActivity[]): LogEntry[] {
   })
 }
 
-export function followSharedConversation(device: string, task: string): void {
-  const reading = readings.get(readingKey(device, task))
+export function followSharedConversation(key: string): void {
+  const reading = readings.get(key)
   if (reading) reading.scroll = { top: 0, latest: true }
 }
 
@@ -302,6 +302,7 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
   const key = readingKey(device, task)
   const readPicture = useCallback((picture: string) => online ? window.togle.reachPicture(device, task, picture) : Promise.resolve(null), [device, task, online])
   const log = useRef<HTMLDivElement>(null)
+  const logContent = useRef<HTMLDivElement>(null)
   const thread = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
   const [dockHeight, setDockHeight] = useState(0)
@@ -338,6 +339,10 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
     const place = readings.get(key)?.scroll
     box.scrollTop = place?.latest === false ? place.top : box.scrollHeight
   }, [entries, key, dockHeight, state, active, earlierState])
+  const followResize = useCallback((box: HTMLDivElement): void => {
+    if (!priorPosition.current && readings.get(key)?.scroll?.latest !== false) box.scrollTop = box.scrollHeight
+  }, [key])
+  useChatResize(log, logContent, active, followResize)
   const showEarlier = async (): Promise<void> => {
     const box = log.current
     if (!box || !onEarlier || earlierInFlight.current) return
@@ -363,14 +368,16 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
           if (reading) reading.scroll = { top: box.scrollTop, latest: left < 48 }
           setAway(left > 160)
         }}>
-        {status}
-        {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={!onEarlier || earlierState === 'reading'}
-          onClick={() => void showEarlier()}>{earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
-        {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
-          {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
-        </p>}
-        <Thread entries={entries} confirmedEntries={confirmedEntries} agent={agent} taskKey={taskKey} state={state} active={active} sending={sending}
-          remote readPicture={readPicture} showEarlier={readings.get(key)?.expanded} />
+        <div className="thread-messages" ref={logContent}>
+          {status}
+          {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={!onEarlier || earlierState === 'reading'}
+            onClick={() => void showEarlier()}>{earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
+          {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
+            {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
+          </p>}
+          <Thread entries={entries} confirmedEntries={confirmedEntries} agent={agent} taskKey={taskKey} state={state} active={active} sending={sending}
+            remote readPicture={readPicture} showEarlier={readings.get(key)?.expanded} />
+        </div>
       </div>
       {spot && onQuote && <QuoteFloat spot={spot} onQuote={() => onQuote(spot.text)} />}
       {rail && <ThreadRail prompts={prompts} log={log} onLeaveEnd={() => {
@@ -378,7 +385,7 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
         if (reading?.scroll) reading.scroll.latest = false
       }} />}
       {away && <button type="button" className="thread-jump" aria-label="Go to the latest" onClick={() => {
-        followSharedConversation(device, task)
+        followSharedConversation(key)
         log.current?.scrollTo({ top: log.current.scrollHeight })
       }}><Icon name="down" size={13} />Latest</button>}
       {hasDock && <div className="task-dock" ref={dockRef}>{dock}</div>}

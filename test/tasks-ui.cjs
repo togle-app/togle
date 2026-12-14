@@ -3649,6 +3649,8 @@ async function checkKept(T, agent) {
   await ui.wait(header + "==='Rebuild the pricing page'")
   assert.equal(await ui.evaluate(box + ".value"), 'A reply that is not sent yet')
   assert.equal(await ui.evaluate("document.querySelector('.quote-bar-words span')?.textContent"), 'the prices come from one place')
+  await ui.paint()
+  assert.ok(await ui.evaluate(thread + '.scrollHeight - ' + thread + '.clientHeight - ' + thread + '.scrollTop <= 2'), 'selecting the session again opens its latest message')
   await ui.task('Extra task 1')
   assert.equal(await ui.evaluate(box + ".value"), 'Words for the other one')
   // Sent, what was typed is gone and does not come back.
@@ -4045,16 +4047,25 @@ async function checkReplyDock(T, agent) {
   assert.ok(Math.abs(dock.left - card.left) <= 1 && dock.left - band.left === 15, 'as wide as the words: ' + JSON.stringify({ dock: dock.left, card: card.left, band: band.left }))
   assert.ok(band.bottom - dock.bottom >= 12 && band.bottom - dock.bottom <= 14, 'over the foot of the conversation: ' + (band.bottom - dock.bottom))
   // The conversation scrolls under it, and keeps room for it at its end: the last words end above the box.
-  await ui.evaluate("(()=>{const log=document.querySelector('.task-log');log.scrollTop=log.scrollHeight;return true})()")
   await ui.paint()
-  const lastWords = await ui.evaluate("(()=>{const last=[...document.querySelectorAll('.task-log .turn')].at(-1).getBoundingClientRect();return last.bottom})()")
-  assert.ok(lastWords <= (await box('.task-dock')).top + 1, 'the end of the conversation is above the reply box: ' + lastWords + ' against ' + (await box('.task-dock')).top)
+  const lastWords = () => ui.evaluate("[...document.querySelectorAll('.task-log .turn')].at(-1).getBoundingClientRect().bottom")
+  assert.ok(await lastWords() <= (await box('.task-dock')).top + 1, 'opening the conversation shows the latest reply above the composer')
   const rail = await box('.thread-rail')
   assert.ok(rail.bottom <= dock.top, 'the rail of questions stops above it: ' + rail.bottom + ' against ' + dock.top)
+  // The same transcript row can grow as more of a reply arrives.
+  log.at(-1).text += '\n\n' + said(8) + '\n\nEnd of the revised reply.'
+  await ui.evaluate('window.togleUITest.setTask("claude:s2", { log: ' + JSON.stringify(log) + ' })')
+  await ui.wait("document.querySelector('.task-log').textContent.includes('End of the revised reply.')")
+  await ui.paint()
+  assert.ok(await lastWords() <= (await box('.task-dock')).top + 1, 'the growing reply stays above the composer')
   // Away from the end, the button for the latest is above it too.
   await ui.evaluate("(()=>{const log=document.querySelector('.task-log');log.scrollTop=0;log.dispatchEvent(new Event('scroll'));return true})()")
   await ui.wait("!!document.querySelector('.thread-jump')")
   assert.ok((await box('.thread-jump')).bottom <= (await box('.task-dock')).top, 'Latest is above the box')
+  log.at(-1).text += '\n\n' + said(8) + '\n\nOne more update.'
+  await ui.evaluate('window.togleUITest.setTask("claude:s2", { log: ' + JSON.stringify(log) + ' })')
+  await ui.wait("document.querySelector('.task-log').textContent.includes('One more update.')")
+  assert.equal(await ui.evaluate("document.querySelector('.task-log').scrollTop"), 0, 'a growing reply leaves someone reading older messages in place')
 
   // Working, with nothing typed, the round button is Stop; with words, Send (and Interrupt beside it); the words gone, Stop again.
   const round = "document.querySelector('.task-reply .reply-send')"
@@ -5047,6 +5058,9 @@ async function checkRemoteEarlierHistory(T, agent) {
   await ui.task('Apply the staging plan')
   await ui.task('Write the nightly report')
   await ui.wait(`${thread}?.textContent.includes('Saved message 25')`)
+  assert.ok(await ui.evaluate(`${thread}.scrollHeight - ${thread}.clientHeight - ${thread}.scrollTop <= 2`), 'selecting a shared conversation also opens its latest message')
+  await ui.evaluate(`${thread}.scrollTop = 0`)
+  await ui.paint()
   await ui.click(earlier, 'Show earlier')
   await ui.wait(`${thread}?.textContent.includes('Saved message 1') && !document.querySelector('${earlier}')`)
   assert.equal((await ui.calls('reachSession')).filter(call => call.args[2]).length, 2)

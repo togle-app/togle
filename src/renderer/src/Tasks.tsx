@@ -28,7 +28,7 @@ import { RequestCard } from './RequestCard'
 import { CodexQuestions } from './CodexQuestions'
 import { AttachButton, PictureChips, attachmentMessage, fileDrop, readSelectedAttachments, useAttached, type Attached } from './ReplyPictures'
 import { StateMark, type MarkKind } from './StateMark'
-import { currentPlan, lastTurnKey, PlanCard, promptsOf, Thread, useHistory, useModel, youWords, type Sending } from './TaskThread'
+import { currentPlan, lastTurnKey, PlanCard, promptsOf, Thread, useChatResize, useHistory, useModel, youWords, type Sending } from './TaskThread'
 import { modelLine, modelTitle } from '@shared/model-words'
 import { Ticks } from './Ticks'
 import { followSharedConversation, pruneSharedConversations, SharedConversation, sharedEntries, SharedUsage, sharesConversation, useSharedConversation, warmSharedConversation } from './SharedConversation'
@@ -610,6 +610,12 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const views = useTaskViews()
   const selectedNow = useRef(selected)
   selectedNow.current = selected
+  const selectTask = useCallback((key: string): void => {
+    if (key === selectedNow.current) return
+    threadScrolls.delete(key)
+    followSharedConversation(key)
+    setSelected(key)
+  }, [])
   const tasksNow = useRef(tasks)
   tasksNow.current = tasks
   // Answers are taken in the order they were asked for: one that comes after a newer one is not shown over it.
@@ -693,8 +699,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   useEffect(() => {
     if (!focus?.key || focus.seq === focusTaken) return
     focusTaken = focus.seq
-    setSelected(focus.key)
-  }, [focus?.key, focus?.seq])
+    selectTask(focus.key)
+  }, [focus?.key, focus?.seq, selectTask])
 
   /** Does something for the person, and shows what went wrong in plain words. */
   const act = useCallback(
@@ -868,8 +874,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
       selected={task.key === selected}
       withFolder={filtering || (kindOf(task) === 'project' && placeOf.get(task.key)?.key !== ownGroup(task))}
       dragging={dragging === task.key}
-      onSelect={() => setSelected(task.key)}
-      onTakeOver={takesOver(task) ? () => { setTakingOver(task.key); setSelected(task.key) } : undefined}
+      onSelect={() => selectTask(task.key)}
+      onTakeOver={takesOver(task) ? () => { setTakingOver(task.key); selectTask(task.key) } : undefined}
       onDragStart={filtering ? undefined : (event) => {
         event.dataTransfer.setData(DRAG, task.key)
         event.dataTransfer.effectAllowed = 'move'
@@ -1039,13 +1045,13 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         )}
         {displayedDevices.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
           connected={remoteConnected} filtering={filtering} canLoadEarlier={canLoadEarlier(device)}
-          folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
+          folded={deviceFolds} toggleFold={toggleDeviceFold} select={selectTask} problem={setError} />)}
         {!filtering && archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
           <button type="button" className="link task-earlier-toggle" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
             Archived · {archived.length}
           </button>
           {showArchived && <div className="task-list">{archived.map(item =>
-            <button key={item.key} type="button" className="archived-session" aria-pressed={selected === item.key} onClick={() => setSelected(item.key)}>
+            <button key={item.key} type="button" className="archived-session" aria-pressed={selected === item.key} onClick={() => selectTask(item.key)}>
               <span>{item.title}</span><small>{item.device}</small>
             </button>
           )}</div>}
@@ -1097,7 +1103,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
           <header><h3>Task results</h3><button className="ghost small" onClick={closeResults}>Dismiss</button></header>
           {resultKeys.map(key => {
             const task = tasks.find(item => item.key === key)
-            return task ? <button key={key} className="link" onClick={() => setSelected(key)}>{task.title}</button>
+            return task ? <button key={key} className="link" onClick={() => selectTask(key)}>{task.title}</button>
               : <span key={key} className="muted">{loaded ? 'Task no longer available' : 'Loading task…'}</span>
           })}
         </section>}
@@ -1498,6 +1504,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const [confirmTakeOver, setConfirmTakeOver] = useState(takeOverAsked)
   useEffect(() => { if (takeOverAsked) setConfirmTakeOver(true) }, [takeOverAsked])
   const logBox = useRef<HTMLDivElement>(null)
+  const logContent = useRef<HTMLDivElement>(null)
   // A turn runs, or the agent asks: what Stop and Interrupt are for. A task that reads Working only because it waits on a monitor (its turn is
   // over, `turnOver`) has no turn to stop: Chat shows it as it shows one between turns, and what is typed goes in as a new turn.
   const running = hasActiveTurn(task)
@@ -1561,7 +1568,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const changed = history?.more && !all ? 0 : changedFiles(shown)
   // The thread stays at its end while new words come, unless the person scrolled up to read: then a button brings the latest back.
   const stick = useRef(threadScrolls.get(task.key)?.stick ?? true)
-  // Back on a task that was read higher up: its conversation goes back to where it was, once it is long enough to.
+  // Returning to Agents with the same task open restores the position once its conversation is long enough.
   const restore = useRef<number | null>(threadScrolls.get(task.key)?.stick === false ? threadScrolls.get(task.key)?.top ?? null : null)
   const [away, setAway] = useState(false)
   const toEnd = useCallback((): void => {
@@ -1600,6 +1607,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
     }
     if (box && kept.current) {
       if (earlierState === 'reading') return
+      stick.current = false
       if (kept.current.part.isConnected) box.scrollTop += kept.current.part.getBoundingClientRect().top - kept.current.top
       else box.scrollTop = kept.current.scroll + box.scrollHeight - kept.current.height
       kept.current = null
@@ -1641,16 +1649,10 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   useLayoutEffect(() => {
     if (stick.current) toEnd()
   }, [dockHeight, toEnd])
-  // And when its place gets shorter or taller: a card for what the agent asks, more lines in the reply box, the window.
-  useEffect(() => {
-    const box = logBox.current
-    if (!box || typeof ResizeObserver === 'undefined') return
-    const watch = new ResizeObserver(() => {
-      if (box.isConnected && stick.current) toEnd()
-    })
-    watch.observe(box)
-    return () => watch.disconnect()
-  }, [toEnd, webShown])
+  const followResize = useCallback((box: HTMLDivElement): void => {
+    if (stick.current && !kept.current) box.scrollTop = box.scrollHeight
+  }, [])
+  useChatResize(logBox, logContent, webShown, followResize)
   // A question the agent asks is answered from the reply box; anything else typed there goes to the task.
   const question = task.pending.find((request) => request.kind === 'question')
   // What is typed while the agent asks a question answers it, as the agent asks for it: a quote is not part of that.
@@ -2092,15 +2094,17 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
             if (kept.current && Math.abs(box.scrollTop - kept.current.scroll) > 1) kept.current = null
           }}
         >
-          {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={earlierState === 'reading'} onClick={showEarlierTurns}>
-            {earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
-          {hasEarlier && earlierState === 'failed' && <p className="hint" role="status">Earlier messages are unavailable. Try again.</p>}
-          {withSent.length === 0 && !readingConversation && task.mine && <p className="hint">{task.screen ? 'Nothing said yet. Pick Terminal to see its screen.' : 'Nothing yet.'}</p>}
-          {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
-          {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
-              A message just sent is at its end at once, with its ticks. */}
-          <Thread entries={withSent} confirmedEntries={shown} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
-            taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} pending={task.pending} />
+          <div className="thread-messages" ref={logContent}>
+            {hasEarlier && <button type="button" className="link task-earlier-turns" disabled={earlierState === 'reading'} onClick={showEarlierTurns}>
+              {earlierState === 'reading' ? 'Reading earlier messages…' : 'Show earlier'}</button>}
+            {hasEarlier && earlierState === 'failed' && <p className="hint" role="status">Earlier messages are unavailable. Try again.</p>}
+            {withSent.length === 0 && !readingConversation && task.mine && <p className="hint">{task.screen ? 'Nothing said yet. Pick Terminal to see its screen.' : 'Nothing yet.'}</p>}
+            {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
+            {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
+                A message just sent is at its end at once, with its ticks. */}
+            <Thread entries={withSent} confirmedEntries={shown} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
+              taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} pending={task.pending} />
+          </div>
         </div>
         {spot && <QuoteFloat spot={spot} onQuote={() => quote(spot.text)} />}
         {messageMenu && (
@@ -2686,7 +2690,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     setQuoted(null)
     if (files.length) attached.clear()
     replyText.current?.focus()
-    followSharedConversation(device.device, task.key)
+    followSharedConversation(key)
     sendReply({ id: sentCounter++, text: body, at, action, attachments, files, known: knownWith(entries, body, attachments, hideSecrets), state: 'sending' })
   }
   return (

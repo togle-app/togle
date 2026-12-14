@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState, TaskView } from '@shared/runner'
 import { commandsWithApproval, WAITING_FOR_APPROVAL } from '@shared/runner'
 import { Icon, type IconName } from './Icon'
@@ -18,6 +18,20 @@ import { PictureOver } from './Rows'
 import { Ticks } from './Ticks'
 
 const api = window.togle
+
+/** Watch the messages as well as the viewport. A reply or image can grow without changing the size of the scroll box. */
+export function useChatResize(log: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>,
+  visible: boolean, onResize: (box: HTMLDivElement) => void): void {
+  useLayoutEffect(() => {
+    const box = log.current
+    const messages = content.current
+    if (!visible || !box || !messages || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => onResize(box))
+    observer.observe(box)
+    observer.observe(messages)
+    return () => observer.disconnect()
+  }, [log, content, visible, onResize])
+}
 
 /** How often the conversation of a task that works is read again, in milliseconds. */
 const READ_AGAIN_MS = 3_000
