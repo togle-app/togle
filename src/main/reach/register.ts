@@ -182,6 +182,16 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setDeviceControl(text(device, 'The device', 40), allow)
     return reach.state()
   })
+  handle('reach:host-phone-access', async (host, phone, allow) => {
+    const target = text(host, 'The host', 40)
+    const device = text(phone, 'The phone', 40)
+    const state = reach.state()
+    if (typeof allow !== 'boolean' || !state.canManageDevices || state.link !== 'member' || state.connection !== 'on' ||
+      !state.devices.some(peer => peer.device === target && !peer.me && peer.online && peer.phoneAccess?.some(item => item.device === device)))
+      throw new Error('Phone access is unavailable on this host.')
+    await reach.setHostPhoneAccess(target, device, allow)
+    return reach.state()
+  })
   handle('reach:terminal-access', async (device, allow) => {
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')

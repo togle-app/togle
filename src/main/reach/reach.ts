@@ -191,6 +191,9 @@ function joinedTimes(value: unknown): Record<string, number> | undefined {
 export const DEVICE_ACCESS_FILES: Record<DeviceAccessKind, string> = {
   chat: 'reach-chat-access', control: 'reach-control-access', usage: 'reach-usage-access'
 }
+// Both local and delegated switches must drop Chat on revoke. Remove control first
+// so that a failed write cannot leave a device with more access than intended.
+const controlPermissions = (on: boolean): DeviceAccessKind[] => on ? ['chat', 'control'] : ['control', 'chat']
 const CHAT_REPLIES_OFF = 'This host has turned off Chat replies from this device.'
 const VIEW_ONLY = 'This device has view-only access on the host.'
 const HOST_PHONE_ACCESS_UNAVAILABLE = 'Phone access is unavailable on this device.'
@@ -704,8 +707,7 @@ export class Reach extends EventEmitter<{
   }
 
   private changePhoneAccess(phone: string, allow: boolean, authorized?: () => boolean): Promise<void> {
-    // Control gates both capabilities, so a failed Chat write cannot grant task controls.
-    return this.saveDeviceAccess(allow ? ['chat', 'control'] : 'control', { device: phone, on: allow }, authorized)
+    return this.saveDeviceAccess(controlPermissions(allow), { device: phone, on: allow }, authorized)
   }
 
   async setHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<void> {
@@ -1418,7 +1420,7 @@ export class Reach extends EventEmitter<{
     const role = this.book?.trusted(device, this.now)?.role
     const change = { device, on, resumePausedDesktop: true }
     if (!role || !this.access.offers('chat', role)) return this.saveDeviceAccess('control', change, authorized)
-    return this.saveDeviceAccess(on ? ['chat', 'control'] : ['control', 'chat'], change, authorized)
+    return this.saveDeviceAccess(controlPermissions(on), change, authorized)
   }
 
   setUsageAccess(device: string, on: boolean): Promise<void> {

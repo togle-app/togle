@@ -274,6 +274,21 @@ function SessionHeader({
 
 const EMPTY_ACTIVITY: PhoneActivity[] = [];
 
+function replyPermissionHelp(host: Device): string {
+  const action = host.phoneAccessViaManager === 'control'
+    ? 'turn Allow control off and back on to include Chat'
+    : 'turn on Allow control';
+  if (host.phoneAccessViaManager && host.phoneAccessViaManager !== 'chat' &&
+      host.phoneManager?.device !== host.device && (host.phoneManager || host.role === 'server')) {
+    const name = host.phoneManager?.name ?? 'the managing computer';
+    return `On ${name}, open Settings → Devices. Under this phone, select ${host.name} and ${action}.`;
+  }
+  if (host.role === 'server') {
+    return `Check remote control on ${host.name} with togle-beta setup. Then check this phone in Settings → Devices on the managing computer.`;
+  }
+  return `On ${host.name}, open Togle → Settings → Devices and ${action} for this phone.`;
+}
+
 function messageId() {
   const random = (
     globalThis as typeof globalThis & {
@@ -1084,9 +1099,7 @@ export function Session({
           <ReplyNotice
             icon="lock"
             title="Phone replies are off"
-            detail={host.role === 'server'
-              ? `Ask the device that manages ${host.name} to share Chat and task controls with this phone.`
-              : `On ${host.name}, open Togle → Settings → Devices and turn on Allow control for this phone.`}
+            detail={replyPermissionHelp(host)}
             side={side}
           />
         ) : handBack ? null : (

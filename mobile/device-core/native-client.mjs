@@ -41,7 +41,8 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
         return { ...device, online, canAct, phoneReports,
           ...(phoneReports && typeof report?.agentUsage === 'boolean' ? { agentUsage: report.agentUsage } : {}),
-          ...(phoneReports && report?.phoneAccessViaManager ? { phoneAccessViaManager: report.phoneAccessViaManager } : {}),
+          ...(phoneReports && report?.phoneAccessViaManager ? { phoneAccessViaManager: report.phoneAccessViaManager,
+            ...(state.manager ? { phoneManager: state.manager } : {}) } : {}),
           ...(phoneReports && report?.chatFollow === true ? { chatFollow: true } : {}),
           ...(phoneReports && report?.sessionCatalog?.more ? { moreSessions: true } : {}),
           ...(online && state.connection === 'on' && !report ? { tasksPending: true } : {}),

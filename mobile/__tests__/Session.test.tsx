@@ -480,18 +480,44 @@ describe('a session this phone cannot answer or write to', () => {
     await Renderer.act(() => tree.unmount());
   });
 
-  test.each<Device['role']>(['computer', 'server'])('shows where to grant replies for a %s session', async role => {
+  test.each<Device['role']>(['computer', 'server'])('shows how to add Chat to task-only access for a %s session', async role => {
     const working: Task = { ...task, state: 'working' };
     const { tree, words } = await open({
-      host: { ...host, role, phoneAccessViaManager: 'control', tasks: [working] },
+      host: { ...host, role, phoneAccessViaManager: 'control', phoneManager: { device: 'owner', name: 'Work laptop' }, tasks: [working] },
       task: working,
       canReply: false,
     });
     try {
       expect(words()).toContain('Phone replies are off');
-      expect(words()).toContain(role === 'computer'
-        ? 'On Build server, open Togle → Settings → Devices and turn on Allow control for this phone.'
-        : 'Ask the device that manages Build server to share Chat and task controls with this phone.');
+      expect(words()).toContain('On Work laptop, open Settings → Devices. Under this phone, select Build server and turn Allow control off and back on to include Chat.');
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('gives the path to the right server and switch on the managing computer', async () => {
+    const working: Task = { ...task, state: 'working' };
+    const { tree, words } = await open({
+      host: { ...host, role: 'server', phoneAccessViaManager: 'view', tasks: [working] },
+      task: working,
+      canReply: false,
+    });
+    try {
+      expect(words()).toContain('On the managing computer, open Settings → Devices. Under this phone, select Build server and turn on Allow control.');
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('does not tell someone to select the managing computer as a remote host on itself', async () => {
+    const working: Task = { ...task, state: 'working' };
+    const { tree, words } = await open({
+      host: { ...host, role: 'computer', phoneAccessViaManager: 'view', phoneManager: { device: host.device, name: host.name }, tasks: [working] },
+      task: working,
+      canReply: false,
+    });
+    try {
+      expect(words()).toContain('On Build server, open Togle → Settings → Devices and turn on Allow control for this phone.');
     } finally {
       await Renderer.act(() => tree.unmount());
     }

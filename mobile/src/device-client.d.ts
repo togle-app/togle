@@ -32,6 +32,7 @@ export type Device = {
   phoneReports?: boolean;
   agentUsage?: boolean;
   phoneAccessViaManager?: PhoneAccessLevel;
+  phoneManager?: { device: string; name: string };
   chatFollow?: true;
   moreSessions?: true;
   /** The device is online, but has not supplied this connection's first task list. */

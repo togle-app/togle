@@ -1814,6 +1814,53 @@ async function checkHostPhoneAccess(T, agent) {
     await ui.click(control, 'Allow control for Travel phone')
     await ui.wait(`document.querySelector('${control}')?.checked === false`)
     assert.deepEqual((await ui.calls('reachControlAccess')).map(call => call.args), [['phone', true], ['phone', false]])
+    const selectHost = async (from, to) => {
+      await ui.evaluate("document.querySelector('#settings-devices .choice').scrollIntoView({ block: 'center' })")
+      await ui.paint()
+      await ui.click('#settings-devices .choice', 'Host for Travel phone: ' + from)
+      if (from === 'This computer') await ui.capture('phone-host-select')
+      await ui.click('.menu [role=menuitemradio] .label', to)
+    }
+    await selectHost('This computer', 'build-serverServer')
+    const serverSwitch = '#settings-devices input[aria-label="Allow control for Travel phone on build-server"]'
+    await ui.wait(`document.querySelector('${serverSwitch}')?.checked === false`)
+    assert.equal(await ui.evaluate(`!!document.querySelector('${control}')`), false, 'one switch per phone')
+    await ui.click(serverSwitch, 'Allow control for Travel phone on build-server')
+    await ui.wait("document.querySelector('#settings-devices').innerText.includes('Confirming access…')")
+    assert.equal(await ui.evaluate(`document.querySelector('${serverSwitch}').checked`), false, 'wait for the host roster before showing Chat access')
+    assert.equal(await ui.evaluate(`document.querySelector('${serverSwitch}').disabled`), true, 'no repeated grant while waiting')
+    await ui.evaluate('window.togleUITest.releasePhoneAccess()')
+    await ui.wait(`document.querySelector('${serverSwitch}')?.checked`)
+    await ui.capture('phone-host-control')
+    for (const width of [1024, 440, 1400, 1024]) {
+      ui.window.setContentSize(width, 850)
+      await ui.paint()
+      assert.deepEqual(await ui.evaluate(`(() => {
+        const row = document.querySelector('${serverSwitch}').closest('.setting')
+        const lines = el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))
+        return [lines(row.querySelector('.name')), lines(row.querySelector('.note')), row.scrollWidth <= row.clientWidth + 1]
+      })()`), [1, 1, true], 'the phone name and access summary stay readable at width ' + width)
+    }
+    await ui.evaluate("window.togleUITest.setReachLink('connecting')")
+    await ui.wait(`document.querySelector('${serverSwitch}')?.disabled`)
+    assert.equal(await ui.evaluate(`document.querySelector('${serverSwitch}').checked`), true, 'disconnection is not revocation')
+    assert.equal(await ui.evaluate("document.querySelector('#settings-devices').innerText.includes('Host unavailable')"), true)
+    assert.equal(await ui.evaluate(`!!document.querySelector('${control}')`), false, 'losing the host never redirects the switch')
+    await ui.evaluate("window.togleUITest.setReachLink('member')")
+    await ui.wait(`document.querySelector('${serverSwitch}')?.disabled === false`)
+    await ui.click(serverSwitch, 'Allow control for Travel phone on build-server')
+    await ui.wait(`document.querySelector('${serverSwitch}')?.checked === false`)
+    await selectHost('build-server', 'MacBookComputer')
+    const macSwitch = '#settings-devices input[aria-label="Allow control for Travel phone on MacBook"]'
+    await ui.click(macSwitch, 'Allow control for Travel phone on MacBook')
+    await ui.wait("document.querySelector('#settings-devices [role=alert]')?.textContent.includes('MacBook is offline')")
+    assert.equal(await ui.evaluate(`document.querySelector('${macSwitch}').checked`), false)
+    assert.deepEqual((await ui.calls('reachHostPhoneAccess')).map(call => call.args), [
+      ['srv', 'phone', true], ['srv', 'phone', false], ['mac', 'phone', true]
+    ])
+    await selectHost('MacBook', 'This computer')
+    await ui.wait(`document.querySelector('${control}')?.checked === false`)
+    assert.equal((await ui.calls('reachControlAccess')).length, 2)
     assert.equal(await ui.evaluate("!!document.querySelector('#settings-devices button[aria-label=\"Options for Travel phone\"]')"), false)
     await ui.click('#settings-devices button', 'Remove Travel phone')
     const removal = '#settings-devices [aria-label="Remove Travel phone?"][role="group"]'

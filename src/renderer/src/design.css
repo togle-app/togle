@@ -1392,6 +1392,9 @@ body.has-dialog .shell-content { overflow: hidden; }
 .reach-code .control { justify-self: start; }
 .reach-device { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .reach-device .free-text { min-width: 0; }
+.reach-phone-access { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-width: 0; gap: 6px 12px; padding: 6px 0 3px; }
+.reach-host-choice { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(100%, 240px); color: var(--muted); font-size: 12px; }
+.reach-host-choice .menu-anchor { flex: 1 1 auto; }
 .reach-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
 .reach-dot.on { background: var(--ok); }
 .reach-acted { display: flex; flex-direction: column; gap: 2px; }

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
 import { Field, FormOver, openedInView, Row, Section, useOneOpen } from './Rows'
+import { Choice } from './Choice'
 import { keepAnswer, keptAnswer } from './kept'
 
 // Settings → Devices: view and manage the devices connected through Togle Pro.
@@ -139,6 +140,82 @@ function removalWords(device: ReachDevice, devices: ReachDevice[]): string {
   return `Removing ${device.name} cuts it off from your other devices. ${others}A removed device needs a new invitation to come back, and joins as a new device: access it had or gave is not restored.`
 }
 
+function DeviceName({ device }: { device: ReachDevice }) {
+  return (
+    <span className="reach-device">
+      <span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" />
+      <span className="free-text">{device.name}</span>
+    </span>
+  )
+}
+
+/** Keep the selection by ID even if the host stops sharing its access list while this row is open. */
+function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device: ReachDevice; remove: ReactNode }) {
+  const [selected, setSelected] = useState<{ device: string; name: string; lastAllowed?: boolean }>()
+  const [requested, setRequested] = useState<{ level: 'chat' | 'view'; expired?: true }>()
+  const hosts = reach.canManageDevices ? reach.devices.filter(peer => !peer.me && peer.role !== 'phone' &&
+    peer.phoneAccess?.some(entry => entry.device === device.device)) : []
+  const host = selected && hosts.find(peer => peer.device === selected.device)
+  const access = host?.phoneAccess?.find(entry => entry.device === device.device)?.access
+  const unavailable = !!selected && (!host?.online || !access || reach.link !== 'member' || reach.connection !== 'on')
+  const allowed = selected ? unavailable ? selected.lastAllowed : access === 'chat' || access === 'control' : device.remoteControl
+  const chat = selected ? access === 'chat' : device.chatReplies
+  const awaiting = !!requested && !unavailable && access !== requested.level
+  const confirming = awaiting && !requested.expired
+  useEffect(() => {
+    if (selected && !unavailable && selected.lastAllowed !== allowed) setSelected({ ...selected, lastAllowed: allowed })
+  }, [selected, unavailable, allowed])
+  useEffect(() => {
+    if (!awaiting) { setRequested(undefined); return }
+    if (requested.expired) return
+    // An action receipt can precede the host's updated device list. Never grant optimistically.
+    const timer = setTimeout(() => setRequested({ ...requested, expired: true }), 8000)
+    return () => clearTimeout(timer)
+  }, [requested, awaiting])
+  const targets = [{ value: '', label: 'This computer' }, ...hosts.map(peer => ({
+    value: peer.device, note: ROLE_WORDS[peer.role],
+    label: peer.name === 'This computer' || hosts.some(other => other !== peer && other.name === peer.name)
+      ? `${peer.name} · ${peer.device.slice(-6)}` : peer.name
+  }))]
+  if (selected && !host) targets.push({ value: selected.device, label: selected.name })
+  const hostName = targets.find(target => target.value === selected?.device)?.label
+  const status = unavailable ? 'Host unavailable' : confirming ? 'Confirming access…'
+    : awaiting ? 'Access unconfirmed. Check the host.'
+    : !allowed ? 'View only' : chat === false ? 'Task controls only' : 'Chat and task controls'
+  const note = device.updateRequired || (!selected && allowed === undefined) ? deviceNote(device) : `Phone${device.online ? '' : ' · offline'} · ${status}`
+  const control = (selected || allowed !== undefined) &&
+    <ControlSwitch name={selected ? `${device.name} on ${hostName}` : device.name}
+      checked={!!allowed} disabled={!!busy || unavailable || confirming} chat={!!selected || device.chatReplies !== undefined}
+      onChange={on => void run(`control-${device.device}`, async () => {
+        if (!selected) return api.reachControlAccess(device.device, on)
+        await api.reachHostPhoneAccess(selected.device, device.device, on)
+        setRequested({ level: on ? 'chat' : 'view' })
+      })} />
+  if (targets.length === 1) return (
+    <Row label={false} name={<DeviceName device={device} />} note={note}>{control}{remove}</Row>
+  )
+  return (
+    <div className="setting noted" role="group" aria-label={`Access for ${device.name}`}>
+      <span className="name"><DeviceName device={device} /></span>
+      <span className="note" aria-live="polite">{note}</span>
+      <span className="control">{remove}</span>
+      <div className="reach-phone-access">
+        <div className="reach-host-choice">
+          On
+          <Choice label={`Host for ${device.name}`} title={hostName ?? 'This computer'} value={selected?.device ?? ''}
+            options={targets} disabled={!!busy} onChange={id => {
+              setRequested(undefined)
+              if (!id) { setSelected(undefined); return }
+              const target = targets.find(option => option.value === id)
+              if (target) setSelected({ device: target.value, name: target.label })
+            }} />
+        </div>
+        {control}
+      </div>
+    </div>
+  )
+}
+
 function Member({ reach, busy, run }: PartProps) {
   const manages = reach.canManageDevices === true
   const [optionsDevice, setOptionsDevice] = useState('')
@@ -166,7 +243,9 @@ function Member({ reach, busy, run }: PartProps) {
         )
         return (
           <Fragment key={device.device}>
-            <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device, reach.terminalPeers?.includes(device.device))}>
+            {device.role === 'phone' ? (
+              <PhoneAccess device={device} reach={reach} busy={busy} run={run} remove={remove} />
+            ) : <Row label={false} name={<DeviceName device={device} />} note={device.me ? 'This computer' : deviceNote(device, reach.terminalPeers?.includes(device.device))}>
               {device.remoteControl !== undefined && (
                 <ControlSwitch name={device.name} checked={device.remoteControl} disabled={!!busy} chat={device.chatReplies !== undefined}
                   onChange={on => void run(`control-${device.device}`, () => api.reachControlAccess(device.device, on))} />
@@ -182,7 +261,7 @@ function Member({ reach, busy, run }: PartProps) {
                     setOptionsDevice(open ? '' : device.device)
                   }}>Options</button>
               ) : remove}
-            </Row>
+            </Row>}
             {open && <DeviceOptions device={device} reach={reach} busy={busy} run={run} remove={remove} />}
             {manages && device.role === 'server' && <HostUpdate device={device} busy={busy} run={run} />}
             {removing && (

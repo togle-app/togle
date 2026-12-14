@@ -48,6 +48,7 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   await host.setChatAccess(managerId, true)
   await until(() => onDesktop(manager)?.some(item => item.device === phoneId && item.access === 'view') &&
     onPhone()?.phoneAccessViaManager === 'view', 'the managing computer to see the access settings')
+  assert.deepEqual(phone.state().manager, { device: managerId, name: 'Managing PC' })
   assert.equal(onDesktop(other), undefined)
   await assert.rejects(other.act(hostId, act), /Phone access is unavailable/)
   await assert.rejects(manager.act(hostId, { ...act, phone: other.state().me.device }), /Phone access is unavailable/)
@@ -98,4 +99,10 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   assert.equal(local(phoneId).remoteControl, false)
   assert.equal(local(managerId).remoteControl, true)
   assert.match(host.state().acted[0].what, /Made Paired phone view only/)
+  assert.equal((await store.read('reach-chat-access')).devices.includes(phoneId), false)
+  await host.setControlAccess(phoneId, true)
+  assert.equal(local(phoneId).chatReplies, false, 'restoring task controls alone cannot revive a revoked Chat grant')
+  await assert.rejects(phone.act(hostId, { ...reply, id: 'c'.repeat(24) }), /Chat replies|send messages|chat access/i)
+  assert.deepEqual(host.state().terminalPeers, [])
+  assert.equal(tasks.done.length, 1)
 })

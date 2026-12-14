@@ -19,6 +19,7 @@ module.exports = function install(fixture) {
   let holdClear = false, releaseClear
   let finishSharedRecord = () => {}
   let setReachLink = () => {}
+  let releasePhoneAccess = () => {}
   let confirmQueuedReply = () => {}
   let setRemoteTask = () => {}
   let releaseRemoteReply = () => {}
@@ -630,6 +631,20 @@ module.exports = function install(fixture) {
       reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
       const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
       for (const host of hosts) host.phoneAccess = [{ device: 'phone', access: 'view' }]
+      const saved = new Map()
+      setReachLink = link => {
+        for (const device of reach.devices.filter(item => !item.me && item.phoneAccess)) {
+          saved.set(device.device, device.phoneAccess)
+          delete device.phoneAccess
+        }
+        if (link === 'member') {
+          for (const device of reach.devices) {
+            if (saved.has(device.device)) device.phoneAccess = saved.get(device.device)
+          }
+        }
+        reach = { ...reach, link }
+        reachChanged()
+      }
     }
     if (fixture.phoneSharing) {
       Object.assign(reach, { actOnThis: false, canManageDevices: false, canPairDevices: true })
@@ -857,6 +872,17 @@ module.exports = function install(fixture) {
       reach = { ...reach, devices: reach.devices.map(peer => peer.device === device
         ? { ...peer, remoteControl: allow, chatReplies: peer.chatReplies === undefined ? undefined : allow } : peer) }
       reachChanged()
+      return clone(reach)
+    }
+    api.reachHostPhoneAccess = async (host, phone, allow) => {
+      record('reachHostPhoneAccess', [host, phone, allow])
+      if (host === 'mac') throw new Error('MacBook is offline.')
+      releasePhoneAccess = () => {
+        reach = { ...reach, devices: reach.devices.map(peer => peer.device === host
+          ? { ...peer, phoneAccess: [{ device: phone, access: allow ? 'chat' : 'view' }] } : peer) }
+        reachChanged()
+      }
+      if (!allow) releasePhoneAccess()
       return clone(reach)
     }
     api.reachDeviceNotifications = async (device, allow) => {
@@ -1180,6 +1206,7 @@ module.exports = function install(fixture) {
   contextBridge.exposeInMainWorld('togleUITest', {
     finishSharedRecord: () => finishSharedRecord(),
     setReachLink: link => setReachLink(link),
+    releasePhoneAccess: () => releasePhoneAccess(),
     confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),

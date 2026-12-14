@@ -215,6 +215,7 @@ const api: TogleApi = {
   reachLoadMoreSessions: device => ipcRenderer.invoke('reach:more-sessions', device),
   reachTerminalAccess: (device, allow) => ipcRenderer.invoke('reach:terminal-access', device, allow),
   reachControlAccess: (device, allow) => ipcRenderer.invoke('reach:control-access', device, allow),
+  reachHostPhoneAccess: (host, phone, allow) => ipcRenderer.invoke('reach:host-phone-access', host, phone, allow),
   reachTerminal: (device, request) => ipcRenderer.invoke('reach:terminal', device, request),
   onReachTerminalOutput: cb => subscribe('reach:terminal-output', cb),
   reachAct: (device, act) => ipcRenderer.invoke('reach:act', device, act),

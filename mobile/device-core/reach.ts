@@ -241,7 +241,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   // ---- What the window shows ------------------------------------------------------------------------------------------
 
-  state(): ReachState & { invitation?: 'waiting' } {
+  state(): ReachState & { invitation?: 'waiting'; manager?: { device: string; name: string } } {
     const me = this.identity && this.book?.get(this.identity.device)
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => ({
       device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
@@ -249,9 +249,12 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       ...(this.deviceSessions?.updateRequired(pass.device) ? { updateRequired: true } : {}),
       ...(pass.role === 'phone' ? { starts: !!pass.starts } : {})
     }))
+    // The group pins its owner locally. A remote host cannot choose where we direct a grant.
+    const manager = devices.find(peer => peer.role === 'computer' && this.book?.manages(peer.device))
     const who = this.options.account?.who()
     return {
       available: true,
+      ...(manager ? { manager: { device: manager.device, name: manager.name } } : {}),
       ...(who ? { account: { email: who.email } } : {}),
       link: this.link?.state ?? 'off',
       ...(this.link?.state === 'member' && this.link.welcome?.connection ? { connection: this.link.welcome.connection } : {}),
