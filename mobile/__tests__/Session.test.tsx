@@ -591,6 +591,35 @@ describe('reading a conversation', () => {
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
 
+  test('groups consecutive reply text and keeps progress at the conversation end only during a live turn', async () => {
+    const load = jest.fn().mockResolvedValue({ ...report, activity: [
+      { kind: 'you', id: 1, text: 'Review my draft', at: Date.now() - 65000 },
+      { kind: 'agent', id: 2, text: 'Two issues.' },
+      { kind: 'agent', id: 3, text: 'Next step' },
+      { kind: 'work', id: 4, text: '2 steps: read 2 files' },
+      { kind: 'agent', id: 5, text: 'Done.' },
+    ] });
+    let tree!: Renderer.ReactTestRenderer;
+    const count = (id: string) => tree.root.findAllByType(View).filter(node => node.props.testID === id).length;
+    const working = { ...task, state: 'working' as const };
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(element(load, { task: working })); });
+      expect(count('chat-agent')).toBe(3);
+      expect(count('reply-author')).toBe(2);
+      expect(count('turn-progress')).toBe(1);
+      expect(wordsOf(tree)).toContain('Working…');
+      expect(wordsOf(tree).flat(Infinity)).toContain('Next step');
+      await Renderer.act(() => tree.update(element(load, { task: { ...working, waitingOn: { monitors: 1, shells: 0 } } })));
+      expect(count('turn-progress')).toBe(0);
+      await Renderer.act(() => tree.update(element(load, { task: { ...working, state: 'waiting' } })));
+      expect(count('turn-progress')).toBe(0);
+      await Renderer.act(() => tree.update(element(load, { task: working, host: { ...host, online: false } })));
+      expect(count('turn-progress')).toBe(0);
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
   test('landscape shows the host status and only animates an active turn with Details closed', async () => {
     const before = { window: Dimensions.get('window'), screen: Dimensions.get('screen') };
     const landscape = { width: 852, height: 450, scale: 1, fontScale: 1 };
@@ -653,6 +682,8 @@ describe('reading a conversation', () => {
       expect(borders).toHaveLength(0);
       expect(wordsOf(tree)).toContain('Sonnet · high');
       expect(wordsOf(tree)).toContain('123 tokens');
+      expect(wordsOf(tree).flat(Infinity).filter(word => word === host.name)).toHaveLength(1);
+      expect(wordsOf(tree).flat(Infinity).join(' ')).toContain(task.folder);
       expect(wordsOf(tree).flat(Infinity)).toContain('Weekly');
       expect(tree.root.findAllByType(ScrollView)).toContain(thread);
       expect(scrollToEnd).not.toHaveBeenCalled();

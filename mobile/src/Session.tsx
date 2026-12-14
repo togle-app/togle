@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { deviceUpdateInstructions } from '../../src/shared/reach';
 import { sessionStatus } from '../../src/shared/session-status';
+import { chatClock } from '../../src/shared/chat-display';
 import {
   ChatDock,
   ChatQueue,
@@ -123,8 +124,30 @@ export function StatusPill({
   );
 }
 
+/** Keep the timer's renders local. Ticking must never refresh the report or scroll the conversation. */
+function TurnProgress({ since }: { since?: number }) {
+  const { colors, s } = useTheme();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!since) return;
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [since]);
+  return (
+    <View testID="turn-progress" style={styles.progress}>
+      <Spin on style={[styles.ring, styles.openRing, { borderColor: colors.accent }]} />
+      <Text style={s.meta}>Working…</Text>
+      {since !== undefined && since > 946684800000 && now >= since && (
+        <Text style={[s.meta, styles.duration]}>{chatClock(now - since)}</Text>
+      )}
+    </View>
+  );
+}
+
 function SessionNavigation({
   host,
+  role,
   folder,
   title,
   detailsOpen,
@@ -133,6 +156,7 @@ function SessionNavigation({
   onToggleDetails,
 }: {
   host: string;
+  role: Device['role'];
   folder?: string;
   title: string;
   detailsOpen: boolean;
@@ -175,10 +199,13 @@ function SessionNavigation({
           </Rounded>
         </>
       ) : (
-        <Text numberOfLines={1} style={[s.meta, s.grow]}>
-          {host}
-          {folder ? '  /  ' + folder : ''}
-        </Text>
+        <View style={[styles.location, s.grow]}>
+          <View style={[styles.hostChip, { backgroundColor: colors.tint }]}>
+            <Icon name={role === 'server' ? 'server' : 'laptop'} size={14} color={colors.accent} />
+            <Text numberOfLines={1} style={[s.small, styles.model, { color: colors.accent }]}>{host}</Text>
+          </View>
+          {!!folder && <Text numberOfLines={1} style={[s.meta, styles.folder]}>{folder}</Text>}
+        </View>
       )}
     </View>
   );
@@ -221,12 +248,7 @@ function SessionHeader({
       style={compact ? undefined : [styles.headerBand, { backgroundColor: colors.surface }]}
     >
       <View style={[styles.header, { paddingHorizontal: side }]}>
-        {compact ? (
-          <Text numberOfLines={1} style={s.meta}>
-            {host.name}
-            {task?.folder ? '  /  ' + task.folder : ''}
-          </Text>
-        ) : (
+        {!compact && (
           <Text accessibilityRole="header" numberOfLines={2} style={[s.h1, styles.title]}>{title}</Text>
         )}
         <View testID="session-identity" style={styles.identity}>
@@ -481,6 +503,17 @@ export function Session({
       changeSentHere(list => unplaced(list, activity, queue));
   }, [waitingSent, sentHere, changeSentHere, activity, queue]);
   const lastEntry = activity.at(-1);
+  const turnPrompt = useMemo(() => {
+    for (let i = activity.length - 1; i >= 0; i--) {
+      if (activity[i].kind === 'you' && !activity[i].queued) return activity[i];
+    }
+  }, [activity]);
+  const promptKey = turnPrompt && place + ':' + activityKey(turnPrompt);
+  const completed = useRef<string | undefined>(undefined);
+  const working = sessionStatus(task, currentSnapshot).state === 'working';
+  useEffect(() => {
+    if (currentSnapshot && !working && task?.state !== 'waiting') completed.current = promptKey;
+  }, [currentSnapshot, working, task?.state, promptKey]);
   const sessionTitle = task?.title ?? title;
   const header = (
     <SessionHeader
@@ -771,6 +804,7 @@ export function Session({
         >
           <SessionNavigation
             host={host.name}
+            role={host.role}
             folder={task?.folder}
             title={sessionTitle}
             detailsOpen={detailsOpen}
@@ -785,6 +819,7 @@ export function Session({
                 <View style={styles.hostIdentity}>
                   <Icon name={host.role === 'server' ? 'server' : 'laptop'} color={colors.muted} size={15} />
                   <Text numberOfLines={1} style={[s.small, styles.model]}>{host.name}</Text>
+                  {detailsOpen && !!task?.folder && <Text numberOfLines={1} style={[s.meta, styles.model]}> / {task.folder}</Text>}
                 </View>
               )}
             </View>
@@ -849,6 +884,9 @@ export function Session({
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
+              {active && working && !pending && !approval && !unread && !loading && (
+                <TurnProgress since={completed.current === promptKey ? undefined : turnPrompt?.at} />
+              )}
               {onCancelReply && queuedReplies.length ? (
                 <QueuedReplies replies={queuedReplies} deviceName={() => host.name} onRemove={onCancelReply} />
               ) : null}
@@ -1141,7 +1179,12 @@ const styles = StyleSheet.create({
   },
   // The room is taken back outside, so the words stay where they were.
   backFrame: { marginHorizontal: -8 },
-  title: { fontSize: 23, letterSpacing: -0.8 },
+  title: { fontSize: 21, letterSpacing: -0.55 },
+  location: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+  hostChip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '75%', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7 },
+  folder: { flex: 1 },
+  progress: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 3, paddingVertical: 12 },
+  duration: { fontVariant: ['tabular-nums'] },
   identity: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1,7 +1,8 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { splitQuote } from '../../src/shared/quote';
-import { checkTerminal, CHECK_TERMINAL, remoteDeliveryLabel } from '../../src/shared/chat-delivery';
+import { chatWorkSummary, startsReply } from '../../src/shared/chat-display';
+import { checkTerminal, remoteDeliveryLabel, terminalCheckHelp } from '../../src/shared/chat-delivery';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
@@ -142,11 +143,12 @@ function YouCard({
       testID="chat-prompt"
       style={[
         styles.prompt,
-        { backgroundColor: colors.bg, borderColor: uncertain ? colors.wait : colors.line },
+        { backgroundColor: uncertain ? colors.surface : colors.tint, borderColor: colors.line,
+          borderLeftColor: uncertain ? colors.wait : delivery === 'failed' ? colors.danger : colors.accent },
       ]}
     >
       <View style={styles.meta}>
-        <Text style={s.small}>You</Text>
+        <Text style={[s.small, { color: uncertain ? colors.wait : colors.accent }]}>You</Text>
         {!!time && <Text style={s.meta}>{time}</Text>}
         <View style={styles.receipt}>
           {delivery === 'failed' ? (
@@ -181,7 +183,7 @@ function YouCard({
       )}
       {delivery === 'failed' && (
         <>
-          {uncertain ? <Text style={[s.secondary, styles.receiptNotice, { backgroundColor: colors.amber, color: colors.ink }]}>{CHECK_TERMINAL}</Text>
+          {uncertain ? <Text style={[s.secondary, styles.receiptNotice, { backgroundColor: colors.amber, color: colors.ink }]}>{terminalCheckHelp(false)}</Text>
             : !!problem && <Text style={s.error}>{problem}</Text>}
           <View style={s.actions}>
             {!uncertain && onRetry && <Button title="Try again" onPress={onRetry} />}
@@ -193,8 +195,8 @@ function YouCard({
   );
 }
 
-const Message = memo(function HostMessage({ entry, agent, openPicture, inlinePictures }: {
-  entry: PhoneActivity; agent?: string; openPicture?: OpenPicture; inlinePictures?: InlinePictures;
+const Message = memo(function HostMessage({ entry, agent, first, openPicture, inlinePictures }: {
+  entry: PhoneActivity; agent?: string; first: boolean; openPicture?: OpenPicture; inlinePictures?: InlinePictures;
 }) {
   const { s } = useTheme();
   if (entry.kind === 'you') {
@@ -213,15 +215,14 @@ const Message = memo(function HostMessage({ entry, agent, openPicture, inlinePic
     );
   }
   if (entry.kind === 'work') {
-    // The computer sends "2 steps: read 1 file, ran 1 command".
-    const steps = /^(\d+ steps?): (.+)$/.exec(entry.text);
+    const { count, detail } = chatWorkSummary(entry.text);
     return (
       <View testID="chat-work" style={styles.work}>
         <Text style={s.secondary}>
-          {steps ? (
+          {count ? (
             <>
-              <Text style={s.semibold}>{steps[1]}</Text>
-              {' · ' + steps[2]}
+              <Text style={s.semibold}>{count}</Text>
+              {' · ' + detail}
             </>
           ) : (
             entry.text
@@ -233,8 +234,8 @@ const Message = memo(function HostMessage({ entry, agent, openPicture, inlinePic
   const time = timeOf(entry.at);
   return (
     <View testID="chat-agent" style={styles.reply}>
-      {(!!agent || !!time) && (
-        <View style={styles.author}>
+      {first && (!!agent || !!time) && (
+        <View testID="reply-author" style={styles.author}>
           {!!agent && <AgentMark agent={agent} size={19} bare />}
           {!!agent && <Text style={s.small}>{agent}</Text>}
           {!!time && <Text style={s.meta}>{time}</Text>}
@@ -290,7 +291,8 @@ const History = memo(function HostConversation({
       key: entry.id === undefined ? 'at:' + index : activityKey(entry),
       yours: entry.kind === 'you',
       moves: entry.kind !== 'you',
-      node: <Message entry={entry} agent={agent} openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
+      node: <Message entry={entry} agent={agent} first={receipts.has(index) || startsReply(activity[index - 1])}
+        openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
     });
   });
   addAnswers(activity.length);
@@ -460,7 +462,8 @@ function ThreadRows({
 const styles = StyleSheet.create({
   prompt: {
     borderWidth: 1,
-    borderRadius: 8,
+    borderLeftWidth: 3,
+    borderRadius: 10,
     gap: 4,
     paddingVertical: 9,
     paddingHorizontal: 12,

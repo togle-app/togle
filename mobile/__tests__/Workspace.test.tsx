@@ -352,7 +352,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     expect(shows('Delivery unconfirmed')).toBe(true);
     expect(shows('Try again')).toBe(false);
     expect(shows('Dismiss')).toBe(true);
-    expect(tree.root.findAllByType(Text).some(node => /Terminal.*Enter/.test(String(node.props.children)))).toBe(true);
+    expect(tree.root.findAllByType(Text).some(node => /computer with access.*Terminal.*Enter/.test(String(node.props.children)))).toBe(true);
   } finally {
     await Renderer.act(() => tree.unmount());
   }

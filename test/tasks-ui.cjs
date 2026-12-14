@@ -5219,6 +5219,27 @@ async function checkRemoteBackgroundWork(T, agent) {
   const elapsed = await ui.evaluate(`${clock}.textContent`)
   await ui.wait(`!!${clock} && ${clock}.textContent !== ${JSON.stringify(elapsed)}`)
   await ui.capture('remote-chat-working')
+  const header = await ui.evaluate(`(() => {
+    const mid = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return r.top + r.height / 2 }
+    return [Math.abs(mid('.task-status .state-chip') - mid('.task-status .view-switch')) <= 2,
+      document.querySelector('.task-header .crumb-place')?.textContent.trim(),
+      getComputedStyle(document.querySelector('.task-title h2')).fontSize]
+  })()`)
+  assert.deepEqual(header, [true, 'build-server', '15px'], 'a timestamp cannot push primary view controls off the status line')
+  assert.deepEqual(await texts(ui, '.turn .reply-author .agent-mark'), ['Claude Code'], 'one author for consecutive parts of the same reply')
+  assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.turn .task-agent .md')).fontSize"), '14px')
+  assert.equal(await ui.evaluate("getComputedStyle(document.querySelector('.turn .task-agent p')).maxWidth === 'none'"), false)
+  ui.window.setContentSize(460, 800)
+  await ui.paint()
+  assert.ok(await ui.evaluate(`(() => {
+    const host = document.querySelector('.task-header .crumb-place .crumb-words')
+    const status = document.querySelector('.task-status .state-chip').getBoundingClientRect()
+    const switcher = document.querySelector('.task-status .view-switch').getBoundingClientRect()
+    return host.scrollWidth <= host.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth && switcher.top < status.bottom
+  })()`), 'short host names and view controls still fit on a narrow window')
+  await ui.capture('remote-chat-narrow')
+  ui.window.setContentSize(1180, 850)
+  await ui.paint()
   await ui.evaluate("window.togleUITest.setReachLink('connecting')")
   await ui.wait("!!document.querySelector('.remote-connection') && !document.querySelector('.task-now')")
   assert.equal(await ui.evaluate(`${chip}.textContent.trim()`), 'Offline')
@@ -5615,6 +5636,11 @@ async function checkRemoteReplies(T, agent) {
   assert.doesNotMatch(warning, /Not sent|Try again/)
   assert.match(warning, /Open Terminal.*Dismiss/)
   await ui.capture('remote-delivery-unconfirmed')
+  assert.ok(await ui.evaluate(`(() => {
+    const bar = document.querySelector('.task-status')
+    const controls = bar.querySelector('.task-status-controls').getBoundingClientRect()
+    return Math.abs(bar.getBoundingClientRect().right - controls.right) < 2
+  })()`), 'model and freshness text never separate view controls from the right edge')
   await ui.evaluate('window.togleUITest.recordRemoteReply("Run the checks")')
   await ui.wait(delivery + '.join() === "taken,taken,taken"')
   assert.equal(await ui.evaluate("!!document.querySelector('.sent-failed')"), false)

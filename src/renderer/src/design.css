@@ -548,11 +548,15 @@ button.attach-files { width: 36px; }
    heading never more than about a third each. Narrower, the heading goes and the box keeps its third: with one pane, the
    header is the only place that says where the task is. */
 .task-title { display: flex; flex: 1 1 13rem; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; line-height: 20px; container-type: inline-size; }
-.task-title h2 { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; color: var(--ink); font: 600 13px/20px var(--font-body); text-overflow: ellipsis; white-space: nowrap; }
+.task-title h2 { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; color: var(--ink); font: 600 15px/21px var(--font-body); letter-spacing: -0.015em; text-overflow: ellipsis; white-space: nowrap; }
 .crumb { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; max-width: 30%; white-space: nowrap; }
 .crumb-place { min-width: 15px; }
+.crumb-place.remote-host { gap: 5px; padding: 2px 7px; border-radius: 7px; color: var(--togle); background: var(--togle-soft); font-size: 12px; line-height: 18px; font-weight: 600; }
+.remote-host .project-mark.device-mark { width: 13px; height: 13px; border: 0; background: transparent; color: inherit; }
+.remote-host .device-mark svg { width: 13px; height: 13px; }
 .crumb-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 360px) { .crumb-heading, .crumb-heading + .crumb-gap { display: none; } .crumb-place { flex-shrink: 0; } }
+@container (min-width: 255px) and (max-width: 360px) { .crumb-place.remote-host { max-width: 40%; } }
 .crumb .project-mark.small { margin-right: 0; }
 .crumb-gap { display: inline-grid; flex: none; place-items: center; color: color-mix(in srgb, var(--muted) 70%, transparent); }
 .crumb-gap svg { transform: rotate(-90deg); }
@@ -565,7 +569,7 @@ button.attach-files { width: 36px; }
 /* How it stands, at the start of its line, and what else runs (the shells it started) right after it. The switch between its two views is at
    the line's end, with how many files changed before it, as the design draws them: always, whatever else the line says. Without a switch, the
    files are said right after how it stands. */
-.task-status { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 4px 10px; }
+.task-status { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 4px 10px; container: task-status / inline-size; }
 .task-status .files-hint:has(+ .task-status-controls:not(:empty)) { margin-left: auto; }
 .task-status .files-hint + .task-status-controls { margin-left: 0; }
 .task-status .hint { display: inline-flex; align-items: center; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
@@ -574,13 +578,31 @@ button.attach-files { width: 36px; }
 /* Its model and effort, right after the agent's name and joined to it by a dot, as the line above joins the first hint to the name; the dot stays when
    nothing else is on the line before the switch (that rule leaves the hint before the switch alone, as it is the files changed there). The class is
    not .task-model: Settings has a section of that name (styles.css), and its border and padding would come with it. */
-.task-status .status-model { margin-left: -5px; white-space: nowrap; }
+.task-status .status-model { margin-left: -5px; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-status .status-model::before { content: '·'; }
 /* The switch between a task's two views, on the line that says how it stands. */
 .task-status-controls { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
 .task-status-controls:empty { display: none; }
 .task-status-controls .yolo-control { flex: none; width: auto; margin: 0; white-space: nowrap; }
 .task-status .view-switch { flex: none; }
+/* Keep the state and view controls together. Put freshness beside usage when the first line is busy. */
+@container task-status (max-width: 860px) {
+  .task-status .task-updated { order: 4; margin-left: auto; font-size: 11px; white-space: nowrap; }
+  .task-status:has(.task-updated) .task-agent-usage { order: 3; flex: 1 1 calc(100% - 150px); }
+}
+@container task-status (max-width: 655px) {
+  /* Start the agent and model together, on the line below the controls. */
+  .task-status:has(.task-status-controls:not(:empty))::before { content: ''; flex-basis: 100%; margin-block: -2px; order: 1; }
+  .task-status:has(.task-status-controls:not(:empty)) :is(.task-agent-name, .status-model, .monitors-hint, .shells-hint, .files-hint) { order: 1; }
+  .task-status .files-hint:has(+ .task-status-controls:not(:empty)) { margin-left: 0; }
+  .task-status .files-hint + .task-status-controls { margin-left: auto; }
+  .task-status .task-agent-usage { order: 3; }
+  .task-status:has(.task-updated) .task-agent-usage { flex-basis: 100%; }
+  .task-status .task-updated { order: 2; }
+}
+@container task-status (max-width: 435px) {
+  .task-status .task-status-controls { gap: 5px; }
+}
 .view-switch button { flex: none; padding: 3px 11px; font-size: 12px; }
 .state-chip[data-state='waiting'] { background: var(--wait-soft); color: var(--wait); }
 .state-chip[data-state='working'] { background: var(--togle-soft); color: var(--togle); }
@@ -654,7 +676,7 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 .thread-day::before, .thread-day::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .task-earlier-turns { align-self: center; margin: 0; font-size: 12px; }
 /* What the person said: a card of its own, set apart from what the agent says (its color, a bar at its left, a shadow under it).
-   The last one, what the agent works on now, is pinned at the top while its turn is in view. A long one shows its first three
+   The last one, what the agent works on now, is pinned at the top while its turn is in view. A long one shows its first four
    lines, fading out, and opens to all of it. */
 .you-row { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 12px 9px 12px; border: 1px solid color-mix(in srgb, var(--togle) 24%, var(--line)); border-left: 3px solid var(--togle); border-radius: 10px; background: var(--togle-soft); box-shadow: 0 10px 18px -12px var(--shadow); }
 .you-row.pinned { position: sticky; top: 0; container-type: scroll-state; }
@@ -663,7 +685,7 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 @container scroll-state(stuck: top) { .you-fade { opacity: 1; } }
 .you-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .you-label { color: var(--togle); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
-.task-you { min-width: 0; max-height: 3lh; overflow: hidden; color: var(--ink); line-height: 1.55; overflow-wrap: anywhere; }
+.task-you { min-width: 0; max-height: 4lh; overflow: hidden; color: var(--ink); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .task-you .md { max-width: 90ch; font: inherit; }
 .task-you .md p { white-space: pre-wrap; }
 .task-you.whole { max-height: none; }
@@ -695,7 +717,9 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 .task-agent > :first-child { margin-top: 0; }
 .task-agent > :last-child { margin-bottom: 0; }
 /* Under an answer: when it came; Copy shows when the pointer is on the turn. */
-.said-meta { display: flex; align-items: center; gap: 10px; min-height: 18px; margin-top: -4px; color: var(--muted); font-size: 11px; }
+.reply-author { display: flex; align-items: center; gap: 8px; min-height: 18px; margin: 3px 0 -6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.reply-author .said-at { font-weight: 400; }
+.reply-author .copy-text { margin-left: auto; }
 .meta-took { font-variant-numeric: tabular-nums; }
 button.copy-text { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; color: var(--muted); font-size: 11px; text-decoration: none; }
 button.copy-text:hover { color: var(--ink); }
@@ -1532,7 +1556,9 @@ body.show-surface { margin: 0; overflow: hidden; background: var(--stage); curso
 .task-agent .md, .meeting-notes .md { font-size: 13px; line-height: 1.45; }
 .task-agent .md p, .meeting-notes .md p { margin: 0 0 6px; }
 /* In a task's conversation an answer can be long: more room between its lines, and a word of code stands out from the words around it. */
-.thread .task-agent .md { line-height: 1.55; }
+.thread .task-agent .md { font-size: 14px; line-height: 1.55; }
+.thread .task-agent .md :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 88ch; }
+.thread .task-agent .md :is(pre, table) { max-width: 100%; }
 .thread .task-agent .md p { margin: 0 0 8px; }
 .thread .task-agent .md code { padding: 1px 5px; border-radius: 5px; background: var(--raised); font: 12px/1.4 var(--font-mono); }
 .thread .task-agent .md pre code { padding: 0; border-radius: 0; background: none; }

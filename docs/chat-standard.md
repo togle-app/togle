@@ -20,6 +20,14 @@ Preserve the agent's record order. A timestamp helps a person place a message, b
 
 Keep the host, session title and current status visible when space is tight. Model, usage, tools, and background details are secondary. A narrow or landscape layout can collapse details. Changing tabs, opening Terminal or expanding details should preserve the draft and reading position.
 
+The [display rules](../src/shared/chat-display.ts) are shared by Electron and React Native. Use the same hierarchy for every adapter.
+
+- **Location.** Put the remote host in a tinted label by the title. Give the state and the primary controls room before the model, folder, update time and usage. On a phone in landscape keep the host visible when Details is closed.
+- **People.** Use the accent stripe, a visible **You** label, a time and a receipt on the sender’s card. Group consecutive agent fragments under one author and time. A new prompt, an answer to a question or a work summary starts a new group. Copying a reply excludes the author, time and controls.
+- **Reading.** Use the body typeface for conversation text and monospace for code. Limit the width of prose on a large desktop. Let code, tables and pictures use the available pane. Keep step summaries quieter than replies. Let the person open more detail where available.
+- **Feedback.** Show ongoing work near the latest reply. Show elapsed time only when the current prompt provides a start time. Never start a network read for a clock tick. Honor reduced motion and pair every state color with a label.
+- **Access.** When replies are off, give the person the name of the computer and the path to change access when known. Keep the selected host through disconnects. Show the last confirmed setting and disable changes until the host can confirm them.
+
 | Status | Meaning |
 | --- | --- |
 | Working | The agent is handling a turn. Show motion only while that status is current and motion is enabled. |

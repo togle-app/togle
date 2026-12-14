@@ -2095,7 +2095,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
           {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
           {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
               A message just sent is at its end at once, with its ticks. */}
-          <Thread entries={withSent} confirmedEntries={shown} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
+          <Thread entries={withSent} confirmedEntries={shown} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
             taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} />
         </div>
         {spot && <QuoteFloat spot={spot} onQuote={() => quote(spot.text)} />}
@@ -2695,7 +2695,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         </button>
         {/* From the device to it, as for a task here: the device, the folder it works in, then its name. */}
         <div className="task-title">
-          <span className="crumb crumb-place" title={device.name}>
+          <span className="crumb crumb-place remote-host" title={device.name}>
             <span className="project-mark small device-mark" aria-hidden="true"><Icon name={device.role === 'phone' ? 'phone' : 'monitor'} size={10} /></span>
             <span className="crumb-words">{device.name}</span>
           </span>
@@ -2788,7 +2788,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       )}
       {error && <p className="error" role="alert">{error}</p>}
 
-      <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} confirmedEntries={entries}
+      <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} confirmedEntries={entries} agent={task.agent}
         state={task.turnOver ? 'idle' : task.state} active={reachable && !showTerminal} sending={sending} online={canRead}
         hasEarlier={!!report?.history?.earlier} onEarlier={loadEarlier}
         status={clockProblem || report === null ? <p className="hint" role="status">{clockProblem ?? 'Conversation unavailable.'} <button type="button" className="link" onClick={retry}>Try again</button></p>

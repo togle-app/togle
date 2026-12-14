@@ -1,13 +1,15 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState, TaskView } from '@shared/runner'
 import { Icon, type IconName } from './Icon'
+import { AgentMark } from './AgentMark'
+import { chatClock as clock, chatWorkSummary, startsReply } from '@shared/chat-display'
 import { splitQuote } from '@shared/quote'
 import { userMessageMarkdown } from '@shared/rich-text'
 import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
 import type { Delivery } from '@shared/sent-messages'
-import { checkTerminal, CHECK_TERMINAL, remoteDeliveryLabel } from '@shared/chat-delivery'
+import { checkTerminal, remoteDeliveryLabel, terminalCheckHelp } from '@shared/chat-delivery'
 import { useKeptState } from './kept'
 import { Markdown } from './Markdown'
 import { QuoteBlock } from './Quote'
@@ -176,15 +178,6 @@ function stepTime(ms: number): string | undefined {
   if (ms >= 10_000) return took(ms)
   const tenths = Math.floor(ms / 100) / 10
   return `${Number.isInteger(tenths) ? tenths : tenths.toFixed(1)}s`
-}
-
-/** A clock that runs: "0:42", "12:05", "1:02:10". */
-function clock(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  const two = (value: number): string => String(value).padStart(2, '0')
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor(seconds / 60) % 60
-  return hours ? `${hours}:${two(minutes)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
 }
 
 const sameDay = (a: number, b: number): boolean => new Date(a).toDateString() === new Date(b).toDateString()
@@ -366,13 +359,14 @@ function lookOf(entry: LogEntry, running: boolean): Look {
 
 /** A note between steps ("You allowed it."), in a row of its own. */
 function NoteRow({ text }: { text: string }): ReactNode {
+  const { count, detail } = chatWorkSummary(text)
   return (
     <div className="step-row task-note" data-kind="note">
       <div className="row-line">
         <span className="row-icon" aria-hidden="true">
           <i className="row-dot" />
         </span>
-        <span className="row-words">{text}</span>
+        <span className="row-words">{count && <><strong>{count}</strong> · </>}{detail}</span>
       </div>
     </div>
   )
@@ -701,11 +695,21 @@ function Fold({ keep, clauses, label, live = false, ticker, fresh, initiallyOpen
 }
 
 /** Something the agent said, as it wrote it. */
-function Said({ entry, fresh, remote }: { entry: LogEntry; fresh?: boolean; remote?: boolean }): ReactNode {
+function Said({ entry, fresh, remote, first, copy }: { entry: LogEntry; fresh?: boolean; remote?: boolean; first: boolean; copy?: string }): ReactNode {
+  const agent = useContext(ReplyAuthor)
   return (
-    <div className={fresh ? 'task-agent fresh' : 'task-agent'} data-quotable="" data-copy-text={entry.text}>
-      <Markdown text={entry.text} localFiles={!remote} />
-    </div>
+    <>
+      {first && (
+        <div className={copy ? 'reply-author said-meta' : 'reply-author'}>
+          <AgentMark name={agent} />
+          {realTime(entry.at) && <When at={entry.at} />}
+          {copy && <CopyButton text={copy} label="Copy the answer" />}
+        </div>
+      )}
+      <div className={fresh ? 'task-agent fresh' : 'task-agent'} data-quotable="" data-copy-text={entry.text}>
+        <Markdown text={entry.text} localFiles={!remote} />
+      </div>
+    </>
   )
 }
 
@@ -772,12 +776,18 @@ function RunView({ run, taskKey, live, fresh, flat = false }: { run: LogEntry[];
 }
 
 /** Parts as they are drawn: what the agent said in the open, each stretch of work as its line (or its rows, `flat`). */
-function PartsView({ parts, taskKey, live, isNew, flat = false, remote }: { parts: Part[]; taskKey: string; live: boolean; isNew: (id: number) => boolean; flat?: boolean; remote?: boolean }): ReactNode {
+function PartsView({ parts, taskKey, live, isNew, flat = false, remote, copy }: {
+  parts: Part[]; taskKey: string; live: boolean; isNew: (id: number) => boolean; flat?: boolean; remote?: boolean; copy?: string
+}): ReactNode {
+  // The final visible answer keeps the copy action for the full answer, including earlier fragments.
+  const last = parts.findLastIndex(part => part.said !== undefined)
+  const finalGroup = parts.findLastIndex((part, i) => i < last && !part.said) + 1
   return (
     <>
       {parts.map((part, index) =>
         part.said ? (
-          <Said key={part.key} entry={part.said} fresh={isNew(part.said.id)} remote={remote} />
+          <Said key={part.key} entry={part.said} fresh={isNew(part.said.id)} remote={remote}
+            first={startsReply(parts[index - 1]?.said)} copy={index === finalGroup ? copy : undefined} />
         ) : (
           <RunView key={part.key} run={part.run ?? []} taskKey={taskKey} live={live && index === parts.length - 1} fresh={isNew((part.run ?? [])[0]?.id ?? -1)} flat={flat} />
         )
@@ -786,15 +796,7 @@ function PartsView({ parts, taskKey, live, isNew, flat = false, remote }: { part
   )
 }
 
-/** Under an answer: when it came, and a way to copy it as the agent wrote it (shown when the pointer is on its turn). */
-function Meta({ at, text, fresh }: { at?: number; text: string; fresh?: boolean }): ReactNode {
-  return (
-    <div className={fresh ? 'said-meta fresh' : 'said-meta'}>
-      {at !== undefined && <When at={at} />}
-      <CopyButton text={text} label="Copy the answer" />
-    </div>
-  )
-}
+const ReplyAuthor = createContext('Agent')
 
 /** The pictures read so far, by task and key: a picture shown again is not asked for again. */
 const picturesRead = new Map<string, Promise<string | null>>()
@@ -970,7 +972,7 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
       )}
       {sending?.delivery === 'failed' && (
         <p className="sent-failed" role="alert">
-          <span>{uncertain ? <><strong>{remoteDeliveryLabel.unconfirmed}.</strong> {CHECK_TERMINAL}</> : `Not sent.${sending.error ? ` ${sending.error}` : ''}`}</span>
+          <span>{uncertain ? <><strong>{remoteDeliveryLabel.unconfirmed}.</strong> {terminalCheckHelp(!!sending.openTerminal)}</> : `Not sent.${sending.error ? ` ${sending.error}` : ''}`}</span>
           {uncertain && sending.openTerminal && <button type="button" className="link" onClick={sending.openTerminal}>Open Terminal</button>}
           {!uncertain && sending.retry && <button type="button" className="link" onClick={sending.retry}>Try again</button>}
           {sending.forget && <button type="button" className="link" onClick={sending.forget}>{uncertain ? 'Dismiss' : 'Remove'}</button>}
@@ -1074,10 +1076,11 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
  * timer waits for the new turn to appear. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
  * what was there when the task opened does not move.)
  */
-export function Thread({ entries, confirmedEntries, state, active = true, taskKey, known = null,
+export function Thread({ entries, confirmedEntries, agent, state, active = true, taskKey, known = null,
   stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, showEarlier = false }: {
   entries: LogEntry[]
   confirmedEntries: readonly LogEntry[]
+  agent: string
   state: TaskState
   active?: boolean
   taskKey: string
@@ -1133,6 +1136,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
     const after = turn.rest.slice(cut)
     const answer = after.filter((entry) => entry.kind === 'agent')
     const answered = !live && answer.length > 0
+    const copy = answered ? answer.map(entry => entry.text).join('\n\n') : undefined
     // How long the turn took: from what was asked to the last thing in it, by the times its agent kept.
     const ended = [...turn.rest].reverse().find((entry) => realTime(entry.at))?.at
     const time = asked !== undefined && ended !== undefined && ended - asked >= 1000 ? took(ended - asked) : undefined
@@ -1149,7 +1153,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
           </Fold>
         )
       }
-      inside.push(<PartsView key="after" parts={partsOf(after)} taskKey={taskKey} live={false} isNew={isNew} remote={remote} />)
+      inside.push(<PartsView key="after" parts={partsOf(after)} taskKey={taskKey} live={false} isNew={isNew} remote={remote} copy={copy} />)
     } else {
       const parts = partsOf(turn.rest)
       const early = parts.slice(0, Math.max(0, parts.length - PARTS_SHOWN))
@@ -1163,11 +1167,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
           </Fold>
         )
       }
-      inside.push(<PartsView key="parts" parts={parts.slice(early.length)} taskKey={taskKey} live={live && working} isNew={isNew} remote={remote} />)
-    }
-    if (answered) {
-      const end = answer[answer.length - 1]
-      inside.push(<Meta key={`meta-${end.id}`} at={realTime(end.at) ? end.at : undefined} text={answer.map((entry) => entry.text).join('\n\n')} fresh={isNew(end.id)} />)
+      inside.push(<PartsView key="parts" parts={parts.slice(early.length)} taskKey={taskKey} live={live && working} isNew={isNew} remote={remote} copy={copy} />)
     }
     blocks.push(
       <div key={turn.key} className="turn" data-turn={turn.key}>
@@ -1179,7 +1179,7 @@ export function Thread({ entries, confirmedEntries, state, active = true, taskKe
   const showWorking = working && !confirmedEntries.some((entry, index) => index > turnBegan && entry.status === 'running')
   const since = turnKey !== settledTurn.current && prompt && realTime(prompt.at) ? prompt.at : undefined
   return <StepsRun.Provider value={active && stepsRun}>
-    {blocks}
+    <ReplyAuthor.Provider value={agent}>{blocks}</ReplyAuthor.Provider>
     {showWorking && <WorkingIndicator since={since} />}
   </StepsRun.Provider>
 }
