@@ -72,9 +72,9 @@ export function codexNotification(method: string, params: unknown) {
     }
     case 'itemStarted':
     case 'itemCompleted': {
-      const { item } = codexItemReply(params)
+      const { item, turnId } = codexItemReply(params)
       if (!Object.hasOwn(codex.records.item.values.type, text(item.type))) return
-      return { kind, threadId, item }
+      return { kind, threadId, turnId: text(turnId), item }
     }
     case 'requestResolved': {
       const id = event.requestId

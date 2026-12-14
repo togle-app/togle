@@ -171,12 +171,20 @@ class CodexScreen extends TerminalTask {
 
 const NOT_ANSWERED = 'The person did not answer.'
 
+/** Keep replay protection local to one thread and bounded even for long sessions. */
+function remember(seen: Set<string>, id: string): void {
+  seen.add(id)
+  if (seen.size > 128) seen.delete(seen.values().next().value!)
+}
+
 class CodexTask extends TaskBase implements ScreenSide {
   readonly runner = 'codex' as const
   protected override readonly supportsYolo = true
   private turnId: string | null = null
-  /** The turn that ended last: its end may be heard before the answer that named it. */
-  private lastEnded: string | null = null
+  /** A live turn can start or finish while an earlier read or start is in flight. */
+  private turnRevision = 0
+  private readonly endedTurns = new Set<string>()
+  private readonly replies = new Set<string>()
   private stopped = false
   /** The turn that was running when Stop was pressed. */
   private stoppedTurn: string | null = null
@@ -309,12 +317,16 @@ class CodexTask extends TaskBase implements ScreenSide {
     // Working from now on, and before the answer: a quick turn can end before the answer to this call is read, and
     // what the app server said about it since is the later word.
     this.setBase('working')
+    const revision = this.turnRevision
     try {
       const started = codexTurnReply(await this.server.peer.request('turn/start', { threadId: this.id, input }))
-      const turnId = text(started.id) || null
-      if (turnId !== this.lastEnded) this.turnId = turnId
+      const turnId = text(started.id)
+      if (revision === this.turnRevision && turnId && !this.endedTurns.has(turnId)) {
+        this.turnId = turnId
+        this.turnRevision++
+      }
     } catch (error) {
-      this.setBase('idle')
+      if (revision === this.turnRevision && !this.stopped) this.setBase('idle')
       throw error
     }
   }
@@ -378,18 +390,24 @@ class CodexTask extends TaskBase implements ScreenSide {
 
   turnStarted(turn: Record<string, unknown>): void {
     const id = text(turn.id)
-    this.turnId = id || this.turnId
+    if (!id || this.endedTurns.has(id)) return
+    this.turnRevision++
+    this.turnId = id
     // A turn that is another one than the one Stop interrupted is new (the person typed on the screen again): the task works
     // again, and ends as any other. The turn Stop interrupted can still be told as started after Stop was pressed.
-    if (this.stopped && id && id !== this.stoppedTurn) this.stopped = false
+    if (this.stopped && id !== this.stoppedTurn) this.stopped = false
     if (!this.stopped) this.setBase('working')
   }
 
   turnCompleted(turn: Record<string, unknown>): void {
+    const id = text(turn.id)
+    if (!id || this.endedTurns.has(id)) return
+    remember(this.endedTurns, id)
+    if (this.turnId && this.turnId !== id) return
+    this.turnRevision++
     const status = text(turn.status)
     const failure = codexFormat.read.turnError(turn.error)
     const error = Object.keys(failure).length ? text(failure.message) || 'The turn failed.' : null
-    this.lastEnded = text(turn.id) || this.lastEnded
     this.turnId = null
     this.emit({ type: 'turn-ended', outcome: status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : 'completed', error })
     if (error) this.emit({ type: 'error', message: error })
@@ -406,7 +424,7 @@ class CodexTask extends TaskBase implements ScreenSide {
     }
   }
 
-  itemCompleted(item: Record<string, unknown>): void {
+  itemCompleted(item: Record<string, unknown>, turnId?: string): void {
     const id = text(item.id)
     if (item.type === 'commandExecution') {
       const command = text(item.command) || this.running.get(id) || ''
@@ -420,7 +438,13 @@ class CodexTask extends TaskBase implements ScreenSide {
       })
     } else if (item.type === 'agentMessage') {
       const message = codexReply(item)
-      if (message) this.emit({ type: 'message', text: message })
+      if (!message) return
+      if (turnId && id) {
+        const key = JSON.stringify([turnId, id])
+        if (this.replies.has(key)) return
+        remember(this.replies, key)
+      }
+      this.emit({ type: 'message', text: message })
     } else if (item.type === 'fileChange') {
       this.edits.delete(id)
       const paths = list(item.changes).map(change => text(codexFormat.read.change(change).path)).filter(Boolean)
@@ -434,10 +458,14 @@ class CodexTask extends TaskBase implements ScreenSide {
    */
   async learn(): Promise<void> {
     if (this.turnId) return
+    const revision = this.turnRevision
     const { thread } = codexThreadReply(await this.server.peer.request('thread/read', { threadId: this.id, includeTurns: true }).catch(() => ({})))
+    if (revision !== this.turnRevision) return
     const open = list(thread.turns).map(codexFormat.read.turn).reverse().find(turn => turn.status === 'inProgress')
-    if (!open) return
-    this.turnId = text(open.id) || null
+    const id = text(open?.id)
+    if (!open || !id || this.endedTurns.has(id)) return
+    this.turnId = id
+    this.turnRevision++
     for (const item of list(open.items).map(codexFormat.read.item)) if (item.status === 'inProgress') this.itemStarted(item)
   }
 
@@ -617,7 +645,7 @@ class CodexServer {
       case 'turnStarted': task.turnStarted(event.turn); break
       case 'turnCompleted': task.turnCompleted(event.turn); break
       case 'itemStarted': task.itemStarted(event.item); break
-      case 'itemCompleted': task.itemCompleted(event.item); break
+      case 'itemCompleted': task.itemCompleted(event.item, event.turnId); break
       case 'requestResolved': task.resolvedElsewhere(event.requestId); break
     }
     this.context.look()

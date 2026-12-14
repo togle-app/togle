@@ -197,6 +197,79 @@ test('a turn that ends before the answer to starting it is read leaves the task 
   }
 })
 
+test('replayed Codex updates leave the newest turn active and preserve distinct messages with the same text', { timeout: 30_000 }, async () => {
+  const backend = codex()
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok' })
+    const events = watch(task)
+    await until(() => events.some(e => e.type === 'turn-ended'), 'the setup turn to end')
+    events.length = 0
+    task.turnStarted({ id: 'first' })
+    task.turnCompleted({ id: 'first', status: 'completed' })
+    task.turnStarted({ id: 'second' })
+    task.turnCompleted({ id: 'first', status: 'failed', error: { message: 'late failure' } })
+    assert.equal(task.state, 'working')
+    task.turnStarted({ id: 'first' })
+    task.turnCompleted({ id: 'unrelated', status: 'failed', error: { message: 'unrelated failure' } })
+    assert.equal(task.state, 'working')
+    for (const id of ['a', 'a', 'b']) task.itemCompleted({ id, type: 'agentMessage', text: 'Done' }, 'second')
+    task.turnCompleted({ id: 'second', status: 'completed' })
+    task.turnStarted({ id: 'first' })
+    task.turnCompleted({ id: 'second', status: 'completed' })
+    assert.equal(task.state, 'idle')
+    assert.equal(events.filter(e => e.type === 'error').length, 0)
+    assert.equal(events.filter(e => e.type === 'turn-ended').length, 2)
+    assert.deepEqual(events.filter(e => e.type === 'message').map(e => e.text), ['Done', 'Done'])
+    task.turnStarted({ id: 'third' })
+    task.itemCompleted({ id: 'a', type: 'agentMessage', text: 'Done' }, 'third')
+    assert.equal(events.filter(e => e.type === 'message').length, 3)
+  } finally {
+    await backend.close()
+  }
+})
+
+test('a delayed Codex thread read cannot restore the commands or turn of an older session snapshot', { timeout: 30_000 }, async () => {
+  const backend = codex()
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: 'say ok' })
+    const events = watch(task)
+    await until(() => events.some(e => e.type === 'turn-ended'), 'the setup turn to end')
+    const peer = task.server.peer
+    const request = peer.request
+    const read = Promise.withResolvers()
+    const start = Promise.withResolvers()
+    const controls = []
+    peer.request = (method, args) => {
+      if (method === 'thread/read') return read.promise
+      if (method === 'turn/start' && args.input[0].text === 'Start again') return start.promise
+      controls.push([method, args.expectedTurnId])
+      return Promise.resolve({})
+    }
+    try {
+      const learning = task.learn()
+      task.turnStarted({ id: 'live' })
+      read.resolve({ thread: { turns: [{ id: 'older', status: 'inProgress', items: [
+        { id: 'old', type: 'commandExecution', command: 'checking', status: 'inProgress' }
+      ] }] } })
+      await learning
+      await task.send('One more thing')
+      assert.deepEqual(controls, [['turn/steer', 'live']])
+      assert.equal(events.filter(e => e.type === 'command').length, 0)
+      task.turnCompleted({ id: 'live', status: 'completed' })
+      const sending = task.send('Start again')
+      task.turnStarted({ id: 'newer' })
+      start.resolve({ turn: { id: 'late' } })
+      await sending
+      await task.send('Continue')
+      assert.deepEqual(controls[1], ['turn/steer', 'newer'])
+    } finally {
+      peer.request = request
+    }
+  } finally {
+    await backend.close()
+  }
+})
+
 test('a command waits as a request, shows its script, and runs once allowed', { timeout: 30_000 }, async () => {
   const backend = codex()
   try {
