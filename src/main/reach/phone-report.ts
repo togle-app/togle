@@ -109,24 +109,48 @@ function compactChatUsage(usage: PhoneUsage, session: string, requested?: string
 
 const historyBoundary = (entry: LogEntry): string => createHash('sha256').update(JSON.stringify([entry.id, entry.at, entry.kind])).digest('base64url')
 
+type ChatRow = { kind: PhoneActivity['kind']; raw: string; from: LogEntry }
+
+/** A work summary is one row, anchored to the first step for paging. Stop walking the
+ * conversation as soon as we have enough rows, even when a live log holds hours of work. */
+function* recentRows(log: LogEntry[], end: number): Generator<ChatRow, void> {
+  while (end > 0) {
+    const entry = log[end - 1]
+    if (entry.kind === 'you' || entry.kind === 'agent') {
+      yield { kind: entry.kind, raw: entry.text, from: entry }
+      end--
+      continue
+    }
+    let start = end - 1
+    while (start > 0) {
+      const { kind } = log[start - 1]
+      if (kind === 'you' || kind === 'agent') break
+      start--
+    }
+    const raw = stepsLine(log.slice(start, end))
+    if (raw) yield { kind: 'work', raw, from: log[start] }
+    end = start
+  }
+}
+
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
-function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string,
+function activity(log: LogEntry[], end: number, chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string,
   queued?: AgentQueuedPrompt[], continuation?: string): { entries: PhoneActivity[]; earlier?: string } {
-  const rows: { kind: PhoneActivity['kind']; raw: string; from: LogEntry }[] = []
   const { message: max, reply: maxReply } = chatTextLimits(chat, longReplies)
-  const item = ({ kind, raw, from }: typeof rows[number]): PhoneActivity | undefined => {
+  const item = ({ kind, raw, from }: ChatRow): PhoneActivity | undefined => {
     let attachments: ChatAttachment[] = []
     if (kind === 'you' && picture) {
-      const said = splitPictures(from.images?.some(id => id.startsWith('image:')) ? raw.replace(/\[Image #\d+\]\s*/g, '') : raw)
+      const images = from.images?.slice(0, ATTACHMENT_COUNT) ?? []
+      const said = splitPictures(images.some(id => id.startsWith('image:')) ? raw.replace(/\[Image #\d+\]\s*/g, '') : raw)
       raw = said.words
       attachments = [
-        ...(from.images ?? []).map((value, index) => ({ name: `Picture ${index + 1}`, picture: picture({ kind: 'record', value }) })),
-        ...said.files.map(value => {
+        ...images.map((value, index) => ({ name: `Picture ${index + 1}`, picture: picture({ kind: 'record', value }) })),
+        ...said.files.slice(0, ATTACHMENT_COUNT - images.length).map(value => {
           const name = attachmentName(hideSecrets(value.split(/[\\/]/).at(-1) ?? 'Attachment'))
           return { name, ...(isChatPicture(value) || isReceivedPicture(value)
             ? { picture: picture({ kind: 'file', value }) } : {}) }
         })
-      ].slice(0, ATTACHMENT_COUNT)
+      ]
     }
     const words = hideSecrets(raw.trim())
     if (!words && !attachments.length) return
@@ -143,24 +167,12 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
       } : {})
     }
   }
-  let work: LogEntry[] = []
-  const finishWork = () => {
-    const summary = stepsLine(work)
-    if (summary) rows.push({ kind: 'work', raw: summary, from: work[0] })
-    work = []
-  }
-  for (const entry of log) {
-    if (entry.kind === 'you' || entry.kind === 'agent') {
-      finishWork()
-      rows.push({ kind: entry.kind, raw: entry.text, from: entry })
-    } else work.push(entry)
-  }
-  finishWork()
+  const rows = recentRows(log, end)
   const shown: PhoneActivity[] = []
   let bytes = 0
   const limit = 115 * 1024 // Room for usage and the relay's encrypted envelope and encoding.
   const sizeOf = (entry: PhoneActivity) => Buffer.byteLength(JSON.stringify(entry)) + 1
-  const latest = rows.at(-1)
+  const latest = rows.next().value
   const reserved = queued?.length && latest ? item(latest) : undefined
   const reservedBytes = reserved ? sizeOf(reserved) : 0
   for (const input of queued?.slice(-(CHAT_PAGE_ENTRIES - 1)).reverse() ?? []) {
@@ -172,16 +184,16 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
     bytes += size
   }
   let first: LogEntry | undefined
-  let index = rows.length - 1
-  for (; index >= 0 && shown.length < CHAT_PAGE_ENTRIES; index--) {
-    const entry = rows[index] === latest && reserved ? reserved : item(rows[index])
+  let row = latest
+  for (; row && shown.length < CHAT_PAGE_ENTRIES; row = rows.next().value) {
+    const entry = row === latest && reserved ? reserved : item(row)
     if (!entry) continue
     bytes += sizeOf(entry)
     if (bytes > limit) break
     shown.push(entry)
-    first = rows[index].from
+    first = row.from
   }
-  const earlier = first && index >= 0 ? first.historyBefore ?? historyBoundary(first) :
+  const earlier = first && row ? first.historyBefore ?? historyBoundary(first) :
     continuation ?? (first && more ? first.historyBefore ?? historyBoundary(first) : undefined)
   return { entries: shown.reverse(), earlier }
 }
@@ -233,9 +245,9 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const fromFile = !!older && history?.before === older.before
   const recorded = !!history?.entries.length || !!history?.earlier || fromFile
   const log = recorded && history ? history.entries : detail.log
-  const boundary = older && !fromFile ? log.findIndex(entry => historyBoundary(entry) === older.before) : log.length
+  const boundary = older && !fromFile ? log.findLastIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
-  const page = activity(older ? log.slice(0, boundary) : log, query.view === 'chat', !older && history?.more === true,
+  const page = activity(log, boundary, query.view === 'chat', !older && history?.more === true,
     query.longReplies === true, picture, task.mine && !older && query.view === 'chat' ? history?.queued : undefined,
     !older || fromFile ? history?.earlier : undefined)
   // Hash the rendered rows so edits to a message with the same ID are included in the refresh.

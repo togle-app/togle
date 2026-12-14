@@ -46,16 +46,67 @@ const readers = {
   ] })
 }
 
-async function remote(runner, entries, desktop = false) {
+function sharedSession(runner, entries) {
   const task = { key: runner + ':a', id: 'a', runner, agent: runner, title: 'Review', folder: root, state: 'idle', mine: true, commandsRunning: false, pending: [], updatedAt: at }
   const source = { detail: async () => ({ task, log: [] }), history: async () => ({ entries }), model: async () => null,
     usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] }
   const query = { kind: 'session', task: task.key, view: 'chat', since: null, longReplies: true, pictures: true }
-  const { report } = await T.phoneReport(source, [task], query, false, false, false, desktop, [], () => 'p'.repeat(43))
+  return { task, source, query }
+}
+
+async function remote(runner, entries, desktop = false, picture = () => 'p'.repeat(43)) {
+  const { task, source, query } = sharedSession(runner, entries)
+  const { report } = await T.phoneReport(source, [task], query, false, false, false, desktop, [], picture)
   const decoded = desktop ? T.decodeSessionReport(report, task.key, null) : T.decodePhoneReport(report, query, null)
   assert.ok(decoded, `valid ${desktop ? 'desktop' : 'phone'} Chat report`)
   return decoded.activity
 }
+
+test('showing the latest Chat page never visits older turns or splits a work summary', async () => {
+  const rows = Array.from({ length: 4000 }, (_, id) => ({
+    id, at: at + id, kind: ['you', 'command', 'command', 'agent'][id % 4], text: String(id)
+  }))
+  let oldReads = 0
+  const log = new Proxy(rows, { get(target, key) {
+    if (typeof key === 'string' && /^\d+$/.test(key) && Number(key) < rows.length - 40) ++oldReads
+    return Reflect.get(target, key)
+  } })
+  for (const desktop of [false, true]) {
+    const page = await remote('claude', log, desktop)
+    assert.equal(page.length, 24)
+    assert.equal(page[0].id, 3968)
+    assert.equal(page[1].id, 3969)
+    assert.equal(page.at(-2).text, '2 steps: ran 2 commands')
+    assert.equal(page.at(-1).id, 3999)
+    assert.equal(oldReads, 0)
+  }
+})
+
+test('a Chat message registers only its visible pictures with the host', async () => {
+  const images = Array.from({ length: 100 }, (_, n) => 'image:7#' + n)
+  const registered = []
+  const page = await remote('claude', [{ id: 7, at, kind: 'you', text: '', images }], false, source => {
+    registered.push(source.value)
+    return 'p'.repeat(43)
+  })
+  assert.equal(page[0].attachments.length, 8)
+  assert.deepEqual(registered, images.slice(0, 8))
+})
+
+test('Show earlier looks near the latest page even when new messages arrive', async () => {
+  const rows = Array.from({ length: 4000 }, (_, id) => ({ id, at: at + id, kind: 'agent', text: String(id) }))
+  let reads = 0
+  const first = rows[0]
+  Object.defineProperty(rows, 0, { get() { ++reads; return first } })
+  const { task, source, query } = sharedSession('codex', rows)
+  const { report: { history } } = await T.phoneReport(source, [task], query)
+  const older = { session: history.session, recorded: true, before: history.earlier }
+  rows.push({ id: 4000, at: at + 4000, kind: 'agent', text: 'new' })
+  const { report } = await T.phoneReport(source, [task], { ...query, older })
+  assert.equal(report.activity[0].id, 3952)
+  assert.equal(report.activity.at(-1).id, 3975)
+  assert.equal(reads, 0)
+})
 
 for (const [runner, read] of Object.entries(readers)) {
   test(`${runner} keeps plain answers and ordered visible blocks for local and remote Chat`, async () => {
