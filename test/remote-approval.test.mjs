@@ -20,12 +20,19 @@ test('remote decisions require the entire readable command, folder or file list 
   for (const changed of [
     { raw: 'npm\u200b test' }, { raw: 'npm \u202etest' }, { raw: '••••' },
     { raw: 'x'.repeat(8001) }, { raw: '' }, { folder: '/demo\n/other' },
-    { kind: 'edit', files: ['one\ntwo'] }, { kind: 'edit', files: ['a', ''] },
+    { kind: 'edit', raw: undefined, files: ['one\ntwo'] }, { kind: 'edit', raw: undefined, files: ['a', ''] },
+    { files: ['conflicting'] }, { kind: 'edit', files: ['ambiguous'] }, { danger: 'x'.repeat(1001) },
   ]) {
     const { phone, desktop } = offers({ ...prompt, ...changed })
     assert.equal(desktop.approval, undefined)
     assert.equal(phone, undefined)
   }
+  const edit = offers({ ...prompt, kind: 'edit', command: undefined, raw: undefined, files: ['one', 'two'] })
+  assert.deepEqual(edit.phone.files, ['one', 'two'])
+  assert.equal(edit.desktop.approval, edit.phone.approval)
+  const warning = offers({ ...prompt, raw: 'npm test\nnpm run lint', danger: 'This modifies the project.' })
+  assert.notEqual(warning.desktop.approval, visible.desktop.approval)
+  assert.equal(warning.desktop.approval, warning.phone.approval)
 })
 
 test('a connector has the same identity and complete arguments on phone and desktop', () => {

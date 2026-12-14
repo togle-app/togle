@@ -21,11 +21,13 @@ export function reviewableConnector(name?: string): name is string {
 
 /** Apply the same rules before issuing a decision token and before offering it to a person.
  * A recognizable name without its arguments is only a preview. */
-export function reviewDetails({ kind, folder, command, connector, files }: Omit<RemoteRequest, 'id'>) {
+export function reviewDetails({ kind, folder, command, connector, files, danger }: Omit<RemoteRequest, 'id'>) {
   if (!readable(folder, 1_000)) return
-  if (kind === 'edit' && !connector && Array.isArray(files) && files.length && files.length <= 20 &&
-      files.every(file => readable(file, 400))) return { files }
-  if (kind !== 'command' || !reviewableCommand(command)) return
+  if (danger !== undefined && !readable(danger, 1_000)) return
+  const warning = danger ? { danger } : {}
+  if (kind === 'edit' && command === undefined && connector === undefined && Array.isArray(files) &&
+      files.length && files.length <= 20 && files.every(file => readable(file, 400))) return { files, ...warning }
+  if (kind !== 'command' || files !== undefined || !reviewableCommand(command)) return
   if (connector !== undefined) {
     if (!reviewableConnector(connector) || !command.startsWith(connector + '\n')) return
     try {
@@ -33,12 +35,19 @@ export function reviewDetails({ kind, folder, command, connector, files }: Omit<
       if (!args || typeof args !== 'object' || Array.isArray(args)) return
     } catch { return }
   }
-  return { command }
+  return { command, ...(connector ? { connector } : {}), ...warning }
+}
+
+/** Project only the fields the user reviewed. Keep the same bounds on the host and on every client. */
+export function readApproval(request: RemoteRequest): RemoteRequest | undefined {
+  const { id, kind, folder, approval } = request
+  if (typeof id !== 'string' || !id.trim() || typeof approval !== 'string' || !/^[\w-]{43}$/.test(approval)) return
+  const details = reviewDetails(request)
+  if (details) return { id, kind, folder, approval, ...details }
 }
 
 export function canReviewApproval(request: RemoteRequest): boolean {
-  return typeof request.id === 'string' && !!request.id.trim() && typeof request.approval === 'string' &&
-    /^[\w-]{43}$/.test(request.approval) && !!reviewDetails(request)
+  return !!readApproval(request)
 }
 
 export type ApprovalChoice = 'allow-once' | 'refuse-approval'

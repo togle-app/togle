@@ -3,7 +3,7 @@
 // Text that looks like a key or a password is hidden in the rest. Long output and the conversation stay on the computer.
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRequest, type SessionYolo, type TaskView } from '@shared/runner'
+import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRequest, type SessionYolo, type TaskView, type ViewRequest } from '@shared/runner'
 import type { RemoteTask, RemoteTaskGroup } from '@shared/reach'
 import type { TaskReport } from '@shared/task-changes'
 import { hideCommandSecrets, hideSecrets } from '@shared/secret-redaction'
@@ -20,13 +20,13 @@ type DeviceScope = { device: string; revision: number }
 type TerminalControls = DeviceScope & { approve: boolean; yolo: boolean }
 
 /** Share an approval only when the whole command or file list can be reviewed. */
-export function remoteApproval(request: PendingRequest, task: string, { device, revision }: DeviceScope) {
-  const { remoteApprovalId, folder, raw, files, connector, kind } = request
+export function remoteApproval(request: ViewRequest, task: string, { device, revision }: DeviceScope) {
+  const { remoteApprovalId, folder, raw, files, connector, kind, danger } = request
   if (!remoteApprovalId) return
-  const details = reviewDetails({ kind, folder, command: raw, connector, files })
+  const details = reviewDetails({ kind, folder, command: raw, connector, files, danger })
   if (!details) return
   const approval = createHash('sha256').update(JSON.stringify([device, revision, task, request.id, remoteApprovalId, request.kind, folder, details])).digest('base64url')
-  return { ...details, ...(connector ? { connector } : {}), folder, approval }
+  return { ...details, folder, approval }
 }
 
 /** Bind a mode change to this session’s current setting and this desktop’s grant. */
@@ -124,7 +124,7 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
     const approvals = scope && task.state === 'waiting' && canMessageFromPhone(task)
       ? task.pending.flatMap(request => {
         const review = remoteApproval(request, task.key, scope)
-        return review ? [{ id: request.id, kind: request.kind, ...review, ...(request.danger ? { danger: hideSecrets(request.danger) } : {}) }] : []
+        return review ? [{ id: request.id, kind: request.kind, ...review }] : []
       }) : []
     return {
       key: task.key,

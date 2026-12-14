@@ -1,6 +1,7 @@
 import type { PhoneChatAction, Request, Task } from '../src/device-client'
 import { canReopenChat, chatContinueToken } from '../../src/shared/reach'
-import { isTaskList, readBackgroundWait } from '../../src/shared/task-summaries'
+import { canReviewApproval, readApproval } from '../../src/shared/remote-approval'
+import { isRemoteRequest, isTaskList, readBackgroundWait } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
 
@@ -16,15 +17,8 @@ function request(value: unknown): Request[] {
   if (!record(value) || !id(value.id)) return []
   const kind = value.kind
   if (kind === 'command' || kind === 'edit') {
-    if (typeof value.approval !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.approval) ||
-        !text(value.folder, 1000) || !value.folder.trim()) return [{ id: value.id, kind }]
-    const details = kind === 'command' && text(value.command, 8000) && value.command.trim() ? { command: value.command }
-      : kind === 'edit' && Array.isArray(value.files) && value.files.length > 0 && value.files.length <= 20 &&
-        value.files.every(file => text(file, 400) && file.trim()) ? { files: value.files }
-      : undefined
-    if (!details) return [{ id: value.id, kind }]
-    return [{ id: value.id, kind, ...details, folder: value.folder, approval: value.approval,
-      ...(text(value.danger, 1000) ? { danger: value.danger } : {}) }]
+    const approval = isRemoteRequest(value) ? readApproval(value) : undefined
+    return [approval ?? { id: value.id, kind }]
   }
   if (kind !== 'question' || !text(value.question, 1000) || !value.question.trim() ||
     !Array.isArray(value.choices) || !value.choices.length || value.choices.length > 10 ||
@@ -72,7 +66,7 @@ export function canUsePhoneChat(task: Task | undefined, action: PhoneChatAction)
   if (action.what === 'take-over') return canReopenChat(task) && task.canRead === true && !!action.token && chatContinueToken(task.handoff) === action.token
   if (action.what === 'allow-once' || action.what === 'refuse-approval') {
     return task.mine && task.canSend === true && task.state === 'waiting' &&
-      task.pending.some(request => request.id === action.request && request.approval === action.token)
+      task.pending.some(request => request.id === action.request && request.approval === action.token && canReviewApproval(request))
   }
   return task.mine && task.canSend === true && (action.what !== 'stop' || task.canStop === true)
 }

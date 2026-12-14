@@ -4,7 +4,7 @@ import { readChatPicture } from '../../src/shared/attachment-read';
 import { readDeviceNote } from '../../src/shared/device-note';
 import { Bytes } from '../device-core/bytes.mjs';
 import { createPhoneClient } from '../device-core/native-client.mjs';
-import { readTaskSummaries } from '../device-core/task-summaries';
+import { canUsePhoneChat, readTaskSummaries } from '../device-core/task-summaries';
 import { taskReportToken } from '../../src/shared/task-changes';
 
 let mockReach;
@@ -211,6 +211,30 @@ test('a phone keeps valid rows and exposes only bounded, unambiguous session and
   expect(summaries[0]).not.toHaveProperty('extra');
   expect(summaries[1]).toMatchObject({ pending: [], updatedAt: 0 });
   expect(summaries[1]).not.toHaveProperty('canSend');
+});
+
+test('the phone keeps connector identity through task decoding and cannot act on incomplete or conflicting details', () => {
+  const connector = 'mcp__example__listReports';
+  const request = { id: 'call', kind: 'command', folder: '/demo', connector, approval: 'a'.repeat(43),
+    command: connector + '\n{"view":"weekly"}' };
+  const summary = data => readTaskSummaries([{ ...task, canSend: true, pending: [data] }])[0];
+  const action = { what: 'allow-once', request: request.id, token: request.approval };
+  const shown = summary({ ...request, extra: 'ignore' });
+  expect(shown.pending).toEqual([request]);
+  expect(canUsePhoneChat(shown, action)).toBe(true);
+  expect(canUsePhoneChat(shown, { ...action, token: 'b'.repeat(43) })).toBe(false);
+  for (const changed of [
+    { command: connector + '\n{' }, { command: 'npm test' }, { connector: 'other' },
+    { command: 'npm\u200b test', connector: undefined }, { folder: '/path\n/other' },
+    { files: ['unexpected'] }, { kind: 'edit', files: ['file'], connector: undefined },
+    { danger: 'x'.repeat(1001) },
+  ]) {
+    const data = { ...request, ...changed };
+    const filtered = summary(data);
+    expect(filtered.pending).toEqual([{ id: request.id, kind: data.kind }]);
+    expect(canUsePhoneChat(filtered, action)).toBe(false);
+    expect(canUsePhoneChat({ ...shown, pending: [data] }, action)).toBe(false);
+  }
 });
 
 test('device capabilities follow the current relay and signed host snapshot, including legacy choice-only computers', async () => {

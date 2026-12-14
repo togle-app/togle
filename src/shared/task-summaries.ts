@@ -34,7 +34,7 @@ export function isTaskStatusChange(value: unknown): value is TaskStatusChange {
     Object.prototype.hasOwnProperty.call(statusFields, name) && statusFields[name as keyof typeof statusFields](field))
 }
 
-function request(value: unknown): value is RemoteRequest {
+export function isRemoteRequest(value: unknown): value is RemoteRequest {
   if (!record(value) || !taskKey(value.id)) return false
   const { kind, files, choices, connector, command } = value
   return (kind === 'command' || kind === 'edit' || kind === 'question') &&
@@ -69,7 +69,7 @@ function task(value: unknown): value is RemoteTask {
   const { pending, setup, yolo } = value
   return [value.title, value.agent, value.folder, value.line].every(text) &&
     typeof value.mine === 'boolean' && typeof value.commandsRunning === 'boolean' &&
-    Array.isArray(pending) && pending.every(request) && new Set(pending.map(item => item.id)).size === pending.length &&
+    Array.isArray(pending) && pending.every(isRemoteRequest) && new Set(pending.map(item => item.id)).size === pending.length &&
     (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&
     (value.waitingFor === undefined || text(value.waitingFor)) && background(value.monitors) && background(value.shells) &&
     (value.waitingOn === undefined || !!readBackgroundWait(value.waitingOn)) &&
