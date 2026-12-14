@@ -3754,13 +3754,20 @@ async function checkViewsKept(T, agent) {
   assert.equal(await ui.evaluate("document.querySelectorAll('.task-terminal .xterm-rows').length"), 1, 'the screen was not drawn a second time')
   await view('Chat')
   await same('Chat is as it was after a look at the screen, and the screen is where it was', true)
-  // Another task and back.
+  // Another task and back: Chat opens at the latest message, and the folds, the request, the checklist and the words typed are as they were.
   await ui.task('Rebuild the pricing page')
   await ui.wait("document.querySelector('.task-title h2')?.textContent==='Rebuild the pricing page'")
   await ui.task('Views kept')
   await ui.wait("document.querySelector('.task-title h2')?.textContent==='Views kept'")
   await sleep(500)
-  await same('the task is as it was after another task was shown')
+  const back = await measure()
+  assert.deepEqual({ ...back, scroll: null, screen: null }, { ...left, scroll: null, screen: null }, 'the task is as it was after another task was shown')
+  assert.ok(await ui.evaluate("(()=>{const l=document.querySelector('.task-log');return l.scrollHeight-l.clientHeight-l.scrollTop<=2})()"),
+    'selecting the task again opens its latest message')
+  // Read higher up again, to where it was: another place keeps that.
+  await ui.evaluate(`(()=>{const l=document.querySelector('.task-log');l.scrollTop=${left.scroll};l.dispatchEvent(new Event('scroll',{bubbles:true}))})()`)
+  await ui.paint(); await sleep(300)
+  await same('Chat is read higher up again')
   // Another place and back.
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait("!document.querySelector('.tasks')")
