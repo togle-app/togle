@@ -84,7 +84,7 @@ export function Agents({
     : online
     ? online + ' of ' + devices.length + ' devices online'
     : many(devices.length, 'paired device');
-  const counts = sessionFilterCounts(devices.flatMap(host => host.tasks), now);
+  const counts = sessionFilterCounts(devices, now);
   const ordered = [...devices].sort(
     (a, b) =>
       Number(b.tasks.length > 0) - Number(a.tasks.length > 0) ||
@@ -101,7 +101,7 @@ export function Agents({
       tasks:
         visibleFilter === 'all'
           ? device.tasks
-          : device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now)),
+          : device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now, device.online)),
     }))
     .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired || canLoadEarlier(entry.device));
   const rows: (typeof shown)[] = [];

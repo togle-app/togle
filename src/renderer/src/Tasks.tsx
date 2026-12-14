@@ -216,24 +216,20 @@ function useRemoteTasks(member: boolean | undefined): DeviceTasks[] | undefined 
 
 // ---- How the list is organized: by project, then by what the work is about, then by where each task stands ----
 
-/** It finished (or stopped by an error) and the person has not had it on screen since. */
-/** The mark in a chip that says how a task stands, the same as its words (what needs you is said by the panel itself). */
-const chipMark = (state: TaskView['state'], schedule?: string): MarkKind => (state === 'idle' ? (schedule ? 'resting' : 'done') : state)
+/** The mark in the list and the open conversation follows the displayed status. */
+const chipMark = (state: ReturnType<typeof sessionStatus>['state'], schedule?: string): MarkKind =>
+  state === 'idle' ? (schedule ? 'resting' : 'done') : state
 
 type TaskStatus = Pick<TaskView, 'state' | 'setup' | 'signedOut' | 'schedule'> & Pick<RemoteTask, 'monitors' | 'shells' | 'turnOver'>
 const backgroundLabels = (items: TaskStatus['monitors']): string[] =>
   Array.isArray(items) ? items.flatMap(item => typeof item?.label === 'string' ? [item.label] : []) : []
-const markOf = (task: TaskStatus): MarkKind => {
-  const { state } = sessionStatus(task)
-  return state === 'watching' ? state : chipMark(state, task.schedule)
-}
 
 function TaskStateChip({ task, lastReported = false }: { task: TaskStatus; lastReported?: boolean }) {
   const { state, label } = sessionStatus(task, !lastReported)
   const details = state === 'watching' ? [...backgroundLabels(task.monitors), ...backgroundLabels(task.shells)] : []
   if (lastReported) details.push(`Last reported by the host · ${sessionStatus(task).label}`)
   return <span className="state-chip" data-state={state} title={details.length ? details.join('\n') : undefined}>
-    <StateMark kind={lastReported ? 'stopped' : markOf(task)} still={state !== 'working'} />{label}
+    <StateMark kind={chipMark(state, task.schedule)} still={state !== 'working'} />{label}
   </span>
 }
 
@@ -733,6 +729,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   const activeTasks = tasks.filter(task => !visibility[task.key])
   const activeDevices = remote.map(device => ({
     ...device,
+    online: remoteConnected && device.online,
     tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)])
   }))
   const visibleFilter = activeTasks.length || activeDevices.some(device => device.tasks.length) ? filter : 'all'
@@ -742,12 +739,12 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
     ...device,
     tasks: device.tasks.filter(task => matchesSession(query, task.title, task.agent))
   })) : activeDevices
-  const filterCounts = sessionFilterCounts([...searchedLocal, ...searchedDevices.flatMap(device => device.tasks)], now)
+  const filterCounts = sessionFilterCounts([{ online: true, tasks: searchedLocal }, ...searchedDevices], now)
   const localMatches = filtering ? searchedLocal.filter(task => matchesSessionFilter(task, visibleFilter, now)) : []
   const canLoadEarlier = (device: DeviceTasks) => remoteConnected && device.online && !!device.sessionCatalog?.more
   const displayedDevices = filtering ? searchedDevices.map(device => ({
     ...device,
-    tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now))
+    tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now, device.online))
   })).filter(device => device.tasks.length || device.updateRequired || canLoadEarlier(device))
     : activeDevices
   const noMatches = filtering && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
@@ -1222,6 +1219,7 @@ const takesOver = (task: TaskView): boolean => !task.mine && !!task.pid && task.
 
 interface RowProps {
   task: TaskView | RemoteTask
+  online?: boolean
   now: number
   old?: boolean
   selected: boolean
@@ -1237,7 +1235,7 @@ interface RowProps {
   onMenu?: (at: Point) => void
 }
 
-function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onTakeOver, onDragStart, onDragEnd, onPreview, onMenu }: RowProps) {
+function TaskRow({ task, online = true, now, old, selected, withFolder, dragging, onSelect, onTakeOver, onDragStart, onDragEnd, onPreview, onMenu }: RowProps) {
   const canPreview = !selected && !!onPreview
   const preview = useRef(onPreview)
   preview.current = canPreview ? onPreview : undefined
@@ -1254,23 +1252,25 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
   const local = 'runner' in task ? task : undefined
   const stoppedHere = task.mine && !task.terminal && (task.state === 'stopped' || task.state === 'failed')
   const elsewhere = !task.mine && !!(local ? local.pid : task.terminal)
-  // One line, as the design has it: the agent, where it works, and how it stands. A task in a terminal says so. Stopped
-  // and waiting for a reply, it says why; idle for a long time, it says since when.
-  const standing = elsewhere ? '' : stoppedHere ? (local?.signedOut ? `signed out${local.fix ? ` · sign in with ${local.fix}` : ''}` : task.state === 'failed' ? `stopped by an error${task.line ? ': ' + task.line : ''}` : local?.screen ? 'stopped · open it to go on' : 'stopped · reply to go on') : task.state === 'waiting' ? (task.waitingFor && !task.pending.length ? 'waiting on its screen' : 'waiting') : task.state === 'working' ? 'working' : task.state === 'failed' ? 'stopped by an error' : task.state === 'stopped' ? 'stopped' : old ? `idle · ${ago(task.updatedAt, now)}` : 'idle'
-  // A command it started still runs in the background: said after how it stands, as Claude Code's own screen says it.
-  const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
-  // A monitor it started still watches (the CI runs it waits on, say): it goes on by itself when there is something, so it is working, and the row says what for.
-  const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
-  // A monitor or shell can continue after the agent finishes the turn.
-  const wait = waitingOnBackground(task)
-  const detail = wait && !elsewhere && !stoppedHere
-    ? sessionStatus(task).label.toLowerCase()
-    : [standing, monitors && !elsewhere && !stoppedHere ? `${monitors} active` : '', shells && !elsewhere && !stoppedHere ? `${shells} running` : ''].filter(Boolean).join(' · ')
+  const { state, label } = sessionStatus(task, online)
+  const detail = (): string => {
+    const status = label.toLowerCase()
+    if (!online || state === 'watching') return status
+    if (local?.signedOut) return local.fix ? `signed out · sign in with ${local.fix}` : status
+    if (local?.setup) return status
+    if (state === 'failed') return stoppedHere && task.line ? `stopped by an error: ${task.line}` : 'stopped by an error'
+    if (stoppedHere) return local?.screen ? 'stopped · open it to go on' : 'stopped · reply to go on'
+    const standing = state === 'waiting' && task.waitingFor && !task.pending.length ? 'waiting on its screen'
+      : state === 'idle' && old ? `idle · ${ago(task.updatedAt, now)}` : status
+    const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
+    const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
+    return [standing, monitors && `${monitors} active`, shells && `${shells} running`].filter(Boolean).join(' · ')
+  }
   // A scheduled job's row is the job: its schedule, when it runs next (or that it runs now), and its last run when that failed.
   const job = local?.schedule ? [task.state === 'failed' ? 'last run failed' : '', local.schedule, task.state === 'working' ? 'running now' : local.nextRun ? `next ${nextTime(local.nextRun, now)}` : ''].filter(Boolean).join(' · ') : ''
   // Its project is the heading over it, so the line leaves out the folder, unless the person moved it to another group. The agent
   // is its mark (its name is the tooltip), first in the line.
-  const line = job || (elsewhere ? 'terminal' : [withFolder ? baseName(projectFolderOf(task.folder)) : '', detail].filter(Boolean).join(' · '))
+  const line = job || (online && elsewhere ? 'terminal' : [withFolder ? baseName(projectFolderOf(task.folder)) : '', detail()].filter(Boolean).join(' · '))
   const fresh = local && isFresh(local)
   const time = task.updatedAt > 0 && task.updatedAt < 8.64e15 ? new Date(task.updatedAt) : undefined
   return (
@@ -1287,13 +1287,13 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
         onMenu(event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.left + 24, y: box.bottom - 4 })
       })}
     >
-      <button className={`task-row ${selected ? 'selected' : ''} ${onTakeOver ? 'with-action' : ''}`} data-state={task.state} data-needs={needsYou(task) ? 'you' : undefined}
+      <button className={`task-row ${selected ? 'selected' : ''} ${onTakeOver ? 'with-action' : ''}`} data-state={state} data-needs={state === 'waiting' ? 'you' : undefined}
         aria-current={selected ? 'true' : undefined}
         onClick={canPreview ? () => { cancelPreview(); onSelect() } : onSelect}
         onFocus={canPreview ? schedulePreview : undefined} onBlur={canPreview ? cancelPreview : undefined}
         onPointerEnter={canPreview ? event => { if (event.buttons === 0) schedulePreview() } : undefined}
         onPointerLeave={canPreview ? cancelPreview : undefined} onPointerCancel={canPreview ? cancelPreview : undefined}>
-        <StateMark kind={markOf(task)} />
+        <StateMark kind={chipMark(state, local?.schedule)} />
         <span className="task-copy">
           <strong>{task.title}</strong>
           <span>
@@ -1301,7 +1301,7 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
             {/* Finished, and not opened since: new until it has been on screen. */}
             {fresh && <span className="task-new"> · new</span>}
           </span>
-          {!job && !elsewhere && !old && task.state === 'idle' && time && <time className="task-row-age" dateTime={time.toISOString()}
+          {!job && !elsewhere && !old && state === 'idle' && time && <time className="task-row-age" dateTime={time.toISOString()}
             title={`Last updated ${time.toLocaleString()}`}>{ago(task.updatedAt, now)}</time>}
         </span>
       </button>
@@ -2399,9 +2399,9 @@ function RemoteDeviceGroups({ device, now, selected, connected, filtering, folde
   const status = device.updateRequired ? 'Update required' : reachable ? (device.canAct === false ? 'Online · View only' : 'Online')
     : !device.at || offline && connected ? 'Offline' : 'Reconnecting'
   const row = (task: RemoteTask, withFolder: boolean) => (
-    <TaskRow key={task.key} task={task} now={now} selected={remoteKey(device.device, task.key) === selected}
+    <TaskRow key={task.key} task={task} now={now} online={reachable} selected={remoteKey(device.device, task.key) === selected}
       withFolder={withFolder} onSelect={() => select(remoteKey(device.device, task.key))}
-      onPreview={connected ? () => warmSharedConversation(device, task) : undefined}
+      onPreview={reachable ? () => warmSharedConversation(device, task) : undefined}
       onMenu={canArrange ? at => setMenu({ at, task: task.key }) : undefined} />
   )
   const choose = (event: ReactMouseEvent, target: { group?: string; task?: string }): void => {
@@ -2441,7 +2441,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, filtering, folde
             const collapsed = folded.has(key)
             const hasOpen = collapsed && group.rows.some(task => remoteKey(device.device, task.key) === selected)
             const where = group.where ?? (group.kind === 'project' ? device.start?.folder || 'Shared folder' : '')
-            return <TaskGroupCard key={group.id} group={{ ...group, key, where, folder: group.startIn || '', counts: countsOf(group.rows) }}
+            return <TaskGroupCard key={group.id} group={{ ...group, key, where, folder: group.startIn || '', counts: countsOf(reachable ? group.rows : []) }}
               folded={collapsed} hasOpen={hasOpen} onFold={() => toggleFold(key)}
               onMenu={!canArrange || group.id.startsWith('older:') ? undefined : event => choose(event, { group: group.id })}
               start={device.start && group.startIn ? { disabled: !canStart, label: `New task in ${group.name} on ${device.name}`, run: () => newTask(group.id) } : undefined}>
@@ -2531,14 +2531,14 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const attached = useAttached(key, true)
   const attachFiles = (files: File[]): void => { void attached.attach(files).then(problem => setError(problem ?? '')) }
   const talkKey = useHotkeys().find(item => item.id === 'dictate')?.keys || 'F9'
-  const running = hasActiveTurn(task)
   const reachable = connected && device.online
+  const running = reachable && hasActiveTurn(task)
   const offline = useOfflineAfter(reachable)
   const here = task.mine && !task.terminal
-  const canAct = connected && device.online && device.canAct !== false && here
+  const canAct = reachable && device.canAct !== false && here
   const terminalHistory = !task.mine && task.canRead === true
   const shared = sharesConversation(device, task)
-  const canRead = connected && shared && device.online
+  const canRead = reachable && shared
   const canCompose = !device.updateRequired && shared && here && device.canAct === true && task.canSend === true
   const queueBeforeSend = !reachable || queued?.some(reply => reply.state !== 'failed') === true
   const canSend = canRead && canCompose && queued !== null && !queueBeforeSend
@@ -2553,10 +2553,17 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const openedTerminal = useRef(false)
   openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
   const handoff = desktopHandoff(device, task)
-  const takeOverToken = handoff?.token
+  const takeOverToken = reachable ? handoff?.token : undefined
   const folderReview = handoff?.reviewClaudeFolder && reviewToken === takeOverToken ? reviewToken : undefined
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
-  const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task, shared, connected && device.online,
+  // The host may have changed turns while away. Require a fresh review before interrupting work.
+  useEffect(() => {
+    if (!reachable) {
+      setConfirmHandoff(undefined)
+      setReviewToken(undefined)
+    }
+  }, [reachable])
+  const { report, clockProblem, retry, loadEarlier } = useSharedConversation(device.device, task, shared, reachable,
     !showTerminal, confirmation?.id, device.chatFollow === true)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
@@ -2597,7 +2604,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   }, [entries, recorded, setSent])
 
   async function perform(action: RemoteControl): Promise<void> {
-    if ((action.what === 'take-over' ? !takeOverToken : !canAct) || busy || inFlight.current) return
+    if ((action.what === 'take-over' ? !takeOverToken || action.token !== takeOverToken : !canAct) || busy || inFlight.current) return
     inFlight.current = true
     setBusy(action)
     setError('')
@@ -2714,7 +2721,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           {here && running && !canCompose && task.canStop !== false && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'stop', task: task.key })}>
             {busy?.what === 'stop' ? 'Stopping…' : 'Stop'}
           </button>}
-          {here && task.commandsRunning && task.state === 'stopped' && task.canEndCommands !== false && (
+          {reachable && here && task.commandsRunning && task.state === 'stopped' && task.canEndCommands !== false && (
             <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'end-commands', task: task.key })} title="Stop ended the agent's turn. The command it started is still running.">
               {busy?.what === 'end-commands' ? 'Ending command…' : 'End the running command'}
             </button>
@@ -2744,7 +2751,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         request={withSent.findLast(entry => entry.kind === 'you')?.text}
         onTerminal={canUseTerminal && reachable ? () => setView('terminal') : undefined} />
         : failure && <p className="error" role="alert">{failure}</p>}
-      {connected && device.online && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
+      {reachable && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
       {confirmWorking && <div className="task-banner" role="group" aria-label="Confirm takeover">
         <span>Taking control stops the current turn on {device.name} and reopens the saved conversation in Togle.</span>
         <span className="row">
@@ -2774,10 +2781,10 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       </form>}
       {!terminalHistory && task.terminal && <div className="task-banner" role="note"><span>This task runs in a terminal on {device.name}. It is watched from here and answered only there.</span></div>}
       {!terminalHistory && !task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
-      {task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
+      {reachable && task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
         <div className="task-banner" role="status">
           <span>{task.agent} needs a decision in Terminal on {device.name}.</span>
-          {canUseTerminal && reachable && <button type="button" className="primary small" onClick={() => setView('terminal')}>Open Terminal</button>}
+          {canUseTerminal && <button type="button" className="primary small" onClick={() => setView('terminal')}>Open Terminal</button>}
         </div>
       )}
       {error && <p className="error" role="alert">{error}</p>}
@@ -2789,12 +2796,12 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           : canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
           : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
         onQuote={canCompose && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
-        dock={answered || task.pending.length || canCompose || queued?.length ? <>
+        dock={answered || (reachable && task.pending.length) || canCompose || queued?.length ? <>
       {answered && (!task.pending.length || task.pending.some(item => item.id === answered.request && item.approval === answered.approval)) &&
         <p className="hint remote-answer" role="status">
           {answered.choice ? approvalConfirmation(answered.choice, device.name) : `Answer sent to ${device.name}.`}
         </p>}
-      {task.pending.map(request => {
+      {reachable && task.pending.map(request => {
         const approval = task.state === 'waiting' && canReviewApproval(request) ? request.approval : undefined
         if (approval && answered?.request === request.id && answered.approval === approval) return null
         const connector = request.kind === 'command' ? request.connector : undefined

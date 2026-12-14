@@ -204,6 +204,33 @@ test('Recent shows only sessions updated in the last 24 hours', async () => {
   }
 });
 
+test('offline snapshots stay readable but never count as live work or an actionable question', async () => {
+  const host = device([
+    { ...task('cached', 'website', 'working'), updatedAt: Date.now() - 1000 },
+    task('question', 'website', 'waiting'),
+  ]);
+  const other = { ...device([task('active', 'elsewhere', 'working')]), name: 'Server', device: 'server' };
+  const { tree, words, press, update } = await show([host, other]);
+  try {
+    await press('Working 2');
+    await update([{ ...host, online: false }, other]);
+    expect(words()).toContain('Task active');
+    expect(words()).not.toContain('Task cached');
+    await press('Waiting 0');
+    expect(words()).not.toContain('Task question');
+    await press('Recent 1');
+    expect(words()).toContain('Task cached');
+    expect(words()).toContain('Offline');
+    await press('Working 1');
+    await update([host, other]);
+    expect(words()).toContain('Task cached');
+    await press('Waiting 1');
+    expect(words()).toContain('Task question');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
 test('going offline leaves the device visible even with a session filter selected', async () => {
   const host = device([task('a', 'website', 'working')]);
   const { tree, words, press, update } = await show([host]);

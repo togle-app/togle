@@ -40,7 +40,7 @@ The [display rules](../src/shared/chat-display.ts) are shared by Electron and Re
 | Background | The turn is over, but a monitor or shell continues. Exclude these sessions from both Waiting and Working counts. |
 | Idle | The conversation is at rest. |
 | Stopped, Failed, Signed out or Setup needed | Explain the next available action. A saved session may offer Continue if the host provides a valid handoff. |
-| Offline or reconnecting | Show the last available conversation as stale. Do not imply that a previous Working status is still live. |
+| Offline or reconnecting | Keep the last conversation readable under All and, when recent, Recent. Stop live indicators, cancel takeover confirmations and hide approval actions. Exclude the host from Working and Waiting until it reconnects. |
 
 ## Sending a reply
 
