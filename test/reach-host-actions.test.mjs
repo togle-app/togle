@@ -14,6 +14,13 @@ const folderFor = async t => {
   return folder
 }
 
+// Pairing can finish before the new controller has received the host's task list.
+async function waitForTask(viewer, host, key) {
+  const device = host.state().me.device
+  await until(() => viewer.remoteTasks().some(peer => peer.device === device && peer.online &&
+    peer.tasks.some(task => task.key === key)), 'the shared task on the connected host')
+}
+
 test('device activity redacts credentials before storage, display and notifications', async t => {
   const { device, add } = await cloudflareWorld(t)
   const tasks = new Tasks(), store = memoryStore()
@@ -29,6 +36,7 @@ test('device activity redacts credentials before storage, display and notificati
   task.title = 'Review API_KEY=fixture-title\nSecond line'
   const request = task.pending[0]
   request.command = 'deploy --token fixture-value DB_PASSWORD=fixture-command'
+  await waitForTask(viewer, host, task.key)
   await viewer.act(host.state().me.device, { what: 'refuse', task: task.key, request: request.id })
   assert.equal(acted.length, 1)
   assert.deepEqual(host.state().acted, acted)
@@ -75,6 +83,7 @@ test('a slow activity cleanup never holds up startup or overwrites a newer event
     await host.setActOnThis(true)
     const laptop = await device('Laptop', 'computer')
     await add(host, laptop, true)
+    await waitForTask(laptop, host, tasks.tasks[0].key)
     const stopped = laptop.act(host.state().me.device, { what: 'stop', task: tasks.tasks[0].key })
     await until(() => host.state().acted.length === 2, 'the new event')
     release.resolve()
