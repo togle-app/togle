@@ -10,6 +10,8 @@
 //   the error output as JSON lines, and a failure is an `Error:` line.
 // - The server is a `codex app-server --listen unix:// … --managed-daemon` process.
 import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { listProcesses } from './process-tree'
 
 export interface DaemonState {
@@ -79,11 +81,30 @@ export async function startDaemon(command: string[], env?: NodeJS.ProcessEnv): P
   throw new Error('Codex started its shared server, but it did not answer.')
 }
 
+/** The Linux daemon uses the default Unix socket. Older Codex releases omit the managed-daemon flag. */
+export function isCodexUnixDaemon(args: readonly string[]): boolean {
+  const [program, subcommand, ...options] = args
+  if (!program || subcommand !== 'app-server' || !/^codex(?:-[\w-]+-linux-[\w-]+)?$/.test(path.basename(program))) return false
+  const listen = options.indexOf('--listen')
+  return (listen !== -1 && options[listen + 1] === 'unix://') || options.includes('--listen=unix://')
+}
+
 /** The process that is Codex's shared server, when one runs here: what the commands of a thread are started below. */
 export async function daemonPid(ownsProcess?: (pid: number) => Promise<boolean>): Promise<number | null> {
-  const found = (await listProcesses()).filter((proc) => /\bapp-server\b/.test(proc.command) && /--managed-daemon\b/.test(proc.command) && /--listen\b/.test(proc.command))
+  const isolatedLinux = process.platform === 'linux' && ownsProcess
+  const found = (await listProcesses()).filter(proc => /\bapp-server\b/.test(proc.command) && /--listen\b/.test(proc.command))
+  if (isolatedLinux) {
+    // Read argv directly so a wrapper or an argument containing these words cannot stand in for Codex.
+    // The default socket is mounted per host. Its listener must still belong to this host's sandbox.
+    for (const { pid } of found) {
+      const args = await readFile('/proc/' + pid + '/cmdline', 'utf8').catch(() => '')
+      if (isCodexUnixDaemon(args.split('\0').slice(0, -1)) && await isolatedLinux(pid)) return pid
+    }
+    return null
+  }
+  const managed = found.filter(proc => /--managed-daemon\b/.test(proc.command))
   // The one the others are not below: a server does not start another.
-  const candidates = found.filter(proc => !found.some(other => other.pid === proc.ppid))
+  const candidates = managed.filter(proc => !managed.some(other => other.pid === proc.ppid))
   for (const { pid } of candidates) {
     if (!ownsProcess || await ownsProcess(pid)) return pid
   }

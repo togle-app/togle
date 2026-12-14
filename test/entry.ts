@@ -60,6 +60,7 @@ export { encodeLinkMessage, LinkLineReader, readLinkFile, readLinkState, isTogle
 export { describeNoise, plainNoise, isMicrophoneOn, microphoneNeedsSignIn, noiseVerdict, readNoiseReport, shouldSuggest, MICROPHONE_DEFAULTS, MICROPHONE_SIGN_IN } from '../src/shared/microphone'
 export { NoiseCheck, noisyThreshold } from '../src/renderer/src/audio/noise-check'
 export { CodexBackend, findCodex } from '../src/main/runners/codex'
+export { isCodexUnixDaemon } from '../src/main/runners/codex-daemon'
 export { JsonRpcPeer, RpcError } from '../src/main/runners/jsonrpc'
 export { descendantsOf, endCommandsMatching, endTree, listProcesses, matching, unwrapShell } from '../src/main/runners/process-tree'
 export { ClaudeBackend, claudeHandoffOffer, findClaude } from '../src/main/runners/claude'

@@ -13,6 +13,16 @@ const fake = path.join(import.meta.dirname, 'fake-codex.mjs')
 // The folders the tests work in, taken away when they are done; and the shared servers the stand-in for Codex started.
 const made = []
 const daemons = []
+
+test('Linux recognizes the default Codex daemon on both sides of the managed-daemon flag change', () => {
+  const command = ['/home/test/.codex/app-server-daemon/codex', 'app-server', '--listen', 'unix://']
+  assert.equal(T.isCodexUnixDaemon(command), true)
+  assert.equal(T.isCodexUnixDaemon([...command, '--managed-daemon']), true)
+  assert.equal(T.isCodexUnixDaemon(command.slice(0, 2).concat('--listen=unix://')), true)
+  assert.equal(T.isCodexUnixDaemon([...command.slice(0, -1), 'unix:///tmp/another.sock']), false)
+  assert.equal(T.isCodexUnixDaemon([command[0], 'app-server', 'proxy']), false)
+  assert.equal(T.isCodexUnixDaemon(['/bin/sh', '-c', command.join(' ')]), false)
+})
 const scratch = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'togle-runners-'))
   made.push(dir)
