@@ -262,10 +262,11 @@ export const sameHistory = (a: PhoneSessionReport['history'], b: PhoneSessionRep
 
 type ChatPage = Pick<PhoneSessionReport, 'activity' | 'history'>
 
-/** Keep the saved conversation while the host can only read a temporary live log. */
-export function shouldKeepCachedChatRows(report: ChatPage, cached: ChatPage): boolean {
-  return report.history?.recorded === false && report.history.session === cached.history?.session &&
-    (cached.history.recorded || (report.activity.length === 0 && cached.activity.length > 0))
+/** An empty temporary log tells us nothing about the conversation. A nonempty page must
+ * keep its own cursor for the next delta even if the reader is showing more history. */
+export function emptyLivePage(report: PhoneSessionReport, cached: PhoneSessionReport): boolean {
+  return report.task === cached.task && report.history?.recorded === false &&
+    report.history.session === cached.history?.session && !report.activity.length && !!cached.activity.length
 }
 
 /** Rows already seen before the first row of an overlapping page. Queued prompts can disappear independently. */
@@ -277,11 +278,44 @@ export function chatRowsBefore(previous: ChatPage, current: ChatPage): PhoneActi
   if (index >= 0) return previous.activity.slice(0, index).filter(entry => !entry.queued)
 }
 
-/** A live page can advance without taking the rows the reader already saw off screen. */
-export function keepChatHistory(report: PhoneSessionReport, shown?: PhoneSessionReport, previousPage?: PhoneSessionReport,
+/** Keep the host's exact page for decoding updates and a separate view for the reader.
+ * Live IDs differ from saved IDs. During a temporary loss of the file, show only rows
+ * the same host timestamps after the saved page. Replace this tail on each refresh. */
+export function chatView(report: PhoneSessionReport, shown?: PhoneSessionReport, previousPage?: PhoneSessionReport,
+  loadedEarlier = false, liveRows = 0): { display: PhoneSessionReport; liveRows?: number } {
+  if (!shown || shown.task !== report.task || !report.history || report.history.session !== shown.history?.session)
+    return { display: report }
+  const base = liveRows ? { ...shown, activity: shown.activity.slice(0, -liveRows) } : shown
+  const last = base.activity.at(-1)
+  let page: PhoneSessionReport
+  let tail: PhoneActivity[]
+  if (!report.history.recorded && (shown.history.recorded || emptyLivePage(report, shown))) {
+    // Only append a contiguous suffix. An old or undated final row rules out a newer page.
+    let start = report.activity.length
+    while (start && last?.at && !last.queued && (report.activity[start - 1].at ?? 0) > last.at) start--
+    if (start === report.activity.length)
+      return { display: { ...report, activity: shown.activity, history: shown.history }, liveRows }
+    page = { ...report, history: shown.history, activity: base.activity }
+    tail = report.activity.slice(start)
+  } else {
+    page = keepChatHistory(report, base, previousPage, loadedEarlier)
+    const end = page.activity.at(-1)
+    // The file can be readable again before its writer has appended the live reply.
+    if (!liveRows || !last || !end || last.at !== end.at || last.kind !== end.kind ||
+      last.id !== end.id || last.text !== end.text) return { display: page }
+    tail = shown.activity.slice(-liveRows)
+  }
+  const ids = new Set(page.activity.map(entry => entry.id))
+  const activity = page.activity.concat(tail.map(entry => ids.has(entry.id) ? { ...entry, id: undefined } : entry))
+  const { session, recorded, earlier } = page.history!
+  return { display: { ...page, activity, history: { session, recorded, earlier } }, liveRows: tail.length }
+}
+
+/** A page can advance without taking the rows the reader already saw off screen. */
+function keepChatHistory(report: PhoneSessionReport, shown: PhoneSessionReport, previousPage?: PhoneSessionReport,
   loadedEarlier = false): PhoneSessionReport {
   const history = report.history
-  if (!history?.earlier || !shown) return report
+  if (!history?.earlier) return report
   let previous = shown
   let prefix = chatRowsBefore(previous, report)
   // Keep automatic history bounded. Falling back to an actual page keeps its older cursor usable.

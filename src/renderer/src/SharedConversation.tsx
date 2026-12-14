@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { chatRowsBefore, fillRecentReport, keepChatHistory, recentChatCursor, sameHistory, shouldKeepCachedChatRows, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
+import { chatRowsBefore, chatView, fillRecentReport, recentChatCursor, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -11,6 +11,7 @@ import { promptsOf, Thread, type Sending } from './TaskThread'
 import { ThreadRail } from './ThreadRail'
 
 type Reading = {
+  liveRows?: number
   report?: PhoneSessionReport
   recent?: PhoneSessionReport
   revision?: number
@@ -48,12 +49,11 @@ function applyConversation(reading: Reading, report: PhoneSessionReport, revisio
   // A short live log may be available while the agent's saved record is being reopened or written.
   const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
     ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
-  const keepRows = previous && shouldKeepCachedChatRows(report, previous)
-  if (!keepRows || report.livePreview) reading.recent = report
+  reading.recent = report
   const current = { ...report, usage }
-  reading.report = keepRows
-    ? { ...current, history: previous.history, activity: previous.activity }
-    : keepChatHistory(current, previous, previousPage, reading.expanded)
+  const view = chatView(current, previous, previousPage, reading.expanded, reading.liveRows)
+  reading.report = view.display
+  reading.liveRows = view.liveRows
   if (reading.report === current) reading.expanded = false
   reading.revision = revision
   reading.readAt = Date.now()

@@ -16,9 +16,42 @@ import type { ChatDraft } from '../src/ChatDock';
 import type { Device, Request, Task } from '../src/device-client';
 import { Spin } from '../src/motion';
 import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
-import { reportKey, type KeptReports } from '../src/ReportUsage';
+import { keepReport, reportKey, type KeptReports } from '../src/ReportUsage';
 import { Session } from '../src/Session';
 import { Button } from '../src/ui';
+
+test('a live reply appears after the saved page without mixing the two cursors', () => {
+  const kept: KeptReports = new Map();
+  const key = reportKey('host', 'task');
+  const saved: PhoneSessionReport = {
+    kind: 'session', task: 'task', usage: { readings: [], limits: [] },
+    activity: [{ kind: 'you', text: 'Status?', id: 1, at: 1000 }, { kind: 'agent', text: 'Running', at: 1100, id: 2 }],
+    history: { session: 's'.repeat(43), recorded: true, earlier: 'b'.repeat(43), cursor: ['a'.repeat(43), 'b'.repeat(43)] },
+  };
+  const live: PhoneSessionReport = { ...saved,
+    activity: [{ kind: 'agent', text: 'Passed', id: 1, at: 1200 }],
+    history: { session: saved.history!.session, recorded: false, cursor: ['c'.repeat(43)] },
+  };
+  const show = (value: PhoneSessionReport) => keepReport(kept, key, value) as PhoneSessionReport;
+  const texts = (value: PhoneSessionReport) => show(value).activity.map(entry => entry.text);
+  show(saved);
+  const view = show(live);
+  expect(view.activity.map(row => row.text)).toEqual(['Status?', 'Running', 'Passed']);
+  expect(view.history?.earlier).toBe(saved.history?.earlier);
+  expect(view.history?.cursor).toBeUndefined();
+  expect(kept.get(key)?.report).toBe(live);
+  const next: PhoneSessionReport = { ...live, activity: [{ ...live.activity[0], text: 'Passed both.' }] };
+  expect(texts(next)).toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(texts({ ...live, activity: [] })).toEqual(['Status?', 'Running', 'Passed both.']);
+  // A successful read of the file can still end at the old boundary for one more refresh.
+  expect(texts(saved)).toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(kept.get(key)?.report).toBe(saved);
+  expect(texts({ ...saved, activity: [...saved.activity, { ...next.activity[0], id: 3 }] }))
+    .toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(texts({ ...live, activity: [{ ...live.activity[0], at: 1300, text: 'Out of order' }, ...live.activity] }))
+    .toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(texts({ ...live, history: { ...live.history!, session: 'q'.repeat(43) } })).toEqual(['Passed']);
+});
 
 test('a remote setup problem names the host and keeps the original request in Chat', async () => {
   const task: Task = {

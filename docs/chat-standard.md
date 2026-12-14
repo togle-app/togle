@@ -18,6 +18,8 @@ Show the device name, folder, complete command or files, and any warning togethe
 
 Preserve the agent's record order. A timestamp helps a person place a message, but cannot reliably sort a turn or identify repeated replies. Follow the newest turn when opening Chat. Keep the reader's place while they read older messages. A newer live preview must not replace a longer saved conversation with a shorter one. Changing the actual session resets the history cursor.
 
+Both clients use [chatView](../src/shared/phone-report.ts). Keep the exact last page separately to decode the next update. When the saved file is briefly unavailable, the reader can still see a new live reply after the last saved entry. Append only a sequence of new rows with later host timestamps, and replace that temporary sequence as the file advances. Never use a combined view as the basis of a network update.
+
 ## What the header tells you
 
 Keep the host, session title and current status visible when space is tight. Model, usage, tools, and background details are secondary. A narrow or landscape layout can collapse details. Changing tabs, opening Terminal or expanding details should preserve the draft and reading position.

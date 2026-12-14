@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage } from '../../src/shared/reach-time';
-import { chatRowsBefore, keepChatHistory, sameHistory, shouldKeepCachedChatRows, type ChatFollowEvent } from '../../src/shared/phone-report';
+import { chatRowsBefore, chatView, sameHistory, type ChatFollowEvent } from '../../src/shared/phone-report';
 import { resetCountdown } from '../../src/shared/runner-usage';
 import type { Device } from './device-client';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport, PhoneUsage } from './phone-report';
@@ -19,6 +19,7 @@ export type LoadReport = {
  * Reports kept in memory so a place can open with what was read last. The workspace removes reports a computer stops sharing.
  */
 type KeptReport = {
+  liveRows?: number;
   report: PhoneReport;
   shown?: PhoneSessionReport;
   loadedEarlier?: true;
@@ -46,10 +47,10 @@ export function keepReport(
   if (cached?.report === report) entry = cached;
   else {
     const previous = visibleReport(cached);
-    const history = cached?.report.kind === 'session' && report.kind === 'session' && previous?.kind === 'session'
-      ? keepChatHistory(report, previous, cached.report, cached.loadedEarlier) : undefined;
-    const shown = history === report ? undefined : history;
-    entry = { report, shown, loadedEarlier: shown ? cached?.loadedEarlier : undefined,
+    const view = cached?.report.kind === 'session' && report.kind === 'session' && previous?.kind === 'session'
+      ? chatView(report, previous, cached.report, cached.loadedEarlier, cached.liveRows) : undefined;
+    const shown = view?.display === report ? undefined : view?.display;
+    entry = { report, shown, liveRows: view?.liveRows, loadedEarlier: shown ? cached?.loadedEarlier : undefined,
       lastRead: revision === undefined ? undefined : { revision, at: Date.now() } };
   }
   kept.set(key, entry);
@@ -199,11 +200,8 @@ export function usePhoneReportState(
           reads.request();
           return;
         }
-        const cached = kept.get(keptKey)?.report;
-        const value = cached?.kind === 'session' && shouldKeepCachedChatRows(event.report, cached)
-          ? { ...event.report, activity: cached.activity, history: cached.history } : event.report;
         fallback?.reset();
-        setReport(keepReport(kept, keptKey, value, latest.current.revision));
+        setReport(keepReport(kept, keptKey, event.report, latest.current.revision));
         setFailure(undefined);
       });
       if (watching !== attempt) { stop?.(); return false; }
