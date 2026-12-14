@@ -14,6 +14,76 @@ const folderFor = async t => {
   return folder
 }
 
+test('device activity redacts credentials before storage, display and notifications', async t => {
+  const { device, add } = await cloudflareWorld(t)
+  const tasks = new Tasks(), store = memoryStore()
+  const acted = []
+  const host = await device('Host', 'computer', { account: signedIn('test-activity'), tasks, store })
+  await host.connectAccount()
+  await until(() => host.state().connection === 'on', 'the host to connect')
+  await host.setActOnThis(true)
+  const viewer = await device('Laptop DB_PASSWORD=fixture-name', 'computer')
+  await add(host, viewer, true)
+  host.on('acted', entry => acted.push(entry))
+  const task = tasks.tasks[0]
+  task.title = 'Review API_KEY=fixture-title\nSecond line'
+  const request = task.pending[0]
+  request.command = 'deploy --token fixture-value DB_PASSWORD=fixture-command'
+  await viewer.act(host.state().me.device, { what: 'refuse', task: task.key, request: request.id })
+  assert.equal(acted.length, 1)
+  assert.deepEqual(host.state().acted, acted)
+  assert.deepEqual(await store.read('reach-acted'), acted)
+  assert.match(acted[0].what, /^Refused /)
+  assert.match(acted[0].what, /Review/)
+  assert.doesNotMatch(acted[0].name + acted[0].what, /fixture-|[\r\n]/)
+  assert.equal(request.command.includes('fixture-command'), true, 'the local task is unchanged')
+})
+
+test('device activity upgrades old records without surfacing private or malformed fields', async t => {
+  const { device } = await cloudflareWorld(t)
+  const store = memoryStore()
+  const record = { device: 'a'.repeat(22), name: 'Laptop', at: Date.now(), what: 'Stopped Test DB_PASSWORD=fixture-old' }
+  await store.write('reach-acted', [null, { ...record, extra: 'fixture-extra' }, { ...record, what: {} }])
+  const host = await device('Host', 'computer', { store })
+  const entries = host.state().acted
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].device, record.device)
+  assert.match(entries[0].what, /^Stopped Test /)
+  assert.doesNotMatch(JSON.stringify(entries), /fixture-/)
+  assert.deepEqual(await store.read('reach-acted'), entries)
+})
+
+test('a slow activity cleanup never holds up startup or overwrites a newer event', async t => {
+  const { device, add } = await cloudflareWorld(t)
+  const store = memoryStore(), tasks = new Tasks()
+  const release = Promise.withResolvers()
+  t.after(() => release.resolve())
+  const old = { at: Date.now(), device: 'b'.repeat(22), name: 'Desk', what: 'Stopped DB_PASSWORD=fixture' }
+  await store.write('reach-acted', [old])
+  const save = store.write
+  let writing = false
+  store.write = async (name, entries) => {
+    if (name === 'reach-acted' && !writing) { writing = true; await release.promise }
+    return save(name, entries)
+  }
+  let host
+  const starting = device('Host', 'computer', { tasks, store, account: signedIn('test-activity-delay') }).then(value => { host = value })
+  try {
+    await until(() => writing, 'the cleanup to start')
+    await until(() => host, 'startup while the cleanup write is held', 500)
+    await host.connectAccount()
+    await host.setActOnThis(true)
+    const laptop = await device('Laptop', 'computer')
+    await add(host, laptop, true)
+    const stopped = laptop.act(host.state().me.device, { what: 'stop', task: tasks.tasks[0].key })
+    await until(() => host.state().acted.length === 2, 'the new event')
+    release.resolve()
+    await stopped
+    assert.deepEqual(await store.read('reach-acted'), host.state().acted)
+    assert.doesNotMatch(JSON.stringify(host.state().acted), /fixture/)
+  } finally { release.resolve(); await starting }
+})
+
 test('a refusal lost during a reconnect reaches the phone without repeating its action', { timeout: 15_000 }, async t => {
   const noteOf = observeNotes(t)
   let lost

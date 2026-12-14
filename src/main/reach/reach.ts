@@ -13,6 +13,7 @@ import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isDeviceId, MAX_RESTORE_PASSES, type Box, type DeviceKind } from '@shared/courier-protocol'
+import { ACTIVITY_LIMIT, readActivity, safeActivity } from './activity'
 import { ActionReceipts, canRecoverActionReceipt, probeActionReceipt } from '@shared/action-receipts'
 import { ATTACHMENT_HEADER_BYTES, canMail, readDeviceNote, receiveDeviceMail, type DeviceMail, type DeviceNote } from '@shared/device-note'
 import { PairingApproval, type PairingApprovalNote } from '@shared/pairing-approval'
@@ -538,7 +539,10 @@ export class Reach extends EventEmitter<{
       }
     }
     if (this.options.kind === 'server' && !this.sharedFolder) this.actOnThis = false
-    this.acted = (await this.options.store.read<ActedHere[]>(FILES.acted)) ?? []
+    const oldActivity = await this.options.store.read<unknown>(FILES.acted)
+    this.acted = readActivity(oldActivity)
+    if (Array.isArray(oldActivity) && (oldActivity.length !== this.acted.length || JSON.stringify(oldActivity) !== JSON.stringify(this.acted)))
+      void this.saveActivity(this.acted)
     if (this.options.kind === 'computer') {
       const muted = await this.options.store.read<unknown>(FILES.muted).catch(() => null)
       if (Array.isArray(muted)) this.mutedNotifications = new Set(muted.filter(isDeviceId).slice(0, 60))
@@ -3785,13 +3789,17 @@ export class Reach extends EventEmitter<{
     return confirmed && this.link === link && !this.legacyBinding && !this.accountPaused() && this.access.mayControl(pass.device) && this.connectedDevice(pass.device, pass.role)
   }
 
-  private recordActivity(pass: Pass, what: string): { record: ActedHere; saved: Promise<void> } {
-    const record: ActedHere = { at: this.now, device: pass.device, name: pass.name, what }
-    const entries = [record, ...this.acted].slice(0, 50)
-    this.acted = entries
+  private saveActivity(entries: ActedHere[]): Promise<void> {
     const saved = this.savingActivity.then(() => this.options.store.write(FILES.acted, entries)).catch(() => undefined)
     this.savingActivity = saved
-    return { record, saved }
+    return saved
+  }
+
+  private recordActivity(pass: Pass, what: string): { record: ActedHere; saved: Promise<void> } {
+    const record = safeActivity({ at: this.now, device: pass.device, name: pass.name, what })
+    const entries = [record, ...this.acted].slice(0, ACTIVITY_LIMIT)
+    this.acted = entries
+    return { record, saved: this.saveActivity(entries) }
   }
 
   private async actOn(pass: Pass, note: Extract<Note, { kind: 'act' }>): Promise<void> {
