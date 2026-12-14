@@ -1,4 +1,5 @@
 import React from 'react';
+import { remoteDeliveryLabel } from '../../src/shared/chat-delivery';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import { Pop } from './motion';
 import type { PhoneReceipt } from './phone-report';
@@ -72,15 +73,12 @@ export function Icon({
   );
 }
 
-const deliveryMarks = {
-  sending: { icon: 'clock', label: 'Sending' },
-  sent: { icon: 'check', label: 'Sent to server' },
-  delivered: { icon: 'doubleCheck', label: 'Delivered to agent' },
-} as const;
+const deliveryMarks = { sending: 'clock', sent: 'check', delivered: 'doubleCheck' } as const;
 
 export function DeliveryTicks({ state }: { state: PhoneReceipt | 'sending' }) {
   const { colors } = useTheme();
-  const { icon, label } = deliveryMarks[state];
+  const icon = deliveryMarks[state];
+  const label = remoteDeliveryLabel[state];
   return (
     <View
       accessible

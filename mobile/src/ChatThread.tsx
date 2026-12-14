@@ -1,7 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { splitQuote } from '../../src/shared/quote';
-import { checkTerminal, CHECK_TERMINAL } from '../../src/shared/chat-delivery';
+import { checkTerminal, CHECK_TERMINAL, remoteDeliveryLabel } from '../../src/shared/chat-delivery';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
@@ -154,7 +154,7 @@ function YouCard({
               accessibilityLiveRegion="polite"
               style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
             >
-              Delivery unconfirmed
+              {remoteDeliveryLabel.unconfirmed}
             </Text>
           ) : (
             queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />

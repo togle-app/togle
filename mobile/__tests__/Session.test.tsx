@@ -285,7 +285,7 @@ test('shows Fast inline with the agent and keeps a phone answer in conversation 
     'chat-prompt',
     'chat-agent',
   ]);
-  expect(receipts('Sent to server')).toHaveLength(1);
+  expect(receipts('Sent to host')).toHaveLength(1);
   expect(receipts('Delivered to agent')).toHaveLength(1);
   loadReport.mockResolvedValue({
     ...report,
@@ -312,7 +312,7 @@ test('shows Fast inline with the agent and keeps a phone answer in conversation 
     'chat-prompt',
     'chat-agent',
   ]);
-  expect(receipts('Sent to server')).toHaveLength(0);
+  expect(receipts('Sent to host')).toHaveLength(0);
   expect(receipts('Delivered to agent')).toHaveLength(2);
   await Renderer.act(() => tree.unmount());
 });
@@ -577,7 +577,8 @@ describe('reading a conversation', () => {
       await Renderer.act(async () => { tree = Renderer.create(element(load, { task: waiting })); });
       const nav = () => tree.root.findByProps({ testID: 'session-navigation-band' });
       const words = () => nav().findAllByType(Text).map(node => node.props.children);
-      expect(words()).toContain('Waiting on 1 monitor and 1 shell');
+      expect(words()).toContain(host.name);
+      expect(words()).toContain('Background · 1 monitor and 1 shell');
       expect(nav().findAllByType(Spin)).toHaveLength(0);
       await Renderer.act(() => tree.update(element(load, { task: working })));
       expect(words()).toContain('Working');

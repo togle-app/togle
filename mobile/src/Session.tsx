@@ -12,7 +12,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { deviceUpdateInstructions } from '../../src/shared/reach';
-import { backgroundWaitText, waitingOnBackground } from '../../src/shared/session-status';
+import { sessionStatus } from '../../src/shared/session-status';
 import {
   ChatDock,
   ChatQueue,
@@ -58,14 +58,6 @@ const wordsOf = (failure: unknown, otherwise: string) =>
   failure instanceof Error ? failure.message : otherwise;
 const EMPTY_QUEUED: QueuedRemoteReply[] = [];
 
-const statuses: Record<Task['state'], string> = {
-  waiting: 'Waiting for you',
-  working: 'Working',
-  stopped: 'Stopped',
-  idle: 'Idle',
-  failed: 'Failed',
-};
-
 const sessionDate = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
@@ -94,9 +86,7 @@ export function StatusPill({
 }) {
   const { colors, s } = useTheme();
   if (!task && online) return null;
-  const wait = task && waitingOnBackground(task);
-  const state = !online ? 'stopped' : task?.setup ? 'failed' : wait ? 'watching' : task?.state ?? 'idle';
-  const label = !online ? 'Offline' : task?.setup ? 'Setup needed' : wait ? `Waiting on ${backgroundWaitText(wait)}` : statuses[task?.state ?? 'idle'];
+  const { state, label } = sessionStatus(task, online);
   const palette = {
     waiting: [colors.wait, colors.amber],
     working: [colors.accent, colors.tint],
@@ -776,6 +766,12 @@ export function Session({
           {!fixedHeader && (task || !host.online) && (
             <View style={[styles.statusLine, { paddingHorizontal: side }]}>
               <StatusPill task={task} online={host.online} active={active} announce />
+              {compactHeader && (
+                <View style={styles.hostIdentity}>
+                  <Icon name={host.role === 'server' ? 'server' : 'laptop'} color={colors.muted} size={15} />
+                  <Text numberOfLines={1} style={[s.small, styles.model]}>{host.name}</Text>
+                </View>
+              )}
             </View>
           )}
           {compactHeader && detailsOpen && (
@@ -1120,7 +1116,8 @@ const styles = StyleSheet.create({
   detailsPanel: { flexGrow: 0 },
   header: { paddingBottom: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  statusLine: { paddingBottom: 7, alignItems: 'flex-start' },
+  statusLine: { paddingBottom: 7, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  hostIdentity: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
   back: {
     minHeight: 44,
     flexDirection: 'row',

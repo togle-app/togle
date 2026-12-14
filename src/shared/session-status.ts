@@ -5,6 +5,7 @@ export type BackgroundWait = { monitors: number; shells: number }
 export type SessionStatus = {
   state: TaskState
   signedOut?: boolean
+  setup?: string
   turnOver?: boolean
   monitors?: readonly unknown[]
   shells?: readonly unknown[]
@@ -26,4 +27,22 @@ export const backgroundCount = (count: number, noun: string): string =>
 
 export function backgroundWaitText({ monitors, shells }: BackgroundWait): string {
   return [backgroundCount(monitors, 'monitor'), backgroundCount(shells, 'shell')].filter(Boolean).join(' and ')
+}
+
+const labels: Record<TaskState, string> = {
+  waiting: 'Waiting for you', working: 'Working', idle: 'Idle', stopped: 'Stopped', failed: 'Failed'
+}
+
+/** One meaning for each state in the list, Chat and Terminal. A stale host snapshot
+ * cannot signal current work or ask the viewer to answer a question. */
+export function sessionStatus(task: SessionStatus | undefined, online = true): {
+  state: TaskState | 'watching'; label: string
+} {
+  if (!online || !task) return { state: 'stopped', label: 'Offline' }
+  if (task.setup) return { state: 'failed', label: 'Setup needed' }
+  if (task.signedOut) return { state: 'failed', label: 'Signed out' }
+  const background = waitingOnBackground(task)
+  return background
+    ? { state: 'watching', label: `Background · ${backgroundWaitText(background)}` }
+    : { state: task.state, label: labels[task.state] }
 }

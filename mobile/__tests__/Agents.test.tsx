@@ -169,7 +169,7 @@ test('the Waiting filter shows sessions that need the user and the Working filte
   ]);
   const { tree, words, press } = await show([host]);
   try {
-    expect(words()).toContain('Waiting on 1 monitor and 1 shell');
+    expect(words()).toContain('Background · 1 monitor and 1 shell');
     expect(words()).toContain('Waiting for you');
     await press('Waiting 1');
     expect(words()).toContain('Task approval');

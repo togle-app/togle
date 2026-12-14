@@ -7,7 +7,7 @@ import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
 import type { Delivery } from '@shared/sent-messages'
-import { checkTerminal, CHECK_TERMINAL } from '@shared/chat-delivery'
+import { checkTerminal, CHECK_TERMINAL, remoteDeliveryLabel } from '@shared/chat-delivery'
 import { useKeptState } from './kept'
 import { Markdown } from './Markdown'
 import { QuoteBlock } from './Quote'
@@ -918,7 +918,7 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
   const words = youWords(entry)
   const delivery = sending?.delivery ?? (remote && entry.delivery === 'sent' ? 'sent' : 'taken')
   const uncertain = delivery === 'failed' && checkTerminal(sending?.error)
-  const deliveryLabel = uncertain ? 'Delivery unconfirmed' : remote && delivery === 'taken' ? 'Delivered to agent' : remote && delivery === 'sent' ? 'Sent to host' : undefined
+  const deliveryLabel = uncertain ? remoteDeliveryLabel.unconfirmed : remote && delivery === 'taken' ? remoteDeliveryLabel.delivered : remote && delivery === 'sent' ? remoteDeliveryLabel.sent : undefined
   // A reply that quotes a part of a message is drawn as that part over the reply.
   const quoted = splitQuote(words)
   const body = quoted?.reply ?? words
@@ -970,7 +970,7 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
       )}
       {sending?.delivery === 'failed' && (
         <p className="sent-failed" role="alert">
-          <span>{uncertain ? <><strong>Delivery unconfirmed.</strong> {CHECK_TERMINAL}</> : `Not sent.${sending.error ? ` ${sending.error}` : ''}`}</span>
+          <span>{uncertain ? <><strong>{remoteDeliveryLabel.unconfirmed}.</strong> {CHECK_TERMINAL}</> : `Not sent.${sending.error ? ` ${sending.error}` : ''}`}</span>
           {uncertain && sending.openTerminal && <button type="button" className="link" onClick={sending.openTerminal}>Open Terminal</button>}
           {!uncertain && sending.retry && <button type="button" className="link" onClick={sending.retry}>Try again</button>}
           {sending.forget && <button type="button" className="link" onClick={sending.forget}>{uncertain ? 'Dismiss' : 'Remove'}</button>}

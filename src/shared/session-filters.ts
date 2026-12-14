@@ -1,4 +1,4 @@
-import { waitingOnBackground, type SessionStatus } from './session-status'
+import { sessionStatus, type SessionStatus } from './session-status'
 
 export const SESSION_FILTERS = [['all', 'All'], ['waiting', 'Waiting'], ['working', 'Working'], ['recent', 'Recent']] as const
 export type SessionFilter = typeof SESSION_FILTERS[number][0]
@@ -6,7 +6,7 @@ export const RECENT_SESSION_HINT = 'Updated in the last 24 hours'
 const DAY_MS = 24 * 60 * 60_000
 
 type FilterTask = SessionStatus & { updatedAt?: number }
-const filterState = (task: FilterTask) => waitingOnBackground(task) ? 'watching' : task.state
+const filterState = (task: FilterTask) => sessionStatus(task).state
 
 export function matchesSessionFilter(task: FilterTask, filter: SessionFilter, now: number): boolean {
   if (filter === 'all') return true

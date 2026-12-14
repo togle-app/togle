@@ -1,5 +1,9 @@
 import { CLOCK_AHEAD_MS } from './reach-time'
 
+export const remoteDeliveryLabel = {
+  sending: 'Sending', sent: 'Sent to host', delivered: 'Delivered to agent', unconfirmed: 'Delivery unconfirmed'
+} as const
+
 /** A terminal submission can be accepted after its receipt times out. Older hosts also send
  * this text. A fresh user entry can resolve it, but retrying the text might submit it twice. */
 export const CLAUDE_REPLY_UNCONFIRMED = 'Claude Code did not confirm the reply. Check Terminal before sending it again.'

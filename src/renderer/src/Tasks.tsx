@@ -4,7 +4,7 @@ import { deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type Devi
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
-import { backgroundCount, backgroundWaitText, waitingOnBackground } from '@shared/session-status'
+import { backgroundCount, sessionStatus, waitingOnBackground } from '@shared/session-status'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
@@ -64,7 +64,6 @@ function repliesNewestFirst(entries: readonly LogEntry[]): string[] {
 let sentCounter = 1
 
 // An agent that is not working says Idle, not Done: its session is still open and takes the next message.
-const STATE_WORDS: Record<TaskView['state'], string> = { working: 'Working', waiting: 'Waiting for you', idle: 'Idle', stopped: 'Stopped', failed: 'Stopped by an error' }
 // How often the list is asked for again: what runs in a terminal of its own sends no message when it changes.
 const REFRESH_MS = 4_000
 // The space under the reply part that floats over the foot of the conversation, in px (its `bottom` in the stylesheet): the conversation keeps room for it.
@@ -223,16 +222,17 @@ const chipMark = (state: TaskView['state'], schedule?: string): MarkKind => (sta
 type TaskStatus = Pick<TaskView, 'state' | 'setup' | 'signedOut' | 'schedule'> & Pick<RemoteTask, 'monitors' | 'shells' | 'turnOver'>
 const backgroundLabels = (items: TaskStatus['monitors']): string[] =>
   Array.isArray(items) ? items.flatMap(item => typeof item?.label === 'string' ? [item.label] : []) : []
-const markOf = (task: TaskStatus): MarkKind => waitingOnBackground(task) ? 'watching' : chipMark(task.state, task.schedule)
+const markOf = (task: TaskStatus): MarkKind => {
+  const { state } = sessionStatus(task)
+  return state === 'watching' ? state : chipMark(state, task.schedule)
+}
 
 function TaskStateChip({ task, lastReported = false }: { task: TaskStatus; lastReported?: boolean }) {
-  const looking = waitingOnBackground(task)
-  const state = looking ? 'watching' : task.signedOut ? 'failed' : task.state
-  const label = looking ? `Waiting on ${backgroundWaitText(looking)}` : task.setup ? 'Setup needed' : task.signedOut ? 'Signed out' : STATE_WORDS[task.state]
-  const details = looking ? [...backgroundLabels(task.monitors), ...backgroundLabels(task.shells)] : []
-  if (lastReported) details.unshift('Last reported by the host')
+  const { state, label } = sessionStatus(task, !lastReported)
+  const details = state === 'watching' ? [...backgroundLabels(task.monitors), ...backgroundLabels(task.shells)] : []
+  if (lastReported) details.push(`Last reported by the host · ${sessionStatus(task).label}`)
   return <span className="state-chip" data-state={state} title={details.length ? details.join('\n') : undefined}>
-    <StateMark kind={looking ? 'watching' : task.signedOut ? 'failed' : chipMark(task.state, task.schedule)} still />{label}
+    <StateMark kind={lastReported ? 'stopped' : markOf(task)} still={state !== 'working'} />{label}
   </span>
 }
 
@@ -241,7 +241,7 @@ function TaskBackgroundHints({ task }: { task: TaskStatus }) {
   const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
   const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
   return <>
-    {monitors && <span className="hint monitors-hint" title={backgroundLabels(task.monitors).join('\n')}>waiting on {monitors}</span>}
+    {monitors && <span className="hint monitors-hint" title={backgroundLabels(task.monitors).join('\n')}>{monitors} active</span>}
     {shells && <span className="hint shells-hint" title={backgroundLabels(task.shells).join('\n')}>{shells} running</span>}
   </>
 }
@@ -1258,11 +1258,11 @@ function TaskRow({ task, now, old, selected, withFolder, dragging, onSelect, onT
   const shells = backgroundCount(task.shells?.length ?? 0, 'shell')
   // A monitor it started still watches (the CI runs it waits on, say): it goes on by itself when there is something, so it is working, and the row says what for.
   const monitors = backgroundCount(task.monitors?.length ?? 0, 'monitor')
-  // Not working and not idle, but waiting on what it started: the row says only that ("waiting on 1 shell"), and the mark is its own.
+  // A monitor or shell can continue after the agent finishes the turn.
   const wait = waitingOnBackground(task)
   const detail = wait && !elsewhere && !stoppedHere
-    ? `waiting on ${backgroundWaitText(wait)}`
-    : [standing, monitors && !elsewhere && !stoppedHere ? `waiting on ${monitors}` : '', shells && !elsewhere && !stoppedHere ? `${shells} running` : ''].filter(Boolean).join(' · ')
+    ? sessionStatus(task).label.toLowerCase()
+    : [standing, monitors && !elsewhere && !stoppedHere ? `${monitors} active` : '', shells && !elsewhere && !stoppedHere ? `${shells} running` : ''].filter(Boolean).join(' · ')
   // A scheduled job's row is the job: its schedule, when it runs next (or that it runs now), and its last run when that failed.
   const job = local?.schedule ? [task.state === 'failed' ? 'last run failed' : '', local.schedule, task.state === 'working' ? 'running now' : local.nextRun ? `next ${nextTime(local.nextRun, now)}` : ''].filter(Boolean).join(' · ') : ''
   // Its project is the heading over it, so the line leaves out the folder, unless the person moved it to another group. The agent
@@ -2731,7 +2731,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         <TaskStateChip task={task} lastReported={!reachable} />
         <span className="task-agent-name"><AgentMark name={task.agent} /></span>
         {report?.model && <span className="hint status-model">{report.model}</span>}
-        <TaskBackgroundHints task={task} />
+        {reachable && <TaskBackgroundHints task={task} />}
         {task.updatedAt > 0 && <span className="hint task-updated" title={new Date(task.updatedAt).toLocaleString()}>Updated {ago(task.updatedAt, now)}</span>}
         {!reachable && <span className="hint remote-connection" role="status">{device.updateRequired ? deviceUpdateInstructions(device.role) : connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
         <TaskSessionControls task={task} blocked={!canAct || !!busy} terminal={showTerminal}
