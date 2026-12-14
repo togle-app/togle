@@ -533,6 +533,15 @@ module.exports = function install(fixture) {
       remote[0].tasks.push({ ...remote[0].tasks[1], key: 'claude:theme', title: 'Choose a theme', waitingFor: undefined,
         pending: [{ id: 'theme', kind: 'question', question: 'Which theme should I use?' }] })
     }
+    if (fixture.desktopContinue) {
+      const saved = { key: 'claude:desktop', title: 'Continue the draft', agent: 'Claude Code', folder: 'notes',
+        state: 'idle', line: '', mine: false, terminal: true, canRead: true, commandsRunning: false,
+        pending: [], updatedAt: Date.now(), handoff: { kind: 'saved', token: 'd'.repeat(43) } }
+      remote[1].tasks.push(saved,
+        { ...saved, key: 'claude:pending', title: 'Question still open', pending: [{ kind: 'question', id: 'q', question: 'Where?' }] },
+        { ...saved, key: 'claude:active', title: 'Active terminal', handoff: { kind: 'terminal', token: 'w'.repeat(43), interrupts: true } },
+        { ...saved, key: 'claude:restricted', title: 'Needs Terminal', handoff: { ...saved.handoff, needsTerminal: true } })
+    }
     if (fixture.workingHandoff) remote[0].tasks.push({
       key: 'claude:working', title: 'Review the changelog', agent: 'Claude Code', folder: 'reports',
       state: 'working', line: '', mine: false, terminal: true, canRead: true, commandsRunning: false,

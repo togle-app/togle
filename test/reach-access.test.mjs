@@ -77,7 +77,7 @@ function offers({ access }) {
  *   usage     the agents' usage and limits
  *   manage    update the host from the managing computer
  *   manage-phones  set what a phone may do on this host, from the managing computer
- *   continue  continue a saved terminal session from a phone
+ *   continue  reopen a saved session using Chat without Terminal privileges
  *   as-phone  its controls are a phone's: no Refuse, no End commands
  */
 function may({ access, book, connected }, device) {
@@ -93,7 +93,7 @@ function may({ access, book, connected }, device) {
     (access.phoneSeesUsage(pass) || access.managerSeesUsage(pass)) && 'usage',
     access.mayManageHost(device) && 'manage',
     access.maySetPhoneAccess(device) && 'manage-phones',
-    access.mayContinueFromPhone(pass) && 'continue',
+    access.mayContinueFromChat(pass) && 'continue',
     control && access.hasPhoneControls(pass) && 'as-phone'
   ].filter(Boolean).sort().join(' ') || 'nothing'
 }
@@ -159,7 +159,7 @@ const ROWS = [
   }],
   ['the managing computer holds Control and Chat: it may also set what phones may do here', { control: ['manager'], chat: ['manager'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read control reply usage manage manage-phones'
+    manager: 'view read control reply usage manage manage-phones continue'
   }],
   ['the host turned Control and Chat off for the devices that others added', { control: ['laptop', 'phone'], chat: ['laptop', 'phone'], blocked: ['laptop-guest', 'laptop-phone', 'phone-guest'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
@@ -187,7 +187,7 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones', {}],
   ['a desktop without a Terminal folder still shares conversations and Chat controls', { ...EVERYTHING, folder: false },
     'conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read control reply usage manage manage-phones',
+    manager: 'view read control reply usage manage manage-phones continue',
     laptop: 'view read control reply',
     phone: 'view read control reply continue as-phone',
     'laptop-guest': 'view read control reply',
@@ -196,7 +196,7 @@ const ROWS = [
   }],
   ['the laptop and the phone are offline: they read nothing and the laptop has no Terminal', { ...EVERYTHING, offline: ['laptop', 'phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read control reply usage manage manage-phones',
+    manager: 'view read control reply usage manage manage-phones continue',
     laptop: 'view control reply',
     phone: 'view control reply as-phone',
     'laptop-guest': 'view read control reply',
@@ -223,7 +223,7 @@ const ROWS = [
   }],
   ["the laptop's pass ran out: the devices it added lose everything. Reach asks no rule about the laptop itself any more", { ...EVERYTHING, expired: ['laptop'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    manager: 'view read control reply usage manage manage-phones',
+    manager: 'view read control reply usage manage manage-phones continue',
     laptop: 'view control reply',
     phone: 'view read control reply continue as-phone',
     'laptop-guest': 'nothing',

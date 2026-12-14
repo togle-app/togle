@@ -863,15 +863,17 @@ test('continuing a saved Claude session offers its folder review to the requesti
   assert.deepEqual(relay.errors, [])
 })
 
-for (const kind of ['server', 'computer']) test(`a phone can continue a saved Claude job on a ${kind} through Chat using the existing grants`, async t => {
+for (const [kind, viewer] of [['server', 'phone'], ['computer', 'phone'], ['computer', 'managing desktop']])
+test(`a ${viewer} can continue a saved Claude job on a ${kind} through Chat using the existing grants`, async t => {
   const { relay, device, add } = await cloudflareWorld(t)
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-phone-continue-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const task = { key: 'claude:saved', id: 'saved', runner: 'claude', agent: 'Claude Code', title: 'Saved conversation', folder,
     state: 'idle', job: 'f0a1c550', updatedAt: Date.now(), mine: false, commandsRunning: false, line: '', pending: [] }
   const active = { ...task, key: 'claude:active', id: 'active', state: 'working' }
+  const busy = { ...task, key: 'claude:busy', id: 'busy', commandsRunning: true, line: 'local command preview' }
   const tasks = new Tasks()
-  tasks.tasks = [task, active]
+  tasks.tasks = [task, active, busy]
   tasks.phone = { detail: async () => ({ task, log: [] }) }
   tasks.phoneMessage = async (key, words) => { tasks.done.push([key, words]); return 'sent' }
   const token = 'c'.repeat(43)
@@ -899,42 +901,50 @@ for (const kind of ['server', 'computer']) test(`a phone can continue a saved Cl
   const manager = await device('Managing PC', 'computer', { account: signedIn('phone-continue') })
   await manager.connectAccount()
   const host = await device('Session host', kind, { tasks })
-  const phone = await device('Phone', 'phone')
   await add(manager, host)
-  await add(manager, phone)
-  const hostId = host.state().me.device, phoneId = phone.state().me.device
-  const shared = key => phone.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === key)
+  const controller = viewer === 'phone' ? await device('Phone', 'phone') : manager
+  if (controller !== manager) await add(manager, controller)
+  const hostId = host.state().me.device, controllerId = controller.state().me.device
+  const shared = key => controller.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === key)
   const resume = { what: 'take-over', task: task.key, token }
   const reply = { what: 'send-message', task: task.key, text: 'hi', id: 'b'.repeat(24) }
   await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: kind === 'server', includeTerminalHistory: true })
-  await host.setControlAccess(phoneId, true)
+  await host.setControlAccess(controllerId, true)
+  await host.setChatAccess(controllerId, false)
   await until(() => shared(task.key)?.canRead, 'saved conversation for reading')
   assert.equal(shared(task.key).handoff, undefined)
-  await assert.rejects(phone.act(hostId, resume), /no longer available/)
-  await host.setChatAccess(phoneId, true)
+  await assert.rejects(controller.act(hostId, resume), /no longer available/)
+  await host.setChatAccess(controllerId, true)
   await until(() => shared(task.key)?.handoff?.token === token, 'saved session available to continue')
   assert.deepEqual(shared(task.key).handoff, { kind: 'saved', token })
   assert.equal(shared(task.key).remoteTerminal, undefined)
   assert.equal(shared(active.key).handoff, undefined)
-  await assert.rejects(phone.act(hostId, { ...resume, task: active.key, token: activeToken, interrupt: true }), /Continue this session on its host/)
-  await assert.rejects(phone.act(hostId, reply), /Continue this conversation/)
-  await assert.rejects(phone.act(hostId, resume), kind === 'computer'
+  assert.equal(shared(busy.key).handoff, undefined, 'an adapter cannot offer Continue during a running command')
+  if (kind === 'server') {
+    const preview = manager.remoteTasks().find(peer => peer.device === hostId)?.tasks.find(item => item.key === busy.key)
+    assert.deepEqual([preview.line, preview.commandsRunning, preview.pending], ['', false, []])
+  }
+  await assert.rejects(controller.act(hostId, { ...resume, task: busy.key }), /Continue this session on its host/)
+  await assert.rejects(controller.act(hostId, { ...resume, task: active.key, token: activeToken, interrupt: true }), /Continue this session on its host/)
+  await assert.rejects(controller.act(hostId, { ...resume, interrupt: true }), /Continue this session on its host/)
+  await assert.rejects(controller.act(hostId, reply), /Continue this conversation/)
+  await assert.rejects(controller.act(hostId, resume), kind === 'computer'
     ? /on its computer to review the folder/ : /from your managing computer to review the folder/)
   assert.equal(task.mine, false)
   folderTrusted = true
   pause = true
-  const canceled = assert.rejects(phone.act(hostId, resume), /Access changed/)
+  const canceled = assert.rejects(controller.act(hostId, resume), /Access changed/)
   await checking.promise
-  await host.setChatAccess(phoneId, false)
+  await host.setChatAccess(controllerId, false)
   release.resolve()
   await canceled
   assert.equal(task.mine, false)
   await until(() => !shared(task.key)?.handoff, 'the continuation offer to be removed')
-  await host.setChatAccess(phoneId, true)
+  await host.setChatAccess(controllerId, true)
   await until(() => shared(task.key)?.handoff?.token === token, 'the restored continuation offer')
-  await phone.act(hostId, resume)
+  await controller.act(hostId, resume)
   await until(() => shared(task.key)?.mine && shared(task.key)?.canSend, 'the reply composer on the same session')
-  assert.equal(await phone.act(hostId, reply), 'sent')
+  assert.equal(await controller.act(hostId, reply), 'sent')
   assert.deepEqual(tasks.done, [[task.key, 'hi']])
   assert.deepEqual(relay.errors, [])
 })

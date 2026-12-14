@@ -383,8 +383,8 @@ async function serve(shutdown: AbortController): Promise<void> {
         phoneMessage: (key, words, quote) => work(() => hostHub.sendFromPhone(key, words, quote)),
         phoneQueue: (key, revision, action, index) => work(() => hostHub.changePhoneQueue(key, revision, action, index)),
         terminalHandoff: {
-          offer: (task, fromPhone) => hostHub.handoffOffer(task, fromPhone),
-          takeOver: (task, token, allowed, fromPhone) => work(() => hostHub.takeOverFromDevice(task, token, allowed, fromPhone))
+          offer: (task, chatOnly) => hostHub.handoffOffer(task, chatOnly),
+          takeOver: (task, token, allowed, chatOnly) => work(() => hostHub.takeOverFromDevice(task, token, allowed, chatOnly))
         },
         phone: {
           detail: key => hostHub.detail(key, 'report'),

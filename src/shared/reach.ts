@@ -118,12 +118,29 @@ export type SessionHandoff = {
   token?: string
 }
 
-/** A phone can reopen a saved conversation with standard permissions, without taking a live terminal. */
-export function phoneContinueToken(value: unknown): string | undefined {
+type ChatSession = Pick<RemoteTask, 'state' | 'mine' | 'waitingOn'> & { pending: readonly unknown[]; commandsRunning?: boolean }
+
+/** A delayed offer cannot make a live session, question, or running command safe to reopen. */
+export function canReopenChat(task: ChatSession): boolean {
+  return !task.mine && !task.pending.length && !task.commandsRunning && !task.waitingOn &&
+    (task.state === 'idle' || task.state === 'stopped' || task.state === 'failed')
+}
+
+/** A Chat-only handoff reopens saved history with standard permissions. It cannot take a live terminal. */
+export function chatContinueToken(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return
   const { kind, token, needsTerminal, interrupts, reviewClaudeFolder } = value as Partial<SessionHandoff>
   if (kind === 'saved' && needsTerminal === undefined && interrupts === undefined && reviewClaudeFolder === undefined &&
       typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token)) return token
+}
+
+/** The main process and the window must agree which offers a desktop may use. */
+export function desktopHandoff(host: Pick<DeviceTasks, 'role' | 'canAct'>, task: RemoteTask): SessionHandoff | undefined {
+  if (host.canAct !== true || task.mine) return
+  if (host.role === 'server') return task.handoff ?? (task.takeOverToken ? { kind: 'terminal', token: task.takeOverToken } : undefined)
+  if (host.role !== 'computer' || !task.canRead || !canReopenChat(task)) return
+  const token = chatContinueToken(task.handoff)
+  if (token) return { kind: 'saved', token }
 }
 
 /** One device's tasks, as it last shared them. */

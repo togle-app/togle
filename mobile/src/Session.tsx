@@ -11,7 +11,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { deviceUpdateInstructions } from '../../src/shared/reach';
+import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../../src/shared/reach';
 import { sessionStatus } from '../../src/shared/session-status';
 import { chatClock } from '../../src/shared/chat-display';
 import {
@@ -445,7 +445,8 @@ export function Session({
   const changeSentHere: ChangeSent = changeSent ?? setOwnSent;
   const canSend =
     !!onChat && !!changeDraft && canReply && task?.canSend === true;
-  const continueToken = currentSnapshot && canReply && onChat && !task?.mine ? task?.handoff?.token : undefined;
+  const continueToken = currentSnapshot && canReply && onChat && task?.canRead && canReopenChat(task)
+    ? chatContinueToken(task.handoff) : undefined;
   const needsReplyPermission = !canReply || host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
   const canCompose = canSend || queueBeforeSend;

@@ -572,18 +572,18 @@ export class RunnerHub {
     }
   }
 
-  handoffOffer(task: TaskView, fromPhone: boolean) {
-    return this.options.backends.find(backend => backend.runner === task.runner)?.handoffOffer?.(task, fromPhone)
+  handoffOffer(task: TaskView, chatOnly: boolean) {
+    return this.options.backends.find(backend => backend.runner === task.runner)?.handoffOffer?.(task, chatOnly)
   }
 
-  async takeOverFromDevice(task: TaskView, token: string, allowed: () => boolean, fromPhone = false): Promise<void> {
+  async takeOverFromDevice(task: TaskView, token: string, allowed: () => boolean, chatOnly = false): Promise<void> {
     const { key } = task
     if (this.owned.has(key) || this.resuming.has(key)) throw new Error('This session is already being opened in Togle.')
     const backend = this.backend(task.runner)
     const takeOver = backend.takeOverSession
     if (!takeOver) throw new Error('This agent cannot be taken over from another device.')
     const resumed = (async () => {
-      const handle = await takeOver.call(backend, task, token, allowed, fromPhone)
+      const handle = await takeOver.call(backend, task, token, allowed, chatOnly)
       const owned = await this.adopt(handle)
       this.fresh()
       return this.viewOfOwned(owned, task)

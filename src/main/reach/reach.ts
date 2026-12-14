@@ -26,7 +26,7 @@ import { isHostUpdateStatus, versionOf } from '@shared/update-release'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { decodeSessionReport, isChatCursor, isHistoryCursor, isPhoneQuery, isSessionReport, isUsageReport, matchesHistoryPage, type ChatCursor, type ChatFollowEvent, type HistoryCursor, type PhoneDelivery, type PhoneQuery, type PhoneSessionReport, type PhoneUsageReport } from '@shared/phone-report'
 import { isSessionCatalog, isSessionPage, SESSION_PAGE_SIZE, sessionOrder, SessionPages, type SessionPageQuery } from '@shared/session-pages'
-import { phoneContinueToken, remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
+import { canReopenChat, chatContinueToken, remoteChildFolder, remoteFolderName, remoteFolderPath, type ActedHere, type DeviceTasks, type ReachDevice, type ReachState, type RemoteAct, type RemoteFolderCreate, type RemoteFolderRead, type RemoteFolders, type RemoteGroupAction, type RemoteGroupChange, type RemoteReplyResult, type RemoteStart, type RemoteStartOffer, type RemoteTask, type ReplyOutboxSnapshot, type SessionHandoff } from '@shared/reach'
 import { isPhoneAccessLevel, type HostPhoneAccess } from '@shared/reach'
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
@@ -91,8 +91,8 @@ export interface ReachTasks {
   phoneMessage?(key: string, text: string, quote?: string): Promise<PhoneDelivery>
   phoneQueue?(key: string, revision: string, action: 'send' | 'remove', index?: number): Promise<void>
   terminalHandoff?: {
-    offer(task: TaskView, fromPhone: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
-    takeOver(task: TaskView, token: string, allowed: () => boolean, fromPhone: boolean): Promise<void>
+    offer(task: TaskView, chatOnly: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
+    takeOver(task: TaskView, token: string, allowed: () => boolean, chatOnly: boolean): Promise<void>
   }
   terminal?(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal>
 }
@@ -2950,14 +2950,19 @@ export class Reach extends EventEmitter<{
     const chatAllowed = chatRole !== undefined
     const phoneControls = pass.role === 'computer' && this.access.hasPhoneControls(pass)
     const allowAttachments = desktopReports && !!this.options.attachmentFolder && chatRole !== 'phone'
-    const recent = recentTasks(list, this.now)
+    // Keep local evidence of active commands for the handoff check. Strip it only from the outgoing summary.
+    const selected = recentTasks(list, this.now)
+    const recent = this.options.kind === 'server' && this.shareTerminalSessions
+      ? selected.map(task => task.mine ? task : { ...task, line: '', pending: [], commandsRunning: false })
+      : selected
     const phoneApproval = this.options.tasks?.decideApproval && this.access.mayApproveFromPhone(pass) ? scope : undefined
     const tasks = reports ? sharePhoneSummaries(this.shareTerminalSessions || this.access.shareTerminalHistory ? recent : this.reportTasks(list),
       choices, canAct && this.access.takesReplies() && chatAllowed, phoneApproval)
       : phone ? [] : recent.map(task => shareTask(task, choices, desktopChat && chatAllowed,
         terminalKeys.has(task.key) ? controls : undefined))
     const desktopHandoff = desktopChat && this.shareTerminalSessions && (terminalAllowed || this.book?.manages(pass.device))
-    const terminalHandoff = desktopHandoff || this.access.mayContinueFromPhone(pass) ? this.options.tasks?.terminalHandoff : undefined
+    const chatOnly = this.access.mayContinueFromChat(pass)
+    const terminalHandoff = desktopHandoff || chatOnly ? this.options.tasks?.terminalHandoff : undefined
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
     const terminals = terminalAllowed
       ? new Set(terminalTasks.filter(task => task.mine && (task.terminal ||
@@ -2975,9 +2980,10 @@ export class Reach extends EventEmitter<{
       }
       if (this.access.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
       const local = localByKey?.get(task.key)
-      const offer = local && await terminalHandoff?.offer(local, phone)
-      if (phone) {
-        const token = phoneContinueToken(offer)
+      if (chatOnly && (!local || !canReopenChat(local))) return
+      const offer = local && await terminalHandoff?.offer(local, chatOnly)
+      if (chatOnly) {
+        const token = chatContinueToken(offer)
         if (token) task.handoff = { kind: 'saved', token }
         return
       }
@@ -3098,12 +3104,8 @@ export class Reach extends EventEmitter<{
     const workspace = path.resolve(folder)
     const eligible = tasks.filter(task => (!server || task.mine || this.shareTerminalSessions) && path.isAbsolute(task.folder))
     const inFolder = this.shareSubfolders ? eligible : eligible.filter(task => path.relative(workspace, task.folder) === '')
-    const scoped = this.shareSubfolders || (!server && this.access.shareTerminalHistory)
-      ? await tasksWithinFolder(workspace, inFolder) : inFolder
-    // Terminal sessions contribute their title and status without output or pending requests.
-    return server && this.shareTerminalSessions
-      ? scoped.map(task => task.mine ? task : { ...task, line: '', pending: [], commandsRunning: false })
-      : scoped
+    return this.shareSubfolders || (!server && this.access.shareTerminalHistory)
+      ? tasksWithinFolder(workspace, inFolder) : inFolder
   }
 
   private shareTasks(changed = false): void {
@@ -3890,10 +3892,10 @@ export class Reach extends EventEmitter<{
     const chatAct = act?.what === 'send-message' || act?.what === 'manage-queue' || (phoneControls && act?.what === 'stop')
     if (chatAct && (!this.access.takesChatFrom(pass.role, act.what === 'stop' ? 'send-message' : act.what)))
       return answer(false, 'This device can only select an answer to a Codex question.')
-    const phoneContinuation = pass.role === 'phone' && act?.what === 'take-over'
+    const chatContinuation = act?.what === 'take-over' && (pass.role === 'phone' || this.options.kind === 'computer')
     const approval = act?.what === 'allow-once' || act?.what === 'refuse-approval'
     const phoneApproval = pass.role === 'phone' && approval
-    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !phoneContinuation && !phoneApproval) {
+    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !chatContinuation && !phoneApproval) {
       return answer(false, pass.role === 'phone' ? 'A phone can only select an answer to a Codex question.' :
         'Ask the host to give this desktop permission to use this control.')
     }
@@ -3952,15 +3954,16 @@ export class Reach extends EventEmitter<{
         }
       } else if (act.what === 'take-over') {
         const handoff = tasks.terminalHandoff
-        const allowed = () => revision === this.sharingRevision && (phoneContinuation ? this.access.mayContinueFromPhone(pass) :
+        const allowed = () => revision === this.sharingRevision && (chatContinuation ? this.access.mayContinueFromChat(pass) :
           pass.role === 'computer' && this.options.kind === 'server' && this.shareTerminalSessions &&
           this.access.takesReplies() && this.access.sharesConversationsWith('computer') && this.access.mayControl(pass.device) &&
           this.connectedDevice(pass.device, 'computer') && (this.access.mayUseTerminal(pass.device) || this.book?.manages(pass.device) === true))
         if (!allowed() || !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'This terminal session is no longer available for handoff.')
-        const offer = await handoff.offer(task, phoneContinuation)
+        if (chatContinuation && !canReopenChat(task)) return answer(false, 'Continue this session on its host.')
+        const offer = await handoff.offer(task, chatContinuation)
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
-        if (phoneContinuation && (act.interrupt !== undefined || phoneContinueToken(offer) !== act.token))
+        if (chatContinuation && (act.interrupt !== undefined || chatContinueToken(offer) !== act.token))
           return answer(false, 'Continue this session on its host.')
         const canOpen = () => allowed() && (!offer.needsTerminal || this.access.mayUseTerminal(pass.device))
         if (!canOpen()) return answer(false, 'This session needs Terminal access on the host.')
@@ -3968,9 +3971,9 @@ export class Reach extends EventEmitter<{
           return answer(false, 'Confirm that you want to stop the current turn and take control.')
         const reviewKey = `${pass.device}:${act.token}`
         try {
-          await handoff.takeOver(task, act.token, canOpen, phoneContinuation)
+          await handoff.takeOver(task, act.token, canOpen, chatContinuation)
         } catch (error) {
-          if (phoneContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+          if (chatContinuation && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
             const where = this.options.kind === 'computer' ? 'on its computer' : 'from your managing computer'
             throw new Error(`Continue this session ${where} to review the folder, then reply here.`)
           }
@@ -3990,7 +3993,7 @@ export class Reach extends EventEmitter<{
           throw error
         }
         this.folderReviews.delete(reviewKey)
-        what = `${phoneContinuation ? 'Continued' : 'Took control of'} ${task.title}`
+        what = `${chatContinuation ? 'Continued' : 'Took control of'} ${task.title}`
       } else if (act.what === 'reply-choice') {
         if (!this.access.takesAnswers() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
           return answer(false, 'This computer is not accepting remote answers to Codex questions.')

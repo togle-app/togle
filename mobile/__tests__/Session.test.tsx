@@ -456,8 +456,9 @@ describe('a session this phone cannot answer or write to', () => {
     }
   });
 
-  test('explains why an active conversation without a continuation offer is read-only', async () => {
-    const activeTask: Task = { ...task, mine: false, state: 'working', canRead: true };
+  test.each([true, false])('keeps an active conversation read-only with stale offer %s', async stale => {
+    const activeTask: Task = { ...task, mine: false, state: 'working', canRead: true,
+      handoff: stale ? { kind: 'saved', token: 'a'.repeat(43) } : undefined };
     const { tree, words } = await open({ task: activeTask, onChat: jest.fn() });
     try {
       expect(words()).toContain('Read-only conversation');

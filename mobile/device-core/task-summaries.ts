@@ -1,5 +1,5 @@
 import type { PhoneChatAction, Request, Task } from '../src/device-client'
-import { phoneContinueToken } from '../../src/shared/reach'
+import { canReopenChat, chatContinueToken } from '../../src/shared/reach'
 import { isTaskList, readBackgroundWait } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
@@ -48,13 +48,15 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
     const pending = item.pending.slice(0, 12).flatMap(request)
     const updatedAt = typeof item.updatedAt === 'number' && Number.isSafeInteger(item.updatedAt) &&
       item.updatedAt > 0 && item.updatedAt <= 8.64e15 ? item.updatedAt : 0
-    const continueToken = !item.mine && item.canRead === true ? phoneContinueToken(item.handoff) : undefined
     const waitingOn = readBackgroundWait(item.waitingOn)
+    const commandsRunning = item.commandsRunning === true
+    const continueToken = item.canRead === true && canReopenChat({ state: item.state, mine: item.mine, pending: item.pending, commandsRunning, waitingOn })
+      ? chatContinueToken(item.handoff) : undefined
     result.set(item.key, {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
       ...(item.setup === 'model-provider' || item.setup === 'terminal-build' ? { setup: item.setup } : {}),
       ...(waitingOn ? { waitingOn } : {}),
-      line: item.line, mine: item.mine, updatedAt, commandsRunning: item.commandsRunning === true,
+      line: item.line, mine: item.mine, updatedAt, commandsRunning,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
       ...(item.canRead === true ? { canRead: true } : {}),
       ...(continueToken ? { handoff: { kind: 'saved', token: continueToken } } : {}),
@@ -67,7 +69,7 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
 
 export function canUsePhoneChat(task: Task | undefined, action: PhoneChatAction): boolean {
   if (!task) return false
-  if (action.what === 'take-over') return !task.mine && task.canRead === true && !!task.handoff?.token && task.handoff.token === action.token
+  if (action.what === 'take-over') return canReopenChat(task) && task.canRead === true && !!action.token && chatContinueToken(task.handoff) === action.token
   if (action.what === 'allow-once' || action.what === 'refuse-approval') {
     return task.mine && task.canSend === true && task.state === 'waiting' &&
       task.pending.some(request => request.id === action.request && request.approval === action.token)

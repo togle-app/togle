@@ -3,8 +3,7 @@
 import { app, BrowserWindow, clipboard, dialog, safeStorage, systemPreferences } from 'electron'
 import os from 'node:os'
 import { realpath } from 'node:fs/promises'
-import type { ReachState, RemoteAct } from '@shared/reach'
-import type { RemoteGroupChange } from '@shared/reach'
+import { desktopHandoff, type ReachState, type RemoteAct, type RemoteGroupChange } from '@shared/reach'
 import { terminalRequest } from '@shared/remote-terminal'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing'
@@ -229,9 +228,9 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       const token = text(given.token, 'The handoff', 43)
       const host = reach.remoteTasks().find(item => item.device === target)
       const session = host?.tasks.find(item => item.key === task)
-      const offer = session?.handoff ?? (session?.takeOverToken ? { kind: 'terminal', token: session.takeOverToken } : undefined)
-      if (!reach.state().canManageDevices || host?.role !== 'server' || !host.online || host.canAct !== true ||
-        !session || session.mine || !/^[A-Za-z0-9_-]{43}$/.test(token) || offer?.token !== token)
+      const offer = host && session && desktopHandoff(host, session)
+      if (!reach.state().canManageDevices || !host?.online || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+        offer?.token !== token || (offer.kind === 'saved' && given.interrupt !== undefined))
         throw new Error('This session changed. Check its status and try again.')
       if (offer.kind === 'saved') {
         await reach.act(target, { what, task, token })

@@ -487,16 +487,16 @@ export class ClaudeBackend implements Backend {
     return kept ? undefined : 'This Claude Code has not had a message yet, so there is no conversation to open here. It was left as it is.'
   }
 
-  async handoffOffer(info: TaskInfo, fromPhone: boolean): Promise<SessionHandoff | undefined> {
+  async handoffOffer(info: TaskInfo, chatOnly: boolean): Promise<SessionHandoff | undefined> {
     const offer = claudeHandoffOffer(info)
-    if (fromPhone && offer?.needsTerminal && offer.kind === 'saved' && offer.token && await this.phoneJobKey(info)) {
+    if (chatOnly && offer?.needsTerminal && offer.kind === 'saved' && offer.token && await this.safeChatJobKey(info)) {
       return { kind: 'saved', token: offer.token }
     }
     return offer
   }
 
   /** A stopped job is safe for Chat if it will reopen with the host's approval hook and standard permissions. */
-  private async phoneJobKey(info: TaskInfo): Promise<string | undefined> {
+  private async safeChatJobKey(info: TaskInfo): Promise<string | undefined> {
     const { keep, jobsFolder = path.join(claudeHome(this.options.env), claudeFormat.storage.jobDirectory) } = this.options
     const known = info.job ? this.known.get(info.job) : undefined
     if (!keep || info.state === 'failed' || !known?.key || !known.asks ||
@@ -516,10 +516,10 @@ export class ClaudeBackend implements Backend {
   }
 
   /** A confirmed remote handoff or continuation of a shared Claude session. */
-  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean, fromPhone = false): Promise<TaskHandle> {
+  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean, chatOnly = false): Promise<TaskHandle> {
     const changed = () => new Error('This Claude session changed. Check it and confirm the handoff again.')
     const offer = claudeHandoffOffer(info)
-    if (offer?.token !== token || !allowed() || (fromPhone && (offer.kind !== 'saved' || offer.interrupts))) throw changed()
+    if (offer?.token !== token || !allowed() || (chatOnly && (offer.kind !== 'saved' || offer.interrupts))) throw changed()
     const folder = await fs.realpath(info.folder)
     await this.ready()
     const context = await this.context()
@@ -570,10 +570,10 @@ export class ClaudeBackend implements Backend {
       if (info.job) {
         const existing = original(remaining)
         if (!existing || (expectedPid && existing.pid !== expectedPid) ||
-            (fromPhone && (existing.pid || existing.waitingFor || existing.state === 'failed'))) throw changed()
+            (chatOnly && (existing.pid || existing.waitingFor || existing.state === 'failed'))) throw changed()
         await this.prepareHook(existing.id)
-        if (fromPhone) {
-          const key = await this.phoneJobKey(info)
+        if (chatOnly) {
+          const key = await this.safeChatJobKey(info)
           if (!key || this.listeningKey(existing) !== key) throw changed()
         }
         checkAccess()

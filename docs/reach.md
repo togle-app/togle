@@ -51,6 +51,8 @@ Previously paired devices keep their access on upgrade, including devices with t
 
 On a phone with remote control and Chat replies, choose **Continue session** to reopen an eligible saved Claude Code conversation on a desktop or Linux host that shares its history. If the session is still running outside Togle, the phone shows its conversation and directs replies to the host.
 
+On a managing computer with Chat and task access to a second computer, choose **Continue** for an eligible saved conversation there. The second computer verifies the offer and access again. This action cannot interrupt a live session, approve a folder, or give access to Terminal. A pending question, running command, or host permission change can prevent reopening.
+
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
 ## Running from source

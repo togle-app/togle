@@ -5797,6 +5797,25 @@ async function checkRemoteTerminalClipboardAndLinks(T, agent) {
   ui.window.destroy()
 }
 
+async function checkDesktopContinue(T, agent) {
+  const ui = await open(T, agent, 1024, undefined, { reach: true, desktopContinue: true })
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    for (const title of ['Active terminal', 'Needs Terminal', 'Question still open']) {
+      await ui.task(title)
+      assert.ok(!(await texts(ui, '.task-actions button')).some(text => text === 'Continue' || text === 'Take control'))
+    }
+    await ui.task('Continue the draft')
+    await ui.wait("!!document.querySelector('.task-header h2')")
+    await ui.click('.task-actions button', 'Continue')
+    await ui.wait("!!document.querySelector('.task-reply textarea')")
+    assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['mac', {
+      what: 'take-over', task: 'claude:desktop', token: 'd'.repeat(43)
+    }]])
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.window.destroy() }
+}
+
 async function checkWorkingHandoff(T, agent) {
   const ui = await open(T, agent, 1024, undefined, { reach: true, workingHandoff: true })
   await ui.click('.workspace-nav button', 'Agents')
@@ -5969,6 +5988,7 @@ app.whenReady().then(async () => {
     await go(checkRemoteTerminalAttachments)
     await go(checkTerminalReconnectLayout)
     await go(checkTerminalParity)
+    await go(checkDesktopContinue)
     await go(checkWorkingHandoff)
     await go(checkSavedSessionFolderReview)
     await go(checkFilesAndUsage)

@@ -221,9 +221,11 @@ export class HostAccess {
     return this.holdsTerminal(device) && this.host.connectedDevice(device, 'computer')
   }
 
-  /** A phone may continue a saved session when it can read the host's shared history and reply. */
-  mayContinueFromPhone(pass: Pass): boolean {
-    return pass.role === 'phone' && this.shareTerminalHistory &&
+  /** A phone or the managing desktop can reopen saved Chat. A server's desktop handoffs have their own review. */
+  mayContinueFromChat(pass: Pass): boolean {
+    const reader = pass.role === 'phone' ||
+      (this.options.kind === 'computer' && pass.role === 'computer' && this.mayManageHost(pass.device))
+    return reader && this.shareTerminalHistory &&
       (this.options.kind === 'computer' || this.host.shareTerminalSessions) &&
       this.mayRead(pass) && this.mayReply(pass)
   }
