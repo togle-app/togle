@@ -240,8 +240,8 @@ export interface LogEntry {
   delivery?: 'sent' | 'delivered'
   /** The agent accepted this prompt into its input queue. */
   queued?: true
-  /** A command's outcome, or a step's where its agent's record tells one. `stopped`: the person stopped it (Esc, Stop) while it ran. */
-  status?: 'running' | 'finished' | 'declined' | 'failed' | 'stopped'
+  /** Step state. Waiting for approval comes from a live request, and the outcome comes from the agent's record. */
+  status?: 'running' | 'waiting-approval' | 'finished' | 'declined' | 'failed' | 'stopped'
   /** The files a `files` step changed, or a `read` step read. */
   paths?: string[]
   /** The pictures in what the person said (one pasted, a screenshot), by the key each is read with when it is shown. */
@@ -384,6 +384,28 @@ export function changedFiles(log: readonly LogEntry[]): number {
   return new Set(log.filter((entry) => entry.kind === 'files' && entry.status !== 'failed').flatMap((entry) => entry.paths ?? [])).size
 }
 
+/** Label the current turn's matching command requests for display. Keep the original transcript and its row IDs. */
+export function commandsWithApproval(log: LogEntry[], pending: readonly PendingRequest[] = []): LogEntry[] {
+  const commands = pending.filter(request => request.kind === 'command')
+  if (!commands.length) return log
+  let marked: LogEntry[] | undefined
+  for (let i = log.length - 1; i >= 0 && commands.length; i--) {
+    const entry = log[i]
+    if (entry.kind === 'you' && !entry.queued) break
+    if (entry.kind !== 'command' || entry.status !== 'running') continue
+    const command = entry.text.trim()
+    if (!command) continue
+    const match = commands.findIndex(request => command === request.raw?.trim() || command === request.command?.trim())
+    if (match === -1) continue
+    commands.splice(match, 1)
+    marked ??= log.slice()
+    marked[i] = { ...entry, status: 'waiting-approval' }
+  }
+  return marked ?? log
+}
+
+export const WAITING_FOR_APPROVAL = 'Waiting for approval'
+
 /**
  * What a task did, in one line, for the fold that holds its log: "5 steps: edited 2 files, ran 3 commands, 1 refused".
  * Undefined while it has done nothing but talk.
@@ -395,6 +417,8 @@ export function stepsLine(log: readonly LogEntry[]): string | undefined {
   const parts = [
     ...(count.files ? [`edited ${plural(count.files, 'file', 'files')}`] : []),
     ...(count.ran ? [`ran ${plural(count.ran, 'command', 'commands')}`] : []),
+    ...(count.running ? ['command result pending'] : []),
+    ...(count.waiting ? [WAITING_FOR_APPROVAL.toLowerCase()] : []),
     ...(count.refused ? [`${count.refused} refused`] : []),
     ...(count.read ? [`read ${plural(count.read, 'file', 'files')}`] : []),
     ...(count.searches ? [`searched ${plural(count.searches, 'time', 'times')}`] : []),
@@ -415,14 +439,19 @@ export const isWork = (entry: LogEntry): boolean => entry.kind === 'command' || 
  * What a stretch of a task's log holds, counted: the steps in all, the files changed and the commands run (the refused ones
  * and the failed ones apart), and each other kind of step. Files read are counted once each.
  */
-export function stepCounts(log: readonly LogEntry[]): { steps: number; files: number; ran: number; refused: number; failed: number; read: number; searches: number; web: number; helpers: number; plans: number; tools: number; thought: number } {
+export function stepCounts(log: readonly LogEntry[]): { steps: number; files: number; ran: number; running: number; waiting: number; refused: number; failed: number; read: number; searches: number; web: number; helpers: number; plans: number; tools: number; thought: number } {
   const commands = log.filter((entry) => entry.kind === 'command')
   const refused = commands.filter((entry) => entry.status === 'declined').length
   const of = (step: StepKind): LogEntry[] => log.filter((entry) => entry.kind === 'step' && entry.step === step)
+  const runs = [...commands, ...of('code')]
+  const running = runs.filter(entry => entry.status === 'running').length
+  const waiting = commands.filter(entry => entry.status === 'waiting-approval').length
   return {
     steps: log.filter(isWork).length,
     files: changedFiles(log),
-    ran: commands.length - refused + of('code').length,
+    ran: runs.length - refused - running - waiting,
+    running,
+    waiting,
     refused,
     failed: commands.filter((entry) => entry.status === 'failed').length,
     read: new Set(of('read').flatMap((entry) => entry.paths ?? [entry.text])).size,

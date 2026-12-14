@@ -2083,7 +2083,7 @@ test('an open task says what it did in one line: steps, commands run, files chan
     entry('files', { paths: ['a.ts', 'b.ts'] }), entry('files', { paths: ['b.ts', 'c.ts'] }), entry('agent')]
   assert.equal(T.changedFiles(log), 3, 'each file once')
   assert.equal(T.stepsLine(log), '5 steps: edited 3 files, ran 2 commands, 1 refused')
-  assert.equal(T.stepsLine([entry('command', { status: 'running' })]), '1 step: ran 1 command')
+  assert.equal(T.stepsLine([entry('command', { status: 'running' })]), '1 step: command result pending')
 })
 
 test('a task’s conversation is asked of its agent by the session the task is in now, and an agent that keeps none gives null', async () => {

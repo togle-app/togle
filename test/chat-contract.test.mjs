@@ -75,6 +75,44 @@ test('showing the latest Chat page never visits older turns or splits a work sum
   }
 })
 
+test('desktop and phone change a pending command summary only as its approval and result arrive', async () => {
+  const command = 'printf hello'
+  const promptRow = { type: 'user', message: { content: prompt } }
+  const tool = { type: 'assistant', message: { content: [
+    { type: 'tool_use', name: 'Bash', id: 'command', input: { command } }
+  ] } }
+  const waiting = await claude([promptRow, tool])
+  const result = (content, is_error = false) => ({
+    type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'command', content, is_error }] }
+  })
+  const finished = await claude([promptRow, tool, result('hello')])
+  const refused = await claude([promptRow, tool, result('User rejected tool use.', true)])
+  for (const desktop of [false, true]) {
+    const { task, source, query } = sharedSession('claude', waiting)
+    let entries = waiting
+    source.history = async () => ({ entries })
+    task.state = 'waiting'
+    task.pending = [{ id: 'approval', kind: 'command', command, offersAlways: false }]
+    const read = async (since = null) => {
+      const { report } = await T.phoneReport(source, [task], { ...query, since }, false, false, false, desktop)
+      return report
+    }
+    const pending = await read()
+    assert.equal(pending.activity.at(-1).text, '1 step: waiting for approval')
+    assert.equal(waiting.at(-1).status, 'running', 'the projection does not mutate the parsed transcript')
+    task.pending = []
+    task.state = 'working'
+    const approved = await read({ session: pending.history.session, recorded: true, entries: pending.history.cursor })
+    assert.equal(approved.history.delta, true)
+    assert.equal(approved.activity.at(-1).id, pending.activity.at(-1).id)
+    assert.equal(approved.activity.at(-1).text, '1 step: command result pending')
+    entries = finished
+    assert.equal((await read()).activity.at(-1).text, '1 step: ran 1 command')
+    entries = refused
+    assert.equal((await read()).activity.at(-1).text, '1 step: 1 refused')
+  }
+})
+
 test('a Chat message registers only its visible pictures with the host', async () => {
   const images = Array.from({ length: 100 }, (_, n) => 'image:7#' + n)
   const registered = []

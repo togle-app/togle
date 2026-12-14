@@ -7,7 +7,7 @@ import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { ATTACHMENT_COUNT, attachmentName, isReceivedPicture, type ChatAttachment } from '@shared/remote-attachments'
 import { CHAT_PAGE_ENTRIES, CHAT_USAGE_TOKEN_MIN_CHARS, chatTextLimits, type ChatCursor, type ChatUsage, type PhoneActivity, type PhoneQuery, type PhoneQueue, type PhoneUsage, type WirePhoneReport } from '@shared/phone-report'
-import { stepsLine, type AgentQueuedPrompt, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
+import { commandsWithApproval, stepsLine, type AgentQueuedPrompt, type LogEntry, type ModelInfo, type TaskDetail, type TaskHistory, type TaskView } from '@shared/runner'
 import { formatAgentMoney, type CostReading, type RunnerUsage, type UsageWindow } from '@shared/runner-usage'
 import { hideSecrets } from './share'
 import type { PictureSource } from './attachments'
@@ -244,7 +244,8 @@ export async function phoneReport(source: PhoneReportSources, tasks: TaskView[],
   const history = livePreview ? null : record
   const fromFile = !!older && history?.before === older.before
   const recorded = !!history?.entries.length || !!history?.earlier || fromFile
-  const log = recorded && history ? history.entries : detail.log
+  const entries = recorded && history ? history.entries : detail.log
+  const log = !older && task.mine ? commandsWithApproval(entries, detail.task.pending) : entries
   const boundary = older && !fromFile ? log.findLastIndex(entry => historyBoundary(entry) === older.before) : log.length
   if (older && (older.recorded !== recorded || boundary < 0)) return
   const page = activity(log, boundary, query.view === 'chat', !older && history?.more === true,

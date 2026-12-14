@@ -220,6 +220,8 @@ async function checkTasks(T, agent) {
   // A command that looks dangerous says so, with the reason, and is refused. It is never offered for always.
   await ui.task('Clean the build folder')
   await ui.wait("!!document.querySelector('.task-request.danger')")
+  assert.deepEqual(await texts(ui, '.task-cmd .row-verb'), ['Waiting for approval'])
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-cmd .row-spin')"), false)
   assert.equal(await ui.evaluate("document.querySelector('.task-request .task-danger').textContent"), 'Dangerous')
   assert.ok((await ui.evaluate("document.querySelector('.task-request .task-danger').title")).startsWith('It deletes files or folders for good.'), 'why, on the mark')
   assert.equal(await ui.evaluate("!!document.querySelector('.task-always')"), false)

@@ -2099,7 +2099,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
           {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
               A message just sent is at its end at once, with its ticks. */}
           <Thread entries={withSent} confirmedEntries={shown} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
-            taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} />
+            taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} pending={task.pending} />
         </div>
         {spot && <QuoteFloat spot={spot} onQuote={() => quote(spot.text)} />}
         {messageMenu && (

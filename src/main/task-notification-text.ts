@@ -72,7 +72,8 @@ export function actionResult(turn: readonly LogEntry[]): string {
   const changed = files.length ? 'Changed ' + files.join(', ') + (paths.length > 2 ? ` and ${paths.length - 2} more` : '') + '.' : ''
   const command = turn.findLast(entry => entry.kind === 'command' && entry.status === 'failed') ?? turn.findLast(entry => entry.kind === 'command')
   const name = command && commandName(clean(command.text))
-  const byStatus = { failed: `${name} failed.`, declined: `${name} was declined.`, running: `${name} is still running.`, stopped: `${name} stopped.`, finished: `Ran ${name}.` }
+  const byStatus = { failed: `${name} failed.`, declined: `${name} was declined.`, running: `${name} is still running.`,
+    'waiting-approval': `${name} is waiting for approval.`, stopped: `${name} stopped.`, finished: `Ran ${name}.` }
   const ran = name && command ? byStatus[command.status ?? 'finished'] : ''
   return fit((command?.status === 'failed' ? [ran, changed] : [changed, ran]).filter(Boolean).join(' '), BODY_LENGTH)
 }

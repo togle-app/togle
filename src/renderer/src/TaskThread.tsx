@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState, TaskView } from '@shared/runner'
+import { commandsWithApproval, WAITING_FOR_APPROVAL } from '@shared/runner'
 import { Icon, type IconName } from './Icon'
 import { AgentMark } from './AgentMark'
 import { chatClock as clock, chatWorkSummary, startsReply } from '@shared/chat-display'
@@ -322,7 +323,11 @@ interface Look {
 
 function lookOf(entry: LogEntry, running: boolean): Look {
   const text = entry.text
-  if (entry.kind === 'command') return { icon: 'terminal', verb: running ? 'Running' : 'Ran', what: <code>{shortCommand(text)}</code>, whole: text }
+  if (entry.kind === 'command') {
+    const verb = entry.status === 'waiting-approval' ? WAITING_FOR_APPROVAL
+      : entry.status === 'declined' ? 'Refused' : running ? 'Running' : entry.status === 'running' ? 'Command' : 'Ran'
+    return { icon: 'terminal', verb, what: <code>{shortCommand(text)}</code>, whole: text }
+  }
   // Code it ran (Hermes runs Python): its first line, the whole of it on the pointer and when opened.
   if (entry.step === 'code') return { icon: 'terminal', verb: running ? 'Running code' : 'Ran code', what: <code>{text.split('\n').find((line) => line.trim())?.trim() ?? ''}</code>, whole: text }
   if (entry.kind === 'asked') return { icon: 'ask', verb: 'It asked about', what: text, whole: text }
@@ -479,6 +484,7 @@ function CommandBox({ entry, taskKey, running, stopped }: { entry: LogEntry; tas
         <code className="box-command">{entry.text}</code>
         {entry.status === 'failed' && <span className="box-chip bad">failed</span>}
         {entry.status === 'declined' && <span className="box-chip">refused</span>}
+        {entry.status === 'waiting-approval' && <span className="box-chip">{WAITING_FOR_APPROVAL}</span>}
         {running && <span className="box-chip live">running</span>}
         {(stopped || entry.status === 'stopped') && <span className="box-chip">stopped</span>}
       </div>
@@ -624,7 +630,9 @@ function sentenceOf(rows: readonly LogEntry[], live: boolean, brief = false): Cl
   const by = new Map<ClauseKey, LogEntry[]>()
   for (const entry of rows) {
     const key = clauseOf(entry)
-    if (key) by.set(key, [...(by.get(key) ?? []), entry])
+    if (key && !(key === 'command' && (entry.status === 'running' || entry.status === 'waiting-approval'))) {
+      by.set(key, [...(by.get(key) ?? []), entry])
+    }
   }
   const current = live ? currentOf(rows) : undefined
   const now = current ? clauseOf(current) : undefined
@@ -635,7 +643,7 @@ function sentenceOf(rows: readonly LogEntry[], live: boolean, brief = false): Cl
       case 'change':
         return `${present ? 'changing' : 'changed'} ${plural(new Set(of.flatMap((entry) => entry.paths ?? [])).size || of.length, 'file', 'files')}`
       case 'command':
-        return present ? `running ${of.length === 1 ? 'a command' : `${of.length} commands`}` : `ran ${plural(of.length, 'command', 'commands')}`
+        return `ran ${plural(of.length, 'command', 'commands')}`
       case 'search':
         return present ? 'searching' : `searched ${times(of.length)}`
       case 'web':
@@ -654,6 +662,9 @@ function sentenceOf(rows: readonly LogEntry[], live: boolean, brief = false): Cl
   let clauses: Clause[] = CLAUSE_ORDER.filter((key) => by.has(key)).map((key) => ({ key, text: words(key, by.get(key) ?? [], key === now) }))
   // In brief: what was changed and run, else the first two things it did.
   if (brief) clauses = clauses.some((clause) => clause.key && BRIEF.includes(clause.key)) ? clauses.filter((clause) => clause.key && BRIEF.includes(clause.key)) : clauses.slice(0, 2)
+  if (rows.some(entry => entry.status === 'waiting-approval')) clauses.push({ key: 'command', text: WAITING_FOR_APPROVAL.toLowerCase() })
+  const unfinished = rows.filter(entry => clauseOf(entry) === 'command' && entry.status === 'running').length
+  if (unfinished) clauses.push({ key: 'command', text: 'command result pending' })
   const failed = rows.filter((entry) => entry.status === 'failed').length
   const refused = rows.filter((entry) => entry.kind === 'command' && entry.status === 'declined').length
   if (failed) clauses.push({ text: `${failed} failed`, bad: true })
@@ -1076,12 +1087,13 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
  * timer waits for the new turn to appear. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
  * what was there when the task opened does not move.)
  */
-export function Thread({ entries, confirmedEntries, agent, state, active = true, taskKey, known = null,
+export function Thread({ entries, confirmedEntries, agent, state, active = true, taskKey, known = null, pending,
   stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, showEarlier = false }: {
   entries: LogEntry[]
   confirmedEntries: readonly LogEntry[]
   agent: string
   state: TaskState
+  pending?: TaskView['pending']
   active?: boolean
   taskKey: string
   known?: ReadonlySet<number> | null
@@ -1100,7 +1112,8 @@ export function Thread({ entries, confirmedEntries, agent, state, active = true,
   useEffect(() => {
     if (!inTurn) settledTurn.current = turnKey
   }, [inTurn, turnKey])
-  const turns = turnsOf(entries.filter((entry) => !isPlan(entry)))
+  const shown = pending ? commandsWithApproval(entries, pending) : entries
+  const turns = turnsOf(shown.filter((entry) => !isPlan(entry)))
   const lastTurn = turns.findLastIndex(turn => !turn.you?.queued)
   const working = active && state === 'working'
   const isNew = (id: number): boolean => !!known && !known.has(id)

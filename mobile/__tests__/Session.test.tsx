@@ -1429,6 +1429,32 @@ describe('pressing something the computer has to do', () => {
         typeof node.props.onPress === 'function',
     )[0];
 
+  test('Chat updates a waiting command in place as the host reports its result', async () => {
+    const summary = (text: string) => ({ ...report, activity: [{ kind: 'work', id: 2, text }] });
+    const loadReport = jest.fn().mockResolvedValue(summary('1 step: waiting for approval'));
+    const chat = jest.fn();
+    const render = (state: typeof task.state, updatedAt: number) =>
+      element(chat, { loadReport, task: { ...task, state, updatedAt } });
+    let tree!: Renderer.ReactTestRenderer;
+    const shown = () => JSON.stringify(tree.toJSON());
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(render('waiting', 4)); });
+      expect(shown()).toContain('waiting for approval');
+      expect(shown()).not.toContain('ran 1 command');
+      loadReport.mockResolvedValue(summary('1 step: command result pending'));
+      await Renderer.act(async () => tree.update(render('working', 5)));
+      expect(shown()).toContain('command result pending');
+      expect(shown()).not.toContain('waiting for approval');
+      loadReport.mockResolvedValue(summary('1 step: ran 1 command'));
+      await Renderer.act(async () => tree.update(render('idle', 6)));
+      expect(tree.root.findAllByProps({ testID: 'chat-work' }).filter(n => n.type === View)).toHaveLength(1);
+      expect(shown()).toContain('ran 1 command');
+      expect(shown()).not.toContain('command result pending');
+    } finally {
+      await Renderer.act(async () => tree?.unmount());
+    }
+  });
+
   test('quoting a whole answer preserves the draft and matches the host receipt only once', async () => {
     const chat = jest.fn().mockResolvedValue('sent');
     const activity: PhoneSessionReport['activity'] = [
