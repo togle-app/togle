@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { chatRowsBefore, chatView, fillRecentReport, recentChatCursor, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
+import { chatRowsBefore, chatView, fillRecentReport, recentChatCursor, recentChatPage, sameHistory, type PhoneActivity, type PhoneSessionReport, type PhoneUsage } from '@shared/phone-report'
 import type { DeviceTasks, RemoteTask } from '@shared/reach'
 import { REQUEST_TIME_ERROR, coalesceChatReads, requestTimeMessage, startRefreshTimer } from '@shared/reach-time'
 import { reachTime } from '@shared/reach-timing'
@@ -49,7 +49,7 @@ function applyConversation(reading: Reading, report: PhoneSessionReport, revisio
   // A short live log may be available while the agent's saved record is being reopened or written.
   const usage = report.usage.measured?.kind === 'unavailable' && report.usage.measured.reason === 'temporary' && previous?.usage
     ? { ...previous.usage, limits: report.usage.limits.length ? report.usage.limits : previous.usage.limits } : report.usage
-  reading.recent = report
+  reading.recent = recentChatPage(report, previousPage)
   const current = { ...report, usage }
   const view = chatView(current, previous, previousPage, reading.expanded, reading.liveRows)
   reading.report = view.display

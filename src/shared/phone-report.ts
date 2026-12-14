@@ -264,9 +264,15 @@ type ChatPage = Pick<PhoneSessionReport, 'activity' | 'history'>
 
 /** An empty temporary log tells us nothing about the conversation. A nonempty page must
  * keep its own cursor for the next delta even if the reader is showing more history. */
-export function emptyLivePage(report: PhoneSessionReport, cached: PhoneSessionReport): boolean {
+function emptyLivePage(report: PhoneSessionReport, cached: PhoneSessionReport): boolean {
   return report.task === cached.task && report.history?.recorded === false &&
     report.history.session === cached.history?.session && !report.activity.length && !!cached.activity.length
+}
+
+/** For the next read, reuse the last nonempty page and its exact cursor as a pair.
+ * Model, usage and other metadata can still change during an empty refresh. */
+export function recentChatPage(report: PhoneSessionReport, cached?: PhoneSessionReport): PhoneSessionReport {
+  return cached && emptyLivePage(report, cached) ? { ...report, activity: cached.activity, history: cached.history } : report
 }
 
 /** Rows already seen before the first row of an overlapping page. Queued prompts can disappear independently. */

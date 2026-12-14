@@ -24,7 +24,7 @@ import { chatReadOptions } from '../../src/shared/chat-cursor-token'
 import { DeviceSessions, isSessionNote } from '../../src/shared/device-sessions'
 import { ChatFollower } from '../../src/shared/chat-follow'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
-import { decodePhoneReport, emptyLivePage, fillRecentReport, isPhoneReport, recentChatCursor, type ChatCursor, type ChatFollowEvent,
+import { decodePhoneReport, fillRecentReport, isPhoneReport, recentChatCursor, recentChatPage, type ChatCursor, type ChatFollowEvent,
   type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../../src/shared/phone-report'
 import { isSessionCatalog, SessionPages } from '../../src/shared/session-pages'
 import { lock, makeIdentity, pairKey, passHolds, signedBy, signWith, unlock, type Identity, type Pass } from '../../src/main/reach/crypto'
@@ -1364,11 +1364,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         if (report.kind !== 'session') return this.finishPhoneRead(note.n, report)
         try {
           const current = fillRecentReport(report, read.recent)
-          const cached = read.recent
-          if (cached && emptyLivePage(current, cached)) {
-            return this.finishPhoneRead(note.n, { ...current, activity: cached.activity, history: cached.history })
-          }
-          this.finishPhoneRead(note.n, current)
+          this.finishPhoneRead(note.n, recentChatPage(current, read.recent))
         } catch { this.finishPhoneRead(note.n) }
         return
       }

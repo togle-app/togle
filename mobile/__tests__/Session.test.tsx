@@ -42,7 +42,9 @@ test('a live reply appears after the saved page without mixing the two cursors',
   expect(kept.get(key)?.report).toBe(live);
   const next: PhoneSessionReport = { ...live, activity: [{ ...live.activity[0], text: 'Passed both.' }] };
   expect(texts(next)).toEqual(['Status?', 'Running', 'Passed both.']);
-  expect(texts({ ...live, activity: [] })).toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(texts({ ...live, activity: [], model: 'Updated model', history: { ...live.history!, cursor: [] } }))
+    .toEqual(['Status?', 'Running', 'Passed both.']);
+  expect(kept.get(key)?.report).toEqual({ ...next, model: 'Updated model' });
   // A successful read of the file can still end at the old boundary for one more refresh.
   expect(texts(saved)).toEqual(['Status?', 'Running', 'Passed both.']);
   expect(kept.get(key)?.report).toBe(saved);
