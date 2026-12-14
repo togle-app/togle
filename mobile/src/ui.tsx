@@ -181,6 +181,7 @@ const makeTheme = (colors: typeof light, isDark: boolean) => ({
       color: colors.muted,
     },
     semibold: { fontFamily: font.semibold },
+    mono: { fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', fontSize: 13 },
     strong: { fontFamily: font.semibold, color: colors.ink },
     field: {
       minHeight: 48,

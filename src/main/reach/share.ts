@@ -7,31 +7,26 @@ import { hasActiveTurn, taskHandoffProblem, type BackgroundShell, type PendingRe
 import type { RemoteTask, RemoteTaskGroup } from '@shared/reach'
 import type { TaskReport } from '@shared/task-changes'
 import { hideCommandSecrets, hideSecrets } from '@shared/secret-redaction'
+import { REVIEW_ON_HOST, reviewableCommand, reviewableConnector, reviewDetails } from '@shared/remote-approval'
 import { waitingOnBackground } from '@shared/session-status'
 
 export { hideSecrets }
 
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 const shareBackground = (items: BackgroundShell[]) => items.map(({ label }) => ({ label: clip(hideCommandSecrets(label), 160) }))
-const REVIEW_COMMAND = 'Review this command on its computer'
-const COMMAND_CHARS = 8_000
-const shownCommand = (command: string): string => command.length <= COMMAND_CHARS && hideCommandSecrets(command) === command ? command : REVIEW_COMMAND
+const shownCommand = (command: string): string => reviewableCommand(command) ? command : REVIEW_ON_HOST
 
 type DeviceScope = { device: string; revision: number }
 type TerminalControls = DeviceScope & { approve: boolean; yolo: boolean }
-const reviewable = (value: string | undefined, limit: number, redact = hideSecrets): value is string => !!value?.trim() && value.length <= limit &&
-  !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) && redact(value) === value
 
 /** Share an approval only when the whole command or file list can be reviewed. */
 export function remoteApproval(request: PendingRequest, task: string, { device, revision }: DeviceScope) {
-  const { remoteApprovalId, folder, raw, files } = request
-  if (!remoteApprovalId || !reviewable(folder, 1_000)) return
-  const details = request.kind === 'command' && reviewable(raw, COMMAND_CHARS, hideCommandSecrets) ? { command: raw }
-    : request.kind === 'edit' && files?.length && files.length <= 20 && files.every(file => reviewable(file, 400)) ? { files }
-      : undefined
+  const { remoteApprovalId, folder, raw, files, connector, kind } = request
+  if (!remoteApprovalId) return
+  const details = reviewDetails({ kind, folder, command: raw, connector, files })
   if (!details) return
   const approval = createHash('sha256').update(JSON.stringify([device, revision, task, request.id, remoteApprovalId, request.kind, folder, details])).digest('base64url')
-  return { ...details, folder, approval }
+  return { ...details, ...(connector ? { connector } : {}), folder, approval }
 }
 
 /** Bind a mode change to this session’s current setting and this desktop’s grant. */
@@ -81,7 +76,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
       id: request.id,
       kind: request.kind,
       ...(request.command !== undefined ? { command: shownCommand(request.connector ?? request.command) } : {}),
-      ...(reviewable(request.connector, 256) ? { connector: request.connector } : {}),
+      ...(reviewableConnector(request.connector) ? { connector: request.connector } : {}),
       ...(request.files?.length ? { files: request.files.slice(0, 20).map((file) => hideSecrets(path.basename(file))) } : {}),
       ...(request.questions?.length && !request.questions.some(question => question.secret) ? { question: clip(hideSecrets(request.questions.map((question) => question.text).join('\n')), 1000) } : {}),
       ...(request.danger ? { danger: hideSecrets(request.danger) } : {}),
@@ -164,7 +159,7 @@ function compactTask(task: RemoteTask): RemoteTask {
     agent: clip(summary.agent, 200),
     folder: clip(summary.folder, 255),
     pending: request && request.id.length <= 200 ? [{ id: request.id, kind: request.kind,
-      ...(request.kind === 'command' ? { command: REVIEW_COMMAND } : {}) }] : []
+      ...(request.kind === 'command' ? { command: REVIEW_ON_HOST } : {}) }] : []
   }
 }
 

@@ -1517,6 +1517,27 @@ describe('pressing something the computer has to do', () => {
     await Renderer.act(() => tree.unmount());
   });
 
+  test('missing or unreadable approval details leave the decision on the host', async () => {
+    const chat = jest.fn();
+    const base = { id: 'request', kind: 'command' as const, folder: '/demo', command: 'npm test', approval: 'a'.repeat(43) };
+    for (const request of [
+      { ...base, command: undefined }, { ...base, command: 'npm\u200b test' }, { ...base, folder: '' },
+      { ...base, kind: 'question' as const }, { ...base, kind: 'edit' as const, files: [] },
+    ]) {
+      let tree!: Renderer.ReactTestRenderer;
+      await Renderer.act(async () => {
+        tree = Renderer.create(element(chat, { task: { ...task, state: 'waiting', pending: [request] } }));
+      });
+      try {
+        expect(wordsOf(tree)).not.toContain('Allow once');
+        expect(wordsOf(tree)).toContain('Continue on Build server');
+      } finally {
+        await Renderer.act(async () => tree.unmount());
+      }
+    }
+    expect(chat).not.toHaveBeenCalled();
+  });
+
   test('a complete permission request can be answered in Chat on the phone', async () => {
     let confirm!: () => void;
     const chat = jest.fn(() => new Promise<undefined>(resolve => { confirm = () => resolve(undefined); }));
@@ -1530,23 +1551,29 @@ describe('pressing something the computer has to do', () => {
     try {
       expect(wordsOf(tree)).toContain(command);
       expect(wordsOf(tree)).toContain(request.folder);
+      expect(wordsOf(tree)).toContain('On Build server');
       expect(wordsOf(tree)).not.toContain('Continue on Build server');
       const allow = reviewButton('Allow once')!.props.onPress;
       await Renderer.act(async () => { allow(); allow(); });
       expect(chat).toHaveBeenCalledTimes(1);
       expect(chat).toHaveBeenLastCalledWith({ what: 'allow-once', request: request.id, token: request.approval });
+      expect(reviewButton('Allowing…')?.props.disabled).toBe(true);
       expect(reviewButton('Refuse')?.props.disabled).toBe(true);
       await Renderer.act(async () => confirm());
       expect(reviewButton('Allow once')).toBeUndefined();
+      expect(wordsOf(tree)).toContain('Approval sent to Build server.');
 
       const replacement = { ...request, approval: 'b'.repeat(43) };
       const next = { ...waiting, pending: [replacement] };
       await Renderer.act(async () => tree.update(screen(next)));
+      expect(wordsOf(tree)).not.toContain('Approval sent to Build server.');
       await Renderer.act(async () => reviewButton('Refuse')!.props.onPress());
       expect(chat).toHaveBeenLastCalledWith({ what: 'refuse-approval', request: request.id, token: replacement.approval });
       await Renderer.act(async () => confirm());
+      expect(wordsOf(tree)).toContain('Refusal sent to Build server.');
       await Renderer.act(async () => tree.update(screen(waiting, false)));
       expect(reviewButton('Allow once')).toBeUndefined();
+      expect(wordsOf(tree)).not.toContain('Refusal sent to Build server.');
     } finally {
       await Renderer.act(async () => tree.unmount());
     }

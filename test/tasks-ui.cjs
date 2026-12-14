@@ -5418,6 +5418,8 @@ async function checkRemoteApproval(T, agent) {
   await ui.task('Apply the staging plan')
   assert.deepEqual(await texts(ui, '.task-request button'), ['Allow once', 'Refuse'])
   assert.deepEqual(await texts(ui, '.task-request .hint'), ['/work/infra'])
+  assert.deepEqual(await texts(ui, '.task-request .approval-host'), ['On build-server'])
+  await ui.capture('remote-approval-host')
   await ui.evaluate("window.togleUITest.failNext('reachAct')")
   await ui.click('.task-request button', 'Allow once')
   await ui.wait("document.querySelector('.task-panel [role=alert]')?.textContent.includes('It did not answer')")
@@ -5427,6 +5429,24 @@ async function checkRemoteApproval(T, agent) {
   assert.deepEqual((await ui.calls('reachAct')).map(call => call.args), [['srv', { what: 'allow-once', task: 'codex:apply', request: 'r1', token: 'a'.repeat(43) }]])
   assert.deepEqual(ui.errors, [])
   ui.window.destroy()
+}
+
+async function checkRemoteRefusal(T, agent) {
+  const ui = await open(T, agent, 460, undefined, { reach: true, remoteApproval: true })
+  try {
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Apply the staging plan')
+    await ui.capture('remote-approval-narrow')
+    await ui.click('.task-request button', 'Refuse')
+    await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachAct')")
+    assert.deepEqual((await ui.calls('reachAct'))[0].args, ['srv', {
+      what: 'refuse-approval', task: 'codex:apply', request: 'r1', token: 'a'.repeat(43)
+    }])
+    await ui.wait("!document.querySelector('.task-request') && document.querySelector('.remote-answer')?.textContent === 'Refusal sent to build-server.'")
+    assert.deepEqual(ui.errors, [])
+  } finally {
+    ui.window.destroy()
+  }
 }
 
 async function checkRemoteConnectorApproval(T, agent) {
@@ -5966,6 +5986,7 @@ app.whenReady().then(async () => {
     await go(checkHostPhoneAccess)
     await go(checkAgentSetup)
     await go(checkRemoteApproval)
+    await go(checkRemoteRefusal)
     await go(checkRemoteConnectorApproval)
     await go(checkRemoteYoloTerminal)
     await go(checkRemoteAttachments)

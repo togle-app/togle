@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, CONNECTOR_TOOL_NAME, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
+import { approvalConfirmation, approvalTitle, canReviewApproval, connectorTitle, type ApprovalChoice } from '@shared/remote-approval'
 import { desktopHandoff, deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
@@ -2511,20 +2512,11 @@ function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[
 }
 
 /** A shared task, its current request, and the actions the host offers. */
-function connectorTitle(tool: string): string {
-  const parts = CONNECTOR_TOOL_NAME.exec(tool)
-  if (!parts) return tool
-  const server = parts[1].replace(/^claude_ai_/, '').replace(/[_-]+/g, ' ').trim()
-  const action = parts[2].replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim()
-  if (!server || !action) return tool
-  return `${server} · ${action.charAt(0).toUpperCase()}${action.slice(1)}`
-}
-
 function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, confirmation, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; confirmation?: RemoteReplyConfirmation; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
-  const [answered, setAnswered] = useState<{ request: string; approval?: string }>()
+  const [answered, setAnswered] = useState<{ request: string; approval?: string; choice?: ApprovalChoice }>()
   const [confirmHandoff, setConfirmHandoff] = useState<string>()
   const [reviewToken, setReviewToken] = useState<string>()
   const [error, setError] = useState('')
@@ -2610,7 +2602,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     try {
       await act(action)
       if (action.what === 'reply-choice') setAnswered({ request: action.request })
-      if (action.what === 'allow-once') setAnswered({ request: action.request, approval: action.token })
+      if (action.what === 'allow-once' || action.what === 'refuse-approval')
+        setAnswered({ request: action.request, approval: action.token, choice: action.what })
       retry()
     } catch (failure) {
       const message = errorText(failure)
@@ -2795,22 +2788,27 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           : report && !withSent.length ? <p className="hint">Nothing yet.</p> : undefined}
         onQuote={canCompose && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
         dock={answered || task.pending.length || canCompose || queued?.length ? <>
-      {answered && <p className="hint remote-answer" role="status">{answered.approval ? 'Approval' : 'Answer'} sent to {device.name}.</p>}
+      {answered && (!task.pending.length || task.pending.some(item => item.id === answered.request && item.approval === answered.approval)) &&
+        <p className="hint remote-answer" role="status">
+          {answered.choice ? approvalConfirmation(answered.choice, device.name) : `Answer sent to ${device.name}.`}
+        </p>}
       {task.pending.map(request => {
-        const approval = request.kind !== 'question' ? request.approval : undefined
+        const approval = task.state === 'waiting' && canReviewApproval(request) ? request.approval : undefined
         if (approval && answered?.request === request.id && answered.approval === approval) return null
         const connector = request.kind === 'command' ? request.connector : undefined
         const choices = request.kind === 'question' && Array.isArray(request.choices)
           && request.choices.length <= 10 && request.choices.every(label => typeof label === 'string' && label.trim() && label.length <= 200)
           ? request.choices : []
         const openInTerminal = canUseTerminal && !choices.length && !approval
-        const canRefuse = here && request.kind !== 'question' && task.canRefuse !== false
+        const canRefuse = here && request.kind !== 'question' && task.canRefuse !== false && (!request.approval || !!approval)
         return (
-          <section key={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={connector ? 'Connector approval' : request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
+          <section key={request.id} className={`task-request remote-review ${request.danger ? 'danger' : ''}`} aria-label={connector ? 'Connector approval' : request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
+            <div className="approval-host"><Icon name="monitor" size={13} />On <bdi>{device.name}</bdi></div>
             <h3 title={connector}>
-              {connector ? connectorTitle(connector) : request.kind === 'question' ? 'Asks' : request.kind === 'edit' ? 'Wants to change' : 'Wants to run'}
+              {approval ? approvalTitle(request) : connector ? connectorTitle(connector) : request.kind === 'question' ? 'Asks' : request.kind === 'edit' ? 'Wants to change' : 'Wants to run'}
               {request.danger && <span className="task-danger">Dangerous</span>}
             </h3>
+            {request.folder && <p className="hint task-request-folder">{request.folder}</p>}
             {request.kind === 'command' && (connector ? (approval && (
               <details className="task-request-arguments" open>
                 <summary>Arguments</summary>
@@ -2818,7 +2816,6 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
               </details>
             )) : <pre className="task-command">{request.command}</pre>)}
             {request.kind === 'edit' && <ul className="task-files">{(request.files ?? []).map(file => <li key={file}>{file}</li>)}</ul>}
-            {request.folder && <p className="hint task-request-folder">{request.folder}</p>}
             {request.kind === 'question' && <p>{request.question}</p>}
             {choices.length > 0 && (
               <div className="row remote-choices" role="group" aria-label="Listed answers">
@@ -2838,8 +2835,10 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
                 {openInTerminal && <button type="button" className="small" disabled={!reachable} onClick={() => setView('terminal')}>
                   {request.kind === 'question' ? 'Answer in Terminal' : 'Review in Terminal'}
                 </button>}
-                {canRefuse && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform({ what: 'refuse', task: task.key, request: request.id })}>
-                  {busy?.what === 'refuse' && busy.request === request.id ? 'Refusing…' : 'Refuse'}
+                {canRefuse && <button className="small" disabled={!canAct || !!busy} onClick={() => void perform(approval
+                  ? { what: 'refuse-approval', task: task.key, request: request.id, token: approval }
+                  : { what: 'refuse', task: task.key, request: request.id })}>
+                  {(busy?.what === 'refuse' && busy.request === request.id) || (busy?.what === 'refuse-approval' && busy.token === approval) ? 'Refusing…' : 'Refuse'}
                 </button>}
               </div>
             )}

@@ -760,11 +760,15 @@ module.exports = function install(fixture) {
             ...(first > 1 ? { earlier: (older ? 'b' : 'a').repeat(43) } : {}),
             ...(cursor ? { cursor, token } : {}), ...(updates.length < activity.length ? { delta: true } : {}) } })
       }
-      const activity = [
+      const activity = fixture.remoteApproval && key === 'codex:apply' ? [
+        { id: 1, at, kind: 'you', text: 'Review the staging plan and apply it if the changes look safe.', delivery: 'delivered' },
+        { id: 2, at, kind: 'work', text: '3 steps: read 2 files, ran 1 command' },
+        { id: 3, at, kind: 'agent', text: 'The plan updates **3 resources** and deletes none. I need your approval to apply it.' }
+      ] : [
         { id: 1, at, kind: 'you', text: 'Use the chart colors from the design.', delivery: 'delivered' },
         { id: 2, at, kind: 'agent', text: 'I reviewed the **chart** colors.' }
       ]
-      if (!task.pending.length) activity.push({ id: 3, at, kind: 'agent', text: task.line })
+      if (!task.pending.length) activity.push({ id: activity.length + 1, at, kind: 'agent', text: task.line })
       if (key === 'hermes:report') {
         if (fixture.agentSetup) activity.push({ id: 8, at: Date.now(), kind: 'you', text: 'Write the nightly report', delivery: 'delivered' })
         activity.push(...recordedReplies)
@@ -777,7 +781,7 @@ module.exports = function install(fixture) {
           activity: writingSharedRecord ? activity.slice(-1) : activity.filter(entry => entry.text),
           usage: { readings: [], limits: [] } })
       }
-      return clone({ kind: 'session', task: key, model: 'GPT 6.2 Sol · high · Fast', activity,
+      return clone({ kind: 'session', task: key, model: key === 'hermes:report' && task.agent === 'Claude Code' ? 'Sonnet · High' : 'GPT 6.2 Sol · high · Fast', activity,
         usage: { readings: ['480 tokens'], limits: [{ label: 'weekly', usedPercent: 32, resetsAt: Date.now() + 4 * 86_400_000 + 5 * 3_600_000 }] } })
     }
     api.reachSession = async (...args) => {
@@ -807,7 +811,7 @@ module.exports = function install(fixture) {
         if (act.token !== task.yolo?.token) throw new Error('The setting changed.')
         task.yolo = { enabled: act.enabled, token: (act.enabled ? 'n' : 'y').repeat(43) }
       }
-      if (act.what === 'allow-once') {
+      if (act.what === 'allow-once' || act.what === 'refuse-approval') {
         if (!task.pending.some(item => item.id === act.request && item.approval === act.token)) throw new Error('That request has changed.')
         task.pending = task.pending.filter(item => item.id !== act.request)
         task.state = 'working'

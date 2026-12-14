@@ -1,7 +1,6 @@
 import React, { memo, useMemo, type ReactNode } from 'react';
 import {
   Linking,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -29,7 +28,7 @@ export const ChatText = memo(function MessageMarkdown({
   const { colors, s } = useTheme();
   const document = useMemo(() => richDocument(prompt ? userMessageMarkdown(text) : text), [text, prompt]);
   const border = { borderColor: colors.line };
-  const code = [styles.mono, { backgroundColor: colors.raised }];
+  const code = [s.mono, { backgroundColor: colors.raised }];
   const bold = s.semibold;
 
   function inline(tokens: Token[], depth = 0): ReactNode {
@@ -150,7 +149,7 @@ export const ChatText = memo(function MessageMarkdown({
               <ScrollView horizontal nestedScrollEnabled>
                 <Text
                   selectable
-                  style={[s.message, styles.mono, styles.codeBody]}
+                  style={[s.message, s.mono, styles.codeBody]}
                 >
                   {token.text}
                 </Text>
@@ -235,10 +234,6 @@ const styles = StyleSheet.create({
   heading: { fontSize: 16 },
   list: { gap: 4 },
   listItem: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
-  mono: {
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    fontSize: 13,
-  },
   codeBlock: { borderWidth: 1, borderRadius: 9, overflow: 'hidden' },
   codeLanguage: { paddingHorizontal: 10, paddingVertical: 4 },
   codeBody: { padding: 10 },

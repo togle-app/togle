@@ -352,6 +352,7 @@ test('remote approval needs a Terminal grant and the current reviewable request'
   await assert.rejects(desktop.act(id, allow), /not granted approval access/)
   task.pending[0] = { ...request, remoteApprovalId: 'second' }
   await assert.rejects(owner.act(id, allow), /changed or was answered/)
+  await assert.rejects(owner.act(id, { ...allow, what: 'refuse-approval' }), /changed or was answered/)
   assert.deepEqual(tasks.done, [])
   host.tasksChanged()
   const second = await until(() => offered(owner)?.find(item => item.id === request.id && item.approval !== first.approval && item.approval), 'the replacement request')

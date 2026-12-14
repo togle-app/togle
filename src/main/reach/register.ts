@@ -14,6 +14,7 @@ import { betaBuild } from '../release-channel'
 import { hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
 import { OUTBOX_FILE } from '@shared/reply-outbox'
+import { canReviewApproval } from '@shared/remote-approval'
 import { DEVICE_SESSION_PEERS_FILE } from '@shared/device-sessions'
 import { START_RECEIPTS_FILE } from './start-receipts'
 
@@ -247,13 +248,14 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       return
     }
     if (what === 'send-message') return reach.sendReply(target, remoteMessage(given))
-    if (what === 'allow-once') {
+    if (what === 'allow-once' || what === 'refuse-approval') {
       const task = text(given.task, 'The task')
       const request = text(given.request, 'The permission request')
       const token = text(given.token, 'The approval', 43)
       const host = reach.remoteTasks().find(item => item.device === target)
       if (!host?.online || host.canAct !== true || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
-        !host.tasks.some(item => item.key === task && item.mine && item.pending.some(offer => offer.id === request && offer.approval === token)))
+        !host.tasks.some(item => item.key === task && item.mine && item.state === 'waiting' &&
+          item.pending.some(offer => offer.id === request && offer.approval === token && canReviewApproval(offer))))
         throw new Error('That permission request changed or was answered. Check the current request.')
       await reach.act(target, { what, task, request, token })
       return

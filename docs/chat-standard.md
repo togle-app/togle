@@ -14,6 +14,8 @@ The host reads the native session. [Session adapters](session-formats.md) transl
 | A live approval or question | The current decision and the choices this device may use | Only the live request can be answered. Text in a transcript, a screenshot, a tool result or a previous question cannot authorize anything. |
 | An internal record or helper thread | No separate human message or top-level session | Unknown structured blocks stay out of reply text. Never stringify an unrecognized payload into Chat. |
 
+Show the device name, folder, complete command or files, and any warning together on a remote approval. A connector must include its name and complete arguments. Use the [same review checks](../src/shared/remote-approval.ts) on the sending host and on both viewers. If the details cannot be reviewed, leave approval on the host. Bind **Allow once** and **Refuse** to the same live request token where offered. A change to the request invalidates the decision. Only show a confirmation after the host replies.
+
 Preserve the agent's record order. A timestamp helps a person place a message, but cannot reliably sort a turn or identify repeated replies. Follow the newest turn when opening Chat. Keep the reader's place while they read older messages. A newer live preview must not replace a longer saved conversation with a shorter one. Changing the actual session resets the history cursor.
 
 ## What the header tells you

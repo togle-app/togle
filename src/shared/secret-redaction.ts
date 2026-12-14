@@ -1,4 +1,5 @@
 const HIDDEN = '••••'
+export { HIDDEN as MASKED_CREDENTIAL }
 
 const FORMATTED_CREDENTIALS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,

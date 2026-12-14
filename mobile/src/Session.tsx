@@ -15,6 +15,7 @@ import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../.
 import { sessionStatus } from '../../src/shared/session-status';
 import { chatClock } from '../../src/shared/chat-display';
 import { cleanQuote, replyWords } from '../../src/shared/quote';
+import { approvalConfirmation, approvalTitle, canReviewApproval, type ApprovalChoice } from '../../src/shared/remote-approval';
 import {
   ChatDock,
   ChatQueue,
@@ -433,8 +434,8 @@ export function Session({
   const openingToken = useRef<string | undefined>(undefined);
   const stopPending = useRef<symbol | undefined>(undefined);
   const approvalInFlight = useRef(false);
-  const [decidingApproval, setDecidingApproval] = useState(false);
-  const [decidedApproval, setDecidedApproval] = useState<string>();
+  const [decision, setDecision] = useState<{ token: string; choice: ApprovalChoice;
+    state: 'sending' | 'confirmed' | 'failed'; error?: string }>();
   const lastSentDraft = useRef<ChatDraft | undefined>(undefined);
   const sendingIds = useRef(new Set<string>()).current;
   const stopHeld = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -458,10 +459,13 @@ export function Session({
     (!currentAnswer || currentAnswer.phase === 'failed')
       ? request
       : undefined;
-  const review = currentSnapshot && canReply && onChat && task?.mine && task.state === 'waiting'
-    ? task.pending.find(item => item.approval)
-    : undefined;
-  const approval = review?.approval !== decidedApproval ? review : undefined;
+  const reviewable = currentSnapshot && canReply && onChat && task?.mine && task.state === 'waiting'
+    ? task.pending : undefined;
+  const review = useMemo(() => reviewable?.find(canReviewApproval), [reviewable]);
+  const currentDecision = review?.approval === decision?.token ? decision : undefined;
+  const approval = currentDecision?.state === 'confirmed' ? undefined : review;
+  const decidingApproval = decision?.state === 'sending';
+  const pendingDecision = currentDecision?.state === 'sending' ? currentDecision.choice : undefined;
   // The agent waits for something this phone was not given: the answer is made on its computer.
   const handBack =
     currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer && !review;
@@ -621,18 +625,18 @@ export function Session({
     return result.finally(() => setActivityRevision(value => value + 1));
   }
 
-  function decideApproval(what: 'allow-once' | 'refuse-approval') {
+  function decideApproval(what: ApprovalChoice) {
     const token = approval?.approval;
     if (!approval || !token || approvalInFlight.current) return;
     approvalInFlight.current = true;
-    setDecidingApproval(true);
+    setDecision({ token, choice: what, state: 'sending' });
     setActionError('');
     act({ what, token, request: approval.id }).then(
-      () => setDecidedApproval(token),
-      failure => setActionError(wordsOf(failure, 'The host did not confirm the decision.')),
+      () => setDecision({ token, choice: what, state: 'confirmed' }),
+      failure => setDecision({ token, choice: what, state: 'failed',
+        error: wordsOf(failure, 'The host did not confirm the decision.') }),
     ).finally(() => {
       approvalInFlight.current = false;
-      setDecidingApproval(false);
     });
   }
 
@@ -907,6 +911,7 @@ export function Session({
               )}
               {pending ? (
                 <Appear on={opened.current} testID="chat-question" style={card}>
+                  <Text style={s.small}>{`On ${host.name}`}</Text>
                   <Text
                     accessibilityRole="header"
                     selectable
@@ -998,18 +1003,32 @@ export function Session({
                       <Button title="Try again" link onPress={retry} />
                     </View>
                   )}
+                  {currentDecision?.state === 'confirmed' && (
+                    <Text style={s.secondary} accessibilityLiveRegion="polite">
+                      {approvalConfirmation(currentDecision.choice, host.name)}
+                    </Text>
+                  )}
                   {approval && (
                     <Appear on={opened.current} testID="chat-approval" style={card}>
+                      <View style={styles.approvalHost}>
+                        <Icon name={deviceIcon} size={15} color={colors.muted} />
+                        <Text style={[s.small, styles.model]}>{`On ${host.name}`}</Text>
+                      </View>
                       <Text accessibilityRole="header" style={[s.h2, styles.questionTitle]}>
-                        {approval.kind === 'edit' ? 'Allow file changes?' : 'Allow this action?'}
+                        {approvalTitle(approval)}
                       </Text>
                       {approval.folder && <Text selectable style={s.secondary}>{approval.folder}</Text>}
-                      <Text selectable style={s.message}>{approval.command ?? approval.files?.join('\n')}</Text>
-                      {approval.danger && <Text style={s.secondary}>{approval.danger}</Text>}
+                      <Text selectable style={[s.message, s.mono, styles.reviewText, { backgroundColor: colors.raised }]}>
+                        {approval.command ?? approval.files?.join('\n')}
+                      </Text>
+                      {approval.danger && <Text style={[s.secondary, { color: colors.danger }]}>{approval.danger}</Text>}
                       <View style={styles.approvalActions}>
-                        <Button title="Allow once" primary disabled={decidingApproval} onPress={() => decideApproval('allow-once')} />
-                        <Button title="Refuse" danger disabled={decidingApproval} onPress={() => decideApproval('refuse-approval')} />
+                        <Button title={pendingDecision === 'allow-once' ? 'Allowing…' : 'Allow once'} primary
+                          disabled={decidingApproval} onPress={() => decideApproval('allow-once')} />
+                        <Button title={pendingDecision === 'refuse-approval' ? 'Refusing…' : 'Refuse'} danger
+                          disabled={decidingApproval} onPress={() => decideApproval('refuse-approval')} />
                       </View>
+                      <ErrorMessage message={currentDecision?.error ?? ''} />
                     </Appear>
                   )}
                   {handBack && (
@@ -1231,6 +1250,8 @@ const styles = StyleSheet.create({
   questionTitle: { fontSize: 16, letterSpacing: -0.4 },
   choices: { gap: 12 },
   approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  approvalHost: { flexDirection: 'row', gap: 6, alignItems: 'center' },
+  reviewText: { padding: 10, borderRadius: 7 },
   choice: {
     flexDirection: 'row',
     justifyContent: 'space-between',

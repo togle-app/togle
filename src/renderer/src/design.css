@@ -863,6 +863,14 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 /* What it asks waits for you: amber. A command that looks dangerous is marked red. */
 .task-request { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px; border: 1px solid var(--wait); border-radius: 10px; background: var(--wait-soft); }
 .task-request.danger { border-color: var(--wait); background: var(--wait-soft); }
+.task-request .approval-host { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.task-request .approval-host bdi { overflow-wrap: anywhere; color: var(--ink); font-weight: 600; }
+.task-request .approval-host svg { flex-shrink: 0; }
+.task-request.remote-review {
+  background: var(--surface); border-color: var(--line); border-left: 3px solid var(--wait); padding: 12px 14px; gap: 8px;
+}
+.task-request.remote-review h3 { font-size: 15px; flex-wrap: wrap; }
+.task-request.remote-review button.small { min-height: 30px; padding-inline: 12px; }
 .task-request h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
 .task-request p { margin: 0; white-space: pre-wrap; max-height: 16rem; overflow-y: auto; }
 .task-request .row { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -870,6 +878,7 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 .task-request-arguments > summary { width: fit-content; cursor: pointer; }
 .task-request-arguments > pre { margin-top: 5px; }
 .task-request.danger .task-command { color: var(--danger); }
+.task-request.remote-review .task-command { background: var(--raised); color: var(--ink); padding: 9px 10px; border-radius: 7px; font-size: 13px; }
 .task-files { margin: 0; padding-left: 18px; font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; }
 .task-why { color: var(--danger); font-size: 12px; }
 .task-request-folder, .task-files li { white-space: pre-wrap; overflow-wrap: anywhere; }
