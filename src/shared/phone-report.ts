@@ -1,5 +1,6 @@
 import type { RunnerUsage, UsageWindow } from './runner-usage'
-import { chatAttachments, type ChatAttachment } from './remote-attachments'
+import type { ChatActivity } from './chat'
+import { chatAttachments } from './remote-attachments'
 import { isSessionPage, isSessionPageQuery, type SessionPage, type SessionPageQuery } from './session-pages'
 
 /** Read-only reports inside the encrypted channel between paired devices. */
@@ -21,18 +22,8 @@ export function chatTextLimits(chat: boolean, longReplies: boolean): { message: 
   return { message, reply: chat && longReplies ? REMOTE_CHAT_REPLY_CHARS : message }
 }
 
-export type PhoneReceipt = 'sent' | 'delivered'
-
-export type PhoneActivity = {
-  kind: 'you' | 'agent' | 'work'
-  text: string
-  id?: number
-  at?: number
-  replyTo?: string
-  delivery?: PhoneReceipt
-  queued?: true
-  attachments?: ChatAttachment[]
-}
+export type PhoneReceipt = NonNullable<ChatActivity['delivery']>
+export type PhoneActivity = ChatActivity
 
 export type PhoneUsage = {
   readings: string[]
@@ -208,7 +199,7 @@ function sessionReport(value: unknown, task: string, since?: ChatCursor | null,
     (value.history === undefined || isSessionHistory(value.history, value.activity.length, since)) && value.activity.every(entry =>
       record(entry) && (entry.kind === 'you' || entry.kind === 'agent' || entry.kind === 'work') &&
       (words(entry.text, entry.kind === 'agent' ? limits.reply : limits.message) ||
-        (!phone && entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
+        (entry.kind === 'you' && entry.text === '' && chatAttachments(entry.attachments) && entry.attachments.length > 0)) &&
       (entry.attachments === undefined || (entry.kind === 'you' && chatAttachments(entry.attachments))) &&
       (entry.id === undefined || Number.isSafeInteger(entry.id)) &&
       (entry.at === undefined || timestamp(entry.at)) &&

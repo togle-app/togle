@@ -1,4 +1,9 @@
 {
+  "titleMarkers": {
+    "busy": ["⏳"],
+    "waiting": ["⚠"],
+    "idle": ["✓"]
+  },
   "listing": {
     "screenSources": ["local","cli","tui","desktop"],
     "startedSources": ["local","cli"],
@@ -79,7 +84,7 @@
       },
       "values": {
         "type": {
-          "text": ["text"]
+          "text": ["text","output_text"]
         }
       }
     },

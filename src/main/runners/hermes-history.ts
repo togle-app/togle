@@ -2,13 +2,13 @@
 // object, with the session's messages) made into the same entries the window shows for any task. The export holds every row,
 // including ones that were compacted away or are Hermes's own notes to itself: only the live conversation is drawn.
 import type { LogEntry, ModelInfo, PlanItem } from '@shared/runner'
+import { chatReply, RECORD_WORDS_MOST as WORDS_MOST } from '@shared/chat'
 import { tidyPlan } from '@shared/plan-items'
 import { list, rec, text } from './jsonrpc'
 import { addedLines, fileKey } from './file-changes'
 import { hermesFormat } from './session-formats/hermes'
-import { formatPattern } from './session-formats/reader'
+import { contentText, formatPattern } from './session-formats/reader'
 
-const WORDS_MOST = 20_000
 // A line the person typed while a turn worked is kept as a user message wrapped in marks (Hermes put it in the turn at its next tool, and did
 // not start a turn of its own for it: measured on 0.22.5): their words are between the marks.
 const STEERED = formatPattern(hermesFormat.text.steered)
@@ -37,8 +37,7 @@ export function hermesModel(session: unknown): ModelInfo | null {
 
 /** The words of a message: its text, or the text parts of a list of parts. */
 function wordsOf(content: unknown): string {
-  if (typeof content === 'string') return content
-  return list(content).map(hermesFormat.read.contentPart).filter((part) => part.type === 'text').map((part) => text(part.text)).join('\n')
+  return contentText(content, hermesFormat.read.contentPart)
 }
 
 /** What a tool call was given or what a tool answered, when it is a JSON object. */
@@ -118,7 +117,7 @@ export function hermesEntries(session: unknown, details?: Map<string, string>): 
       const more = keep(`think:${id}`, text(row.reasoning))
       if (more) entries.push({ id: id + 98, at, kind: 'step', step: 'think', text: '', more })
       const words = wordsOf(row.content).trim()
-      if (words) entries.push({ id, at, kind: 'agent', text: words.slice(0, WORDS_MOST) })
+      if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words) })
       callsOf(row.tool_calls).map(hermesFormat.read.call).slice(0, 90).forEach((call, index) => {
         const tool = hermesFormat.read.tool(call.function)
         const name = text(tool.name)

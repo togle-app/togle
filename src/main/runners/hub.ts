@@ -4,6 +4,7 @@
 import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
+import { chatReply } from '@shared/chat'
 import type { AgentSetupIssue } from '@shared/runner'
 import { agentQueueWords, canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
@@ -1332,7 +1333,7 @@ export class RunnerHub {
         if (event.state === 'working') owned.setup = undefined
         break
       case 'message':
-        this.log(owned, 'agent', event.text)
+        this.log(owned, 'agent', chatReply(event.text))
         break
       case 'command':
         if (event.status === 'started') {

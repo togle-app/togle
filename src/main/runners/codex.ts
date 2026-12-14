@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo, TaskState } from '@shared/runner'
+import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
 import { askedLine, compactLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
@@ -28,7 +28,7 @@ import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './u
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
 import { daemonPid, daemonState, startDaemon } from './codex-daemon'
 import { codexEntries, pendingCodexQuestions } from './codex-history'
-import { codexFormat, codexItemReply, codexPage, codexThreadReply, codexTurnReply } from './session-formats/codex'
+import { codexFormat, codexItemReply, codexPage, codexReply, codexState as stateOf, codexThreadReply, codexTurnReply, codexWaitingFor as waitingOf } from './session-formats/codex'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
 import { isFileKey } from './file-changes'
 import { detailOf, diffOf } from './step-detail'
@@ -114,22 +114,6 @@ const titleOf = (thread: Record<string, unknown>): string => text(thread.name).t
 
 /** A thread's id is a UUID: anything else could be read as a flag by the program it is handed to. */
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
-
-/** The state a thread's status stands for. A thread the server does not hold is `notLoaded`: not running there. */
-const stateOf = (status: unknown): TaskState => {
-  const s = codexFormat.read.threadStatus(status)
-  if (s.type === 'systemError') return 'failed'
-  if (s.type === 'active') return list(s.activeFlags).length ? 'waiting' : 'working'
-  return 'idle'
-}
-
-/** What a thread that waits waits for, in words: the person is told on the thread's screen when Togle has no request of its own. */
-const waitingOf = (status: unknown): string | undefined => {
-  const flags = list(codexFormat.read.threadStatus(status).activeFlags).map(text)
-  if (codexFormat.listing.waitingOnApproval.some(flag => flags.includes(flag))) return 'approval'
-  if (codexFormat.listing.waitingOnQuestion.some(flag => flags.includes(flag))) return 'an answer'
-  return flags.length ? 'you' : undefined
-}
 
 const infoOf = (thread: Record<string, unknown>, live: CodexTask | undefined, shared: boolean): TaskInfo => {
   const loaded = codexFormat.read.threadStatus(thread.status).type !== 'notLoaded'
@@ -435,7 +419,7 @@ class CodexTask extends TaskBase implements ScreenSide {
         exitCode: typeof item.exitCode === 'number' ? item.exitCode : null
       })
     } else if (item.type === 'agentMessage') {
-      const message = text(item.text)
+      const message = codexReply(item)
       if (message) this.emit({ type: 'message', text: message })
     } else if (item.type === 'fileChange') {
       this.edits.delete(id)

@@ -151,7 +151,11 @@
     },
     "contentPart": {
       "fields": {
+        "type": "type",
         "text": "text"
+      },
+      "values": {
+        "type": { "text": ["text","output_text"] }
       }
     },
     "commandAction": {

@@ -248,7 +248,7 @@
       },
       "values": {
         "type": {
-          "text": ["text"],
+          "text": ["text","output_text"],
           "thinking": ["thinking"],
           "image": ["image"],
           "tool_result": ["tool_result"],

@@ -3,17 +3,17 @@
 // took, files changed, its thinking, its searches of the web, the tools of its connectors); older ones with only what was asked and
 // the answer, which is all the server gives of them in one cheap call.
 import type { LogEntry } from '@shared/runner'
+import { chatReply, RECORD_WORDS_MOST as WORDS_MOST } from '@shared/chat'
 import { codexQuestionReplies, type CodexQuestion } from '@shared/codex-questions'
 import { withQuote } from '@shared/quote'
 import { addedLines, fileKey } from './file-changes'
 import { list, text } from './jsonrpc'
 import { unwrapShell } from './process-tree'
 import { codexUserMessage } from './codex-pictures'
-import { codexFormat } from './session-formats/codex'
+import { codexFormat, codexReply } from './session-formats/codex'
 
 type Json = Record<string, unknown>
 
-const WORDS_MOST = 20_000
 const COMMAND_MOST = 2_000
 const NAME_MOST = 300
 // The most of what a command printed, or of a thought, kept to be opened: its end.
@@ -103,8 +103,8 @@ export function codexEntries(turns: unknown[], details?: Map<string, string>): L
           break
         }
         case 'agentMessage': {
-          const words = text(item.text).trim()
-          if (words) entries.push({ id, at, kind: 'agent', text: words.slice(0, WORDS_MOST) })
+          const words = codexReply(item)
+          if (words) entries.push({ id, at, kind: 'agent', text: chatReply(words) })
           break
         }
         case 'commandExecution': {

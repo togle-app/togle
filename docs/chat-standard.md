@@ -1,0 +1,50 @@
+# Togle Chat
+
+A person should be able to open a conversation on another device, see where work is happening, read the latest reply, and know whether they need to act. The agent and its terminal can change without changing those expectations.
+
+## What belongs in Chat
+
+The host reads the native session. [Session adapters](session-formats.md) translate it to `LogEntry` and `TaskHistory`. Local Chat can open additional step details. The host sends a bounded [ChatActivity](../src/shared/chat.ts) projection to desktop and phone. The wire type retains its original name, `PhoneActivity`, for compatibility. A client never needs to parse another device's terminal escape sequences to show Chat.
+
+| Native event | What the person sees | Important rule |
+| --- | --- | --- |
+| A human message, answer or picture | A You card with its time, optional quote, attachments and delivery state | Keep a picture even when it has no caption. Keep two identical messages if the user sent two. |
+| An agent's visible reply | Readable text with formatting, links and code | Preserve the end of a long reply. Show an ellipsis when content is omitted. |
+| Commands, file activity, searches and tool calls | A compact work summary | Keep detailed output on the host. A summary never acts as a reply or question. |
+| A live approval or question | The current decision and the choices this device may use | Only the live request can be answered. Text in a transcript, a screenshot, a tool result or a previous question cannot authorize anything. |
+| An internal record or helper thread | No separate human message or top-level session | Unknown structured blocks stay out of reply text. Never stringify an unrecognized payload into Chat. |
+
+Preserve the agent's record order. A timestamp helps a person place a message, but cannot reliably sort a turn or identify repeated replies. Follow the newest turn when opening Chat. Keep the reader's place while they read older messages. A newer live preview must not replace a longer saved conversation with a shorter one. Changing the actual session resets the history cursor.
+
+## What the header tells you
+
+Keep the host, session title and current status visible when space is tight. Model, usage, tools, and background details are secondary. A narrow or landscape layout can collapse details. Changing tabs, opening Terminal or expanding details should preserve the draft and reading position.
+
+| Status | Meaning |
+| --- | --- |
+| Working | The agent is handling a turn. Show motion only while that status is current and motion is enabled. |
+| Waiting for you | A human decision or answer is required. Bring the question and permitted actions into view. |
+| Background | The turn is over, but a monitor or shell continues. Exclude these sessions from both Waiting and Working counts. |
+| Idle | The conversation is at rest. |
+| Stopped, Failed, Signed out or Setup needed | Explain the next available action. A saved session may offer Continue if the host provides a valid handoff. |
+| Offline or reconnecting | Show the last available conversation as stale. Do not imply that a previous Working status is still live. |
+
+## Sending a reply
+
+1. Show the outgoing message immediately. Keep unsent text separate for each host and session.
+2. Distinguish a reply saved on this device from one the host has queued. Neither implies the agent has read it.
+3. Show one tick when the host has the message. Show two when the agent has it. An acknowledgement from the relay is insufficient.
+4. Resolve each sent card with a distinct, new matching record. A delayed record can resolve an uncertain send. A temporary host row or a previously visible copy cannot.
+5. A known failure can offer a retry. Reuse the original request ID for a remote retry. If a terminal may still hold the text, show **Delivery unconfirmed**, guide the person to the draft and suppress automatic resubmission. Dismiss removes the local notice.
+
+Claude Code accepts input through an attached screen. Togle can recover a missed Enter at most once, after checking the live idle session and the complete draft. Editing the prompt, changing sessions, a new question, missing evidence, or a closed screen prevents recovery. Codex accepts structured requests through its server. Hermes uses its terminal. A plain terminal without a supported chat protocol keeps its native controls.
+
+## Access and performance
+
+The host decides which sessions are shared and checks each action against the requesting device. A view-only device may read shared history. Control can allow Chat and task actions on a specific host. Terminal requires a separate host grant. Never inherit Terminal from another device, obtain it from a JSON mapping, or infer it from a visible reply box.
+
+Send only the visible page, summaries and attachment references. Fetch image bytes on demand. While Chat is open, prefer subscribed changes and compact cursors. Reuse the last confirmed page during reconnect, validate its session before applying a delta, and request a fresh page when the cursor no longer matches. Stop following a hidden conversation. Do not replay a long terminal backlog to rebuild the Chat view.
+
+## Change checklist
+
+Run the [cross-agent examples](../test/chat-contract.test.mjs) and [JSON compatibility checks](../test/session-formats.test.mjs). Exercise both clients with delayed receipts, repeated text, an image without a caption, a long answer, earlier pages and a host changing access while a request is pending. Verify that an unsupported action stays unavailable and that a stale report cannot trigger an approval.

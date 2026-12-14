@@ -1,9 +1,21 @@
-import { rec, type JsonRecord } from '../jsonrpc'
+import { isRecord, list, rec, text, type JsonRecord } from '../jsonrpc'
 
 type Fields = Readonly<Record<string, string | readonly string[]>>
 type Names = Readonly<Record<string, readonly string[]>>
 type RecordFormat = { fields: Fields; values?: Readonly<Record<string, Names>> }
 type RecordReader = (value: unknown) => JsonRecord
+
+/** Only blocks explicitly classified as text belong in a reply. Never stringify a tool
+ * payload, an unknown block or private reasoning as a fallback for a missing message. */
+export function contentBlocks(value: unknown, read: RecordReader): JsonRecord[] {
+  if (typeof value === 'string') return [{ type: 'text', text: value }]
+  return list(value).filter(isRecord).map(read)
+}
+
+export function contentText(value: unknown, read: RecordReader, separator = '\n'): string {
+  if (typeof value === 'string') return value
+  return contentBlocks(value, read).filter(part => part.type === 'text').map(part => text(part.text)).join(separator)
+}
 
 /** Ordered native paths for a field. Paths address own properties, including numeric array positions. */
 export const fieldPaths = (paths: string | readonly string[]): readonly string[] => typeof paths === 'string' ? [paths] : paths

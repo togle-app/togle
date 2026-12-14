@@ -5,6 +5,7 @@
 // conversation itself. The same ladder is meant for a message that comes from another device through Studio's courier, with the hops
 // before the computer in front of these (not built: nothing sends words from another device yet).
 import { checkTerminal, confirmedAfter } from './chat-delivery'
+import { RECORD_WORDS_MOST } from './chat'
 import { splitPictures, withFilePaths } from './pasted-pictures'
 import type { LogEntry } from './runner'
 import type { ChatAttachment } from './remote-attachments'
@@ -54,7 +55,7 @@ export interface Placed {
 }
 
 /** The most of a message an agent's record keeps (each reader cuts what the person said at this). */
-export const RECORD_WORDS_MOST = 20_000
+export { RECORD_WORDS_MOST }
 
 /**
  * How many of a long message's letters are compared: fewer than a record keeps of it. A record keeps RECORD_WORDS_MOST characters of the

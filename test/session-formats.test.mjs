@@ -35,12 +35,16 @@ async function withUpdatedFormats() {
   codex.records.item.fields.type = ['type', 'kind']
   codex.records.item.fields.text = ['text', 'body.content']
   codex.records.item.values.type.agentMessage.push('message_final')
+  codex.listing.waitingOnQuestion.push('needsDecision')
+  codex.records.contentPart.fields.text = ['text', 'payload.body']
+  codex.records.contentPart.values.type.text.push('answer_fragment')
 
   const hermes = formats.get(formatDirectory + 'hermes.json')
   hermes.records.session.fields.messages = ['messages', 'items']
   hermes.records.row.fields.role = ['role', 'actor']
   hermes.records.row.values.role.assistant.push('agent')
   hermes.tools.run.push('local_exec')
+  hermes.titleMarkers.waiting.push('Please decide')
 
   const bundle = await rolldown({
     input: 'session-formats-test',
@@ -56,7 +60,8 @@ async function withUpdatedFormats() {
           ['claudeSessions, claudeConversation', '../src/main/runners/claude-sessions.ts'],
           ['claudeUsageFiles', '../src/main/runners/transcript-usage.ts'],
           ['codexEntries', '../src/main/runners/codex-history.ts'],
-          ['codexPage', '../src/main/runners/session-formats/codex.ts'],
+          ['codexPage, codexState, codexReply', '../src/main/runners/session-formats/codex.ts'],
+          ['markerOf', '../src/main/runners/session-formats/hermes.ts'],
           ['hermesEntries', '../src/main/runners/hermes-history.ts'],
           ['phoneReport', '../src/main/reach/phone-report.ts'],
           ['decodeSessionReport, decodePhoneReport', '../src/shared/phone-report.ts']
@@ -89,6 +94,11 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
   })
 
   const client = await withUpdatedFormats()
+  assert.equal(client.codexReply({ content: [{ type: 'answer_fragment', payload: { body: 'A new format' } }] }), 'A new format')
+  assert.equal(client.codexState({ type: 'active', activeFlags: ['needsDecision'] }), 'waiting')
+  assert.equal(client.markerOf('Please decide on the proposal'), 'waiting')
+  assert.equal(client.markerOf('⚠ Approval'), 'waiting')
+  assert.equal(client.markerOf('Notes about ⚠ Approval'), undefined)
   const sessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee1'
   const legacyId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeee2'
   const project = path.join(home, 'transcripts-v2', 'project')

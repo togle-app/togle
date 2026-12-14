@@ -33,7 +33,8 @@ import type { TerminalSize } from '@shared/remote-terminal'
 import { exists, lines } from './acp'
 import { askedLine, compactLine } from './session-text'
 import { hermesEntries, hermesModel } from './hermes-history'
-import { hermesFormat } from './session-formats/hermes'
+import { hermesFormat, markerOf, type Marker } from './session-formats/hermes'
+export { markerOf, type Marker } from './session-formats/hermes'
 import { escapePattern } from './session-formats/reader'
 import { lastTurns } from './history-turns'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
@@ -207,17 +208,6 @@ const screenEnv = (base: NodeJS.ProcessEnv): Record<string, string> => {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(base)) if (value !== undefined && key !== 'ELECTRON_RUN_AS_NODE') env[key] = value
   return { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor' }
-}
-
-/** What a screen's window title says it is doing. */
-export type Marker = 'busy' | 'waiting' | 'idle'
-
-/** The marker in a window title, when it has one: ⏳ at work, ⚠ waiting on the person, ✓ idle. */
-export function markerOf(title: string): Marker | undefined {
-  if (title.startsWith('⏳')) return 'busy'
-  if (title.startsWith('⚠')) return 'waiting'
-  if (title.startsWith('✓')) return 'idle'
-  return undefined
 }
 
 const OSC_TITLE = /\x1b\](?:0|2);([^\x07\x1b]*)(?:\x07|\x1b\\)/g

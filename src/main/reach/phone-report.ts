@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { modelLine } from '@shared/model-words'
+import { chatReply } from '@shared/chat'
 import { chatCursorToken } from '@shared/chat-cursor-token'
 import { phoneQueueToken } from '@shared/phone-queue-token'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
@@ -108,16 +109,6 @@ function compactChatUsage(usage: PhoneUsage, session: string, requested?: string
 
 const historyBoundary = (entry: LogEntry): string => createHash('sha256').update(JSON.stringify([entry.id, entry.at, entry.kind])).digest('base64url')
 
-/** Leave room for the end of a long reply, where agents often put a question or next step. */
-function clipReply(words: string, limit: number): string {
-  if (words.length <= limit) return words
-  const gap = '\n\n…\n\n'
-  const available = limit - gap.length
-  const head = Math.floor(available * 2 / 3)
-  return words.slice(0, head).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + gap +
-    words.slice(-(available - head)).replace(/^[\uDC00-\uDFFF]/, '').trimStart()
-}
-
 /** Send one bounded page of messages and work summaries. Register pictures only for entries being read. */
 function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: boolean, picture?: (source: PictureSource) => string,
   queued?: AgentQueuedPrompt[], continuation?: string): { entries: PhoneActivity[]; earlier?: string } {
@@ -139,7 +130,7 @@ function activity(log: LogEntry[], chat: boolean, more: boolean, longReplies: bo
     }
     const words = hideSecrets(raw.trim())
     if (!words && !attachments.length) return
-    const message = chat && kind === 'agent' ? clipReply(words, maxReply)
+    const message = chat && kind === 'agent' ? chatReply(words, maxReply)
       : words.length > max ? words.slice(0, max - 1) + '…' : words
     return { kind, text: message,
       ...(attachments.length ? { attachments } : {}),

@@ -5,13 +5,14 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import type { AgentQueuedPrompt, LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
+import { chatReply, RECORD_WORDS_MOST as WORDS_MOST } from '@shared/chat'
 import { tidyPlan } from '@shared/plan-items'
 import { claudeHomes, claudeTranscriptFiles, claudeTranscriptId, findClaudeTranscript } from './claude-transcripts'
 import { addedLines } from './file-changes'
 import { lastTurns } from './history-turns'
 import { isRecord as isObject, text as str, type JsonRecord as Json } from './jsonrpc'
 import { claudeFormat, claudeRow } from './session-formats/claude'
-import { escapePattern, formatPattern } from './session-formats/reader'
+import { contentBlocks, contentText, escapePattern, formatPattern } from './session-formats/reader'
 import { askedLine, oneLine, withoutSecrets } from './session-text'
 
 /**
@@ -94,19 +95,18 @@ const theirWords = (text: string): string => {
 
 /** The text blocks of a Claude message. */
 function textOf(content: unknown): string {
-  if (typeof content === 'string') return content
-  return blocksOf(content).filter((block) => block.type === 'text').map((block) => str(block.text)).join('\n\n')
+  return contentText(content, claudeFormat.read.block, '\n\n')
 }
 
 function blocksOf(content: unknown): Json[] {
-  return Array.isArray(content) ? content.filter(isObject).map(claudeFormat.read.block) : []
+  return contentBlocks(content, claudeFormat.read.block)
 }
 
 /** A Claude Code line that's their own message (not a tool's result, an added notice, or a helper agent's). */
 function said(r: Json): boolean {
   if (r.type !== 'user' || r.isMeta || r.isSidechain || r.isCompactSummary || !isObject(r.message)) return false
   if (isObject(r.origin) && claudeFormat.read.origin(r.origin).kind !== 'human') return false
-  return !!theirWords(textOf(r.message.content))
+  return !!theirWords(textOf(r.message.content)) || blocksOf(r.message.content).some(pictureSource)
 }
 
 /**
@@ -417,7 +417,6 @@ export async function claudeSessionCost(id: string): Promise<import('./usage').R
 const READ_MOST = 24 * 1048576
 const PAGE_BYTES = 2 * 1048576
 const PAGE_ENTRIES = 400
-const WORDS_MOST = 20_000
 const COMMAND_MOST = 2_000
 const ENTRIES_MOST = 8_000
 const CONVERSATIONS_KEPT = 6
@@ -772,7 +771,7 @@ function feedLine(state: Conversation, line: string, place: Place, until = Infin
       state.row = position
       if (block.type === 'text') {
         const words = str(block.text).trim()
-        if (words && !NOT_SAID.test(words)) push(state, 'agent', words.slice(0, WORDS_MOST), at)
+        if (words && !NOT_SAID.test(words)) push(state, 'agent', chatReply(words), at)
       } else if (block.type === 'thinking') thought(state, r, block, position, thoughts++ === 0, at, place)
       else if (block.type === 'tool_use') called(state, block, at)
     })
