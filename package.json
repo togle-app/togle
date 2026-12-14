@@ -56,6 +56,7 @@
     "test:voices:benchmark": "electron-vite build && rolldown -c test/rolldown.config.mjs && node test/voice-benchmark-launch.cjs",
     "speech": "electron-vite build && rolldown -c eval/rolldown.config.mjs && node eval/launch.cjs eval/speech.cjs --dry",
     "perf": "node scripts/perf.mjs",
+    "perf:chat": "rolldown -c test/rolldown.config.mjs && node test/perf-chat.mjs",
     "perf:app": "electron-vite build && rolldown -c test/rolldown.config.mjs && node test/perf-launch.cjs",
     "setup:whisper": "node scripts/setup-whisper.mjs",
     "icons": "node scripts/icons.cjs"

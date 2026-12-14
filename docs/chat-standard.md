@@ -58,6 +58,8 @@ The host decides which sessions are shared and checks each action against the re
 
 Send only the visible page, summaries and attachment references. Fetch image bytes on demand. While Chat is open, prefer subscribed changes and compact cursors. Reuse the last confirmed page during reconnect, validate its session before applying a delta, and request a fresh page when the cursor no longer matches. Stop following a hidden conversation. Do not replay a long terminal backlog to rebuild the Chat view.
 
+Run `npm run perf:chat` to compare 200, 10,000 and 40,000 synthetic entries. The [benchmark](../test/perf-chat.mjs) measures the median time for the host to prepare an unchanged page from memory. It reports the JSON bytes for a first page, an unchanged page and one new reply. Both clients must reconstruct the same rows as a fresh read. File reads, encryption, transport and rendering are outside this measurement.
+
 ## Change checklist
 
 Run the [cross-agent examples](../test/chat-contract.test.mjs) and [JSON compatibility checks](../test/session-formats.test.mjs). Exercise both clients with delayed receipts, repeated text, an image without a caption, a long answer, earlier pages and a host changing access while a request is pending. Verify that an unsupported action stays unavailable and that a stale report cannot trigger an approval.

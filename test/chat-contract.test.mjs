@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { sharedSession } from './chat-fixture.mjs'
 import { workDir } from './helpers.mjs'
 
 const root = workDir('chat-contract')
@@ -44,14 +45,6 @@ const readers = {
     { role: 'user', id: 1, timestamp: at / 1000, content: prompt },
     { role: 'assistant', id: 2, timestamp: at / 1000, content }
   ] })
-}
-
-function sharedSession(runner, entries) {
-  const task = { key: runner + ':a', id: 'a', runner, agent: runner, title: 'Review', folder: root, state: 'idle', mine: true, commandsRunning: false, pending: [], updatedAt: at }
-  const source = { detail: async () => ({ task, log: [] }), history: async () => ({ entries }), model: async () => null,
-    usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }), limits: () => [] }
-  const query = { kind: 'session', task: task.key, view: 'chat', since: null, longReplies: true, pictures: true }
-  return { task, source, query }
 }
 
 async function remote(runner, entries, desktop = false, picture = () => 'p'.repeat(43)) {
