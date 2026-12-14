@@ -186,19 +186,29 @@ test('the Waiting filter shows sessions that need the user and the Working filte
 
 test('Recent shows only sessions updated in the last 24 hours', async () => {
   const now = Date.now();
-  const { tree, words, press } = await show([device([
-    { ...task('recent', 'website', 'idle'), updatedAt: now - 60_000 },
-    { ...task('old-working', 'website', 'working'), updatedAt: now - 25 * 3600_000 },
-    task('no-date', 'website', 'idle'),
-  ])]);
+  const recent = { ...task('recent', 'website', 'idle'), updatedAt: now - 60_000 };
+  const old = { ...task('old-working', 'website', 'working'), updatedAt: now - 25 * 3600_000 };
+  const host = { ...device([recent, old, task('no-date', 'website', 'idle')]), moreSessions: true as const };
+  const load = jest.fn().mockResolvedValue(undefined);
+  const { tree, words, press, update } = await show([host], jest.fn(), load);
   try {
+    expect(words()).toContain('Show earlier sessions');
     await press('Recent 1');
     expect(words()).toContain('Task recent');
     expect(words()).not.toContain('Task old-working');
     expect(words()).not.toContain('Task no-date');
+    expect(words()).not.toContain('Show earlier sessions');
+    await update([{ ...host, tasks: [old] }]);
+    expect(words()).not.toContain(host.name);
+    expect(words()).toContain('No sessions updated in the last day.');
+    expect(load).not.toHaveBeenCalled();
+    await update([host]);
     await press('Working 1');
     expect(words()).toContain('Task old-working');
     expect(words()).not.toContain('Task recent');
+    await press('All agents');
+    await press('Show earlier sessions');
+    expect(load).toHaveBeenCalledWith(host.device);
   } finally {
     await Renderer.act(() => tree.unmount());
   }

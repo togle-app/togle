@@ -1555,6 +1555,7 @@ async function checkAgentsSearch(T, agent) {
     await chooseFilter('Recent')
     assert.ok((await rows()).includes('Search fixture 0'))
     assert.ok(!(await rows()).includes('Long-running search fixture'))
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-remote-device .task-earlier-toggle')"), false)
     for (const name of ['Recent', 'Waiting', 'Working', 'All']) {
       await chooseFilter(name)
       await ui.click('.workspace-nav button', 'To-do')
@@ -1562,6 +1563,11 @@ async function checkAgentsSearch(T, agent) {
       await ui.click('.workspace-nav button', 'Agents')
       await ui.wait(`document.querySelector('.tasks-filters button[aria-pressed="true"]')?.textContent?.split(' ')[0] === ${JSON.stringify(name)}`)
     }
+    await chooseFilter('Recent')
+    await ui.fill(search, 'earlier saved draft')
+    assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matching sessions.'])
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-remote-device .task-earlier-toggle')"), false)
+    assert.deepEqual(await ui.calls('reachLoadMoreSessions'), [])
     await chooseFilter('All')
     await ui.fill(search, 'earlier saved draft')
     assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matches in loaded sessions.'])

@@ -94,7 +94,7 @@ export function Agents({
   // When every session disappears, keep the paired devices visible. Restore the filter when sessions return.
   const visibleFilter = counts.all ? filter : 'all';
   const canLoadEarlier = (device: Device) =>
-    !!loadMoreSessions && device.online && !device.updateRequired && !!device.moreSessions;
+    visibleFilter !== 'recent' && !!loadMoreSessions && device.online && !device.updateRequired && !!device.moreSessions;
   const shown = ordered
     .map(device => ({
       device,

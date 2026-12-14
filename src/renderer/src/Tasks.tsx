@@ -741,7 +741,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   })) : activeDevices
   const filterCounts = sessionFilterCounts([{ online: true, tasks: searchedLocal }, ...searchedDevices], now)
   const localMatches = filtering ? searchedLocal.filter(task => matchesSessionFilter(task, visibleFilter, now)) : []
-  const canLoadEarlier = (device: DeviceTasks) => remoteConnected && device.online && !!device.sessionCatalog?.more
+  const canLoadEarlier = (device: DeviceTasks) => filter !== 'recent' && remoteConnected && device.online && !!device.sessionCatalog?.more
   const displayedDevices = filtering ? searchedDevices.map(device => ({
     ...device,
     tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now, device.online))
@@ -1038,7 +1038,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         </section>
         )}
         {displayedDevices.map(device => <RemoteDeviceGroups key={device.device} device={device} now={now} selected={selected}
-          connected={remoteConnected} filtering={filtering} folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
+          connected={remoteConnected} filtering={filtering} canLoadEarlier={canLoadEarlier(device)}
+          folded={deviceFolds} toggleFold={toggleDeviceFold} select={setSelected} problem={setError} />)}
         {!filtering && archived.length > 0 && <section className="task-earlier task-archive" aria-label="Archived sessions">
           <button type="button" className="link task-earlier-toggle" aria-expanded={showArchived} onClick={() => setShowArchived(!showArchived)}>
             Archived · {archived.length}
@@ -2380,8 +2381,8 @@ function groupsOnDevice(device: DeviceTasks): (RemoteTaskGroup & { rows: RemoteT
   }))]
 }
 
-function RemoteDeviceGroups({ device, now, selected, connected, filtering, folded, toggleFold, select, problem }: {
-  device: DeviceTasks; now: number; selected?: string; connected: boolean; filtering: boolean; folded: Set<string>;
+function RemoteDeviceGroups({ device, now, selected, connected, filtering, canLoadEarlier, folded, toggleFold, select, problem }: {
+  device: DeviceTasks; now: number; selected?: string; connected: boolean; filtering: boolean; canLoadEarlier: boolean; folded: Set<string>;
   toggleFold: (key: string) => void; select: (key: string) => void; problem: (message: string) => void
 }) {
   const [menu, setMenu] = useState<{ at: Point; group?: string; task?: string }>()
@@ -2451,7 +2452,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, filtering, folde
             </TaskGroupCard>
           })}
         </div> : !device.updateRequired && !device.sessionCatalog?.more && <p className="empty">{needsSetup ? 'Finish setup in the server terminal to share a project folder.' : device.at ? 'No recent tasks on this device.' : 'No tasks shared yet.'}</p>}
-        {reachable && device.sessionCatalog?.more && <button className="link task-earlier-toggle" type="button" disabled={loadingEarlier}
+        {canLoadEarlier && <button className="link task-earlier-toggle" type="button" disabled={loadingEarlier}
           onClick={() => {
             setLoadingEarlier(true)
             void api.reachLoadMoreSessions(device.device).catch(error => problem(errorText(error))).finally(() => setLoadingEarlier(false))
