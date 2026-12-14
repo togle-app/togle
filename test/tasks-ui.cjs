@@ -1272,18 +1272,17 @@ async function checkAgentSettings(T, agent) {
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings'&&call.args?.window?.keepOutOfCaptures===true)")
   assert.deepEqual(await texts(ui, '#settings-updates .setting .name'), ['Installed version', 'Install updates', 'Update check'])
   assert.match(await ui.evaluate("document.querySelector('#settings-updates .card').textContent"), /0\.1\.0-beta\.15 · Beta/)
-  assert.equal(await ui.evaluate("document.querySelector('#settings-updates select').value"), 'manual')
-  const chooseUpdate = value => ui.evaluate(`(() => {
-    const select = document.querySelector('#settings-updates select')
-    select.value = ${JSON.stringify(value)}
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })()`)
-  await chooseUpdate('quit')
+  assert.equal(await ui.evaluate(shownChoice('Install updates')), 'Manually')
+  await openChoice(ui, 'Install updates')
+  assert.deepEqual(await texts(ui, '.menu-overlay [role=menuitemradio]'), ['Manually', 'When I quit', 'Automatically'])
+  assert.equal(await ui.evaluate("document.activeElement?.textContent"), 'Manually')
+  await closeChoice(ui)
+  await pickChoice(ui, 'Install updates', 'When I quit')
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings' && call.args?.updates?.installOnQuit===true && call.args?.updates?.automatic===false)")
-  await chooseUpdate('automatic')
+  await pickChoice(ui, 'Install updates', 'Automatically')
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings' && call.args?.updates?.automatic===true)")
   await ui.wait("document.querySelector('#settings-updates .note').textContent.includes('when idle')")
-  await chooseUpdate('manual')
+  await pickChoice(ui, 'Install updates', 'Manually')
   await ui.wait("window.togleUITest.calls().some(call=>call.name==='updateSettings' && call.args?.updates?.installOnQuit===false && call.args?.updates?.automatic===false)")
   const beta = { channel: 'beta', current: '0.1.0-beta.15', canInstallOnQuit: true }
   await ui.evaluate(`window.togleUITest.emit('onUpdate', ${JSON.stringify({ ...beta, phase: 'downloading', version: '0.1.0-beta.16', download: { received: 62_500_000, total: 125_000_000 } })})`)
@@ -1291,9 +1290,9 @@ async function checkAgentSettings(T, agent) {
   assert.equal(await ui.evaluate("document.querySelector('#settings-updates progress').max"), 125_000_000)
   assert.equal(await ui.evaluate("document.querySelector('#settings-updates progress').getBoundingClientRect().height > 0"), true)
   assert.match(await ui.evaluate("document.querySelector('#settings-updates .card').textContent"), /63 MB of 125 MB50%/)
-  assert.equal(await ui.evaluate("document.querySelector('#settings-updates button').disabled"), true)
+  assert.equal(await ui.evaluate("document.querySelector('#settings-updates [role=status] + button').disabled"), true)
   await ui.evaluate(`window.togleUITest.emit('onUpdate', ${JSON.stringify({ ...beta, phase: 'none' })})`)
-  await ui.wait("document.querySelector('#settings-updates button')?.disabled === false")
+  await ui.wait("document.querySelector('#settings-updates [role=status] + button')?.disabled === false")
   await ui.click('#settings-updates button', 'Check for updates')
   await ui.wait("document.querySelector('#settings-updates [role=status]').textContent.includes('0.1.0-beta.16')")
   assert.equal((await ui.calls('installUpdate')).length, 0, 'a check can stage an update while Togle stays open')
@@ -5212,6 +5211,18 @@ async function checkRemoteBackgroundWork(T, agent) {
   await ui.click('.workspace-nav button', 'Agents')
   await ui.task('Write the nightly report')
   await ui.wait(`${chip}?.textContent.trim() === 'Working' && !!document.querySelector('.task-reply button[aria-label=Stop]')`)
+  assert.ok(await ui.evaluate(`(() => {
+    const stop = document.querySelector('.task-reply .reply-send.stop')
+    const style = getComputedStyle(stop)
+    const sample = document.createElement('div')
+    sample.style.color = 'var(--danger)'
+    sample.style.backgroundColor = 'var(--danger-soft)'
+    stop.parentNode.appendChild(sample)
+    const expected = getComputedStyle(sample)
+    const matches = style.color === expected.color && style.backgroundColor === expected.backgroundColor
+    sample.remove()
+    return matches
+  })()`), 'Stop must be visibly distinct from Send, including when the composer is empty')
   assert.equal(await ui.evaluate("document.querySelector('.task-status .monitors-hint').textContent"), '2 monitors active')
   const clock = "document.querySelector('.task-now .now-clock')"
   await ui.wait(`!!${clock}`)
@@ -5437,6 +5448,13 @@ async function checkRemoteRefusal(T, agent) {
     await ui.click('.workspace-nav button', 'Agents')
     await ui.task('Apply the staging plan')
     await ui.capture('remote-approval-narrow')
+    assert.ok(await ui.evaluate(`(() => {
+      const host = document.querySelector('.task-header .crumb-place .crumb-words')
+      const actions = document.querySelector('.task-header .task-actions').getBoundingClientRect()
+      const title = document.querySelector('.task-title h2').getBoundingClientRect()
+      return host.scrollWidth <= host.clientWidth + 1 && title.width >= 80 &&
+        title.right <= actions.left && actions.right <= innerWidth
+    })()`), 'there is room for the host name, session title and controls on a narrow approval')
     await ui.click('.task-request button', 'Refuse')
     await ui.wait("window.togleUITest.calls().some(call => call.name === 'reachAct')")
     assert.deepEqual((await ui.calls('reachAct'))[0].args, ['srv', {
@@ -5590,7 +5608,11 @@ async function checkYoloAndReconnect(T, agent) {
   await ui.fill('.task-reply textarea', 'Keep this draft during reconnect')
   await ui.evaluate("window.togleUITest.setReachLink('connecting')")
   await ui.wait("document.querySelector('.remote-connection')?.textContent==='Reconnecting'")
-  assert.match(await ui.evaluate("document.querySelector('.task-status').textContent"), /Working.*Updated/)
+  assert.match(await ui.evaluate("document.querySelector('.task-status').textContent"), /Offline.*Updated/)
+  assert.match(await ui.evaluate("document.querySelector('.task-status .state-chip').title"), /Last reported by the host · Working/)
+  assert.equal(await ui.evaluate("!!document.querySelector('.task-now')"), false, 'cached work is not live progress')
+  assert.equal(await ui.evaluate(`document.querySelector('${toggle}').disabled`), true, 'mode changes wait for a live host')
+  await ui.capture('remote-chat-reconnecting')
   assert.match(await ui.evaluate("document.querySelector('.task-log').textContent"), /I reviewed the chart colors/)
   assert.match(await ui.evaluate(`document.querySelector(${JSON.stringify(usage)})?.textContent`), /Kimi API/, 'last usage is still visible offline')
   assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), 'Keep this draft during reconnect')

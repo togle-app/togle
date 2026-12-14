@@ -338,13 +338,15 @@ function TaskGroupCard({ group, folded, hasOpen, drop, section, onFold, onMenu, 
   </section>
 }
 
-function DeviceTaskHeading({ name, status, updatedAt, content, folded, onFold }: {
-  name: string; status?: string; updatedAt?: number; content: string; folded: boolean; onFold: () => void
+const deviceIcon = (role: DeviceTasks['role']) => role === 'computer' ? 'monitor' : role
+
+function DeviceTaskHeading({ name, role = 'computer', status, updatedAt, content, folded, onFold }: {
+  name: string; role?: DeviceTasks['role']; status?: string; updatedAt?: number; content: string; folded: boolean; onFold: () => void
 }) {
   return <div className="tasks-head">
     <button type="button" className="group-fold device-fold" aria-expanded={!folded} aria-controls={content} onClick={onFold}>
       <span className="fold-chevron" aria-hidden="true"><Icon name="chevron" size={14} /></span>
-      <span className="project-mark big device-mark" aria-hidden="true"><Icon name="monitor" size={15} /></span>
+      <span className="project-mark big device-mark" aria-hidden="true"><Icon name={deviceIcon(role)} size={15} /></span>
       <span className="task-project-title">
         <span className="tasks-label" title={name}>{name}</span>
         {status && <span className="task-project-where" title={updatedAt ? `Last updated ${new Date(updatedAt).toLocaleString()}` : undefined}>{status}</span>}
@@ -2422,7 +2424,7 @@ function RemoteDeviceGroups({ device, now, selected, connected, filtering, folde
 
   return (
     <section className="task-device task-remote-device" aria-label={`Agent tasks on ${device.name}`}>
-      <DeviceTaskHeading name={device.name + (device.role === 'server' ? ' · server' : '')} updatedAt={device.at}
+      <DeviceTaskHeading name={device.name + (device.role === 'server' ? ' · server' : '')} role={device.role} updatedAt={device.at}
         status={status}
         content={listId} folded={isFolded} onFold={() => toggleFold(foldKey)} />
       <div id={listId} className="device-task-content" hidden={isFolded}>
@@ -2688,7 +2690,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         {/* From the device to it, as for a task here: the device, the folder it works in, then its name. */}
         <div className="task-title">
           <span className="crumb crumb-place remote-host" title={device.name}>
-            <span className="project-mark small device-mark" aria-hidden="true"><Icon name={device.role === 'phone' ? 'phone' : 'monitor'} size={10} /></span>
+            <span className="project-mark small device-mark" aria-hidden="true"><Icon name={deviceIcon(device.role)} size={13} /></span>
             <span className="crumb-words">{device.name}</span>
           </span>
           <CrumbGap />
@@ -2803,7 +2805,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
         const canRefuse = here && request.kind !== 'question' && task.canRefuse !== false && (!request.approval || !!approval)
         return (
           <section key={request.id} className={`task-request remote-review ${request.danger ? 'danger' : ''}`} aria-label={connector ? 'Connector approval' : request.kind === 'question' ? 'The agent asks' : request.kind === 'edit' ? 'The agent wants to change files' : 'The agent wants to run a command'}>
-            <div className="approval-host"><Icon name="monitor" size={13} />On <bdi>{device.name}</bdi></div>
+            <div className="approval-host"><Icon name={deviceIcon(device.role)} size={13} />On <bdi>{device.name}</bdi></div>
             <h3 title={connector}>
               {approval ? approvalTitle(request) : connector ? connectorTitle(connector) : request.kind === 'question' ? 'Asks' : request.kind === 'edit' ? 'Wants to change' : 'Wants to run'}
               {request.danger && <span className="task-danger">Dangerous</span>}

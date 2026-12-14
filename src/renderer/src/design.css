@@ -556,7 +556,7 @@ button.attach-files { width: 36px; }
 .remote-host .device-mark svg { width: 13px; height: 13px; }
 .crumb-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 360px) { .crumb-heading, .crumb-heading + .crumb-gap { display: none; } .crumb-place { flex-shrink: 0; } }
-@container (min-width: 255px) and (max-width: 360px) { .crumb-place.remote-host { max-width: 40%; } }
+@container (max-width: 360px) { .crumb-place.remote-host { max-width: min(48%, 9rem); } }
 .crumb .project-mark.small { margin-right: 0; }
 .crumb-gap { display: inline-grid; flex: none; place-items: center; color: color-mix(in srgb, var(--muted) 70%, transparent); }
 .crumb-gap svg { transform: rotate(-90deg); }
@@ -907,12 +907,13 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 .remote-outbox-reply { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 12px; color: var(--muted); }
 .remote-outbox-reply div { min-width: 0; }
 .remote-outbox-reply p { margin: 1px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-/* Stop: the text's color, with the window's color for the square, so that it reads as the opposite of Send's accent. */
-.task-reply button.reply-send.stop { border-color: var(--primary-bg); background: var(--primary-bg); color: var(--primary-text); }
-.task-reply button.reply-send.stop:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
+/* The composer swaps Send for Stop while busy. Match the phone's red square and soft surface. */
+.task-reply button.reply-send.stop { border-color: var(--danger-soft); background: var(--danger-soft); color: var(--danger); }
+.task-reply button.reply-send.stop:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); }
 .task-reply button.reply-send.stop:disabled { opacity: 0.7; }
 .reply-send.stop svg rect { fill: currentColor; }
 .reply-send .row-spin { width: 12px; height: 12px; border-color: color-mix(in srgb, var(--bg) 35%, transparent); border-top-color: var(--bg); }
+.reply-send.stop .row-spin { border-color: color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
 /* A picture that could not be kept: one quiet line over the chips. */
 .reply-note { margin: 0; color: var(--danger); font-size: 12px; }
 /* What was sent while the agent worked, waiting for its turn to end: a card like the person's own words, with a dashed edge

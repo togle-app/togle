@@ -153,15 +153,12 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
       {state?.current && <Row label={false} name="Installed version">
         <span>{state.current} · {state.channel === 'beta' ? 'Beta' : 'Public'}</span>
       </Row>}
-      {state?.canInstallOnQuit && phase !== 'off' && <Row name="Install updates" note={mode === 'automatic' ? 'Togle restarts to install updates when idle. Quitting also installs them.' : undefined}>
-        <select aria-label="Install updates" value={mode} onChange={event => {
-          const choice = event.target.value
-          void save({ updates: { automatic: choice === 'automatic', installOnQuit: choice !== 'manual' } })
-        }}>
-          <option value="manual">Manually</option>
-          <option value="quit">When I quit</option>
-          <option value="automatic">Automatically</option>
-        </select>
+      {state?.canInstallOnQuit && phase !== 'off' && <Row label={false} name="Install updates" note={mode === 'automatic' ? 'Togle restarts to install updates when idle. Quitting also installs them.' : undefined}>
+        <Choice label="Install updates" value={mode} options={[
+          { value: 'manual', label: 'Manually' },
+          { value: 'quit', label: 'When I quit' },
+          { value: 'automatic', label: 'Automatically' }
+        ]} onChange={choice => void save({ updates: { automatic: choice === 'automatic', installOnQuit: choice !== 'manual' } })} />
       </Row>}
       <Row label={false} name="Update check" note={state?.message}>
         <span className="setting-value" role="status">{value}</span>
