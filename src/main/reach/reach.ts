@@ -1454,7 +1454,15 @@ export class Reach extends EventEmitter<{
     }))
   }
 
-  private saveDeviceAccess(kind: DeviceAccessKind | DeviceAccessKind[], change?: { device: string; on: boolean; resumePausedDesktop?: boolean },
+  /** Wait for a Terminal grant already being saved, then drop grants whose control was revoked, including inherited control. */
+  private async pruneTerminalAccess(book: Book): Promise<void> {
+    await this.savingSharing
+    if (this.book !== book) throw new Error('The device group changed. Open Devices and try again.')
+    if ([...this.terminalPeers].some(device => !this.access.holds('control', device)))
+      await this.saveSharingSettings({ expectedBook: book, pruneTerminal: true })
+  }
+
+  private saveDeviceAccess(kind: DeviceAccessKind | DeviceAccessKind[], change?: { device: string; on: boolean; resumePausedDesktop?: boolean; approvedTerminal?: boolean },
     authorized?: () => boolean): Promise<void> {
     const kinds = typeof kind === 'string' ? [kind] : kind
     const book = this.book
@@ -1474,6 +1482,8 @@ export class Reach extends EventEmitter<{
       const previousChat = this.access.grants('chat')
       const changed = new Set<DeviceAccessKind>()
       const grantFromPausedDesktop = change?.on && change.resumePausedDesktop && this.options.kind === 'computer' && !this.actOnThis
+      // Older builds and interrupted revocations can leave a Terminal grant behind an off switch.
+      if (change?.on && kinds.includes('control') && !change.approvedTerminal) await this.pruneTerminalAccess(book)
       try {
         for (const kind of kinds) {
           if (authorized && !authorized()) throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
@@ -1503,8 +1513,11 @@ export class Reach extends EventEmitter<{
           if (book !== this.book) throw new Error('The device group changed. Open Devices and try again.')
           this.deviceAccess[kind] = access
           changed.add(kind)
-          if (paused) await this.saveSharingSettings({ actOnThis: true, expectedBook: book })
-          if (kind === 'control') this.terminalHost.check()
+          if (paused) await this.saveSharingSettings({ actOnThis: true, expectedBook: book, resetTerminal: true })
+          if (kind === 'control') {
+            this.terminalHost.check()
+            if (change && !change.on) await this.pruneTerminalAccess(book)
+          }
         }
       } catch (error) {
         if (change?.on && kinds.length > 1 && changed.has('chat') && !changed.has('control') && book === this.book) {
@@ -1549,8 +1562,9 @@ export class Reach extends EventEmitter<{
     const folder = this.sharesAllSessions() && workFolder && path.isAbsolute(workFolder) ? path.resolve(workFolder) : undefined
     if (on && (!this.access.mayControl(target) || (!folder && !this.access.sharingFolder()))) throw new Error('Choose a work folder and enable remote control for this desktop first.')
     await this.saveSharingSettings({
-      ...(on && folder ? { sharedFolder: folder, shareSubfolders: true, expectedBook: this.book } : {}),
-      terminalAccess: { device: target, on }
+      ...(on && folder ? { sharedFolder: folder, shareSubfolders: true } : {}),
+      expectedBook: this.book,
+      terminalAccess: { device: target, on, ...(on ? { revision: this.sharingRevision } : {}) }
     })
   }
 
@@ -1586,14 +1600,17 @@ export class Reach extends EventEmitter<{
       if (book !== this.book) throw new Error('The managing desktop changed. Run setup again to confirm remote control.')
       if (this.access.offers('chat', 'computer') && !this.access.grants('chat')) await this.setChatAccess(managingControl, true)
       if (book !== this.book) throw new Error('The managing desktop changed. Run setup again to confirm remote control.')
-      await this.setControlAccess(managingControl, true)
+      await this.saveDeviceAccess('control', { device: managingControl, on: true,
+        approvedTerminal: options.managingTerminal?.device === managingControl && options.managingTerminal.on })
     }
   }
 
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
     sharedFolder?: string | null
     expectedBook?: Book
-    terminalAccess?: { device: string; on: boolean; managingOnly?: true }
+    terminalAccess?: { device: string; on: boolean; managingOnly?: true; revision?: number }
+    pruneTerminal?: true
+    resetTerminal?: true
   }): Promise<void> {
     const book = this.book
     const scopedServer = this.options.kind === 'server'
@@ -1612,14 +1629,18 @@ export class Reach extends EventEmitter<{
           (scopedServer || this.terminalHistoryScope === this.deviceAccessScope)))
       const terminalHistoryScope = shareTerminalHistory ? this.deviceAccessScope : undefined
       const owner = this.managingDesktop()
-      const terminalPeers = new Set(change.sharedFolder === null || this.terminalOwner !== owner
-        ? [] : [...this.terminalPeersNow()].filter(device => !this.book?.wasRemoved(device)))
+      // Only an explicit approval in this setup applies to a different project or a wider work folder.
+      const sameScope = sharedFolder && sharedFolder === this.sharedFolder && (!shareSubfolders || this.shareSubfolders)
+      const terminalPeers = new Set(!sameScope || change.resetTerminal || this.terminalOwner !== owner
+        ? [] : [...this.terminalPeersNow()].filter(device => !this.book?.wasRemoved(device) &&
+          (!change.pruneTerminal || this.access.holds('control', device))))
       const access = change.terminalAccess
       if (access?.managingOnly && (this.options.kind !== 'server' || !this.options.tasks?.terminal || access.device !== owner))
         throw new Error('The managing desktop changed. Run setup again to confirm Terminal access.')
       if (access?.on) {
         if (!owner || book !== this.book || this.standing !== 'member' || this.book?.trusted(access.device, this.now)?.role !== 'computer' ||
-          !actOnThis || !sharedFolder) throw new Error('Remote terminal access is unavailable.')
+          !actOnThis || !sharedFolder || (!access.managingOnly &&
+            (access.revision !== this.sharingRevision || !this.access.mayControl(access.device)))) throw new Error('Remote terminal access is unavailable.')
         terminalPeers.add(access.device)
       } else if (access) terminalPeers.delete(access.device)
       if (scopedServer && (actOnThis || sharedFolder) && this.standing !== 'member') throw new Error('Approve this server on your managing computer first.')
@@ -3517,7 +3538,10 @@ export class Reach extends EventEmitter<{
       if (!list || !allowed() || query.catalog !== this.sessionCatalogId()) return
       const live = new Set(recentTasks(list, this.now).map(task => task.key))
       const after = query.after
-      const remaining = list.filter(task => !live.has(task.key) && (!after || sessionOrder(after, task) < 0)).sort(sessionOrder)
+      // Older viewers require integer file times. Use that same precision for sorting and paging so ties use the key.
+      const remaining = list.filter(task => !live.has(task.key))
+        .map(task => ({ ...task, updatedAt: Math.trunc(task.updatedAt) }))
+        .filter(task => !after || sessionOrder(after, task) < 0).sort(sessionOrder)
       const page = remaining.slice(0, SESSION_PAGE_SIZE)
       const last = page.at(-1)
       return { report: { kind: 'session-page', catalog: query.catalog,

@@ -93,6 +93,8 @@ export function Agents({
   );
   // When every session disappears, keep the paired devices visible. Restore the filter when sessions return.
   const visibleFilter = counts.all ? filter : 'all';
+  const canLoadEarlier = (device: Device) =>
+    !!loadMoreSessions && device.online && !device.updateRequired && !!device.moreSessions;
   const shown = ordered
     .map(device => ({
       device,
@@ -101,7 +103,7 @@ export function Agents({
           ? device.tasks
           : device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now)),
     }))
-    .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired);
+    .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired || canLoadEarlier(entry.device));
   const rows: (typeof shown)[] = [];
   for (let index = 0; index < shown.length; index += columns)
     rows.push(shown.slice(index, index + columns));
@@ -118,7 +120,7 @@ export function Agents({
       stackStatus={stackStatus}
       folded={folded}
       toggle={toggle}
-      loadMore={visibleFilter === 'all' && loadMoreSessions ? () => loadMoreSessions(device.device) : undefined}
+      loadMore={loadMoreSessions && canLoadEarlier(device) ? () => loadMoreSessions(device.device) : undefined}
       onPeek={onPeek && (task => onPeek(device, task))}
       onOpen={task => onOpen(device, task)}
     />
@@ -232,7 +234,8 @@ export function Agents({
       {visibleFilter !== 'all' && counts[visibleFilter] === 0 && (
         <Block style={styles.empty}>
           <Text accessibilityRole="header" style={s.h2}>
-            {visibleFilter === 'recent' ? 'No sessions updated in the last day.' : 'No agents ' + filter}
+            {devices.some(canLoadEarlier) ? 'No matches in loaded sessions'
+              : visibleFilter === 'recent' ? 'No sessions updated in the last day.' : 'No agents ' + filter}
           </Text>
           <Button title="Show all agents" onPress={() => setFilter('all')} />
         </Block>
@@ -539,7 +542,7 @@ function DeviceCard({
               </React.Fragment>
             );
           })
-        ) : device.moreSessions ? null : (
+        ) : loadMore ? null : (
           <Text style={[s.secondary, s.divider, styles.none]}>
             {device.updateRequired
               ? deviceUpdateInstructions(device.role)
@@ -550,7 +553,7 @@ function DeviceCard({
               : 'Shared sessions appear when this device is online.'}
           </Text>
         ))}
-      {expanded && device.online && device.moreSessions && loadMore && (
+      {expanded && loadMore && (
         <View style={[s.divider, styles.moreSessions]}>
           <Button title={loadingMore ? 'Loading…' : 'Show earlier sessions'} link
             disabled={loadingMore} onPress={showEarlier} />

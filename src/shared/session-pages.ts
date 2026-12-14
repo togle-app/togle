@@ -1,5 +1,5 @@
 import type { DeviceTasks, RemoteTask } from './reach'
-import { isTaskList, taskReportTime } from './task-summaries'
+import { isTaskList, taskKey, taskTimestamp } from './task-summaries'
 
 export interface SessionCatalog { id: string; more: boolean }
 export interface SessionPosition { key: string; updatedAt: number }
@@ -11,7 +11,7 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 const catalogId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
 
 function position(value: unknown): value is SessionPosition {
-  return record(value) && typeof value.key === 'string' && !!value.key.length && value.key.length <= 600 && taskReportTime(value.updatedAt)
+  return record(value) && taskKey(value.key) && value.key.length <= 600 && taskTimestamp(value.updatedAt)
 }
 
 export function sessionOrder(a: SessionPosition, b: SessionPosition): number {

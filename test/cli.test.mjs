@@ -109,7 +109,9 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
   const cli = path.join(import.meta.dirname, '.build/headless-cli.mjs')
   await server.listen()
   try {
-    for (const [saved, control, answer, enabled] of [[false, '', '', false], [false, 'y', '', false], [false, 'y', 'y', true], [true, '', '', true]]) {
+    for (const [saved, control, answer, enabled, changeFolder] of [
+      [false, '', '', false], [false, 'y', '', false], [false, 'y', 'y', true], [true, '', '', true], [true, '', '', false, true]
+    ]) {
       const actions = saved || control === 'y'
       host = {
         online: true, standing: 'member', name: 'Build server', setupAvailable: true,
@@ -119,7 +121,7 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
       configured = undefined
       const output = await new Promise((resolve, reject) => {
         const answers = [
-          ['Project folder [', '\n'],
+          ['Project folder [', changeFolder ? scratch() + '\n' : '\n'],
           ['Enable remote control?', control + '\n'],
           ...(actions ? [['Allow remote Terminal from Managing desktop?', answer + '\n']] : [])
         ]
@@ -138,7 +140,7 @@ test('Linux host setup requires an explicit Terminal grant and keeps a saved gra
       assert.equal(configured.actions, actions)
       assert.deepEqual(configured.terminalAccess, actions ? { device, on: enabled } : undefined)
       assert.ok(output.includes(`Enable remote control? ${saved ? '[Y/n]' : '[y/N]'}:`))
-      assert.equal(output.includes(`Allow remote Terminal from Managing desktop? ${saved ? '[Y/n]' : '[y/N]'}:`), actions)
+      assert.equal(output.includes(`Allow remote Terminal from Managing desktop? ${saved && !changeFolder ? '[Y/n]' : '[y/N]'}:`), actions)
     }
   } finally {
     await server.close()

@@ -166,7 +166,7 @@ function Member({ reach, busy, run }: PartProps) {
         )
         return (
           <Fragment key={device.device}>
-            <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device)}>
+            <Row label={false} name={<span className="reach-device"><span className={`reach-dot ${device.online ? 'on' : ''}`} aria-hidden="true" /><span className="free-text">{device.name}</span></span>} note={device.me ? 'This computer' : deviceNote(device, reach.terminalPeers?.includes(device.device))}>
               {device.remoteControl !== undefined && (
                 <ControlSwitch name={device.name} checked={device.remoteControl} disabled={!!busy} chat={device.chatReplies !== undefined}
                   onChange={on => void run(`control-${device.device}`, () => api.reachControlAccess(device.device, on))} />
@@ -331,9 +331,10 @@ function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
   )
 }
 
-function deviceNote(device: ReachDevice): string {
+function deviceNote(device: ReachDevice, terminal = false): string {
   if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role)}`
   const access = device.remoteControl === false ? ' · View only'
+    : terminal ? (device.chatReplies === false ? ' · Chat replies off · Terminal allowed' : ' · Terminal allowed')
     : device.remoteControl && device.chatReplies === false ? ' · Task controls only' : ''
   const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline') + access
   const update = device.update

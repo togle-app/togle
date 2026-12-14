@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { Tasks, cloudflareWorld, memoryStore, observeNotes, shareFolder, signedIn, until } from './host-harness.mjs'
-import { NO_GROUPS, PhoneMessageNotDispatched, ReportSessionChanged, decodeSessionReport, fillRecentReport } from './.build/togle.mjs'
+import { NO_GROUPS, PhoneMessageNotDispatched, ReportSessionChanged, decodeSessionReport, fillRecentReport, isSessionPage, isSessionPageQuery, shareTasks, taskReportTime } from './.build/togle.mjs'
 
 /** What the agents of a beta host say about a conversation when a phone or a computer opens it. Tests replace what they check. */
 const conversations = (tasks, extra = {}) => ({
@@ -18,6 +18,35 @@ const conversations = (tasks, extra = {}) => ({
   usage: async () => ({ kind: 'unavailable', reason: 'unsupported' }),
   limits: () => [],
   ...extra
+})
+
+test('earlier session pages accept file times from older hosts without relaxing report clocks', () => {
+  const catalog = 'x'.repeat(43)
+  const query = { kind: 'session-page', catalog }
+  const [task] = shareTasks(new Tasks().tasks)
+  const next = { key: task.key, updatedAt: Date.now() + 0.25 }
+  const page = { ...query, tasks: [{ ...task, ...next }], next }
+  assert.equal(isSessionPage(page, query), true)
+  assert.equal(isSessionPageQuery({ ...query, after: next }), true)
+  assert.equal(taskReportTime(next.updatedAt), false)
+  assert.equal(isSessionPage(page, { ...query, after: next }), false)
+  for (const updatedAt of [-1, NaN, Infinity, 8.64e15 + 1, '1']) {
+    assert.equal(isSessionPageQuery({ ...query, after: { ...next, updatedAt } }), false)
+  }
+})
+
+test('a busy host keeps pending decisions and active work ahead of newer idle sessions at the list limit', () => {
+  const [waiting, working] = new Tasks().tasks
+  const now = Date.now()
+  const idle = Array.from({ length: 45 }, (_, index) => ({
+    ...working, key: 'idle-' + index, state: 'idle', updatedAt: now - index
+  }))
+  const tasks = [...idle, { ...waiting, updatedAt: now - 8 * 86_400_000 }, { ...working, updatedAt: now - 1_000 }]
+  const shared = shareTasks(tasks, now)
+  assert.equal(shared.length, 40)
+  assert.ok(shared.some(task => task.key === waiting.key))
+  assert.ok(shared.some(task => task.key === working.key))
+  assert.ok(!shared.some(task => task.key === 'idle-38'))
 })
 
 test('desktop session sharing follows the Agents list across projects and loads earlier sessions in bounded pages', { timeout: 20_000 }, async t => {
@@ -41,7 +70,8 @@ test('desktop session sharing follows the Agents list across projects and loads 
   const at = Date.now()
   const earlier = Array.from({ length: 32 }, (_, index) => ({
     ...base, key: `claude:older-${index}`, id: `older-${index}`, folder: path.resolve('another-project'),
-    state: 'idle', updatedAt: at - 15 * 86_400_000 - index
+    // A saved Claude session gets the transcript's fractional file time. Include ties across the page boundary.
+    state: 'idle', updatedAt: at - 15 * 86_400_000 - (index + 1) / 4
   }))
   const recent = [
     { ...base, folder: '' },
@@ -72,6 +102,7 @@ test('desktop session sharing follows the Agents list across projects and loads 
     assert.deepEqual(view(viewer).tasks.map(task => task.key), recent.map(task => task.key))
     await viewer.loadMoreSessions(hostId)
     assert.equal(view(viewer).tasks.length, recent.length + 30)
+    assert.ok(view(viewer).tasks.slice(recent.length).every(task => Number.isSafeInteger(task.updatedAt)), 'older viewers accept the page')
     assert.equal(view(viewer).sessionCatalog.more, true)
   }
   const older = earlier[0].key

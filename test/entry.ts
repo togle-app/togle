@@ -151,4 +151,6 @@ export { OUTBOX_FILE, RemoteReplyRefused, ReplyOutbox } from '../src/shared/repl
 export { accountConfig } from '../src/main/account-config'
 export { StudioAccount } from '../src/main/reach/studio-account'
 export { answerableQuestion, hideSecrets, shareTask, shareTasks } from '../src/main/reach/share'
+export { isSessionPage, isSessionPageQuery } from '../src/shared/session-pages'
+export { taskReportTime } from '../src/shared/task-summaries'
 export { HELLO_PURPOSE, MAX_FRAME_BYTES, helloText } from '../src/shared/courier-protocol'

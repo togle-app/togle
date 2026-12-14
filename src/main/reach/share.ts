@@ -101,12 +101,16 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
   }
 }
 
-/** The tasks a device shares: those of the last week, newest first, at most 40. */
+/** Reserve space for decisions and active turns before filling the live list with recent sessions. */
 export function recentTasks(tasks: TaskView[], now: number): TaskView[] {
-  return tasks
-    .filter((task) => task.state === 'waiting' || task.state === 'working' || now - task.updatedAt < 7 * 86_400_000)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 40)
+  const recent = tasks.filter(task => task.state === 'waiting' || task.state === 'working' || now - task.updatedAt < 7 * 86_400_000)
+  const newest = (a: TaskView, b: TaskView) => b.updatedAt - a.updatedAt
+  const priority = (task: TaskView) => task.state === 'waiting' ? 2 : task.state === 'working' && !waitingOnBackground(task) ? 1 : 0
+  if (recent.length > 40) {
+    recent.sort((a, b) => priority(b) - priority(a) || newest(a, b))
+    recent.length = 40
+  }
+  return recent.sort(newest)
 }
 
 export function shareTasks(tasks: TaskView[], now = Date.now(), offerChoices = false, chat = false, controls?: TerminalControls): RemoteTask[] {

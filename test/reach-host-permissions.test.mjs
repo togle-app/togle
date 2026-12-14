@@ -897,6 +897,61 @@ async function hostWithLaptop(t) {
   return { ...world, laptop, laptopId, held, joined, readded }
 }
 
+test('turning control off and back on cannot silently restore Terminal, including after restart', async t => {
+  const { host, laptopId, held, device, options } = await hostWithLaptop(t)
+  await host.setDeviceControl(laptopId, false)
+  assert.equal(held(host).remoteControl, false)
+  assert.deepEqual(host.state().terminalPeers, [])
+  await host.stop()
+  const restarted = await device('Linux VPS', 'server', options)
+  await restarted.setDeviceControl(laptopId, true)
+  assert.equal(held(restarted).remoteControl, true)
+  assert.equal(held(restarted).chatReplies, true)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+  await restarted.setTerminalAccess(laptopId, true)
+  await restarted.setControlAccess(laptopId, false)
+  await restarted.setControlAccess(laptopId, true)
+  assert.deepEqual(restarted.state().terminalPeers, [])
+})
+
+test('a Terminal save in progress cannot restore access after control is revoked', async t => {
+  const { host, laptopId, options } = await hostWithLaptop(t)
+  await host.setTerminalAccess(laptopId, false)
+  const writing = Promise.withResolvers(), release = Promise.withResolvers()
+  const write = options.store.write
+  options.store.write = async (file, value) => {
+    if (file === 'reach-settings' && value.terminalPeers?.includes(laptopId)) {
+      writing.resolve()
+      await release.promise
+    }
+    await write(file, value)
+  }
+  const enabling = host.setTerminalAccess(laptopId, true)
+  await writing.promise
+  const revoking = host.setDeviceControl(laptopId, false)
+  try {
+    await until(() => !host.state().devices.find(peer => peer.device === laptopId).remoteControl, 'control revoked')
+  } finally { release.resolve() }
+  await Promise.all([enabling, revoking])
+  await host.setDeviceControl(laptopId, true)
+  assert.deepEqual(host.state().terminalPeers, [])
+  assert.equal((await options.store.read('reach-settings')).terminalPeers, undefined)
+})
+
+test('a Terminal grant stays inside the approved project even when sharing is reconfigured', async t => {
+  const { host, laptopId, controller, task } = await hostWithLaptop(t)
+  const manager = controller.state().me.device
+  await host.setSharedFolder(task.folder, { includeSubfolders: true })
+  assert.deepEqual(host.state().terminalPeers, [], 'expanding access to subfolders needs a new approval')
+  await host.setTerminalAccess(laptopId, true)
+  await host.setSharedFolder(task.folder, { includeSubfolders: false })
+  assert.deepEqual(host.state().terminalPeers, [laptopId], 'narrowing a grant keeps it')
+  await host.setSharedFolder(path.resolve('new-workspace'), {
+    actOnThis: true, managingControl: manager, managingTerminal: { device: manager, on: true }
+  })
+  assert.deepEqual(host.state().terminalPeers, [manager], 'only an explicit approval applies to the new project')
+})
+
 test('a host that was off while a device was removed and added again gives that device nothing it held before', async t => {
   const world = await hostWithLaptop(t)
   const { device, controller, host, hostId, laptopId, held, joined, readded, options } = world

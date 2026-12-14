@@ -110,6 +110,28 @@ test('earlier sessions are loaded on demand and remain in the same device list',
   } finally { await Renderer.act(() => tree.unmount()); }
 });
 
+test('a filter can load matching earlier sessions even when none are visible yet', async () => {
+  const current = task('current', 'app', 'idle');
+  const earlier = task('earlier', 'app', 'waiting');
+  const host = { ...device([current]), phoneReports: true, moreSessions: true as const };
+  const load = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+  const { tree, words, update, press } = await show([host], jest.fn(), load);
+  try {
+    await press('Waiting 0');
+    expect(words()).not.toContain('Task current');
+    expect(words()).not.toContain('No agents waiting');
+    expect(words()).toContain('Show earlier sessions');
+    await press('Show earlier sessions');
+    expect(words()).toContain('Couldn’t load earlier sessions. Try again.');
+    await press('Show earlier sessions');
+    expect(load).toHaveBeenCalledTimes(2);
+    await update([{ ...host, tasks: [current, earlier], moreSessions: undefined }]);
+    expect(words()).toContain('Task earlier');
+    expect(words()).not.toContain('Task current');
+    expect(words()).not.toContain('Couldn’t load earlier sessions. Try again.');
+  } finally { await Renderer.act(() => tree.unmount()); }
+});
+
 test('a session row shows its host update time and changes in place on a new snapshot', async () => {
   const at = Date.UTC(2026, 10, 28, 12, 34);
   const showDate = (time: number) => 'Updated ' + new Intl.DateTimeFormat(undefined, {

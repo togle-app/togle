@@ -8,8 +8,9 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === 'string'
 export const taskKey = (value: unknown): value is string => text(value) && !!value.trim()
-const timestamp = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 8.64e15
-export const taskReportTime = (value: unknown): value is number => timestamp(value) && Number.isSafeInteger(value)
+/** Saved sessions can use a transcript's fractional millisecond modification time. */
+export const taskTimestamp = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 8.64e15
+export const taskReportTime = (value: unknown): value is number => taskTimestamp(value) && Number.isSafeInteger(value)
 const flag = (value: unknown): boolean => value === undefined || typeof value === 'boolean'
 const token = (value: unknown): boolean => value === undefined || (text(value) && /^[A-Za-z0-9_-]{43}$/.test(value))
 
@@ -22,7 +23,7 @@ const statusFields = {
   state: taskState,
   line: text,
   commandsRunning: (value: unknown) => typeof value === 'boolean',
-  updatedAt: timestamp
+  updatedAt: taskTimestamp
 }
 export type TaskStatusChange = Pick<RemoteTask, 'key'> & Partial<Pick<RemoteTask, keyof typeof statusFields>>
 
@@ -64,7 +65,7 @@ function handoff(value: unknown): boolean {
 }
 
 function task(value: unknown): value is RemoteTask {
-  if (!record(value) || !taskKey(value.key) || !taskState(value.state) || !timestamp(value.updatedAt)) return false
+  if (!record(value) || !taskKey(value.key) || !taskState(value.state) || !taskTimestamp(value.updatedAt)) return false
   const { pending, setup, yolo } = value
   return [value.title, value.agent, value.folder, value.line].every(text) &&
     typeof value.mine === 'boolean' && typeof value.commandsRunning === 'boolean' &&

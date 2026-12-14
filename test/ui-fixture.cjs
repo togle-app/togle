@@ -469,7 +469,7 @@ module.exports = function install(fixture) {
       }
       Object.assign(reach.devices.find(peer => peer.device === 'mac'), { chatReplies: false, notifications: true })
       reach.devices.find(peer => peer.device === 'srv').notifications = true
-      reach.terminalPeers = []
+      reach.terminalPeers = fixture.terminalGrant ? ['mac'] : []
     }
     if (fixture.hostUpdate) reach.devices.find(peer => peer.device === 'srv').update = {
       current: '0.1.0-beta.47', available: '0.1.0-beta.48', phase: 'available', canUpdate: true
@@ -615,6 +615,17 @@ module.exports = function install(fixture) {
     }
     api.reachState = async () => clone(reach)
     api.reachRemoteTasks = async () => clone(remote)
+    if (fixture.earlierSessions) {
+      const host = remote.find(peer => peer.device === 'mac')
+      host.sessionCatalog = { id: 'x'.repeat(43), more: true }
+      api.reachLoadMoreSessions = async device => {
+        record('reachLoadMoreSessions', [device])
+        host.tasks.push({ ...host.tasks[0], key: 'codex:archive', title: 'Earlier saved draft', state: 'idle', pending: [],
+          updatedAt: Date.now() - 9 * 86_400_000 })
+        host.sessionCatalog.more = false
+        reachChanged()
+      }
+    }
     if (fixture.hostPhoneAccess) {
       reach.devices.push({ device: 'phone', name: 'Travel phone', role: 'phone', me: false, online: true, remoteControl: false, chatReplies: false })
       const hosts = reach.devices.filter(device => ['pc', 'mac', 'srv'].includes(device.device))
@@ -842,6 +853,7 @@ module.exports = function install(fixture) {
     }
     api.reachControlAccess = async (device, allow) => {
       record('reachControlAccess', [device, allow])
+      if (!allow) reach.terminalPeers = reach.terminalPeers?.filter(id => id !== device)
       reach = { ...reach, devices: reach.devices.map(peer => peer.device === device
         ? { ...peer, remoteControl: allow, chatReplies: peer.chatReplies === undefined ? undefined : allow } : peer) }
       reachChanged()

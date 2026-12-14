@@ -741,10 +741,11 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
   })) : activeDevices
   const filterCounts = sessionFilterCounts([...searchedLocal, ...searchedDevices.flatMap(device => device.tasks)], now)
   const localMatches = filtering ? searchedLocal.filter(task => matchesSessionFilter(task, visibleFilter, now)) : []
+  const canLoadEarlier = (device: DeviceTasks) => remoteConnected && device.online && !!device.sessionCatalog?.more
   const displayedDevices = filtering ? searchedDevices.map(device => ({
     ...device,
     tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now))
-  })).filter(device => device.tasks.length || device.updateRequired || (remoteConnected && device.online && device.sessionCatalog?.more))
+  })).filter(device => device.tasks.length || device.updateRequired || canLoadEarlier(device))
     : activeDevices
   const noMatches = filtering && loaded && !localMatches.length && !displayedDevices.some(device => device.tasks.length)
   const localFold = 'device:this-computer'
@@ -1008,7 +1009,8 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         <div className="tasks-list-scroll" ref={listScroller} onScroll={event => {
           if (!filtering) listScroll = event.currentTarget.scrollTop
         }}>
-        {noMatches && <p className="empty" role="status">{visibleFilter === 'recent' && !query
+        {noMatches && <p className="empty" role="status">{displayedDevices.some(canLoadEarlier)
+          ? 'No matches in loaded sessions.' : visibleFilter === 'recent' && !query
           ? 'No sessions updated in the last day.' : 'No matching sessions.'}</p>}
         {(!filtering || localMatches.length > 0) && (
         <section className="task-device task-local-device" aria-label="Agent tasks on this computer">

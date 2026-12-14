@@ -1481,7 +1481,7 @@ async function checkAgentSettings(T, agent) {
 }
 
 async function checkAgentsSearch(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, earlierSessions: true })
   const local = '.task-local-device'
   const server = '.task-remote-device[aria-label="Agent tasks on build-server"]'
   const search = '.tasks-toolbar input[type="search"]'
@@ -1562,6 +1562,11 @@ async function checkAgentsSearch(T, agent) {
       await ui.wait(`document.querySelector('.tasks-filters button[aria-pressed="true"]')?.textContent?.split(' ')[0] === ${JSON.stringify(name)}`)
     }
     await chooseFilter('All')
+    await ui.fill(search, 'earlier saved draft')
+    assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matches in loaded sessions.'])
+    await ui.click('.task-remote-device .task-earlier-toggle', 'Show earlier sessions')
+    await ui.wait("document.querySelector('.tasks-list .task-copy strong')?.textContent === 'Earlier saved draft'")
+    assert.deepEqual((await ui.calls('reachLoadMoreSessions')).map(call => call.args), [['mac']])
     await ui.fill(search, 'no such session')
     assert.deepEqual(await texts(ui, '.tasks-list-scroll [role="status"]'), ['No matching sessions.'])
     await ui.fill(search, '')
@@ -1574,7 +1579,7 @@ async function checkAgentsSearch(T, agent) {
 
 /** Reach: another device's tasks under its name, Refuse and Stop from here, and the devices in Settings. */
 async function checkReach(T, agent) {
-  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, hostUpdate: true })
+  const ui = await open(T, agent, 1024, undefined, { reach: true, deviceAccess: true, deviceUpgrade: true, hostUpdate: true, terminalGrant: true })
   await ui.click('.workspace-nav button', 'Agents')
   await ui.wait("[...document.querySelectorAll('.task-device .tasks-label')].some(e=>e.textContent==='build-server · server')")
   assert.deepEqual(await texts(ui, '.task-local-device .tasks-head .tasks-label'), ['This computer'])
@@ -1685,7 +1690,8 @@ async function checkReach(T, agent) {
   assert.match(await ui.evaluate("[...document.querySelectorAll('#settings-devices .setting')].find(row => row.querySelector('.reach-device')?.textContent === 'Travel laptop').innerText"), /Update required/)
   const controlSwitch = '#settings-devices input[aria-label="Allow control for MacBook"]'
   assert.equal(await ui.evaluate(`document.querySelector(${JSON.stringify(controlSwitch)}).checked`), true)
-  assert.match(await ui.evaluate(`document.querySelector(${JSON.stringify(controlSwitch)}).closest('.setting').innerText`), /Task controls only/)
+  const accessNote = () => ui.evaluate(`document.querySelector(${JSON.stringify(controlSwitch)}).closest('.setting').innerText`)
+  assert.match(await accessNote(), /Chat replies off · Terminal allowed/)
   assert.equal(await ui.evaluate(`(() => {
     const toggle = document.querySelector(${JSON.stringify(controlSwitch)})
     const label = toggle.previousElementSibling.getBoundingClientRect()
@@ -1706,6 +1712,8 @@ async function checkReach(T, agent) {
   assert.equal(await ui.evaluate("!!document.querySelector('[aria-label=\"Notifications from MacBook\"]')"), false)
   await ui.click(controlSwitch, 'Allow control for MacBook')
   await ui.wait(`document.querySelector(${JSON.stringify(controlSwitch)})?.checked === false`)
+  assert.match(await accessNote(), /View only/)
+  assert.doesNotMatch(await accessNote(), /Terminal allowed/)
   assert.deepEqual((await ui.calls('reachControlAccess')).map(call => call.args), [['mac', false]])
   assert.equal(await ui.evaluate("document.querySelector('[aria-label=\"Allow control for Travel laptop\"]').checked"), true)
   assert.match(await ui.evaluate("document.querySelector('#settings-devices').innerText"), /MacBook: Stopped Write the release notes/, 'what other devices did here is listed')
