@@ -24,7 +24,27 @@
     "waitingOnApproval": ["waitingOnApproval"],
     "waitingOnQuestion": ["waitingOnUserInput"]
   },
+  "notifications": {
+    "threadStatus": ["thread/status/changed"],
+    "threadName": ["thread/name/updated"],
+    "threadSettings": ["thread/settings/updated"],
+    "turnStarted": ["turn/started"],
+    "turnCompleted": ["turn/completed"],
+    "itemStarted": ["item/started"],
+    "itemCompleted": ["item/completed"],
+    "requestResolved": ["serverRequest/resolved"]
+  },
   "records": {
+    "notification": {
+      "fields": {
+        "threadId": "threadId",
+        "status": "status",
+        "name": "name",
+        "threadName": "threadName",
+        "serviceTier": "threadSettings.serviceTier",
+        "requestId": "requestId"
+      }
+    },
     "page": {
       "fields": {
         "data": "data",
@@ -80,6 +100,7 @@
       "values": {
         "type": {
           "systemError": ["systemError"],
+          "idle": ["idle"],
           "active": ["active"],
           "notLoaded": ["notLoaded"]
         }

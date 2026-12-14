@@ -1,9 +1,10 @@
 import type { TaskState } from '@shared/runner'
 import { list, text } from '../jsonrpc'
 import codex from './codex.json'
-import { contentText, recordReaders } from './reader'
+import { contentText, groupOf, recordReaders } from './reader'
 
 export const codexFormat = { ...codex, read: recordReaders(codex.records) }
+const notificationKind = groupOf(codex.notifications)
 
 /** Only a request for the person makes a thread Waiting. Other flags describe activity. */
 export function codexWaitingFor(status: unknown): string | undefined {
@@ -41,4 +42,44 @@ export function codexTurnReply(value: unknown) {
 export function codexItemReply(value: unknown) {
   const reply = codexFormat.read.turnItem(value)
   return { turnId: reply.turnId, item: codexFormat.read.item(reply.item) }
+}
+
+/** Notifications describe a thread. They cannot grant access or answer a request.
+ * Ignore unfamiliar shapes until the host knows what they mean. */
+export function codexNotification(method: string, params: unknown) {
+  const kind = notificationKind(method)
+  if (!kind) return
+  const event = codexFormat.read.notification(params)
+  const threadId = text(event.threadId)
+  if (!threadId) return
+  switch (kind) {
+    case 'threadStatus': {
+      const status = codexFormat.read.threadStatus(event.status)
+      if (!Object.hasOwn(codex.records.threadStatus.values.type, text(status.type))) return
+      return { kind, threadId, status }
+    }
+    case 'threadName':
+      if (typeof event.name !== 'string' && typeof event.threadName !== 'string') return
+      return { kind, threadId, name: text(event.name) || text(event.threadName) }
+    case 'threadSettings':
+      if (event.serviceTier !== null && typeof event.serviceTier !== 'string') return
+      return { kind, threadId, serviceTier: event.serviceTier }
+    case 'turnStarted':
+    case 'turnCompleted': {
+      const turn = codexTurnReply(params)
+      if (!text(turn.id)) return
+      return { kind, threadId, turn }
+    }
+    case 'itemStarted':
+    case 'itemCompleted': {
+      const { item } = codexItemReply(params)
+      if (!Object.hasOwn(codex.records.item.values.type, text(item.type))) return
+      return { kind, threadId, item }
+    }
+    case 'requestResolved': {
+      const id = event.requestId
+      if (typeof id !== 'string' && !(typeof id === 'number' && Number.isSafeInteger(id))) return
+      return { kind, threadId, requestId: id }
+    }
+  }
 }

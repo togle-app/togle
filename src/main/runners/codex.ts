@@ -28,7 +28,7 @@ import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './u
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
 import { daemonPid, daemonState, startDaemon } from './codex-daemon'
 import { codexEntries, pendingCodexQuestions } from './codex-history'
-import { codexFormat, codexItemReply, codexPage, codexReply, codexState as stateOf, codexThreadReply, codexTurnReply, codexWaitingFor as waitingOf } from './session-formats/codex'
+import { codexFormat, codexItemReply, codexNotification, codexPage, codexReply, codexState as stateOf, codexThreadReply, codexTurnReply, codexWaitingFor as waitingOf } from './session-formats/codex'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
 import { isFileKey } from './file-changes'
 import { detailOf, diffOf } from './step-detail'
@@ -606,35 +606,19 @@ class CodexServer {
   }
 
   private notified(method: string, params: Record<string, unknown>): void {
-    const task = this.tasks.get(text(params.threadId))
+    const event = codexNotification(method, params)
+    if (!event) return
+    const task = this.tasks.get(event.threadId)
     if (!task) return
-    switch (method) {
-      case 'thread/status/changed':
-        task.status(params.status)
-        break
-      case 'thread/name/updated':
-        task.named(text(params.name) || text(params.threadName))
-        break
-      case 'thread/settings/updated':
-        task.serviceTier(rec(params.threadSettings).serviceTier ?? null)
-        break
-      case 'turn/started':
-        task.turnStarted(codexTurnReply(params))
-        break
-      case 'turn/completed':
-        task.turnCompleted(codexTurnReply(params))
-        break
-      case 'item/started':
-        task.itemStarted(codexItemReply(params).item)
-        break
-      case 'item/completed':
-        task.itemCompleted(codexItemReply(params).item)
-        break
-      case 'serverRequest/resolved':
-        task.resolvedElsewhere(params.requestId as Id)
-        break
-      default:
-        break
+    switch (event.kind) {
+      case 'threadStatus': task.status(event.status); break
+      case 'threadName': task.named(event.name); break
+      case 'threadSettings': task.serviceTier(event.serviceTier); break
+      case 'turnStarted': task.turnStarted(event.turn); break
+      case 'turnCompleted': task.turnCompleted(event.turn); break
+      case 'itemStarted': task.itemStarted(event.item); break
+      case 'itemCompleted': task.itemCompleted(event.item); break
+      case 'requestResolved': task.resolvedElsewhere(event.requestId); break
     }
     this.context.look()
   }

@@ -10,10 +10,42 @@ const source = relative => fileURLToPath(new URL(relative, import.meta.url)).rep
 const formatDirectory = source('../src/main/runners/session-formats/')
 const entry = '\0session-formats-test'
 const at = 1_750_000_000_000
+const providers = ['claude', 'codex', 'hermes']
+
+// Catch a typo in a rarely used format before it ships, even if the current fixture
+// does not exercise that field. Include the exact JSON location in the error.
+for (const provider of providers) test(`${provider} maps unambiguous names and readable fields`, async () => {
+  const format = JSON.parse(await readFile(formatDirectory + provider + '.json', 'utf8'))
+  const names = (groups, where) => {
+    const seen = new Set()
+    for (const [kind, aliases] of Object.entries(groups)) {
+      assert.ok(Array.isArray(aliases) && aliases.length, `${where}.${kind}`)
+      for (const alias of aliases) {
+        assert.ok(typeof alias === 'string' && alias.trim(), `${where}.${kind}`)
+        assert.ok(!seen.has(alias), `${where} repeats ${alias}`)
+        seen.add(alias)
+      }
+    }
+  }
+  for (const [key, { fields, values }] of Object.entries(format.records)) {
+    const where = `${provider}.records.${key}`
+    for (const [name, paths] of Object.entries(fields)) {
+      const list = Array.isArray(paths) ? paths : [paths]
+      assert.ok(list.length && list.every(p => typeof p === 'string' && p.split('.').every(part => part.trim())),
+        `${where}.fields.${name}`)
+      assert.equal(new Set(list).size, list.length, `${where}.fields.${name} repeats a path`)
+    }
+    for (const [field, groups] of Object.entries(values ?? {})) {
+      assert.ok(Object.hasOwn(fields, field), `${where}.values.${field} has no field`)
+      names(groups, `${where}.values.${field}`)
+    }
+  }
+  if (format.notifications) names(format.notifications, `${provider}.notifications`)
+})
 
 async function withUpdatedFormats() {
   const formats = new Map()
-  for (const name of ['claude', 'codex', 'hermes']) {
+  for (const name of providers) {
     const file = formatDirectory + name + '.json'
     formats.set(file, JSON.parse(await readFile(file, 'utf8')))
   }
@@ -30,6 +62,10 @@ async function withUpdatedFormats() {
   claude.records.block.values.type.text.push('words')
 
   const codex = formats.get(formatDirectory + 'codex.json')
+  codex.notifications.itemCompleted.push('entry/finalized')
+  codex.records.notification.fields.threadId = ['threadId', 'session.key']
+  codex.records.turnItem.fields.item = ['item', 'payload.row']
+  codex.records.threadStatus.values.type.active.push('running')
   codex.records.page.fields.data = ['data', 'results']
   codex.records.turn.fields.items = ['items', 'events']
   codex.records.item.fields.type = ['type', 'kind']
@@ -60,7 +96,7 @@ async function withUpdatedFormats() {
           ['claudeSessions, claudeConversation', '../src/main/runners/claude-sessions.ts'],
           ['claudeUsageFiles', '../src/main/runners/transcript-usage.ts'],
           ['codexEntries', '../src/main/runners/codex-history.ts'],
-          ['codexPage, codexState, codexReply', '../src/main/runners/session-formats/codex.ts'],
+          ['codexPage, codexState, codexReply, codexNotification', '../src/main/runners/session-formats/codex.ts'],
           ['markerOf', '../src/main/runners/session-formats/hermes.ts'],
           ['hermesEntries', '../src/main/runners/hermes-history.ts'],
           ['phoneReport', '../src/main/reach/phone-report.ts'],
@@ -94,6 +130,31 @@ test('JSON-only format updates reach desktop and phone Chat alongside older sess
   })
 
   const client = await withUpdatedFormats()
+  const update = client.codexNotification
+  const changed = update('entry/finalized', { session: { key: 'thread' },
+    payload: { row: { kind: 'message_final', body: { content: 'A live message' } } } })
+  assert.equal(changed.kind, 'itemCompleted')
+  assert.equal(changed.threadId, 'thread')
+  assert.equal(changed.item.type, 'agentMessage')
+  assert.equal(client.codexReply(changed.item), 'A live message')
+  const old = update('item/completed', { threadId: 'thread', item: { type: 'agentMessage', text: 'Original' } })
+  assert.equal(old.kind, changed.kind)
+  assert.equal(client.codexReply(old.item), 'Original')
+  const event = (method, fields) => update(method, { threadId: 'thread', ...fields })
+  assert.equal(client.codexState(event('thread/status/changed', { status: { type: 'running' } }).status), 'working')
+  assert.equal(event('thread/name/updated', { threadName: 'New title' }).name, 'New title')
+  assert.equal(event('thread/settings/updated', { threadSettings: { serviceTier: null } }).serviceTier, null)
+  assert.equal(event('turn/started', { turn: { id: 't' } }).turn.id, 't')
+  assert.equal(event('turn/completed', { turn: { id: 't', status: 'completed' } }).kind, 'turnCompleted')
+  assert.equal(event('item/started', { item: { type: 'commandExecution', id: 'x' } }).kind, 'itemStarted')
+  assert.equal(event('serverRequest/resolved', { requestId: 0 }).requestId, 0)
+  assert.equal(event('serverRequest/resolved', { requestId: 'answer' }).requestId, 'answer')
+  assert.equal(event('serverRequest/resolved', { requestId: {} }), undefined)
+  assert.equal(event('thread/status/changed', { status: { type: 'unknown' } }), undefined)
+  assert.equal(event('not/a/notification', { item: old.item }), undefined)
+  assert.equal(event('item/completed', { item: { type: 'opaque', text: 'internal' } }), undefined)
+  assert.equal(update('entry/finalized', { item: old.item }), undefined)
+  assert.equal(event('turn/completed', { turn: {} }), undefined)
   assert.equal(client.codexReply({ content: [{ type: 'answer_fragment', payload: { body: 'A new format' } }] }), 'A new format')
   assert.equal(client.codexState({ type: 'active', activeFlags: ['needsDecision'] }), 'waiting')
   assert.equal(client.markerOf('Please decide on the proposal'), 'waiting')
