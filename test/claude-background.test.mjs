@@ -886,6 +886,40 @@ test('a short Claude chat reply waits for Enter readiness and a repeated reply n
   }
 })
 
+for (const editor of ['slow', 'miss', 'approval', 'editing', 'draft', 'picker', 'delayed']) {
+  test(`Claude chat delivery (${editor}) never retypes a draft or answers a different prompt`, { timeout: 25_000 }, async () => {
+    const { backend, home } = claude({ env: { FAKE_CLAUDE_EDITOR: editor, FAKE_CLAUDE_SUBMIT_AFTER_MS: editor === 'slow' ? '700' : '0' } })
+    try {
+      const task = await backend.start({ folder: scratch(), prompt: '', title: 'Reply' })
+      const id = task.screen.job
+      await connected(task)
+      const words = 'Review the changes in the latest revision.\nInclude the test results in your reply.\nKeep the response short and clear.'
+      const sent = task.send(words)
+      if (editor === 'draft' || editor === 'picker') {
+        await assert.rejects(sent, editor === 'draft' ? /already a draft/ : /did not confirm/)
+        assert.equal(job(home, id).enters ?? 0, 0)
+        if (editor === 'draft') assert.equal(job(home, id).pastes ?? 0, 0)
+      } else if (editor === 'editing' || editor === 'approval') {
+        const rejected = assert.rejects(sent, /did not confirm the reply/)
+        await until(() => job(home, id).enters, 'first Enter')
+        // Even a key that leaves the text unchanged cancels any automatic follow-up.
+        if (editor === 'editing') task.terminal.write('\x1b[D')
+        await rejected
+        assert.equal(job(home, id).enters, 1)
+        assert.deepEqual(job(home, id).heard ?? [], [])
+      } else {
+        await sent
+        const record = job(home, id)
+        assert.deepEqual(record.heard, [words])
+        assert.equal(record.pastes, 1)
+        assert.equal(record.enters, editor === 'miss' ? 2 : 1)
+      }
+    } finally {
+      await backend.close()
+    }
+  })
+}
+
 // A reply as long as Chat's own can be (about 5,400 characters in four paragraphs: far more than one read of 1,024 bytes holds).
 const paragraphOf = (n) => `Paragraph ${n}: ${'the quick brown fox jumps over the lazy dog. '.repeat(30).trim()}`
 const longReply = [1, 2, 3, 4].map(paragraphOf).join('\n\n')

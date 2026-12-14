@@ -7,6 +7,7 @@ import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
 import type { Delivery } from '@shared/sent-messages'
+import { checkTerminal, CHECK_TERMINAL } from '@shared/chat-delivery'
 import { useKeptState } from './kept'
 import { Markdown } from './Markdown'
 import { QuoteBlock } from './Quote'
@@ -916,7 +917,8 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
   const hasFiles = pictures.length + files.length + attachments.length > 0
   const words = youWords(entry)
   const delivery = sending?.delivery ?? (remote && entry.delivery === 'sent' ? 'sent' : 'taken')
-  const deliveryLabel = remote && delivery === 'taken' ? 'Delivered to agent' : remote && delivery === 'sent' ? 'Sent to host' : undefined
+  const uncertain = delivery === 'failed' && checkTerminal(sending?.error)
+  const deliveryLabel = uncertain ? 'Delivery unconfirmed' : remote && delivery === 'taken' ? 'Delivered to agent' : remote && delivery === 'sent' ? 'Sent to host' : undefined
   // A reply that quotes a part of a message is drawn as that part over the reply.
   const quoted = splitQuote(words)
   const body = quoted?.reply ?? words
@@ -934,7 +936,7 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
     return () => watch.disconnect()
   }, [entry.text, whole])
   return (
-    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} data-delivery={delivery}>
+    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} data-delivery={delivery} data-unconfirmed={uncertain || undefined}>
       <div className="you-head">
         <span className="you-label">You</span>
         {at !== undefined && <When at={at} />}
@@ -968,9 +970,10 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
       )}
       {sending?.delivery === 'failed' && (
         <p className="sent-failed" role="alert">
-          <span>Not sent.{sending.error ? ` ${sending.error}` : ''}</span>
-          {sending.retry && <button type="button" className="link" onClick={sending.retry}>Try again</button>}
-          {sending.forget && <button type="button" className="link" onClick={sending.forget}>Remove</button>}
+          <span>{uncertain ? <><strong>Delivery unconfirmed.</strong> {CHECK_TERMINAL}</> : `Not sent.${sending.error ? ` ${sending.error}` : ''}`}</span>
+          {uncertain && sending.openTerminal && <button type="button" className="link" onClick={sending.openTerminal}>Open Terminal</button>}
+          {!uncertain && sending.retry && <button type="button" className="link" onClick={sending.retry}>Try again</button>}
+          {sending.forget && <button type="button" className="link" onClick={sending.forget}>{uncertain ? 'Dismiss' : 'Remove'}</button>}
         </p>
       )}
       {(long || whole) && (
@@ -997,6 +1000,7 @@ interface Turn {
 export interface Sending {
   delivery: Delivery
   error?: string
+  openTerminal?: () => void
   retry?: () => void
   forget?: () => void
 }

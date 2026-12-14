@@ -1525,8 +1525,12 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
     const now = Date.now()
     setSent((was) => {
       const next: SentMessage[] = []
-      placeSent(was, shown, queuedByAgent, held).forEach(({ message, place }) => {
-        if (place === 'thread') return
+      placeSent(was, shown, queuedByAgent, held).forEach(({ message, place, entry }) => {
+        if (place === 'thread') {
+          // The host can withdraw this temporary row if submitting it fails.
+          if (message.state === 'sending' && entry?.delivery === 'sent') next.push(message)
+          return
+        }
         if (place === 'queued' || place === 'held') {
           next.push(message.seen === place ? message : { ...message, seen: place })
           return
@@ -1541,7 +1545,9 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const tailMessages = placed.filter((one) => one.place === 'tail').map((one) => one.message)
   const sending = new Map<number, Sending>()
   const tailEntries: LogEntry[] = tailMessages.map((message) => {
-    sending.set(-message.id, { delivery: tailDelivery(message), ...(message.error ? { error: message.error } : {}), ...(message.state === 'failed' ? { retry: () => resend(message.id), forget: () => forgetSent(message.id) } : {}) })
+    sending.set(-message.id, { delivery: tailDelivery(message), error: message.error,
+      openTerminal: twoViews ? () => onView('session') : undefined,
+      retry: () => resend(message.id), forget: () => forgetSent(message.id) })
     return { id: -message.id, at: message.at, kind: 'you', text: message.text }
   })
   // The conversation with those messages at its end (they have ids of their own, below 0: never the agent's).
@@ -2567,8 +2573,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     [activity, latest, failure, repeatsQuestion])
   const recorded = useMemo(() => {
     if (!shared) return new Map<number, number>()
-    const acknowledged = sent.filter(message => message.state === 'sent')
-    return new Map(placeSent(acknowledged, entries, NO_WORDS, NO_WORDS, hideSecrets)
+    const settled = sent.filter(message => message.state !== 'sending')
+    return new Map(placeSent(settled, entries, NO_WORDS, NO_WORDS, hideSecrets)
       .flatMap(({ message, entry }) => entry ? [[message.id, entry.id] as const] : []))
   }, [shared, sent, entries])
   const sending = new Map<number, Sending>()
@@ -2576,6 +2582,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const visibleSent = shared ? sent.filter(message => !recorded.has(message.id) && !queuedIds?.has(message.action.id)) : []
   const withSent = visibleSent.length ? [...entries, ...visibleSent.map((message): LogEntry => {
     sending.set(-message.id, { delivery: tailDelivery(message), error: message.error,
+      openTerminal: canUseTerminal && reachable ? () => setView('terminal') : undefined,
       retry: canSend && message.state === 'failed' ? () => sendReply(message) : undefined,
       forget: message.state === 'failed' ? () => setSent(was => was.filter(item => item.id !== message.id)) : undefined })
     return { id: -message.id, at: message.at, kind: 'you', text: message.text, attachments: message.attachments }

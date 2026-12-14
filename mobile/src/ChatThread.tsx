@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { splitQuote } from '../../src/shared/quote';
+import { checkTerminal, CHECK_TERMINAL } from '../../src/shared/chat-delivery';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
 import { AgentMark, DeliveryTicks } from './icons';
@@ -135,12 +136,13 @@ function YouCard({
 }) {
   const { colors, s } = useTheme();
   const time = timeOf(at);
+  const uncertain = delivery === 'failed' && checkTerminal(problem);
   return (
     <View
       testID="chat-prompt"
       style={[
         styles.prompt,
-        { backgroundColor: colors.bg, borderColor: colors.line },
+        { backgroundColor: colors.bg, borderColor: uncertain ? colors.wait : colors.line },
       ]}
     >
       <View style={styles.meta}>
@@ -150,7 +152,7 @@ function YouCard({
           {delivery === 'failed' ? (
             <Text
               accessibilityLiveRegion="polite"
-              style={[s.small, { color: colors.danger }]}
+              style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
             >
               Delivery unconfirmed
             </Text>
@@ -179,10 +181,11 @@ function YouCard({
       )}
       {delivery === 'failed' && (
         <>
-          {!!problem && <Text style={s.error}>{problem}</Text>}
+          {uncertain ? <Text style={[s.secondary, styles.receiptNotice, { backgroundColor: colors.amber, color: colors.ink }]}>{CHECK_TERMINAL}</Text>
+            : !!problem && <Text style={s.error}>{problem}</Text>}
           <View style={s.actions}>
-            {onRetry && <Button title="Try again" onPress={onRetry} />}
-            {onRemove && <Button title="Remove" link onPress={onRemove} />}
+            {!uncertain && onRetry && <Button title="Try again" onPress={onRetry} />}
+            {onRemove && <Button title={uncertain ? 'Dismiss' : 'Remove'} link onPress={onRemove} />}
           </View>
         </>
       )}
@@ -469,6 +472,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   receipt: { marginLeft: 'auto' },
+  receiptNotice: { padding: 10, borderRadius: 6, marginTop: 4 },
   quoted: { paddingLeft: 9, borderLeftWidth: 2 },
   attachments: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 },
   pictureThumb: { width: 192, maxWidth: '100%', height: 112, borderWidth: 1, borderRadius: 7, overflow: 'hidden' },

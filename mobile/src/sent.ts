@@ -1,4 +1,5 @@
 import { hideSecrets } from '../device-core/redaction';
+import { checkTerminal, confirmedAfter } from '../../src/shared/chat-delivery';
 import type { PhoneActivity, PhoneQueue } from './phone-report';
 
 /**
@@ -44,14 +45,15 @@ export function unplaced(
 ): SentMessage[] {
   if (!sent.length) return sent;
   const yours = activity.filter(entry => entry.kind === 'you')
-    .map(entry => ({ key: activityKey(entry), words: reportedWords(entry.text) }));
+    .map(entry => ({ entry, key: activityKey(entry), words: reportedWords(entry.text) }));
   const queued = queue?.messages.map(reportedWords);
   const claimed = new Map<string, string>();
   const queueSlots = new Set<number>();
   const waiting = sent.filter(message => {
     const redacted = hideSecrets(message.text.trim());
     const words = wordsOf(redacted);
-    const echo = yours.find(entry => !claimed.has(entry.key) && !message.known.includes(entry.key) && entry.words === words);
+    const echo = yours.find(row => !claimed.has(row.key) && !message.known.includes(row.key) && row.words === words &&
+      (!checkTerminal(message.error) || confirmedAfter(row.entry, message.at)));
     if (echo) {
       claimed.set(echo.key, words);
       return false;

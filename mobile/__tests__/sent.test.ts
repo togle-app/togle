@@ -30,6 +30,15 @@ const queue = (...messages: string[]): PhoneQueue => ({
 });
 const ids = (list: SentMessage[]) => list.map(item => item.id);
 
+test('a late Enter resolves a Claude warning only with a fresh, confirmed reply', () => {
+  const pending = { ...message('a', 'Review\nboth', 'failed'), at: 600_000,
+    error: 'Claude Code did not confirm the reply. Check Terminal before sending it again.' };
+  const old = { ...you(1, 'Review both'), at: 10_000 };
+  const temporary = { ...you(2, 'Review both'), at: 600_001, delivery: 'sent' as const };
+  expect(ids(unplaced([pending], [old, temporary]))).toEqual(['a']);
+  expect(unplaced([pending], [old, { ...you(3, 'Review both'), at: 720_000 }])).toEqual([]);
+});
+
 test('a sent message keeps its own card until the conversation shows its words in a new line', () => {
   const before = [you(1, 'Run the tests'), agent(2, 'They pass.')];
   const sent = [message('a', 'Run the tests', 'sent', before)];

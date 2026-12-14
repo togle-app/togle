@@ -101,6 +101,18 @@ test('a message that could not be sent stays at the end, failed, whatever the re
   assert.deepEqual(places(T.placeSent([sent(1, 'ok', { state: 'failed', error: 'It waits for you on its screen.' })], [you(12, 'ok')], ['ok'], [])), ['tail'])
 })
 
+test('only a fresh Claude transcript entry resolves a missed Enter, once per reply', () => {
+  const error = 'Claude Code did not confirm the reply. Check Terminal before sending it again.'
+  const reply = sent(1, 'Check\nboth routes', { state: 'failed', error, known: [5] })
+  const older = [you(4, 'Check both routes', now - 600_000), you(5, 'Check both routes')]
+  const provisional = { ...you(6, 'Check both routes'), delivery: 'sent' }
+  assert.deepEqual(places(T.placeSent([reply], [...older, provisional], [reply.text], [])), ['tail'])
+  const echo = you(7, 'Check both routes', now + 120_000)
+  const placed = T.placeSent([reply, { ...reply, id: 2 }], [...older, provisional, echo], [], [])
+  assert.deepEqual(places(placed), ['thread', 'tail'])
+  assert.equal(placed[0].entry, echo)
+})
+
 test('every stage has words for a tooltip', () => {
   assert.deepEqual(Object.keys(T.DELIVERY_WORDS).sort(), ['delivered', 'failed', 'sending', 'sent', 'taken'])
   assert.ok(Object.values(T.DELIVERY_WORDS).every((words) => words.length > 3))

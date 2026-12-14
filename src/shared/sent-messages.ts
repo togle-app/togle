@@ -4,6 +4,7 @@
 // show it), and this decides where each sent message is now: still at the end of the conversation, in what is queued, or in the
 // conversation itself. The same ladder is meant for a message that comes from another device through Studio's courier, with the hops
 // before the computer in front of these (not built: nothing sends words from another device yet).
+import { checkTerminal, confirmedAfter } from './chat-delivery'
 import { splitPictures, withFilePaths } from './pasted-pictures'
 import type { LogEntry } from './runner'
 import type { ChatAttachment } from './remote-attachments'
@@ -102,11 +103,13 @@ export function placeSent(sent: readonly SentMessage[], entries: readonly LogEnt
   const claimedQueued = new Set<number>()
   const claimedHeld = new Set<number>()
   return sent.map((message): Placed => {
-    if (message.state === 'failed') return { message, place: 'tail' }
+    const failed = message.state === 'failed'
+    if (failed && !checkTerminal(message.error)) return { message, place: 'tail' }
     const key = recordedKey(message, normalizeText)
     // New since it was sent: not one of the entries that already said these words then (the agent's ids are told apart, not ordered).
     const entry = said.find((candidate) => {
       if (claimedEntries.has(candidate) || message.known.includes(candidate.id)) return false
+      if (failed && !confirmedAfter(candidate, message.at)) return false
       let words = keys.get(candidate)
       if (words === undefined) {
         words = recordedKey(candidate, normalizeText)
@@ -118,6 +121,7 @@ export function placeSent(sent: readonly SentMessage[], entries: readonly LogEnt
       claimedEntries.add(entry)
       return { message, place: 'thread', entry }
     }
+    if (failed) return { message, place: 'tail' }
     const inQueue = queued.findIndex((words, at) => !claimedQueued.has(at) && messageKey(normalizeText ? normalizeText(words) : words) === key)
     if (inQueue >= 0) {
       claimedQueued.add(inQueue)

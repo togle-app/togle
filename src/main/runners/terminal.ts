@@ -242,13 +242,13 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    */
   protected releases = false
   private output = ''
-  private printed = 0
+  protected printed = 0
   private readonly outputListeners = new Set<() => void>()
   // The modes the program had set where what is kept begins (what went before it is not kept, and the program sets them once).
   private readonly modesBefore = new TerminalModes()
   // The modes the program has set now (all it printed is read for them): whether it asked that a paste is marked as one.
   private readonly modesNow = new TerminalModes()
-  private readonly screenBuffer: TerminalScreen
+  protected readonly screenBuffer: TerminalScreen
   /**
    * Whether a long reply from Chat is pasted into this screen (see `replyKeys`). Only for a program whose way with a paste was measured: Claude Code's
    * screen. Another program gets the reply typed, as before.
@@ -440,7 +440,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
    * A reply sent from a view that has no screen on it: the words as one line, and Enter, as the person would on the screen.
    * A line that starts as a command of the agent's own ("/", "!") is not sent: it asks things on the screen that nobody is looking at.
    */
-  async submit(text: string, beforeEnter?: () => void): Promise<void> {
+  async submit(text: string, beforeEnter?: () => void | Promise<void>): Promise<void> {
     const line = oneLine(text)
     if (!line) return
     refuseCommand(line)
@@ -457,7 +457,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
         const stop = this.onOutput(finish)
       })
     }
-    beforeEnter?.()
+    if (beforeEnter) await beforeEnter()
     if (this.ended) throw new Error('The terminal closed before submitting the reply.')
     this.write('\r')
   }

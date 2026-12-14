@@ -345,6 +345,14 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     expect(said('Queued on Work laptop')).toBe(1);
     expect(said('Check both routes')).toBe(1);
     expect(draft().props.value).toBe('');
+
+    chat.mockRejectedValueOnce(new Error('Claude Code did not confirm the reply. Check Terminal before sending it again.'));
+    await Renderer.act(async () => draft().props.onChangeText('Review this change'));
+    await press('Queue message');
+    expect(shows('Delivery unconfirmed')).toBe(true);
+    expect(shows('Try again')).toBe(false);
+    expect(shows('Dismiss')).toBe(true);
+    expect(tree.root.findAllByType(Text).some(node => /Terminal.*Enter/.test(String(node.props.children)))).toBe(true);
   } finally {
     await Renderer.act(() => tree.unmount());
   }

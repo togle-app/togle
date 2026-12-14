@@ -23,12 +23,14 @@
 //   Claude Code asks. A person whose Claude Code never asks sees no card.
 import type { IPty } from 'node-pty'
 import type { BackgroundShell, TaskState } from '@shared/runner'
+import { CLAUDE_REPLY_UNCONFIRMED } from '@shared/chat-delivery'
 import { filePathsForTerminal } from '@shared/pasted-pictures'
 import type { TerminalSize } from '@shared/remote-terminal'
 import type { HookTarget, HookVerdict } from './claude-hooks'
 import { requestOf, verdictOf } from './claude-requests'
 import { rec, text } from './jsonrpc'
 import { claudeFormat } from './session-formats/claude'
+import { claudeEditor, pasteLabel } from './claude-editor'
 import { cleanWords, loadPty, openTerminal, refuseCommand, TerminalTask, type TerminalChunk } from './terminal'
 import { TaskBase } from './task-base'
 import type { ScreenSide, TerminalSide } from './types'
@@ -138,6 +140,53 @@ export class AttachScreen extends TerminalTask {
   protected override readonly pastesLongReplies: boolean = true
   protected override readonly typedThenEnterMs: number = 400
 
+  private writes = 0
+
+  override write(data: string): void {
+    this.writes++
+    super.write(data)
+  }
+
+  private async draft(): Promise<string | null | undefined> {
+    const at = this.printed
+    const text = await this.screenBuffer.inspect(claudeEditor)
+    return at === this.printed ? text : undefined
+  }
+
+  /** Type once. Only a complete, unchanged draft in an initially empty editor can authorize
+   * a second Enter. Any other terminal key (even an arrow) cancels that opportunity. */
+  async submitReply(words: string, ready: () => boolean, idle: boolean): Promise<(() => Promise<boolean>) | undefined> {
+    const before = this.writes
+    const initial = await this.draft()
+    if (initial === null) throw new Error('Claude Code is waiting for a choice in Terminal.')
+    if (initial) throw new Error('There is already a draft in Terminal. Send or clear it before replying in Chat.')
+    if (!ready() || this.writes !== before) throw new Error('Claude Code’s prompt changed. Check Terminal before sending the reply again.')
+    const expected = draftWords(cleanWords(filePathsForTerminal(words)))
+    let matched = false
+    await this.submit(words, async () => {
+      if (idle && initial === '') {
+        // A spinner or status line can arrive long before Claude has processed the paste.
+        const until = Date.now() + 1_200
+        while (ready() && this.writes === before + 1) {
+          const draft = await this.draft()
+          if (draft && draftWords(draft) === expected) { matched = true; break }
+          // Claude can collapse a large paste to a label. It allows the original Enter only.
+          if (draft && pasteLabel.test(draft)) break
+          if (draft === null || Date.now() >= until) throw new Error(CLAUDE_REPLY_UNCONFIRMED)
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+      } else if ((await this.draft()) === null) throw new Error(CLAUDE_REPLY_UNCONFIRMED)
+      if (!ready() || this.writes !== before + 1) throw new Error(CLAUDE_REPLY_UNCONFIRMED)
+    })
+    if (!matched) return undefined
+    return async () => {
+      const draft = await this.draft()
+      if (!draft || draftWords(draft) !== expected || !ready() || this.writes !== before + 2) return false
+      this.write('\r')
+      return true
+    }
+  }
+
   protected override get tag(): string {
     return this.screenId
   }
@@ -194,6 +243,7 @@ const ONE_LINE_BACK = '\x01\x0b\x7f'
  */
 const POP_CONFIRM_MS = 3_000
 const SUBMIT_CONFIRM_MS = 2_400
+const draftWords = (words: string): string => words.trim().replace(/\s+/gu, ' ')
 const submissionWords = (words: string): string => cleanWords(filePathsForTerminal(words)).trim().slice(0, 20_000).replace(/\s+/gu, ' ')
 
 const matchingInputs = (record: QueueRecord, words: string): number =>
@@ -575,25 +625,34 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
       const session = this.session()
       const expected = submissionWords(words)
       if (!expected) return
-      const ready = () => {
-        if (this.screenTask !== screen) throw new Error(this.closed ?? 'Claude Code closed its screen. Open the conversation before trying again.')
-        if (this.session() !== session || this.state === 'waiting' || this.waitingFor) {
-          throw new Error('Claude Code’s prompt changed. Check Terminal before sending the reply again.')
-        }
-      }
-      const previous = matchingInputs(await this.context.input(session), expected)
-      ready()
-      await screen.submit(words, ready)
-      const deadline = Date.now() + SUBMIT_CONFIRM_MS
+      const before = await this.context.input(session)
+      const previous = matchingInputs(before, expected)
+      const idle = this.state === 'idle'
+      const ready = () => !this.over && !this.closing && this.screenTask === screen && this.session() === session &&
+        (this.state === 'idle' || (!idle && this.state === 'working')) && !this.waitingFor && !this.pending.length
+      let retryEnter = await screen.submitReply(words, ready, idle)
+      const submitted = this.row
+      const retryAt = Date.now() + 1_000
+      let deadline = Date.now() + SUBMIT_CONFIRM_MS
+      let refreshing = false
       do {
         const input = await this.context.input(session).catch(() => undefined)
         if (input && matchingInputs(input, expected) > previous) {
           this.began()
           return
         }
+        if (!ready() || !input || input.queued.length !== before.queued.length || input.said.length !== before.said.length) retryEnter = undefined
+        if (retryEnter && !refreshing && Date.now() >= retryAt - 400) {
+          refreshing = true
+          this.context.look()
+        }
+        if (retryEnter && this.row !== submitted && this.row?.status === 'idle' && this.row.pid && Date.now() >= retryAt) {
+          if (await retryEnter()) deadline = Date.now() + SUBMIT_CONFIRM_MS
+          retryEnter = undefined
+        }
         await new Promise(resolve => setTimeout(resolve, 75))
       } while (Date.now() < deadline)
-      throw new Error('Claude Code did not confirm the reply. Check Terminal before sending it again.')
+      throw new Error(CLAUDE_REPLY_UNCONFIRMED)
     } finally {
       this.sending = false
     }

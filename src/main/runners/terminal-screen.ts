@@ -5,7 +5,7 @@ import serializers from '@xterm/addon-serialize'
 export class TerminalScreen {
   private readonly screen: Terminal
   private readonly serializer = new serializers.SerializeAddon()
-  private readonly pending = new Set<(text: string | undefined) => void>()
+  private readonly pending = new Set<() => void>()
   private closed = false
 
   constructor(cols: number, rows: number) {
@@ -22,14 +22,19 @@ export class TerminalScreen {
   }
 
   read(): Promise<string | undefined> {
+    return this.inspect(() => this.serializer.serialize({ scrollback: 0 }))
+  }
+
+  /** Read the rendered cells after all bytes and resizes already queued for this screen. */
+  inspect<T>(read: (screen: Terminal) => T): Promise<T | undefined> {
     if (this.closed) return Promise.resolve(undefined)
     return new Promise(resolve => {
-      this.pending.add(resolve)
-      // This callback runs after the bytes and resizes already queued at the requested cursor.
+      const cancel = () => resolve(undefined)
+      this.pending.add(cancel)
       this.enqueue('', () => {
-        try { resolve(this.serializer.serialize({ scrollback: 0 })) }
+        try { resolve(read(this.screen)) }
         catch { resolve(undefined) }
-        this.pending.delete(resolve)
+        this.pending.delete(cancel)
       })
     })
   }
@@ -43,7 +48,7 @@ export class TerminalScreen {
   close(): void {
     if (this.closed) return
     this.closed = true
-    for (const resolve of this.pending) resolve(undefined)
+    for (const cancel of this.pending) cancel()
     this.pending.clear()
     this.screen.dispose()
   }

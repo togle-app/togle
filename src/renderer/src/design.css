@@ -683,6 +683,13 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 .sent-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 2px 0 0; color: var(--danger); font-size: 12px; line-height: 1.4; }
 .sent-failed button { margin: 0; padding: 0; color: var(--togle); font-size: 12px; }
 .sent-failed button:hover { color: var(--ink); }
+.you-row[data-unconfirmed] { border-color: color-mix(in srgb, var(--wait) 40%, var(--line)); border-left-color: var(--wait); background: var(--panel); }
+.you-row[data-unconfirmed] .ticks { color: var(--wait); }
+.you-row[data-unconfirmed] .sent-failed { align-items: center; padding: 7px 10px; margin-top: 6px; color: var(--ink); background: var(--wait-soft); border-radius: 6px; }
+.you-row[data-unconfirmed] .sent-failed strong { color: var(--wait); }
+.you-row[data-unconfirmed] .sent-failed span { flex: 1 1 280px; }
+.you-row[data-unconfirmed] .sent-failed button { min-height: 24px; font-weight: 600; }
+.you-row[data-unconfirmed] .sent-failed button:last-child { color: var(--muted); }
 /* What the agent said is plain words on the place, as the design draws a conversation. */
 .task-agent { max-width: 100%; padding: 0; overflow-wrap: anywhere; }
 .task-agent > :first-child { margin-top: 0; }

@@ -37,6 +37,15 @@
       "flags": "g"
     }
   },
+  "editor": {
+    "divider": { "source": "^─{8,}$", "flags": "u" },
+    "idleFooter": {
+      "source": "^(?:\\? for shortcuts|[⏵⏸]+ (?:bypass permissions|accept edits|plan mode|auto mode) on(?: \\(shift\\+tab to cycle\\))?)$",
+      "flags": "iu"
+    },
+    "choiceFooter": { "source": "(?:Enter to (?:confirm|select)|Esc to cancel)", "flags": "iu" },
+    "pasteLabel": { "source": "^\\[Pasted text #\\d+(?: \\+\\d+ lines?)?\\]$", "flags": "u" }
+  },
   "text": {
     "injected": {
       "source": "<(system-reminder|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook)>[\\s\\S]*?<\\/\\1>",

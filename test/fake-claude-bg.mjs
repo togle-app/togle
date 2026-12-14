@@ -305,6 +305,18 @@ async function session(job) {
     const PASTE_END = '\x1b[201~'
     let pasting = false
     let carry = ''
+    // A slow editor can redraw its status before it has taken the paste, or lose Enter altogether.
+    const editor = process.env.FAKE_CLAUDE_EDITOR
+    if (editor === 'draft') line = 'Something already typed in Terminal'
+    let enters = 0
+    const draw = () => {
+      if (!editor || socket.destroyed) return
+      const rule = '─'.repeat(66)
+      const footer = (editor === 'approval' && enters) || (editor === 'picker' && line)
+        ? 'Enter to confirm · Esc to cancel' : '? for shortcuts'
+      socket.write(`\x1b[2J\x1b[H${rule}\r\n❯ ${line.replace(/\n/g, '\r\n  ')}\r\n${rule}\r\n  ${footer}`)
+    }
+    draw()
     if (!process.env.FAKE_CLAUDE_NO_PASTE) socket.write('\x1b[?2004h')
     socket.on('data', (data) => {
       // A key that comes before the screen takes keys is lost.
@@ -323,7 +335,7 @@ async function session(job) {
         if (pasting) {
           line += key === '\r' ? '\n' : key
           lastTyped = Date.now()
-          socket.write(key === '\r' ? '\r\n' : key)
+          if (!editor) socket.write(key === '\r' ? '\r\n' : key)
           continue
         }
         if (key === '\x03') continue
@@ -347,6 +359,16 @@ async function session(job) {
         if (menu) continue
         if (key === '\r' || key === '\n') {
           const heard = read(job)?.heard ?? []
+          if (editor) {
+            write(job, { enters: ++enters })
+            if (editor === 'delayed') {
+              status('busy')
+              const said = line
+              setTimeout(() => { write(job, { heard: [...heard, said] }); status('idle') }, 1_750)
+              continue
+            }
+            if ((editor === 'miss' && enters === 1) || editor === 'approval' || editor === 'editing') continue
+          }
           if (line && (Date.now() - lastTyped < Number(process.env.FAKE_CLAUDE_SUBMIT_AFTER_MS ?? 0) ||
               heard.length >= Number(process.env.FAKE_CLAUDE_DROP_AFTER ?? Infinity))) continue
           const said = line
@@ -361,10 +383,15 @@ async function session(job) {
           line += key
           lastTyped = Date.now()
           const delay = Number(process.env.FAKE_CLAUDE_DELAY_ECHO_MS ?? 0)
+          if (editor) continue
           if (delay) setTimeout(() => { if (!socket.destroyed) socket.write(key) }, delay)
           else socket.write(key)
         }
       }
+      if (editor === 'slow' && !enters) {
+        socket.write('\x1b[?25l')
+        setTimeout(draw, 800)
+      } else draw()
     })
     socket.on('close', () => { if (client === socket) client = null })
     socket.on('error', () => undefined)
