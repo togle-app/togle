@@ -5,6 +5,7 @@ import { formatPattern } from './session-formats/reader'
 
 const divider = formatPattern(claudeFormat.editor.divider)
 const titledDivider = formatPattern(claudeFormat.editor.titledDivider)
+const prompt = formatPattern(claudeFormat.editor.prompt)
 const status = formatPattern(claudeFormat.editor.idleFooter)
 const choice = formatPattern(claudeFormat.editor.choiceFooter)
 export const pasteLabel = formatPattern(claudeFormat.editor.pasteLabel)
@@ -32,10 +33,11 @@ export function claudeEditor(screen: Terminal): string | null | undefined {
         upper.translateToString(true, lower.length).trim()) return undefined
   }
   const first = row(top + 1)
-  if (!/^\s*❯(?: |$)/u.test(first)) return undefined
+  const marker = prompt.exec(first)
+  if (!marker) return undefined
   const empty = promptIsEmpty([first], (_, col) => !!buffer.getLine(top + 1)?.getCell(col)?.isDim())
   if (empty) return top + 2 === bottom ? '' : undefined
-  let draft = first.replace(/^\s*❯ /u, '')
+  let draft = first.slice(marker[0].length)
   for (let i = top + 2; i < bottom; i++) {
     const next = row(i)
     if (buffer.getLine(i)?.isWrapped) draft += next

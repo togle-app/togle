@@ -40,6 +40,7 @@
   "editor": {
     "divider": { "source": "^─{8,}$", "flags": "u" },
     "titledDivider": { "source": "^─+ \\S(?:.*\\S)? ─+$", "flags": "u" },
+    "prompt": { "source": "^\\s*❯(?:[ \\u00a0]|$)", "flags": "u" },
     "idleFooter": {
       "source": "^(?:\\? for shortcuts|[⏵⏸]+ (?:bypass permissions|accept edits|plan mode|auto mode) on(?: \\(shift\\+tab to cycle\\))?)(?: · ← for agents)?$",
       "flags": "iu"

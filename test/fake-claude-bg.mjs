@@ -317,7 +317,9 @@ async function session(job) {
       const footer = (editor === 'approval' && enters) || (editor === 'picker' && line)
         ? 'Enter to confirm · Esc to cancel'
         : editor === 'named' ? `⏵⏵ auto mode on (shift+tab to cycle)${line ? '' : ' · ← for agents'}` : '? for shortcuts'
-      socket.write(`\x1b[2J\x1b[H${top}\r\n❯ ${line.replace(/\n/g, '\r\n  ')}\r\n${rule}\r\n  ${footer}`)
+      // Claude Code 2.1.346 on Windows draws a nonbreaking space before the draft and a space at the cursor.
+      const prompt = editor === 'named' ? `❯\u00a0${line} ` : `❯ ${line}`
+      socket.write(`\x1b[2J\x1b[H${top}\r\n${prompt.replace(/\n/g, '\r\n  ')}\r\n${rule}\r\n  ${footer}`)
     }
     draw()
     if (!process.env.FAKE_CLAUDE_NO_PASTE) socket.write('\x1b[?2004h')
