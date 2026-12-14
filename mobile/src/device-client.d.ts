@@ -62,7 +62,7 @@ export type DeviceStore = {
 };
 
 export type PhoneChatAction =
-  | { what: 'send-message'; id: string; createdAt?: number; text: string }
+  | { what: 'send-message'; id: string; createdAt?: number; text: string; quote?: string }
   | { what: 'allow-once' | 'refuse-approval'; request: string; token: string }
   | { what: 'take-over'; token: string }
   | {

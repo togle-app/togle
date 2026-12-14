@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -14,6 +14,7 @@ import {
 import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../../src/shared/reach';
 import { sessionStatus } from '../../src/shared/session-status';
 import { chatClock } from '../../src/shared/chat-display';
+import { cleanQuote, replyWords } from '../../src/shared/quote';
 import {
   ChatDock,
   ChatQueue,
@@ -644,7 +645,8 @@ export function Session({
           item.id === message.id ? { ...item, ...change } : item,
         ),
       );
-    act({ what: 'send-message', id: message.id, createdAt: message.at, text: message.text }).then(
+    act({ what: 'send-message', id: message.id, createdAt: message.at, text: message.text,
+      ...(message.quote ? { quote: message.quote } : {}) }).then(
       delivery => {
         if (delivery === 'waiting') return forget(message);
         settle({
@@ -666,9 +668,10 @@ export function Session({
       return;
     lastSentDraft.current = draft;
     const id = messageId();
+    const body = { text, ...(draft.quote ? { quote: draft.quote } : {}) };
     setActionError('');
     if (queueBeforeSend && onQueueReply) {
-      onQueueReply({ what: 'send-message', id, text }).then(() => {
+      onQueueReply({ what: 'send-message', id, ...body }).then(() => {
         changeDraft(current => current === draft ? EMPTY_DRAFT : current);
         latest();
       }, failure => {
@@ -679,10 +682,10 @@ export function Session({
     }
     const message: SentMessage = {
       id,
-      text,
+      ...body,
       at: Date.now(),
       known: activity.filter(entry => entry.kind === 'you').map(activityKey),
-      knownQueued: matchingQueueCount(text, queue),
+      knownQueued: matchingQueueCount(replyWords(body), queue),
       phase: 'sending',
     };
     // In the conversation and out of the box at the press. The computer's answer turns its clock into a tick.
@@ -783,8 +786,13 @@ export function Session({
 
   function reviseDraft(text: string) {
     setActionError('');
-    changeDraft?.(() => ({ text }));
+    changeDraft?.(current => ({ ...current, text }));
   }
+
+  const quoteReply = useCallback((words: string) => {
+    const quote = cleanQuote(words);
+    changeDraft?.(current => quote ? { ...current, quote } : { text: current.text });
+  }, [changeDraft]);
 
   return (
     <View
@@ -882,6 +890,7 @@ export function Session({
                 agent={displayName}
                 sent={visibleSent}
                 loadPicture={loadPicture}
+                onQuote={canCompose && changeDraft && !host.updateRequired ? quoteReply : undefined}
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
@@ -1110,6 +1119,7 @@ export function Session({
             side={side}
             onSend={sendDraft}
             onChange={reviseDraft}
+            onRemoveQuote={() => quoteReply('')}
             stop={canSend && task?.canStop && !stopInCard ? stopTask : undefined}
           />
         ) : !currentSnapshot ? (

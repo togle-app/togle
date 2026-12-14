@@ -22,12 +22,18 @@ export function cleanQuote(selected: string): string {
     .replace(/[“”]/g, '"')
     .replace(/\s+/g, ' ')
     .trim()
-  return clean.length > QUOTE_MOST ? `${clean.slice(0, QUOTE_MOST - 1).trimEnd()}…` : clean
+  return clean.length > QUOTE_MOST ? `${clean.slice(0, QUOTE_MOST - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : clean
 }
 
 /** What is sent: the quote, then what the person answers. One line when the answer is one line. */
 export function withQuote(quote: string, reply: string): string {
   return `${LEAD}“${cleanQuote(quote)}”: ${reply.trim()}`
+}
+
+/** Transport keeps the quote separate so the host can validate the reply itself. This
+ * is how both clients match the message against the agent's record or the host queue. */
+export function replyWords({ text, quote }: { text: string; quote?: string }): string {
+  return quote ? withQuote(quote, text) : text
 }
 
 /** A message read back as a quote and a reply, or null when it is not one. */

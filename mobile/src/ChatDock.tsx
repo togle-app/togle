@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -13,7 +13,7 @@ import { Pop } from './motion';
 import type { PhoneQueue } from './phone-report';
 import { Button, ErrorMessage, useTheme } from './ui';
 
-export type ChatDraft = { text: string };
+export type ChatDraft = { text: string; quote?: string };
 export type ChangeDraft = (update: (draft: ChatDraft) => ChatDraft) => void;
 export const EMPTY_DRAFT: ChatDraft = { text: '' };
 export const MESSAGE_LIMIT = 4_000;
@@ -29,6 +29,7 @@ export function ChatDock({
   error,
   side = 14,
   onChange,
+  onRemoveQuote,
   onSend,
 }: {
   agent: string;
@@ -41,9 +42,16 @@ export function ChatDock({
   error: string;
   side?: number;
   onChange(value: string): void;
+  onRemoveQuote(): void;
   onSend(): void;
 }) {
   const { s, colors, isDark } = useTheme();
+  const input = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const lastQuote = useRef(draft.quote);
+  useEffect(() => {
+    if (draft.quote && draft.quote !== lastQuote.current) input.current?.focus();
+    lastQuote.current = draft.quote;
+  }, [draft.quote]);
   const length = draft.text.trim().length;
   const written = length > 0;
   const over = length > MESSAGE_LIMIT;
@@ -51,6 +59,15 @@ export function ChatDock({
   return (
     <View style={[s.divider, { backgroundColor: colors.surface }]}>
       <View style={[styles.dock, { paddingHorizontal: side }]}>
+        {!!draft.quote && (
+          <View style={[styles.quote, { borderLeftColor: colors.accent, backgroundColor: colors.tint }]}>
+            <Text style={[s.secondary, s.grow]} numberOfLines={2}>{draft.quote}</Text>
+            <Pressable accessibilityLabel="Remove quote" accessibilityRole="button"
+              onPress={onRemoveQuote} style={styles.removeQuote}>
+              <Text style={[styles.close, { color: colors.muted }]}>×</Text>
+            </Pressable>
+          </View>
+        )}
         <View
           style={[
             styles.box,
@@ -59,6 +76,7 @@ export function ChatDock({
           ]}
         >
           <TextInput
+            ref={input}
             accessibilityLabel={
               waiting ? `Queue a message for ${agent}` : `Message ${agent}`
             }
@@ -243,6 +261,7 @@ export function QueuedReplies({ replies, deviceName, onRemove }: {
       {replies.map((reply, index) => (
         <View key={reply.id} style={[s.topRow, s.divider, styles.queueItem]}>
           <View style={s.grow}>
+            {!!reply.quote && <Text style={s.secondary} numberOfLines={2}>“{reply.quote}”</Text>}
             <Text selectable style={s.message}>{reply.text}</Text>
             <Text style={s.secondary}>
               {reply.state === 'failed' ? reply.error || 'Delivery unconfirmed.'
@@ -269,6 +288,9 @@ export function QueuedReplies({ replies, deviceName, onRemove }: {
 
 const styles = StyleSheet.create({
   dock: { paddingVertical: 9, gap: 6 },
+  quote: { flexDirection: 'row', alignItems: 'center', borderLeftWidth: 3, borderRadius: 6, paddingLeft: 10 },
+  removeQuote: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
+  close: { fontSize: 22 },
   box: {
     minHeight: 56,
     flexDirection: 'row',

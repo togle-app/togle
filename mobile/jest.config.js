@@ -4,6 +4,7 @@ module.exports = {
   // jest's five seconds: the first test of every file timed out there, and passed on each later run.
   testTimeout: 30000,
   setupFiles: ['<rootDir>/jest.setup.js'],
+  modulePaths: ['<rootDir>/node_modules'],
   moduleNameMapper: {
     '^@shared/(.*)$': '<rootDir>/../src/shared/$1',
   },

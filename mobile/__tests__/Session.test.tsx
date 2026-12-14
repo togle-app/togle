@@ -12,6 +12,7 @@ import Renderer from 'react-test-renderer';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
+import type { ChatDraft } from '../src/ChatDock';
 import type { Device, Request, Task } from '../src/device-client';
 import { Spin } from '../src/motion';
 import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
@@ -1392,6 +1393,97 @@ describe('pressing something the computer has to do', () => {
         node.props.accessibilityLabel === label &&
         typeof node.props.onPress === 'function',
     )[0];
+
+  test('quoting a whole answer preserves the draft and matches the host receipt only once', async () => {
+    const chat = jest.fn().mockResolvedValue('sent');
+    const activity: PhoneSessionReport['activity'] = [
+      { kind: 'agent', text: 'Looking up the build.', id: 1 },
+      { kind: 'work', text: '1 step: ran 1 command', id: 2 },
+      { kind: 'agent', text: 'The **build** finished.', id: 3 },
+      { kind: 'agent', text: '[Deploy](https://example.com/release) now?', id: 4 },
+    ];
+    const loadReport = jest.fn().mockResolvedValue({ ...report, activity });
+    let draft: ChatDraft = { text: 'Yes please' };
+    const render = (updatedAt = 4) => element(chat, {
+      task: { ...task, state: 'idle', updatedAt }, loadReport, draft, changeDraft: update => { draft = update(draft); },
+    });
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => { tree = Renderer.create(render()); });
+    const quote = () => tree.root.findAll(node => node.props.accessibilityLabel === 'Quote this reply' &&
+      typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+    await Renderer.act(async () => quote());
+    expect(draft).toEqual({ text: 'Yes please', quote: 'The build finished. Deploy now?' });
+    await Renderer.act(async () => tree.update(render()));
+    await Renderer.act(async () => button(tree, 'Remove quote').props.onPress());
+    expect(draft).toEqual({ text: 'Yes please' });
+    await Renderer.act(async () => quote());
+    await Renderer.act(async () => tree.update(render()));
+    await Renderer.act(async () => tree.root.findAllByProps({ testID: 'chat-message' })[0].props.onChangeText('Go ahead.'));
+    await Renderer.act(async () => tree.update(render()));
+    await Renderer.act(async () => button(tree, 'Send message').props.onPress());
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({
+      what: 'send-message', text: 'Go ahead.', quote: 'The build finished. Deploy now?',
+    }));
+    expect(draft).toEqual({ text: '' });
+    await Renderer.act(async () => tree.update(render()));
+    expect(wordsOf(tree)).toContain('The build finished. Deploy now?');
+    loadReport.mockResolvedValue({ ...report, activity: [...activity, {
+      kind: 'you', id: 5, text: 'Replying to “The build finished. Deploy now?”: Go ahead.', delivery: 'delivered',
+    }] });
+    await Renderer.act(async () => tree.update(render(5)));
+    expect(wordsOf(tree).filter(t => t === 'The build finished. Deploy now?')).toHaveLength(1);
+    expect(tree.root.findAllByProps({ testID: 'chat-prompt' }).filter(n => n.type === View)).toHaveLength(1);
+    await Renderer.act(async () => tree.unmount());
+  });
+
+  test('a queued quote is a separate field and a slow save never clears the next draft', async () => {
+    let draft: ChatDraft = { text: 'Run it.', quote: 'Test the changes?' };
+    let save!: () => void;
+    const queue = jest.fn().mockImplementation(() => new Promise<void>(resolve => { save = resolve; }));
+    const chat = jest.fn();
+    let tree!: Renderer.ReactTestRenderer;
+    await Renderer.act(async () => {
+      tree = Renderer.create(element(chat, {
+        host: { ...host, online: false }, task: { ...task, canSend: false }, onQueueReply: queue,
+        draft, changeDraft: update => { draft = update(draft); },
+      }));
+    });
+    await Renderer.act(async () => button(tree, 'Queue message').props.onPress());
+    expect(queue).toHaveBeenCalledWith(expect.objectContaining({ text: 'Run it.', quote: 'Test the changes?' }));
+    draft = { text: 'Another thought' };
+    await Renderer.act(async () => save());
+    expect(draft).toEqual({ text: 'Another thought' });
+    expect(chat).not.toHaveBeenCalled();
+    await Renderer.act(async () => tree.unmount());
+  });
+
+  test('a view-only reader can copy just the answer without sending a message or reading the clipboard', async () => {
+    const clipboard = { setString: jest.fn(), getString: jest.fn() };
+    const native = jest.requireActual<typeof import('react-native')>('react-native');
+    const access = jest.spyOn(native, 'Clipboard', 'get').mockReturnValue(clipboard);
+    const loadReport = jest.fn().mockResolvedValue({ ...report, activity: [
+      { kind: 'you', id: 1, text: 'Status?' },
+      { kind: 'work', id: 2, text: '1 step: ran 1 command' },
+      { kind: 'agent', id: 3, text: 'It passed.' },
+      { kind: 'agent', id: 4, text: 'No errors.' },
+    ] });
+    const chat = jest.fn();
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(element(chat, { canReply: false, loadReport })); });
+      expect(button(tree, 'Quote this reply')).toBeUndefined();
+      expect(clipboard.setString).not.toHaveBeenCalled();
+      await Renderer.act(async () => button(tree, 'Copy the answer').props.onPress());
+      expect(clipboard.setString).toHaveBeenCalledWith('It passed.\n\nNo errors.');
+      expect(clipboard.getString).not.toHaveBeenCalled();
+      expect(wordsOf(tree)).toContain('Copied');
+      expect(chat).not.toHaveBeenCalled();
+    } finally {
+      await Renderer.act(async () => tree?.unmount());
+      access.mockRestore();
+    }
+  });
 
   test('preserves an oversized paste and allows sending after the draft is shortened', async () => {
     const chat = jest.fn().mockResolvedValue('sent');

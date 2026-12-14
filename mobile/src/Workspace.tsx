@@ -440,13 +440,13 @@ export function Workspace({
     }
   }
 
-  const changeDraft: ChangeDraft = update => {
+  const changeDraft: ChangeDraft = useCallback(update => {
     if (!key || !grant || grants.get(key) !== grant) return;
     setDrafts(values => ({
       ...values,
       [key]: update(values[key] ?? EMPTY_DRAFT),
     }));
-  };
+  }, [key, grant, grants]);
 
   const changeSent: ChangeSent = update => {
     if (!key || !grant || grants.get(key) !== grant) return;

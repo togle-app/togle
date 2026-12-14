@@ -697,6 +697,7 @@ test('a clock that becomes a tick, and Stop that becomes the send arrow, give a 
       status=""
       error=""
       onChange={() => {}}
+      onRemoveQuote={() => {}}
       onSend={() => {}}
     />
   );

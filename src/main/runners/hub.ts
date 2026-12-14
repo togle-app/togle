@@ -15,7 +15,7 @@ import type { HostedTerminal } from '../reach/terminal'
 import { phoneChoices } from '../reach/share'
 import type { RunnerUsage, UsageWindow } from '@shared/runner-usage'
 import { codexQuestionReplies } from '@shared/codex-questions'
-import { withQuote } from '@shared/quote'
+import { replyWords, withQuote } from '@shared/quote'
 import { ownGroupOf, placeWords, projectFolderOf } from '@shared/task-groups'
 import { carriedFlags } from './claude-job'
 import { askedLine } from './session-text'
@@ -663,7 +663,7 @@ export class RunnerHub {
     const words = text.trim()
     if (!words) throw new Error('Enter a message.')
     refuseCommand(words)
-    const message = quote ? withQuote(quote, words) : words
+    const message = replyWords({ text: words, quote })
     if (!this.phoneMustWait(owned)) {
       await this.send(key, message)
       return 'sent'

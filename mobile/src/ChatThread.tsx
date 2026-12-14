@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Clipboard, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { splitQuote } from '../../src/shared/quote';
+import { richPreview } from '../../src/shared/rich-text';
 import { chatWorkSummary, startsReply } from '../../src/shared/chat-display';
 import { checkTerminal, remoteDeliveryLabel, terminalCheckHelp } from '../../src/shared/chat-delivery';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
@@ -171,7 +172,7 @@ function YouCard({
           {quote}
         </Text>
       )}
-      {!!text && <ChatText text={text} />}
+      {!!text && <ChatText text={text} prompt />}
       {!!attachments?.length && (
         <View style={styles.attachments}>
           {attachments.map((file, index) => file.picture && openPicture ? (
@@ -195,8 +196,42 @@ function YouCard({
   );
 }
 
-const Message = memo(function HostMessage({ entry, agent, first, openPicture, inlinePictures }: {
-  entry: PhoneActivity; agent?: string; first: boolean; openPicture?: OpenPicture; inlinePictures?: InlinePictures;
+/** Use the clipboard bundled with this native runtime only in response to a tap. */
+function ReplyActions({ answer, onQuote }: { answer: string; onQuote?(text: string): void }) {
+  const { colors, s } = useTheme();
+  const [status, setStatus] = useState<'Copied' | 'Select text'>();
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [status]);
+  const copy = () => {
+    try {
+      Clipboard.setString(answer);
+      setStatus('Copied');
+    } catch {
+      setStatus('Select text');
+    }
+  };
+  return (
+    <View style={styles.replyActions}>
+      {onQuote && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Quote this reply"
+          style={styles.replyAction} hitSlop={4} onPress={() => onQuote(richPreview(answer))}>
+          <Text style={[s.small, { color: colors.accent }]}>Quote</Text>
+        </Pressable>
+      )}
+      <Pressable accessibilityRole="button" accessibilityLabel={status ?? 'Copy the answer'}
+        style={styles.replyAction} hitSlop={4} onPress={copy}>
+        <Text accessibilityLiveRegion="polite" style={[s.small, { color: colors.accent }]}>{status ?? 'Copy'}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const Message = memo(function HostMessage({ entry, agent, answer, onQuote, openPicture, inlinePictures }: {
+  entry: PhoneActivity; agent?: string; answer?: string; onQuote?(text: string): void;
+  openPicture?: OpenPicture; inlinePictures?: InlinePictures;
 }) {
   const { s } = useTheme();
   if (entry.kind === 'you') {
@@ -234,11 +269,12 @@ const Message = memo(function HostMessage({ entry, agent, first, openPicture, in
   const time = timeOf(entry.at);
   return (
     <View testID="chat-agent" style={styles.reply}>
-      {first && (!!agent || !!time) && (
+      {!!answer && (
         <View testID="reply-author" style={styles.author}>
           {!!agent && <AgentMark agent={agent} size={19} bare />}
           {!!agent && <Text style={s.small}>{agent}</Text>}
           {!!time && <Text style={s.meta}>{time}</Text>}
+          <ReplyActions answer={answer} onQuote={onQuote} />
         </View>
       )}
       <ChatText text={entry.text} />
@@ -250,6 +286,7 @@ type HistoryProps = {
   activity: PhoneActivity[];
   answers: Answer[];
   agent?: string;
+  onQuote?(text: string): void;
 };
 
 type ThreadItem = {
@@ -263,6 +300,7 @@ const History = memo(function HostConversation({
   activity,
   answers,
   agent,
+  onQuote,
   openPicture,
   inlinePictures,
 }: HistoryProps & { openPicture?: OpenPicture; inlinePictures?: InlinePictures }) {
@@ -287,11 +325,17 @@ const History = memo(function HostConversation({
   };
   activity.forEach((entry, index) => {
     addAnswers(index);
+    let answer: string | undefined;
+    if (entry.kind === 'agent' && (receipts.has(index) || startsReply(activity[index - 1]))) {
+      let end = index + 1;
+      while (activity[end]?.kind === 'agent' && !receipts.has(end)) end++;
+      answer = activity.slice(index, end).map(part => part.text).join('\n\n');
+    }
     items.push({
       key: entry.id === undefined ? 'at:' + index : activityKey(entry),
       yours: entry.kind === 'you',
       moves: entry.kind !== 'you',
-      node: <Message entry={entry} agent={agent} first={receipts.has(index) || startsReply(activity[index - 1])}
+      node: <Message entry={entry} agent={agent} answer={answer} onQuote={onQuote}
         openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
     });
   });
@@ -304,6 +348,7 @@ export function ChatThread({
   activity,
   answers,
   agent,
+  onQuote,
   sent,
   onRetry,
   onRemove,
@@ -327,6 +372,7 @@ export function ChatThread({
     node: (
       <YouCard
         text={message.text}
+        quote={message.quote}
         at={message.at}
         delivery={
           message.phase === 'sending' || message.phase === 'failed'
@@ -343,7 +389,7 @@ export function ChatThread({
     activity.length > 0 || answers.some(answer => answer.phase !== 'failed');
   return (
     <>
-      <History activity={activity} answers={answers} agent={agent} openPicture={loadPicture ? setPicture : undefined} inlinePictures={inline} />
+      <History activity={activity} answers={answers} agent={agent} onQuote={onQuote} openPicture={loadPicture ? setPicture : undefined} inlinePictures={inline} />
       <ThreadRows items={outgoing} followsHistory={hasHistory} />
       {picture?.picture && loadPicture && (
         <PicturePreview key={picture.picture} name={picture.name} id={picture.picture}
@@ -481,7 +527,9 @@ const styles = StyleSheet.create({
   pictureThumb: { width: 192, maxWidth: '100%', height: 112, borderWidth: 1, borderRadius: 7, overflow: 'hidden' },
   pictureThumbImage: { width: '100%', height: '100%' },
   reply: { gap: 4, paddingTop: 10, paddingBottom: 5, paddingHorizontal: 2 },
-  author: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  author: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 },
+  replyActions: { marginLeft: 'auto', flexDirection: 'row', gap: 8 },
+  replyAction: { minWidth: 48, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   work: { paddingTop: 10, paddingHorizontal: 2 },
   turn: { marginVertical: 12 },
   picturePage: { flex: 1, padding: 16, gap: 12 },

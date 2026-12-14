@@ -17,7 +17,7 @@ import { PointMenu, type Point } from './PointMenu'
 import { FormOver } from './Rows'
 import { ResizeHandle } from './ResizeHandle'
 import { applyGroupChange, madeKey, NO_GROUPS, ownGroupOf, projectFolderOf, projectKeyOf, subjectFolded, type GroupChange, type TaskGroups } from '@shared/task-groups'
-import { cleanQuote, withQuote, splitQuote } from '@shared/quote'
+import { cleanQuote, replyWords, withQuote, splitQuote } from '@shared/quote'
 import { attachmentCount, splitPictures } from '@shared/pasted-pictures'
 import { attachmentName } from '@shared/remote-attachments'
 import { knownWith, placeSent, SENT_GIVE_UP_MS, tailDelivery, type SentMessage } from '@shared/sent-messages'
@@ -2677,7 +2677,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
       })
       return
     }
-    const body = quoted ? withQuote(quoted, text) : text
+    const body = replyWords(action)
     const attachments = files.length ? files.map(file => ({ name: attachmentName(file.name) })) : undefined
     setDraft('')
     setQuoted(null)

@@ -7,18 +7,10 @@ import {
   Text,
   View,
 } from 'react-native';
-import { decodeHTML } from 'entities';
-import { Lexer, type Token, type Tokens } from 'marked';
+import type { Token, Tokens } from 'marked';
 import { externalUrl } from '../../src/shared/links';
+import { richDocument, richText, userMessageMarkdown } from '../../src/shared/rich-text';
 import { useTheme } from './ui';
-
-function parseChat(text: string) {
-  try {
-    return Lexer.lex(text, { gfm: true, breaks: true });
-  } catch {
-    return undefined;
-  }
-}
 
 /** A web address the desktop would open too. Mail and file links remain text on the phone. */
 function webAddress(value: string) {
@@ -29,11 +21,13 @@ function webAddress(value: string) {
 /** Use the desktop's Markdown grammar and render it as selectable native text. */
 export const ChatText = memo(function MessageMarkdown({
   text,
+  prompt,
 }: {
   text: string;
+  prompt?: boolean;
 }) {
   const { colors, s } = useTheme();
-  const document = useMemo(() => parseChat(text), [text]);
+  const document = useMemo(() => richDocument(prompt ? userMessageMarkdown(text) : text), [text, prompt]);
   const border = { borderColor: colors.line };
   const code = [styles.mono, { backgroundColor: colors.raised }];
   const bold = s.semibold;
@@ -43,7 +37,7 @@ export const ChatText = memo(function MessageMarkdown({
     return tokens.map((token, index) => {
       const words =
         'text' in token && typeof token.text === 'string'
-          ? decodeHTML(token.text)
+          ? richText(token.text)
           : token.raw;
       const nested = 'tokens' in token ? token.tokens : undefined;
       const inner = nested?.length ? inline(nested, depth + 1) : words;
@@ -225,11 +219,11 @@ export const ChatText = memo(function MessageMarkdown({
 
   return (
     <View style={styles.blocks}>
-      {document ? (
-        blocks(document)
+      {document.plain === undefined ? (
+        blocks(document.blocks)
       ) : (
         <Text selectable style={s.message}>
-          {text}
+          {document.plain}
         </Text>
       )}
     </View>

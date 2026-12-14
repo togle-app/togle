@@ -1,4 +1,5 @@
 import { hideSecrets } from '../device-core/redaction';
+import { replyWords } from '../../src/shared/quote';
 import { checkTerminal, confirmedAfter } from '../../src/shared/chat-delivery';
 import type { PhoneActivity, PhoneQueue } from './phone-report';
 
@@ -10,6 +11,7 @@ export type SentMessage = {
   /** Retries use this id and the original timestamp so the host can return its saved receipt. */
   id: string;
   text: string;
+  quote?: string;
   at: number;
   /** The lines of yours the conversation held when this was sent: none of them is this message. */
   known: string[];
@@ -50,7 +52,7 @@ export function unplaced(
   const claimed = new Map<string, string>();
   const queueSlots = new Set<number>();
   const waiting = sent.filter(message => {
-    const redacted = hideSecrets(message.text.trim());
+    const redacted = hideSecrets(replyWords(message).trim());
     const words = wordsOf(redacted);
     const echo = yours.find(row => !claimed.has(row.key) && !message.known.includes(row.key) && row.words === words &&
       (!checkTerminal(message.error) || confirmedAfter(row.entry, message.at)));
@@ -73,7 +75,7 @@ export function unplaced(
   // The matched cards leave state. Their echoes must stay claimed on subsequent renders,
   // even when two identical messages were sent before the first acknowledgment arrived.
   return waiting.map(message => {
-    const redacted = hideSecrets(message.text.trim());
+    const redacted = hideSecrets(replyWords(message).trim());
     const words = wordsOf(redacted);
     const known = [...message.known];
     for (const [key, claimedWords] of claimed)
