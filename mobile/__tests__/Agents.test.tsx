@@ -3,6 +3,7 @@ import { Linking, Text } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
 import type { Device, Task } from '../src/device-client';
+import type { PhoneReport } from '../src/phone-report';
 import type { LoadReport } from '../src/ReportUsage';
 
 const task = (key: string, folder: string, state: Task['state']): Task => ({
@@ -50,7 +51,7 @@ async function show(devices: Device[], loadReport: LoadReport = jest.fn(), loadM
       await target?.props.onPress();
     });
   const update = (hosts: Device[]) =>
-    Renderer.act(() => tree.update(page(hosts)));
+    Renderer.act(async () => { tree.update(page(hosts)); });
   return { tree, words, press, update };
 }
 
@@ -294,6 +295,28 @@ test('a host can show installed agent usage without sessions, and withdrawing ac
     await update([host]);
     expect(words()).not.toContain('123 tokens');
     expect(words().flat(Infinity)).not.toContain('Weekly');
+  } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
+test('a delayed usage report stays hidden when the host withdraws access during a read', async () => {
+  const host = { ...device([]), phoneReports: true, agentUsage: true };
+  let answer!: () => void;
+  const load = jest.fn(() => new Promise<PhoneReport>(resolve => {
+    answer = () => resolve({
+      kind: 'usage',
+      agents: [{ runner: 'codex', name: 'Codex', usage: { readings: ['123 tokens'], limits: [] } }],
+    });
+  }));
+  const { tree, words, press, update } = await show([host], load);
+  try {
+    await press('Agent usage');
+    expect(load).toHaveBeenCalledTimes(1);
+    await update([{ ...host, agentUsage: false }]);
+    await Renderer.act(async () => answer());
+    expect(words()).toContain('Agent usage is private on this device.');
+    expect(words()).not.toContain('123 tokens');
   } finally {
     await Renderer.act(() => tree.unmount());
   }
