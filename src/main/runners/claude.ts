@@ -25,7 +25,7 @@ import { ClaudeJob, claudeEnv, isJob, rowOf, screenEnv, stateOfJob, type AgentRo
 import { readClaudeJob, withoutStoppedAliases, withShells } from './claude-registry'
 import { claudeFormat, claudeHome } from './session-formats/claude'
 import { compactLine } from './session-text'
-import { list, rec } from './jsonrpc'
+import { list, rec, text } from './jsonrpc'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { claudePlan, SessionCosts } from './usage'
 import { claudeUsageFiles, TranscriptUsage } from './transcript-usage'
@@ -169,6 +169,19 @@ interface Known {
 }
 
 const KNOWN = 'jobs.json'
+async function readKnown(keep: string): Promise<Known[]> {
+  try {
+    const saved = rec(JSON.parse(await fs.readFile(path.join(keep, KNOWN), 'utf8')) as unknown)
+    return list(saved.jobs).map(rec).flatMap(item => {
+      const job = text(item.job), id = text(item.id)
+      if (!/^[0-9a-f]{8}$/.test(job) || !id) return []
+      const key = text(item.key)
+      return [{ job, id, ...(/^[0-9a-f]{16}$/.test(key) ? { key } : {}), folder: text(item.folder), title: text(item.title), asks: item.asks === true }]
+    })
+  } catch {
+    return []
+  }
+}
 /** The most words a task is started with: a Windows command line holds about 32,000 characters. */
 const MOST_WORDS = 20_000
 /** How long a task Togle runs may do nothing before it is put to rest, and how often one that was looked at is looked at again. */
@@ -199,6 +212,8 @@ export class ClaudeBackend implements Backend {
   readonly runner = 'claude' as const
   readonly screens = true
   private readonly hooks: HookServer
+  private readonly previousHooks = new Map<string, HookServer>()
+  private readonly previousJobs = new Map<string, { hooks: HookServer; key: string }>()
   /** The tasks being run: by the id its screen is opened with. */
   private readonly jobs = new Map<string, ClaudeJob>()
   private readonly known = new Map<string, Known>()
@@ -467,6 +482,7 @@ export class ClaudeBackend implements Backend {
     let task = row ? this.jobs.get(row.id) : undefined
     if (row && !task) {
       await this.prepareHook(row.id)
+      await this.reconnectApprovals(row)
       task = this.jobs.get(row.id) ?? this.take(context, row, options.folder)
     }
     task ??= await this.begin(context, id, options)
@@ -746,6 +762,40 @@ export class ClaudeBackend implements Backend {
     }
   }
 
+  /** A job from another desktop profile can keep using its original approval callback. */
+  private async reconnectApprovals(row: JobRow): Promise<void> {
+    const { keep, ownsProcess, jobsFolder = path.join(claudeHome(this.options.env), claudeFormat.storage.jobDirectory) } = this.options
+    if (!keep || ownsProcess || this.closed || !row.sessionId || !row.cwd || this.listeningKey(row)) return
+    const state = claudeFormat.read.job(await readClaudeJob(jobsFolder, row.id))
+    const [flag, settings, ...rest] = list(state.respawnFlags)
+    if (state.sessionId !== row.sessionId || state.cwd !== row.cwd || flag !== '--settings' ||
+        typeof settings !== 'string' || !path.isAbsolute(settings) || rest.some(value => typeof value === 'string' && /^--settings(?:=|$)/.test(value))) return
+
+    const settingsPath = path.normalize(settings)
+    if (process.platform === 'win32' && !/^[a-z]:\\/i.test(settingsPath)) return
+    const hooksFolder = path.dirname(settingsPath)
+    const previous = path.dirname(hooksFolder)
+    if (path.basename(hooksFolder) !== 'hooks' || path.basename(previous) !== 'claude' || previous === path.resolve(keep)) return
+    const original = (await readKnown(previous)).find(item => item.job === row.id && item.id === row.sessionId && item.folder === row.cwd)
+    const key = original?.key
+    if (!original || !key || path.basename(settingsPath) !== `${key}.json` || this.closed) return
+
+    const hooks = this.previousHooks.get(previous) ?? new HookServer(previous)
+    this.previousHooks.set(previous, hooks)
+    if (!await hooks.reconnect(key, {
+      permission: async (event, gone) => {
+        if (typeof event.session_id !== 'string') return null
+        const task = await this.hearing(row.id)
+        return task && task.session() === event.session_id ? task.permission(event, gone) : null
+      }
+    })) return
+    if (this.closed) { await hooks.close(); return }
+    this.previousJobs.set(row.id, { hooks, key })
+    if (!this.known.has(row.id)) {
+      await this.remember({ job: original.job, id: original.id, folder: original.folder, title: original.title, asks: original.asks })
+    }
+  }
+
   private async prepareAttach(task: ClaudeJob, checkAccess?: () => void): Promise<boolean | undefined> {
     const rows = await this.rows(0, true).catch(() => [] as AgentRow[])
     const session = task.session()
@@ -755,6 +805,7 @@ export class ClaudeBackend implements Backend {
     if (row.sessionId !== session) throw new Error('The Claude session changed. Open the conversation again.')
     if (!row.pid) await this.recoverSavedJob(task, row, checkAccess)
     await this.prepareHook(row.id)
+    if (!checkAccess) await this.reconnectApprovals(row)
     return !!this.listeningKey(row)
   }
 
@@ -805,6 +856,8 @@ export class ClaudeBackend implements Backend {
     const key = this.known.get(row.id)?.key
     // A worker already running still has the originally configured port.
     if (key && this.hooks.hears(key) && (!row.pid || !this.hooks.portMoved)) return key
+    const previous = this.previousJobs.get(row.id)
+    if (previous?.hooks.hears(previous.key)) return previous.key
   }
 
   private make(context: JobContext, row: JobRow, task: { key?: string; title: string; folder: string; id?: string }): ClaudeJob {
@@ -836,7 +889,10 @@ export class ClaudeBackend implements Backend {
         if (!this.options.ownsProcess) await this.dismiss(known)
         continue
       }
-      if (row.pid) this.adoptJob(context, row)
+      if (row.pid) {
+        await this.reconnectApprovals(row)
+        this.adoptJob(context, row)
+      }
     }
     this.ticking()
   }
@@ -879,6 +935,7 @@ export class ClaudeBackend implements Backend {
         const row = rows.find((candidate) => candidate.id === known.job)
         if (row?.pid && !this.jobs.has(known.job)) {
           await this.prepareHook(known.job)
+          await this.reconnectApprovals(row)
           this.adoptJob(await this.context(), row)
         }
       }
@@ -926,17 +983,7 @@ export class ClaudeBackend implements Backend {
   private ready(): Promise<void> {
     this.loaded ??= (async () => {
       if (!this.options.keep) return
-      try {
-        const saved = rec(JSON.parse(await fs.readFile(path.join(this.options.keep, KNOWN), 'utf8')) as unknown)
-        for (const item of list(saved.jobs).map(rec)) {
-          const job = typeof item.job === 'string' ? item.job : ''
-          const id = typeof item.id === 'string' ? item.id : ''
-          if (!/^[0-9a-f]{8}$/.test(job) || !id) continue
-          this.known.set(job, { job, id, ...(typeof item.key === 'string' && /^[0-9a-f]{16}$/.test(item.key) ? { key: item.key } : {}), folder: typeof item.folder === 'string' ? item.folder : '', title: typeof item.title === 'string' ? item.title : '', asks: item.asks === true })
-        }
-      } catch {
-        // Nothing was kept yet, or what was kept cannot be read: Togle starts without it.
-      }
+      for (const item of await readKnown(this.options.keep)) this.known.set(item.job, item)
     })()
     return this.loaded
   }
@@ -971,6 +1018,9 @@ export class ClaudeBackend implements Backend {
   private async finished(job: ClaudeJob): Promise<void> {
     if (this.jobs.get(job.job) !== job) return
     this.jobs.delete(job.job)
+    const previous = this.previousJobs.get(job.job)
+    previous?.hooks.detach(previous.key)
+    this.previousJobs.delete(job.job)
     const known = this.known.get(job.job)
     if (!known) return
     const { jobsFolder } = this.options
@@ -993,6 +1043,6 @@ export class ClaudeBackend implements Backend {
     this.timer = null
     this.soon = null
     await Promise.all([...this.jobs.values()].map((task) => task.close()))
-    await this.hooks.close()
+    await Promise.all([this.hooks, ...this.previousHooks.values()].map(hooks => hooks.close()))
   }
 }

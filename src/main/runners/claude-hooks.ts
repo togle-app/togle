@@ -26,7 +26,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { rec } from './jsonrpc'
+import { list, rec } from './jsonrpc'
 
 /** What Togle answers a permission request with. `null`: no decision, and Claude Code's own prompt decides. */
 export type HookVerdict = { behavior: 'allow'; updatedInput?: Record<string, unknown>; updatedPermissions?: Record<string, unknown>[] } | { behavior: 'deny'; message: string } | null
@@ -96,6 +96,30 @@ export class HookServer {
     return this.server?.listening === true && this.targets.has(key)
   }
 
+  /** Reuse a verified previous profile's listener and settings without writing to that profile. */
+  async reconnect(key: string, target: HookTarget): Promise<boolean> {
+    if (!this.keep || !/^[0-9a-f]{16}$/.test(key)) return false
+    const saved = await readAddress(path.join(this.keep, 'address.json'))
+    if (!saved) return false
+    try {
+      const settings = rec(JSON.parse(await fs.readFile(path.join(this.keep, 'hooks', `${key}.json`), 'utf8')) as unknown)
+      const groups = list(rec(settings.hooks).PermissionRequest)
+      const hooks = list(rec(groups[0]).hooks)
+      if (groups.length !== 1 || hooks.length !== 1) return false
+      const hook = rec(hooks[0])
+      const url = `http://127.0.0.1:${saved.port}/hook/${saved.secret}/${key}/permission`
+      const expected = permissionHook(url, true)
+      const matches = hook.type === 'http' ? hook.url === url : hook.type === 'command' &&
+        expected.type === 'command' && hook.command === expected.command && JSON.stringify(hook.args) === JSON.stringify(expected.args)
+      if (!matches || await this.listen(saved) !== saved.port || this.secret !== saved.secret || this.targets.has(key)) return false
+      this.targets.set(key, target)
+      return true
+    } catch {
+      // An app that still owns this address keeps its own approvals.
+      return false
+    }
+  }
+
   /**
    * The settings file Claude Code is started with (`--settings`) so it asks this task's address about permission, and
    * changes files in the task's own folder. With `key`, a task Togle knew before: the same address, and its settings file
@@ -163,18 +187,18 @@ export class HookServer {
     return this.folder
   }
 
-  private listen(): Promise<number> {
+  private listen(previous?: Address): Promise<number> {
     this.starting ??= (async (): Promise<number> => {
       const file = this.keep ? path.join(this.keep, 'address.json') : null
-      const saved = file ? await readAddress(file) : null
+      const saved = previous ?? (file ? await readAddress(file) : null)
       if (saved) this.secret = saved.secret
-      const tries = saved ? [saved.port, 0] : [0]
+      const tries = previous ? [previous.port] : saved ? [saved.port, 0] : [0]
       let last: Error | undefined
       for (const wanted of tries) {
         try {
           const port = await this.bind(wanted)
           if (saved && wanted === 0) this.taken = true
-          if (file) {
+          if (file && !previous) {
             await fs.mkdir(path.dirname(file), { recursive: true })
             await fs.writeFile(file, JSON.stringify({ port, secret: this.secret }), { mode: 0o600 })
           }

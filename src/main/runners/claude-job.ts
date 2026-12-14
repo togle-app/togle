@@ -541,9 +541,8 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
   }
 
   private async openScreen(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
-    // Opening a session that is stopped brings it back, and a conversation goes on in one program at a time: with a terminal
-    // that has it open, it would split in two.
-    if (this.pid === null) {
+    // Recheck approvals on a new screen when the earlier profile's callback could not be restored.
+    if (this.pid === null || (!checkAccess && !this.supportsYolo)) {
       try {
         const supportsYolo = await this.context.beforeAttach(this, checkAccess)
         if (supportsYolo !== undefined && supportsYolo !== this.supportsYolo) {

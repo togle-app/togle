@@ -448,6 +448,35 @@ test('when the port of the last run is taken, the address moves, and the setting
   }
 })
 
+test('a previous profile callback requires its original address and an available port', async () => {
+  const keep = scratch()
+  const first = new T.HookServer(keep)
+  const second = new T.HookServer(keep)
+  const target = { permission: async () => null }
+  try {
+    const { key, settings } = await first.attach(target, false)
+    const addressFile = path.join(keep, 'address.json')
+    const address = readFileSync(addressFile, 'utf8')
+    const original = readFileSync(settings, 'utf8')
+    assert.equal(await second.reconnect(key, target), false, 'the old server still owns its address')
+    assert.equal(readFileSync(addressFile, 'utf8'), address)
+    await first.close()
+    const changed = JSON.parse(original)
+    const unrelated = 'http://127.0.0.1:9/permission'
+    changed.hooks.PermissionRequest[0].hooks = [{ type: 'http', url: unrelated }]
+    writeFileSync(settings, JSON.stringify(changed))
+    assert.equal(await second.reconnect(key, target), false, 'a settings file pointing to another callback cannot be claimed')
+    writeFileSync(settings, original)
+    assert.equal(await second.reconnect(key, target), true)
+    assert.equal(await second.reconnect(key, { permission: async () => ({ behavior: 'allow' }) }), false, 'a second registration cannot replace the live callback')
+    assert.equal(readFileSync(addressFile, 'utf8'), address)
+    assert.equal(readFileSync(settings, 'utf8'), original)
+  } finally {
+    await second.close()
+    await first.close()
+  }
+})
+
 test('when the server closes, each request that waits ends with no decision and its task is told', { timeout: 30_000 }, async () => {
   const hooks = new T.HookServer()
   let gone
@@ -1667,6 +1696,59 @@ test('quitting Togle leaves the session running, and a new Togle takes it up and
     other.destroy()
   } finally {
     await b.backend.close()
+  }
+})
+
+test('a new Togle profile can receive approvals for an existing Claude job without restarting it', { timeout: 40_000 }, async () => {
+  const original = claude({ keep: path.join(scratch(), 'claude') })
+  const folder = scratch()
+  const task = await original.backend.start({ folder, prompt: '', title: 'From an earlier Togle profile' })
+  const jobId = task.screen.job
+  const native = job(original.home, jobId)
+  // Older Togle profiles used the HTTP form of the same permission callback.
+  const config = JSON.parse(readFileSync(native.settings, 'utf8'))
+  config.hooks.PermissionRequest[0].hooks = [{ type: 'http', url: urlOf(native.settings), timeout: 3600 }]
+  writeFileSync(native.settings, JSON.stringify(config))
+  const settings = readFileSync(native.settings, 'utf8')
+  const address = readFileSync(path.join(original.keep, 'address.json'), 'utf8')
+  const jobsFolder = scratch()
+  mkdirSync(path.join(jobsFolder, jobId))
+  writeFileSync(path.join(jobsFolder, jobId, 'state.json'), JSON.stringify({
+    sessionId: task.id, cwd: folder, respawnFlags: ['--settings', native.settings],
+    tempo: 'idle', fan: [{ kind: 'monitor', label: 'Watch the build' }]
+  }))
+  await original.backend.close()
+
+  const current = claude({ home: original.home, backend: { jobsFolder } })
+  const restarted = claude({ home: original.home, keep: current.keep, backend: { jobsFolder } })
+  try {
+    const resumed = await current.backend.resume(task.id)
+    assert.equal(resumed.screen.job, jobId)
+    assert.equal(job(original.home, jobId).pid, native.pid)
+    assert.equal(resumed.monitors.length, 1, 'the monitor keeps running')
+    assert.equal(resumed.yolo?.enabled, false, 'opening the old session leaves YOLO off')
+    const ask = session => fetch(urlOf(native.settings), {
+      method: 'POST', body: JSON.stringify({ session_id: session, tool_name: 'Bash', tool_input: { command: 'echo ready' } }),
+      signal: AbortSignal.timeout(5_000)
+    })
+    assert.equal(await (await ask('another-session')).text(), '', 'the previous callback cannot answer for a different session')
+    assert.equal(resumed.pending.length, 0)
+    const pending = ask(task.id).then(response => response.json())
+    await until(() => resumed.pending.length === 1, 'the approval to arrive in the new profile')
+    resumed.setYolo(() => true)
+    assert.equal((await pending).hookSpecificOutput.decision.behavior, 'allow')
+    assert.equal(readFileSync(native.settings, 'utf8'), settings)
+    assert.equal(readFileSync(path.join(original.keep, 'address.json'), 'utf8'), address)
+
+    await current.backend.close()
+    const adopted = []
+    await restarted.backend.restore(handle => adopted.push(handle))
+    assert.equal(adopted.length, 1, 'Togle restores the session after restarting')
+    assert.equal(adopted[0].yolo?.enabled, false, 'the runtime approval setting resets on restart')
+    assert.equal(job(original.home, jobId).pid, native.pid)
+  } finally {
+    await restarted.backend.close()
+    await current.backend.close()
   }
 })
 
