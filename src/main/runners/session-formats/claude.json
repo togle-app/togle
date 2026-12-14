@@ -39,8 +39,9 @@
   },
   "editor": {
     "divider": { "source": "^─{8,}$", "flags": "u" },
+    "titledDivider": { "source": "^─+ \\S(?:.*\\S)? ─+$", "flags": "u" },
     "idleFooter": {
-      "source": "^(?:\\? for shortcuts|[⏵⏸]+ (?:bypass permissions|accept edits|plan mode|auto mode) on(?: \\(shift\\+tab to cycle\\))?)$",
+      "source": "^(?:\\? for shortcuts|[⏵⏸]+ (?:bypass permissions|accept edits|plan mode|auto mode) on(?: \\(shift\\+tab to cycle\\))?)(?: · ← for agents)?$",
       "flags": "iu"
     },
     "choiceFooter": { "source": "(?:Enter to (?:confirm|select)|Esc to cancel)", "flags": "iu" },

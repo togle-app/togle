@@ -4,6 +4,7 @@ import { claudeFormat } from './session-formats/claude'
 import { formatPattern } from './session-formats/reader'
 
 const divider = formatPattern(claudeFormat.editor.divider)
+const titledDivider = formatPattern(claudeFormat.editor.titledDivider)
 const status = formatPattern(claudeFormat.editor.idleFooter)
 const choice = formatPattern(claudeFormat.editor.choiceFooter)
 export const pasteLabel = formatPattern(claudeFormat.editor.pasteLabel)
@@ -19,10 +20,17 @@ export function claudeEditor(screen: Terminal): string | null | undefined {
   if (choice.test(row(last))) return null
   if (!status.test(row(last).trim())) return undefined
   const bottom = last - 1
-  if (!divider.test(row(bottom).trim())) return undefined
+  const lower = row(bottom)
+  if (!divider.test(lower.trim())) return undefined
   let top = bottom - 1
-  while (top > 0 && !divider.test(row(top).trim())) top--
-  if (top + 1 >= bottom || row(top).trim() !== row(bottom).trim()) return undefined
+  while (top >= 0 && !divider.test(row(top).trim()) && !titledDivider.test(row(top).trim())) top--
+  if (top < 0 || top + 1 >= bottom) return undefined
+  if (row(top).trim() !== lower.trim()) {
+    // A session title can contain wide characters. Check the divider's end in terminal columns.
+    const upper = buffer.getLine(top)
+    if (!titledDivider.test(row(top).trim()) || upper?.getCell(lower.length - 1)?.getChars() !== '─' ||
+        upper.translateToString(true, lower.length).trim()) return undefined
+  }
   const first = row(top + 1)
   if (!/^\s*❯(?: |$)/u.test(first)) return undefined
   const empty = promptIsEmpty([first], (_, col) => !!buffer.getLine(top + 1)?.getCell(col)?.isDim())

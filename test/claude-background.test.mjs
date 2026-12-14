@@ -920,6 +920,26 @@ for (const editor of ['slow', 'miss', 'approval', 'editing', 'draft', 'picker', 
   })
 }
 
+test('a named Claude composer recovers a missed Enter and protects an existing draft', { timeout: 25_000 }, async () => {
+  const { backend, home } = claude({ env: { FAKE_CLAUDE_EDITOR: 'named' } })
+  try {
+    const task = await backend.start({ folder: scratch(), prompt: '', title: 'Check both repositories' })
+    const id = task.screen.job
+    await connected(task)
+    const words = 'Continue improving the interface.'
+    await task.send(words)
+    assert.deepEqual(job(home, id).heard, [words], 'the draft is submitted exactly once')
+    assert.equal(job(home, id).enters, 2, 'the same unchanged draft gets one more Enter')
+    task.terminal.write('A draft typed in Terminal')
+    await until(() => task.terminal.read().text.includes('A draft typed in Terminal'), 'the existing draft to appear')
+    await assert.rejects(task.send('A different reply'), /already a draft/)
+    assert.equal(job(home, id).enters, 2, 'Chat leaves the existing draft alone')
+    assert.deepEqual(job(home, id).heard, [words])
+  } finally {
+    await backend.close()
+  }
+})
+
 test('Claude Chat sends a literal final backslash in a short reply and a pasted multiline reply', { timeout: 25_000 }, async () => {
   const { backend, home } = claude({ env: { FAKE_CLAUDE_EDITOR: 'backslash' } })
   try {

@@ -312,9 +312,12 @@ async function session(job) {
     const draw = () => {
       if (!editor || socket.destroyed) return
       const rule = '─'.repeat(66)
+      const title = ' Check both repositories ─'
+      const top = editor === 'named' ? rule.slice(title.length) + title : rule
       const footer = (editor === 'approval' && enters) || (editor === 'picker' && line)
-        ? 'Enter to confirm · Esc to cancel' : '? for shortcuts'
-      socket.write(`\x1b[2J\x1b[H${rule}\r\n❯ ${line.replace(/\n/g, '\r\n  ')}\r\n${rule}\r\n  ${footer}`)
+        ? 'Enter to confirm · Esc to cancel'
+        : editor === 'named' ? `⏵⏵ auto mode on (shift+tab to cycle)${line ? '' : ' · ← for agents'}` : '? for shortcuts'
+      socket.write(`\x1b[2J\x1b[H${top}\r\n❯ ${line.replace(/\n/g, '\r\n  ')}\r\n${rule}\r\n  ${footer}`)
     }
     draw()
     if (!process.env.FAKE_CLAUDE_NO_PASTE) socket.write('\x1b[?2004h')
@@ -367,7 +370,7 @@ async function session(job) {
               setTimeout(() => { write(job, { heard: [...heard, said] }); status('idle') }, 1_750)
               continue
             }
-            if ((editor === 'miss' && enters === 1) || editor === 'approval' || editor === 'editing') continue
+            if (((editor === 'miss' || editor === 'named') && enters === 1) || editor === 'approval' || editor === 'editing') continue
           }
           if (line && (Date.now() - lastTyped < Number(process.env.FAKE_CLAUDE_SUBMIT_AFTER_MS ?? 0) ||
               heard.length >= Number(process.env.FAKE_CLAUDE_DROP_AFTER ?? Infinity))) continue
