@@ -1044,7 +1044,7 @@ test('a paired desktop reads a shared conversation from its host with remote act
   removed.add(readerId)
   await host.remove(readerId)
   assert.equal(host.state().devices.some(item => item.device === readerId), false)
-  assert.equal(relay.members.has(readerId), false)
+  await until(() => !relay.members.has(readerId), 'the relay to disconnect the removed reader')
   // Changed: the hosted relay tells the removed device on its open connection and closes it, so the reader is not set to 'removed'
   // by a note: it is refused for good and shows why, and from then on it reads nothing.
   await until(() => other.state().problem === 'The managing computer removed this device.' && other.state().link === 'refused', 'the reader to be told it was removed')

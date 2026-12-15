@@ -6,8 +6,8 @@ import path from 'node:path'
 const here = import.meta.dirname
 const shared = path.resolve(here, '../src/shared')
 const phone = path.resolve(here, '../mobile/device-core')
-// The phone build takes the curves from its own packages (mobile/scripts/configure.mjs). Where they are installed the
-// phone bundle under test does the same; elsewhere it uses the desktop's copy of the same version.
+// Match the mobile build's curve alias when its dependencies are installed. Desktop-only
+// checkouts provide the same versions of curves, hashes and ciphers in the root package.
 const phoneCurves = path.resolve(here, '../mobile/node_modules/@noble/curves')
 
 export default [
@@ -22,6 +22,8 @@ export default [
     input: path.join(phone, 'reach.ts'),
     output: { file: path.join(here, '.build/phone-reach.mjs'), format: 'esm' },
     platform: 'node',
+    // The device core is excluded from the React Native app's tsconfig. Desktop CI runs without mobile dependencies.
+    tsconfig: false,
     external: ['ws'],
     resolve: { alias: {
       '@shared': shared,

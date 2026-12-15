@@ -126,7 +126,8 @@ test('a removed device is let go: the others stop listing it and the relay refus
   await pc.remove(laptopId)
   await until(() => !server.state().devices.some((item) => item.device === laptopId), 'the server to hear of it')
   assert.deepEqual(pc.state().devices.map((item) => item.name), ['Windows PC', 'build-server'])
-  assert.equal(relay.members.has(laptopId), false)
+  // The relay acknowledges removal before its WebSocket close event updates the online list.
+  await until(() => !relay.members.has(laptopId), 'the relay to disconnect the removed laptop')
   // The hosted relay tells the removed device on its open connection and closes it: the device is refused for good and shows why.
   await until(() => laptop.state().problem === 'The managing computer removed this device.' && laptop.state().link === 'refused', 'the laptop to be told it was removed')
   assert.equal(laptop.state().needsInvitation, true)

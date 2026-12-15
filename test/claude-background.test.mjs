@@ -127,7 +127,8 @@ test('a confirmed remote handoff keeps the saved Claude conversation and require
       return view && T.claudeHandoffOffer(view)?.token ? view : undefined
     }, 'the disposable terminal to be identified')
     const { token } = T.claudeHandoffOffer(task)
-    await assert.rejects(hub.takeOverFromDevice(task, token, () => false), /session changed/)
+    await assert.rejects(hub.takeOverFromDevice(task, token, () => false), { message: 'Sharing access changed.' })
+    assert.equal(alive(original.pid), true)
     writeRegistry('busy')
     await assert.rejects(hub.takeOverFromDevice(task, token, () => true), /session changed/)
     assert.equal(alive(original.pid), true)
