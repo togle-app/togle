@@ -464,12 +464,14 @@ test('the first screen is simply there, and signing out or in fades the next one
     const words = () =>
       tree.root.findAllByType(Text).map(node => node.props.children);
     expect(words()).toContain(PRO_REQUIRED);
-    expect(moved).not.toHaveBeenCalled();
+    // The offline tab animation is independent of page transitions.
+    const pulse = { duration: 4000, isInteraction: false, useNativeDriver: true };
+    expect(moved.mock.calls.map(call => call[1])).toMatchObject([pulse]);
 
     await Renderer.act(async () => changed('SIGNED_OUT', null));
     expect(words()).toContain('Sign in to your Togle account');
-    expect(moved).toHaveBeenCalledTimes(1);
-    expect(moved.mock.calls[0][1]).toMatchObject({
+    expect(moved).toHaveBeenCalledTimes(2);
+    expect(moved.mock.calls[1][1]).toMatchObject({
       toValue: 1,
       useNativeDriver: true,
     });
@@ -480,7 +482,11 @@ test('the first screen is simply there, and signing out or in fades the next one
       }),
     );
     expect(words()).toContain(PRO_REQUIRED);
-    expect(moved).toHaveBeenCalledTimes(2);
+    expect(moved).toHaveBeenCalledTimes(4);
+    expect(moved.mock.calls.slice(2).map(call => call[1])).toEqual(expect.arrayContaining([
+      expect.objectContaining(pulse),
+      expect.objectContaining({ duration: motion.settle, useNativeDriver: true }),
+    ]));
   } finally {
     await Renderer.act(() => tree.unmount());
     moved.mockRestore();

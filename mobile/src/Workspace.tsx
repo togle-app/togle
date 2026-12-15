@@ -112,12 +112,18 @@ export function Workspace({
   plan,
   planError,
   onRetryPlan,
+  header,
+  openAccount,
+  openSettings,
 }: {
   userId: string;
   email: string;
   plan?: Plan;
   planError?: string;
   onRetryPlan?(): void;
+  header?: React.ReactNode;
+  openAccount?(): void;
+  openSettings?(): void;
 }) {
   const { s, colors } = useTheme();
   const insets = useInsets();
@@ -345,7 +351,7 @@ export function Workspace({
     setLinkError('');
   }, []);
   useEffect(() => {
-    if (!permitted || tab !== 'Agents' || phone?.standing === 'member') return;
+    if (!permitted || tab === 'To-do' || (phone?.standing === 'member' && !phone.needsInvitation)) return;
     if (!showPaste && !phone?.invitation) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       if (phone?.invitation) cancelPair();
@@ -357,6 +363,7 @@ export function Workspace({
     permitted,
     tab,
     phone?.standing,
+    phone?.needsInvitation,
     phone?.invitation,
     showPaste,
     closePaste,
@@ -686,6 +693,7 @@ export function Workspace({
 
   return (
     <View style={s.fill}>
+      {tab === 'Ask Geni' ? <View style={{height: insets.top, backgroundColor: colors.surface}} /> : header}
       <View style={s.grow}>
         <Pane
           active={tab === 'Agents' && !activeSession}
@@ -701,7 +709,7 @@ export function Workspace({
             )}
             notice={(
               <>
-                {notice}
+                {tab !== 'Ask Geni' && notice}
                 {queuedReplies.length > 0 && !activeSession && (
                   <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
                     deviceName={device => devices.find(item => item.device === device)?.name} />
@@ -719,7 +727,9 @@ export function Workspace({
         </Pane>
         <Pane active={tab === 'Ask Geni'} full>
           <GeniTab key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
-            phone={connected ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}
+            connection={tab === 'Ask Geni' ? notice : null} pairing={showPaste || !!phone?.invitation || !!pairingAction}
+            openAccount={openAccount} openSettings={openSettings}
+            phone={connected && !phone?.needsInvitation ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}
             openSession={openSession} addTodo={text => !!todos.current?.add(text)}
             agents={() => { closeSession(); setTab('Agents'); }} todo={() => setTab('To-do')} />
         </Pane>
@@ -800,7 +810,7 @@ export function Workspace({
                     ]}
                   />
                 )}
-                {name === 'Ask Geni' ? <GeniMark status={geniStatus} compact animate={tab === name || devices.some(d => !!d.geni)} /> : (
+                {name === 'Ask Geni' ? <GeniMark status={geniStatus} compact /> : (
                   <Icon
                     name={name === 'To-do' ? 'todo' : 'agents'}
                     color={tab === name ? colors.accent : colors.muted}

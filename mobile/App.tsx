@@ -218,51 +218,55 @@ function Togle() {
     if (session !== undefined) settled.current = true;
   }, [session]);
 
+  // Ask Geni supplies its own full-height tab header.
+  const header = (
+    <View
+      style={[
+        s.header,
+        {
+          paddingHorizontal: gutter,
+          paddingTop: insets.top,
+          minHeight: 60 + insets.top,
+        },
+      ]}
+    >
+      <View style={s.topRow}>
+        <Image source={logo} style={s.logo} />
+        <Text style={s.wordmark}>Togle</Text>
+      </View>
+      <View style={styles.headerControls}>
+        {updateSettings ? <Button title="Settings" link onPress={() => setShowSettings(true)} /> : null}
+        {email && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Togle account"
+            accessibilityState={{ expanded: showAccount }}
+            onPress={openAccount}
+            android_ripple={{
+              color: colors.line,
+              borderless: true,
+              radius: 22,
+            }}
+            style={styles.account}
+          >
+            <View style={[styles.avatar, { backgroundColor: colors.tint }]}>
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={[s.small, { color: colors.accent }]}
+              >
+                {email.slice(0, 2).toUpperCase()}
+              </Text>
+            </View>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+
   return (
     <SafeAreaView style={s.fill} edges={SIDES}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-      {/* The bar's white runs up under the status bar: the page's grey starts below the bar. */}
-      <View
-        style={[
-          s.header,
-          {
-            paddingHorizontal: gutter,
-            paddingTop: insets.top,
-            minHeight: 60 + insets.top,
-          },
-        ]}
-      >
-        <View style={s.topRow}>
-          <Image source={logo} style={s.logo} />
-          <Text style={s.wordmark}>Togle</Text>
-        </View>
-        <View style={styles.headerControls}>
-          {updateSettings ? <Button title="Settings" link onPress={() => setShowSettings(true)} /> : null}
-          {email && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Togle account"
-              accessibilityState={{ expanded: showAccount }}
-              onPress={openAccount}
-              android_ripple={{
-                color: colors.line,
-                borderless: true,
-                radius: 22,
-              }}
-              style={styles.account}
-            >
-              <View style={[styles.avatar, { backgroundColor: colors.tint }]}>
-                <Text
-                  maxFontSizeMultiplier={1.4}
-                  style={[s.small, { color: colors.accent }]}
-                >
-                  {email.slice(0, 2).toUpperCase()}
-                </Text>
-              </View>
-            </Pressable>
-          )}
-        </View>
-      </View>
+      {session === undefined || authError || !userId || !email ? header : null}
       {session === undefined ? (
         <View style={s.loading}>
           <ActivityIndicator color={colors.accent} accessibilityLabel="Opening your account" />
@@ -283,6 +287,9 @@ function Togle() {
           <Appear on={settled.current} rise={0} style={s.fill}>
             <Workspace
               key={userId}
+              header={header}
+              openAccount={openAccount}
+              openSettings={updateSettings ? () => setShowSettings(true) : undefined}
               userId={userId}
               email={email}
               plan={current?.plan}

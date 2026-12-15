@@ -103,8 +103,8 @@ export function Composer() {
   };
   const name = assistantName(state.view);
   const narrow = width / fontScale < 365;
-  const hint = state.mode === 'agents' ? (narrow || name.length > 7 ? 'Ask ' + name : 'Ask ' + name + ' or type / for skills') :
-    state.event ? 'Ask about this meeting…' : narrow ? 'Plan a meeting…' : 'Prepare or schedule a meeting…';
+  const hint = state.mode === 'meeting' && state.event ? 'Ask about this meeting…' :
+    narrow || name.length > 7 ? 'Ask ' + name : 'Ask ' + name + ' or type / for skills';
   return (
     <View style={[styles.dock, {paddingHorizontal: gutter, backgroundColor: colors.surface}]}>
       {show && (
@@ -135,8 +135,8 @@ export function Composer() {
         {state.pending ? <Glyph label={'Stop ' + name + '’s answer'} icon="stop" onPress={client.stop} /> :
           <Pressable accessibilityLabel={'Send to ' + name} accessibilityRole="button"
             accessibilityState={{disabled}} disabled={disabled} onPress={() => submit(text)}
-            style={[styles.send, {backgroundColor: disabled ? colors.line : colors.accent}]}>
-            <Icon name="arrowUp" color={disabled ? colors.muted : colors.surface} />
+            style={[styles.send, {backgroundColor: colors.ink}]}>
+            <Icon name="arrowUp" color={colors.surface} />
           </Pressable>}
       </View>
     </View>
@@ -145,7 +145,7 @@ export function Composer() {
 
 const styles = StyleSheet.create({
   mine: { alignSelf: 'flex-end', maxWidth: '90%', borderRadius: 15, borderBottomRightRadius: 5, paddingVertical: 10, paddingHorizontal: 14 },
-  dock: { paddingVertical: 10 },
+  dock: { paddingTop: 8, paddingBottom: 14 },
   skill: { borderWidth: 1, borderRadius: 11, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', margin: 2 },
   skills: { maxHeight: 220, marginBottom: 6 },
   entry: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, padding: 3, borderRadius: 14, borderWidth: 1 },

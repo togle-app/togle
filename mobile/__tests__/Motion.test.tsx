@@ -15,6 +15,7 @@ import { Appear, Motion, motion, Pop, Spin, Turn } from '../src/motion';
 import type { PhoneActivity } from '../src/phone-report';
 import type { SentMessage } from '../src/sent';
 import { Sheet } from '../src/ui';
+import { GeniMark } from '../src/geni/Common';
 import { Workspace } from '../src/Workspace';
 
 jest.mock('../src/account', () => ({
@@ -625,18 +626,38 @@ async function workspace() {
   return { tree, button, press, inUse };
 }
 
+test('Geni runs three distinct native orbits and a glow, rests offline and stops on pause or reduced motion', async () => {
+  watchMovement();
+  const tree = await draw(<GeniMark status="online" compact />);
+  const periods = () => going().map(run => run.config.duration);
+  expect(periods()).toEqual([3000, 4500, 7200, 9000]);
+  expect(going().every(run => run.config.useNativeDriver && run.config.isInteraction === false)).toBe(true);
+  await redraw(tree, <GeniMark status="online" compact />);
+  expect(runs).toHaveLength(4);
+  await redraw(tree, <GeniMark status="offline" compact />);
+  expect(periods()).toEqual([4000]);
+  await redraw(tree, <GeniMark status="paused" compact />);
+  expect(periods()).toEqual([]);
+  motion.still = true;
+  await redraw(tree, <GeniMark status="online" compact />);
+  expect(periods()).toEqual([]);
+});
+
 test('one page gives way before the next shows, and a closed session stays until it has left', async () => {
   watchMovement();
   const { tree, button, press, inUse } = await workspace();
-  // The lists are simply there when the app starts.
-  expect(runs).toHaveLength(0);
+  // Only Geni's offline pulse runs at launch. The lists appear immediately.
+  expect(runs).toHaveLength(1);
+  const [pulse] = runs;
+  expect(pulse.config).toMatchObject({ duration: 4000, isInteraction: false });
+  const transitions = () => going().filter(run => run !== pulse);
 
   await press('To-do');
-  finish();
+  finish(transitions());
   await press('Reply to Review a release');
   expect(inUse('Back to Agents')).toBe(true);
   const timing = (to: number) =>
-    going()
+    transitions()
       .filter(run => run.config.toValue === to)
       .map(run => [run.config.delay ?? 0, run.config.duration]);
   // What leaves goes at once and is soon gone. What comes waits until it is gone, and both are done in the time a
@@ -649,7 +670,7 @@ test('one page gives way before the next shows, and a closed session stays until
     [motion.leave, motion.page - motion.leave],
     [motion.leave, motion.page - motion.leave],
   ]);
-  finish();
+  finish(transitions());
 
   // Closed at the press: the list is the page in use. The session is still drawn, on its way out.
   await press('Back to Agents');
@@ -657,9 +678,9 @@ test('one page gives way before the next shows, and a closed session stays until
   expect(button('Back to Agents')).toBeDefined();
   expect(inUse('Back to Agents')).toBe(false);
   // The list being in its place does not take the session away. Its own leaving does.
-  finish(going().filter(run => run.config.toValue === 1));
+  finish(transitions().filter(run => run.config.toValue === 1));
   expect(button('Back to Agents')).toBeDefined();
-  finish();
+  finish(transitions());
   expect(button('Back to Agents')).toBeUndefined();
 
   // Every movement runs on the phone's drawing thread.

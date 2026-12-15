@@ -6,6 +6,7 @@ const SHAPES = {
   pause: <><rect x="5" y="4" width="4" height="16" rx="1" /><rect x="15" y="4" width="4" height="16" rx="1" /></>,
   record: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" fill="currentColor" /></>,
   calendar: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M3 10h18M8 3v4M16 3v4M7 14h2m3 0h1m3 0h1m-10 3h2m3 0h1" /></>,
+  arrowRight: <path d="M4 12h16m-6-6 6 6-6 6" />,
   arrowUp: <path d="M12 20V4m-7 7 7-7 7 7" />,
   slash: <path d="M16 3 8 21" />,
   trash: <path d="M3 6h18M9 6V3h6v3m4 0-1 14H6L5 6m5 4v6m4-6v6" />,
@@ -58,6 +59,13 @@ const SHAPES = {
   plus: <path d="M12 5v14M5 12h14" />,
   minus: <path d="M5 12h14" />,
   // What the agent learned, as Hermes marks a memory update in the chat.
+  geniSpark: <path d="M10 4q-1 7-8 8 7 1 8 8 1-7 8-8-7-1-8-8ZM19 2v6m-3-3h6" />,
+  geniList: <path d="M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 4.5M3 12l1.5 1.5L7 10.5M3 18l1.5 1.5L7 16.5" />,
+  geniWave: <path d="M3 9v6m4-9v12M12 3v18m5-15v12m4-9v6" />,
+  geniUsage: <path d="M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0m5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0" />,
+  geniPause: <path d="M8 5v14m8-14v14" />,
+  geniExternal: <path d="M6 18 18 6M8 6h10v10" />,
+  geniChat: <path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 3V6q0-2 2-2zM7 9h10m-10 4h6" />,
   sparkle: <path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z" />,
   server: (
     <>

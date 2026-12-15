@@ -5,7 +5,7 @@ import { Icon, type IconName } from '../Icon'
 import { useGeni } from './desktop'
 
 export function GeniMark({ state }: { state: 'paused' | 'online' | 'offline' }) {
-  return <span aria-hidden className="g-mark" data-state={state}><span /><span /><span /><Icon name="sparkle" size={15} /></span>
+  return <span aria-hidden className="g-mark" data-state={state}><span /><span /><span /><Icon name="geniSpark" size={15} /></span>
 }
 export function ToolButton({ title, icon, onClick, pressed, disabled, size = 15 }: {
   title: string; icon: IconName; onClick(): void; pressed?: boolean; disabled?: boolean; size?: number

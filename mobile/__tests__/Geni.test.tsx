@@ -72,7 +72,7 @@ async function workspace(second = false) {
     const view = views[device];
     switch (value.op) {
       case 'snapshot': return {op: value.op, data: {...view}};
-      case 'updates': return {op: value.op, data: []};
+      case 'updates': return {op: value.op, data: [{id:'session', version:'v1', text:'Draft release notes are ready.', kind:'agent', at:now}]};
       case 'history': return {op: value.op, data: []};
       case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
         ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
@@ -116,7 +116,7 @@ async function workspace(second = false) {
   });
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => {
-    tree = Renderer.create(<Workspace userId="u" email="owner@example.test" plan="pro" />);
+    tree = Renderer.create(<Workspace userId="u" email="owner@example.test" plan="pro" header={<Text>Togle app bar</Text>} />);
   });
   const button = (name: string) => {
     const nodes = tree.root.findAll(n => typeof n.props.onPress === 'function');
@@ -139,6 +139,52 @@ async function workspace(second = false) {
   });
   return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
+
+test('Geni owns the tab header and hosts the existing invitation flow without duplicating it', async () => {
+  const { phone, emit, labels, press, field, button, query, dispose } = await workspace();
+  try {
+    await Renderer.act(async () => emit({standing: 'removed', link: 'off', needsInvitation: true, devices: []}));
+    expect(labels()).toContain('Togle app bar');
+    await press('Ask Geni');
+    expect(labels()).not.toContain('Togle app bar');
+    expect(labels().filter(text => text === 'Scan QR code')).toHaveLength(1);
+    await press('Geni settings');
+    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(true);
+    await press('Geni settings');
+    await press('Paste invitation');
+    expect(field('Pairing invitation')).toBeDefined();
+    expect(query).not.toHaveBeenCalled();
+    await press('Agents');
+    expect(labels()).toContain('Togle app bar');
+    expect(field('Pairing invitation')).toBeDefined();
+    await press('Ask Geni');
+    await Renderer.act(async () => emit({...phone}));
+    expect(field('Pairing invitation')).toBeUndefined();
+    expect(field('Ask Geni a question')).toBeDefined();
+  } finally { await dispose(); }
+});
+
+test('a quiet desktop shows the original working session without asking agents for an update', async () => {
+  const { views, labels, press, button, query, dispose } = await workspace();
+  try {
+    const view = views.work;
+    view.insights = [];
+    Object.assign(view.sessions[0], {state:'working', status:'Working', requests:[], line:'Assembling the changelog'});
+    await press('Ask Geni');
+    expect(labels()).toContain('Assembling the changelog');
+    expect(query.mock.calls.every(([, command]) => ['snapshot', 'history'].includes(command.op))).toBe(true);
+    await press('Open Release notes');
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Back to Agents')).toBeDefined();
+    await press('Ask Geni');
+    await press('Geni settings');
+    expect(button('Meeting help')).toBeDefined();
+    await press('Meeting help');
+    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(false);
+    expect(button('Schedule meeting')).toBeDefined();
+    expect(labels()).not.toContain('Togle app bar');
+  } finally { await dispose(); }
+});
 
 test('tracks the named assistant and the active and configured models of the selected desktop', async () => {
   const { press, button, field, change, views, labels, writes, dispose } = await workspace(true);
@@ -215,8 +261,10 @@ test('reads updates without a write, reviews answers against the exact version, 
     await press('Ask Geni');
     await press('Get updates');
     expect(button('Open session Release notes')?.props.accessibilityHint).toContain('Draft release notes are ready.');
-    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({text: 'Get updates'})}));
+    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'updates', ids:['session']}));
+    expect(query.mock.calls.some(([, request]) => request.op === 'ask')).toBe(false);
     expect(writes()).toEqual([]);
+    await press('Back in Geni');
     await press('Review request');
     await press('Answer');
     await change('Your answer', 'Use the beta channel');

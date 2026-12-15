@@ -3,8 +3,9 @@ import { Routine } from './Memory'
 import { useEffect, useState } from 'react'
 import { geniDate, geniTarget, geniTaskName, type GeniEvidence, type GeniInsight, type GeniProposal,
   type GeniRequestItem, type GeniSession } from '@shared/geni'
-import { beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '@shared/geni-logic'
+import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey, recentAgentWork } from '@shared/geni-logic'
 import { agentScope } from '@shared/geni-client'
+import { AgentMark } from '../AgentMark'
 import { Icon, type IconName } from '../Icon'
 import { GeniSessionRow, Heading, Links, Row, Section, SessionPicker, Time, ToolButton } from './Common'
 import { useGeni } from './desktop'
@@ -61,7 +62,7 @@ export function Insight({ item, full = false }: { item: GeniInsight; full?: bool
 }
 
 export function AgentHome() {
-  const { client, view, state } = useGeni()
+  const { client, view, state, openTask } = useGeni()
   const v = view!
   const { working, waiting, devices } = agentScope(v)
   const featured = v.insights.slice(0, 3)
@@ -74,12 +75,12 @@ export function AgentHome() {
       <button className="g-scope" onClick={() => client.push({ page: 'sessions' })}>
         {devices} device{devices !== 1 && 's'} · {working} working · {waiting} waiting
       </button>
-      <button className="link" disabled={!v.sessions.length || !!state.pending} onClick={() => void client.run('/updates')}>Get updates</button>
+      <button className="link" disabled={!v.sessions.length || !!state.pending} onClick={() => client.push({ page: 'updates' })}>Get updates</button>
     </div>
     <div className="g-actions g-quick">
       <button onClick={() => void client.run('/delegate')}><Icon name="plus" />Delegate</button>
       <button onClick={() => client.push({ page: 'calls' })}><Icon name="clock" />Agent calls{active ? ' · ' + active : ''}</button>
-      <button onClick={() => client.push({ page: 'usage' })}><Icon name="usage" />Usage</button>
+      <button onClick={() => client.push({ page: 'usage' })}><Icon name="geniUsage" />Usage</button>
     </div>
     {!!changes?.length && <div className="g-note">
       <div className="g-line"><b>Changed while paused</b>
@@ -89,12 +90,45 @@ export function AgentHome() {
     {featured.map(item => <Insight key={item.id} item={item} />)}
     {remaining > 0 && <button className="g-more" onClick={() => client.push({ page: 'decisions' })}>
       {remaining} more to review <Icon name="chevron" size={12} /></button>}
-    {!featured.length && !messages && <div className="g-intro">
-      <b>I’m {assistantName(v)}, your personal assistant.</b>
-      <p>{v.sessions.length ? 'I’ll flag blockers and overlapping work. Ask me to compare progress, recommend what can wait or prepare a handoff.' : ASSISTANT_PURPOSE}</p>
-      {v.sessions.length > 0 && <button className="link" onClick={() => void client.run('What needs my attention across my agents?')}>What needs my attention?</button>}
-    </div>}
+    {!featured.length && !messages && !changes?.length && (v.sessions.length
+      ? recentAgentWork(v.sessions).map(({ session, status, detail }) =>
+        <article key={session.id} className="g-focus">
+          <h3>{session.title}</h3>
+          <small>{status}</small>
+          {detail && <p>{detail}</p>}
+          <div className="g-actions">
+            <button className="link" onClick={() => openTask(session.id)}>Open session <Icon name="geniExternal" size={13} /></button>
+          </div>
+        </article>)
+      : <div className="g-intro">
+        <b>No shared sessions yet</b>
+        <p>{v.workers.some(worker => worker.online && worker.start)
+          ? 'Choose Delegate to start a task. Progress and decisions will appear here.'
+          : 'Connect an agent in Agents to see its progress and decisions here.'}</p>
+      </div>)}
     <Routine />
+  </>
+}
+
+export function LatestUpdates() {
+  const { view, state, openTask, client } = useGeni()
+  const groups = agentReport(view!.sessions, state.latest)
+  return <>
+    <Heading>Latest updates</Heading>
+    <p className="g-sub">From shared sessions. No messages sent.</p>
+    {groups.map(group => <div className="g-progress g-report" key={group.title}>
+      <h4>{group.title} <small>{group.rows.length}</small></h4>
+      {group.rows.map(({ session, detail }) => <button key={session.id}
+        aria-label={'Open session ' + session.title} onClick={() => openTask(session.id)}>
+        <AgentMark name={session.agent} runner={session.runner} quiet />
+        <span><b>{session.title} <Icon name="geniExternal" size={13} /></b>
+          <small>{geniTaskName(session)}{group.title === 'Recent' ? ' · ' + session.status : ''}</small>
+          {detail && <span>{detail}</span>}
+        </span>
+      </button>)}
+    </div>)}
+    {!groups.length && <p className="g-sub">No shared sessions.</p>}
+    {view!.sessions.length > GENI_PROGRESS_LIMIT && <button className="link" onClick={() => client.push({ page: 'sessions' })}>View all sessions</button>}
   </>
 }
 

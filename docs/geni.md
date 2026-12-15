@@ -6,7 +6,7 @@ Open **Ask Geni** in the desktop title bar. Use **Manage agents** to decide what
 
 Geni is your personal assistant. It tracks shared agents, explains what needs a decision, and helps prepare and follow meetings. Workers keep their own sign-ins and sessions. In the wrench menu, edit **Assistant name** and save it. The name belongs to this workspace and manager account. It follows that assistant to the phone. A reviewed message or delegation tells the worker who sent it on your behalf.
 
-The header shows the desktop, model and current activity. **Activity** shows what’s running, the last completed, stopped or failed request in this desktop session, delegated tasks, upcoming calls and action history. Check the **AI** section in Activity for the connection and model assigned to chat, replies and recaps, screenshots and optional AI suggestions.
+The header shows the desktop and model. Current work appears above the mode switch while Geni is busy. When Geni is idle, **Activity** follows the recommendations in **Manage agents**. **Activity** shows what’s running, the last completed, stopped or failed request in this desktop session, delegated tasks, upcoming calls and action history. Check the **AI** section in Activity for the connection and model assigned to chat, replies and recaps, screenshots and optional AI suggestions.
 
 | What you see | What it means |
 | --- | --- |
@@ -22,7 +22,7 @@ Try “Who are you?”, “What are you doing right now?” or “Which model ar
 ## Try it with two agents
 
 1. In Togle, connect your AI plan or an API model in Settings. Geni uses the models configured on this desktop. Each agent continues using its own sign-in and permissions. A text-only model can answer questions. Choose a model with tool support to propose changes.
-2. In **Manage agents**, choose **Get updates** or type `/updates Claude`. Togle reads shared status and recent replies without asking a worker to respond, marking a chat read or making a model request. The latest report follows changed sessions while open. For more than 24 matches, use **View all matches** to browse the rest. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
+2. In **Manage agents**, choose **Get updates** for a report grouped by decision, problem and status. It follows changed sessions while open, preserves your draft and leaves chat history alone. Choose **View all sessions** to browse beyond the first 24. Use `/updates Claude` for a filtered reply in chat. Both read shared activity without asking workers to respond, marking a chat read or making a model request. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
 3. Ask “Get updates from Codex and tell me what to do next.” Geni can compare recent evidence from up to eight sessions with the last matching saved update, when one exists. It sends that context and your request to the selected model. Ask for a follow-up in the same message to review a proposed action. Open a source to see the original conversation in Agents. Compare suspected duplicates and keep both or review a stop. The same question from several sessions can be answered once for the recipients you choose. Permission requests stay separate.
 4. Ask “Tell the tests agent to prioritize the login regression.” Review the recipient, computer and proposed text. Sending adds the message to the original session. It may be queued if the agent is busy. **Activity** links back to the session. A changed request, session or destination can require a fresh review.
 
@@ -101,7 +101,7 @@ Type `/` to see the skills available here. Choose **Create skill** and give it a
 
 ## Use a phone
 
-1. Pair the phone and desktop under **Devices**. Device sharing must be available for the account and both apps must support Geni. The existing phone **Agents** tab has **Add device** and **Agent usage**.
+1. Choose **Add device** on the desktop. On an unpaired phone, open the **Ask Geni** tab and scan the QR code or paste the invitation. Device sharing must be available for the account and both apps must support Geni. The existing phone **Agents** tab has **Add device** and **Agent usage**.
 2. Allow actions and chat replies for the phone. On the desktop, open **Geni settings → Phone access**, select the phone and review the grant.
 3. On the phone, open the **Ask Geni** tab. A single authorized, online desktop can be selected on first use. Choose the desktop and, when multiple workspaces are available, tap the workspace name to switch. Your choice on the phone is independent of the desktop. If a chosen desktop disconnects, Geni waits for it or for you to choose a different one.
 

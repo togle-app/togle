@@ -10,7 +10,7 @@ import { Icon } from '../Icon'
 import { Markdown } from '../Markdown'
 import { useGeni } from './desktop'
 import { Copy, GeniMark, Heading, Links, ToolButton } from './Common'
-import { Activity, AgentHome, AnswerTogether, DecisionReview, Decisions, Insight, SessionDetail, Sessions } from './Agents'
+import { Activity, AgentHome, AnswerTogether, DecisionReview, Decisions, Insight, LatestUpdates, SessionDetail, Sessions } from './Agents'
 import { AgentCalls, Delegate, Profiles, Report, Usage, WorkerForm, Workers } from './Work'
 import { Preferences, SkillForm, Skills } from './Preferences'
 import { Calendars, EventForm, MeetingHome, Sources } from './Meetings'
@@ -98,7 +98,7 @@ function Composer() {
   const list = menu ? shortcutItems(state, text.startsWith('/') ? text : '') : []
   const active = Math.min(index, list.length - 1)
   const placeholder = image ? 'Ask about this screenshot…' : state.mode === 'agents' ? 'Ask ' + assistantName(state.view) + ' or type / for skills' :
-    live ? 'Ask about the discussion…' : after ? 'Ask about decisions and next steps…' : state.event ? 'Prepare for this meeting…' : 'Plan a meeting…'
+    live ? 'Ask about the discussion…' : after ? 'Ask about decisions and next steps…' : state.event ? 'Prepare for this meeting…' : 'Ask ' + assistantName(state.view) + ' or type / for skills'
   useLayoutEffect(() => {
     const area = field.current
     if (area && open) {
@@ -168,7 +168,7 @@ function Composer() {
 }
 
 function Offline() {
-  const { status, state, view, client, settings } = useGeni()
+  const { status, state, view, client, settings, setOpen } = useGeni()
   const unavailable = !view || state.offline
   if (unavailable) return <div className="g-welcome">
     <h3>{state.offline ? 'Can’t reach ' + assistantName(view) : 'Connecting…'}</h3>
@@ -183,19 +183,26 @@ function Offline() {
         <button onClick={() => client.push({ page: 'spaces' })}>Geni workspaces</button>}
     </div>
   </div>
-  const paused = status === 'paused'
+  const name = assistantName(view)
+  if (status === 'paused') return <div className="g-welcome g-paused">
+    <span className="g-pause-mark"><Icon name="geniPause" size={25} /></span>
+    <h3>{name} is paused</h3>
+    <p>{state.live
+      ? 'Notes continue. Replies and screen monitoring are paused. Choose a screen again after you resume.'
+      : 'Your agents keep working. ' + name + ' won’t send messages or act on updates until you resume.'}</p>
+    {view.schedules.some(job => !job.finished && !job.paused) && <p>Scheduled calls are skipped while paused. They won’t run late.</p>}
+    <p>Both modes are paused on {view.host}.</p>
+    <button className="link" onClick={() => setOpen(false)}>Continue in Togle <Icon name="arrowRight" /></button>
+  </div>
   return <div className="g-welcome">
-    {!paused && <GeniMark state={status} />}
-    <h3>{!view.enabled ? assistantName(view) + ' is off' : paused ? assistantName(view) + ' is paused' : 'Connect your AI'}</h3>
-    <p>{paused ? state.live ?
-      'Notes continue. Replies and screen monitoring are on hold. Choose a screen again after you resume.' :
-      'Your agents keep working. Monitoring and scheduled calls are on hold. Missed calls won’t run on resume.' :
-      !view.enabled ? 'Turn on ' + assistantName(view) + ' to follow agents and prepare for meetings.' :
+    <GeniMark state={status} />
+    <h3>{!view.enabled ? name + ' is off' : 'Connect your AI'}</h3>
+    <p>{!view.enabled ? 'Turn on ' + name + ' to follow agents and prepare for meetings.' :
       'Sign in with ChatGPT or choose an API connection to get help with your agents and meetings.'}</p>
-    {!paused && <button className="primary" disabled={state.busy} onClick={() => {
+    <button className="primary" disabled={state.busy} onClick={() => {
       if (!view.enabled) void client.change({ op: 'enable', enabled: true })
       else settings('ai')
-    }}>{!view.enabled ? 'Turn on ' + assistantName(view) : 'Open AI settings'}</button>}
+    }}>{!view.enabled ? 'Turn on ' + name : 'Open AI settings'}</button>
   </div>
 }
 
@@ -219,6 +226,7 @@ function Page({ page }: { page: GeniPage }) {
       const skill = view.skills.find(s => s.id === page.id)
       return page.id && !skill ? missing : <SkillForm skill={skill} initial={page.name} draft={page.instructions} />
     }
+    case 'updates': return status === 'online' ? <LatestUpdates /> : <Offline />
     case 'sessions': return <Sessions />
     case 'pick': return <Sessions action={page.action} ids={page.ids} />
     case 'session': {
@@ -298,6 +306,13 @@ export function Panel() {
     lastAnswer.current = pending?.id || ''
   }, [thread, top, latest, pending, open, home])
   useEffect(() => { if (pending) following.current = true }, [pending?.id])
+  const activity = now && home && view?.enabled && !view.setup?.locked && !view.setup?.unreadable && <div className="g-status-line">
+      <button type="button" className="g-now" aria-label="Activity" title={now.status + ' · View activity and models'}
+        onClick={() => client.push({ page: 'activity' })}>
+        <b>Activity</b><span role="status">{now.status}</span><Icon name="chevron" size={12} />
+      </button>
+    </div>
+  const busy = display === 'online' && (now?.active.length || (auto && state.live))
   return <aside className="g-panel" aria-label={'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
     e.preventDefault()
@@ -305,36 +320,31 @@ export function Panel() {
     else client.back()
   }}>
     <header className="g-head">
-      {!home && <ToolButton title="Back" icon="back" onClick={client.back} />}
       <GeniMark state={display} />
       <div className="g-identity g-grow">
-        <b title={name + ' · ' + ASSISTANT_ROLE}>Ask {name}{home && name.length <= 7 && <span className="g-role">{ASSISTANT_ROLE}</span>}</b>
+        <b title={name + ' · ' + ASSISTANT_ROLE}>Ask {name}</b>
         {now && view ? <small title={[...new Set([view.host, now.connection, now.model])].filter(Boolean).join(' · ')}>
           <span className="g-host">{view.host}</span> · {now.model || now.connection}</small> :
           <small>{state.offline ? 'Offline' : 'Connecting…'}</small>}
       </div>
       {view?.enabled && !view.setup?.locked && !view.setup?.unreadable &&
-        <button className="g-pause" aria-label={(paused ? 'Resume ' : 'Pause ') + name}
+        <button className="g-pause" data-paused={paused} disabled={state.offline} aria-label={(paused ? 'Resume ' : 'Pause ') + name}
           onClick={() => void client.change({ op: 'pause', paused: !paused }, undefined, true)}>
-          <Icon name={paused ? 'play' : 'pause'} size={13} /><span>{paused ? 'Resume' : 'Pause'}</span>
+          <Icon name={paused ? 'play' : 'geniPause'} size={15} /><span>{paused ? 'Resume' : 'Pause'}</span>
         </button>}
       <ToolButton title="Geni settings" icon="wrench" pressed={inSettings} onClick={client.settings} disabled={!view} />
       <ToolButton title={'Close ' + name} icon="close" onClick={() => setOpen(false)} />
     </header>
-    {now && home && <div className="g-status-line">
-      <button type="button" className="g-now" aria-label="Activity" title={now.status + ' · View activity and models'}
-        disabled={!view?.enabled || !!view.setup?.locked || !!view.setup?.unreadable} onClick={() => client.push({ page: 'activity' })}>
-        <i className="g-dot" data-state={display === 'online' ? now.active.length ? 'working' : 'online' : 'offline'} />
-        <span role="status">{now.status}</span>{view?.enabled && <span>Activity <Icon name="chevron" size={12} /></span>}
-      </button>
-      {current && <button className="g-space-name" title={'Switch workspace · ' + current.name}
+    {current && home && <div className="g-space-line">
+      <button className="g-space-name" title={'Switch workspace · ' + current.name}
         onClick={() => client.push({ page: 'spaces' })}><span>{current.name}</span>
         {elsewhere > 0 && <b className="g-count" aria-label={elsewhere + ' to review in other workspaces'}>{elsewhere > 9 ? '9+' : elsewhere}</b>}
-        <Icon name="chevron" size={12} /></button>}
+        <Icon name="chevron" size={12} /></button>
     </div>}
-    {home && display === 'online' && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
-      <button aria-pressed={state.mode === 'agents'} onClick={() => client.mode('agents')}><Icon name="agents" />Manage agents</button>
-      <button aria-pressed={state.mode === 'meeting'} onClick={() => client.mode('meeting')}><Icon name="mic" />Meeting help
+    {!!busy && activity}
+    {display === 'online' && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
+      <button aria-pressed={state.mode === 'agents'} onClick={() => client.mode('agents')}><Icon name="geniList" size={16} />Manage agents</button>
+      <button aria-pressed={state.mode === 'meeting'} onClick={() => client.mode('meeting')}><Icon name="geniWave" size={16} />Meeting help
         {!!state.live && <span className="g-dot" />}</button>
     </div>}
     {open && home && display === 'online' && auto && state.live && state.mode === 'meeting' && <SuggestedReply />}
@@ -342,17 +352,20 @@ export function Panel() {
       const el = e.currentTarget
       following.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64
     }}>
+      {!home && top.page !== 'settings' && <button className="link g-back" onClick={client.back}><Icon name="back" />Back</button>}
       {view?.note && <p className="g-note">{view.note}</p>}
       {state.stack.map((page, i) => {
         const shown = i === state.stack.length - 1
         if (!shown && !['event', 'delegate', 'worker', 'skill', 'calendars'].includes(page.page)) return null
         return <div key={i + '/' + page.page + ('id' in page ? page.id ?? '' : '')} className="g-page" hidden={!shown}><Page page={page} /></div>
       })}
+      {!busy && state.mode === 'agents' && display === 'online' && activity}
+      {display === 'paused' && <div className="g-paused-activity">{activity}</div>}
     </div>
     {(state.error || state.notice) && <div className="g-flash g-line" role={state.error ? 'alert' : 'status'} data-error={!!state.error}>
       <span className="g-grow">{state.error || state.notice}</span>
       <ToolButton title="Dismiss notice" icon="close" onClick={() => client.error()} />
     </div>}
-    {home && display === 'online' && <Composer key={thread} />}
+    {(home || top.page === 'updates') && display === 'online' && <Composer key={thread} />}
   </aside>
 }

@@ -7,14 +7,20 @@ import {
   type GeniEvidence, type GeniInsight, type GeniRequestItem, type GeniSession, type GeniTodo,
 } from '../../../src/shared/geni';
 import { agentScope, type GeniPage } from '../../../src/shared/geni-client';
-import { beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '../../../src/shared/geni-logic';
+import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey, recentAgentWork } from '../../../src/shared/geni-logic';
 import { commonReview, type GeniNative } from '../../../src/shared/geni-review';
-import { Icon } from '../icons';
+import { AgentMark, Icon } from '../icons';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Glyph, Item, Links, Tip, useGeni, g } from './Common';
 
 const styles = StyleSheet.create({
-  section: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6, gap: 3 },
+  section: { borderTopWidth: 1, paddingTop: 13, gap: 7 },
+  reportRow: { flexDirection: 'row', gap: 10, paddingVertical: 10 },
+  reportHeading: { marginTop: 6 },
+  reportTitle: { flexShrink: 1 },
+  dismiss: { marginVertical: -10, marginRight: -6 },
+  detail: { fontSize: 14, lineHeight: 21 },
+  link: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 40 },
   links: { justifyContent: 'space-between' },
   action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
   actions: { flexDirection: 'row', alignItems: 'stretch', gap: 6 },
@@ -34,17 +40,19 @@ function Insight({ item }: { item: GeniInsight }) {
     <View style={[styles.section, {borderColor: colors.line}]}>
       <View style={g.row}>
         <Text style={[s.title, s.grow]}>{item.title}</Text>
-        <Glyph label={kind === 'duplicate' ? 'Keep both' : 'Dismiss suggestion'} icon="close" disabled={state.busy}
-          onPress={() => { client.change({ op: 'dismiss', id: item.id }); }} />
+        <View style={styles.dismiss}>
+          <Glyph label={kind === 'duplicate' ? 'Keep both' : 'Dismiss suggestion'} icon="close" disabled={state.busy}
+            onPress={() => { client.change({ op: 'dismiss', id: item.id }); }} />
+        </View>
       </View>
-      <Text style={s.text}>{item.detail}</Text>
+      <Text style={[s.text, styles.detail]}>{item.detail}</Text>
       <View style={[g.wrap, styles.links]}>
         {sources.slice(0, 2).map(id => {
           const row = view.sessions.find(r => r.id === id);
           return row ? <Pressable key={id} accessibilityRole="button" accessibilityLabel={'Open ' + row.title}
             style={styles.action} onPress={() => open(row)}>
             <Text style={[s.label, styles.center, {color:colors.muted}]} numberOfLines={2}>{row.title}</Text>
-            <Icon name="right" size={13} color={colors.muted} />
+            <Icon name="geniExternal" size={14} color={colors.muted} />
           </Pressable> : null;
         })}
         <Button link title={label} onPress={() => client.insight(item)} />
@@ -56,7 +64,7 @@ function Insight({ item }: { item: GeniInsight }) {
 }
 
 export function AgentHome() {
-  const { client, view, state } = useGeni();
+  const { client, view, state, open } = useGeni();
   const { s, colors } = useTheme();
   const { working, waiting, devices } = agentScope(view);
   const featured = view.insights.slice(0, 3);
@@ -67,7 +75,7 @@ export function AgentHome() {
   const shortcuts = [
     ['Delegate', 'plus', () => { client.run('/delegate'); }],
     ['Agent calls', 'clock', () => client.push({page: 'calls'})],
-    ['Usage', 'usage', () => client.push({page: 'usage'})],
+    ['Usage', 'geniUsage', () => client.push({page: 'usage'})],
   ] as const;
   return (
     <>
@@ -78,7 +86,7 @@ export function AgentHome() {
             <Text style={s.meta}>{devices}{'\u00a0'}device{devices !== 1 && 's'} · {working}{'\u00a0'}working · {waiting}{'\u00a0'}waiting</Text>
           </Pressable>
           <Button title="Get updates" link disabled={!!state.pending || !view.sessions.length}
-            onPress={() => { client.run('/updates'); }} />
+            onPress={() => client.push({page:'updates'})} />
         </View>
         <View style={styles.actions}>
           {shortcuts.map(([label, icon, action]) => <Pressable key={label} onPress={action}
@@ -98,16 +106,58 @@ export function AgentHome() {
       </Card>}
       {featured.map(item => <Insight key={item.id} item={item} />)}
       {remaining > 0 && <Button title={remaining + ' more to review'} onPress={() => client.push({page: 'decisions'})} />}
-      {!featured.length && !state.messages.length && !state.pending && (
-        <View style={[styles.section, {borderColor:colors.line}]}>
-          <Text style={s.title}>I’m {assistantName(view)}, your personal assistant.</Text>
-          <Text style={s.text}>{ASSISTANT_PURPOSE}</Text>
-          {!!view.sessions.length && <Button title="What needs my attention?" link onPress={() => { client.run('What needs my attention across my agents?'); }} />}
-        </View>
-      )}
+      {!featured.length && !state.messages.length && !state.pending && !updates?.length && (view.sessions.length
+        ? recentAgentWork(view.sessions).map(({session, status, detail}) =>
+          <View key={session.id} style={[styles.section, {borderColor: colors.line}]}>
+            <Text style={s.title}>{session.title}</Text>
+            <Text style={s.meta}>{status}</Text>
+            {!!detail && <Text style={[s.text, styles.detail]}>{detail}</Text>}
+            <Pressable style={styles.link} accessibilityRole="button" accessibilityLabel={'Open ' + session.title}
+              onPress={() => open(session)}>
+              <Text style={[s.label,{color:colors.accent}]}>Open session</Text>
+              <Icon name="geniExternal" size={14} color={colors.accent} />
+            </Pressable>
+          </View>)
+        : <View style={[styles.section, {borderColor:colors.line}]}>
+          <Text style={s.title}>No shared sessions yet</Text>
+          <Text style={s.secondary}>{view.workers.some(worker => worker.online && worker.start)
+            ? 'Choose Delegate to start a task. Progress and decisions will appear here.'
+            : 'Share an agent from your desktop to see its progress and decisions here.'}</Text>
+        </View>)}
       <Routine />
     </>
   );
+}
+
+function LatestUpdates() {
+  const { state, view, client, open } = useGeni();
+  const { s, colors } = useTheme();
+  const groups = agentReport(view.sessions, state.latest);
+  return <>
+    <Text style={s.device} accessibilityRole="header">Latest updates</Text>
+    <Text style={s.secondary}>From shared sessions. No messages sent.</Text>
+    {groups.map(group => <View key={group.title}>
+      <View style={[g.row, styles.reportHeading]}>
+        <Text style={s.title}>{group.title}</Text>
+        <Text style={s.meta}>{group.rows.length}</Text>
+      </View>
+      {group.rows.map(({session, detail}) => <Pressable key={session.id} accessibilityRole="button"
+        accessibilityLabel={'Open session ' + session.title} accessibilityHint={detail}
+        onPress={() => open(session)} style={styles.reportRow}>
+        <AgentMark agent={session.agent} size={23} bare />
+        <View style={g.leading}>
+          <View style={g.row}>
+            <Text style={[s.label, styles.reportTitle, {color:colors.accent}]}>{session.title}</Text>
+            <Icon name="geniExternal" size={14} color={colors.accent} />
+          </View>
+          <Text style={s.meta}>{geniTaskName(session)}{group.title === 'Recent' ? ' · ' + session.status : ''}</Text>
+          {!!detail && <Text style={[s.text, styles.detail]}>{detail}</Text>}
+        </View>
+      </Pressable>)}
+    </View>)}
+    {!groups.length && <Text style={s.secondary}>No shared sessions.</Text>}
+    {view.sessions.length > GENI_PROGRESS_LIMIT && <Button link title="View all sessions" onPress={() => client.push({page:'sessions'})} />}
+  </>;
 }
 
 function Activity() {
@@ -403,6 +453,7 @@ export function AgentPage({page}: {page: GeniPage}) {
   const { view } = useGeni();
   const { s } = useTheme();
   switch (page.page) {
+    case 'updates': return <LatestUpdates />;
     case 'activity': return <Activity />;
     case 'decisions': return <>
       <Text style={s.h2}>To review</Text>

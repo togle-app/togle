@@ -6,10 +6,10 @@ import {
   type GeniSnapshot
 } from './geni'
 import { assistantName } from './geni-presence'
-import { builtins, GENI_PROGRESS_LIMIT, inboxCall, inboxIntent, orderSessions, progressText, safeSkillKey, suggestedCall, updateScope } from './geni-logic'
+import { builtins, GENI_PROGRESS_LIMIT, inboxCall, inboxIntent, orderSessions, progressText, reportSessions, safeSkillKey, suggestedCall, updateScope } from './geni-logic'
 
 export type GeniPage =
-  | { page: 'home' | 'decisions' | 'usage' | 'sessions' | 'activity' | 'calls' | 'workers' | 'profiles' | 'spaces' | 'calendars' | 'skills' | 'settings' }
+  | { page: 'home' | 'updates' | 'decisions' | 'usage' | 'sessions' | 'activity' | 'calls' | 'workers' | 'profiles' | 'spaces' | 'calendars' | 'skills' | 'settings' }
   | { page: 'recordings'; play?: string }
   | { page: 'report' | 'session' | 'sources' | 'worker' | 'insight'; id: string }
   | { page: 'skill'; id?: string; name?: string; instructions?: string }
@@ -32,6 +32,7 @@ export interface GeniUI {
   additional?: string[]
   stack: GeniPage[]
   messages: GeniMessage[]
+  latest?: GeniEvidence[]
   pending?: Pending
   draft: string
   busy: boolean
@@ -103,6 +104,7 @@ export class GeniClient {
   private set(patch: Partial<GeniUI>): void {
     if (this.disposed) return
     this.state = { ...this.state, ...patch }
+    if (this.page.page !== 'updates' || this.state.offline) this.state.latest = undefined
     for (const fn of this.listeners) fn()
   }
   error = (error?: unknown) => this.set({ error: error ? geniError(error) : undefined, notice: undefined })
@@ -245,6 +247,32 @@ export class GeniClient {
     let timer: ReturnType<typeof setTimeout> | undefined
     let reading = false
     let lastAttempt: object | undefined
+    // The Get updates button never goes through chat. Fetch only changed,
+    // readable excerpts while the report is actually on screen.
+    let previous: GeniPage | undefined
+    let previousView: GeniSnapshot | undefined
+    let fetching = false
+    const readReport = () => {
+      const { view, offline, latest = [] } = this.state
+      const page = this.page
+      if (closed || fetching || this.disposed || page.page !== 'updates' || offline || !view ||
+          displayState(view) !== 'online' || (page === previous && view === previousView)) return
+      previous = page
+      previousView = view
+      const sessions = reportSessions(view.sessions)
+      const ids = sessions.filter(session => session.online && session.read && !session.accountChanged && !session.inbox &&
+        !latest.some(row => row.id === session.id && row.version === session.version)).map(session => session.id)
+      if (!ids.length) return
+      fetching = true
+      void this.updates(ids).then(rows => {
+        if (closed || this.page !== page || this.state.offline || this.state.view?.epoch !== view.epoch) return
+        const current = reportSessions(this.state.view.sessions)
+        this.set({ latest: [...latest, ...rows].filter(row =>
+          current.some(session => session.id === row.id && session.version === row.version)) })
+      }, () => {
+        if (!closed && this.page === page) this.error('Couldn’t read all updates. Showing shared session summaries.')
+      }).finally(() => { fetching = false; readReport() })
+    }
     const plan = () => {
       const { messages, view, mode, offline, pending } = this.state
       const message = messages.at(-1)
@@ -285,6 +313,7 @@ export class GeniClient {
       }
     }
     const schedule = () => {
+      readReport()
       if (closed || this.disposed || reading || timer || lastAttempt === this.state.view || !plan()) return
       timer = setTimeout(() => { void refresh() }, 350)
     }

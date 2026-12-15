@@ -2,7 +2,7 @@ import { assistantName } from './geni-presence'
 import { profileAgent, unknownLogin, changedLogin } from './agent-account'
 import {
   GENI_CALL_KINDS, GENI_SOURCE_LIMIT, GENI_WEEKDAYS, geniJobTitle, geniShort, geniTarget, geniTaskName, geniWorkerName,
-  type GeniCall, type GeniEvent, type GeniFinding, type GeniInsight, type GeniJob, type GeniJobKind, type GeniMessage, type GeniMode,
+  type GeniCall, type GeniEvent, type GeniEvidence, type GeniFinding, type GeniInsight, type GeniJob, type GeniJobKind, type GeniMessage, type GeniMode,
   type GeniRun, type GeniSession, type GeniSnapshot, type GeniWorker
 } from './geni'
 import { formatAgentMoney, resetCountdown, type RunnerUsage, type UsageWindow } from './runner-usage'
@@ -526,7 +526,40 @@ const priority = (s: GeniSession) => s.online ? s.requests.length || s.state ===
 
 export const orderSessions = (a: GeniSession, b: GeniSession) => priority(b) - priority(a) || b.at - a.at
 
+/** Fill a quiet inbox from already shared facts. No transcript fetch or
+ * message to a worker is needed to populate the tab. */
+export function recentAgentWork(sessions: GeniSession[]) {
+  return [...sessions].sort(orderSessions).slice(0, 3).map(session => {
+    const line = session.read && session.online && !session.inbox && !session.accountChanged ? session.line.trim() : ''
+    return {
+      session,
+      status: geniTaskName(session) + ' · ' + (session.online ? session.status : 'Offline'),
+      detail: line && line !== session.status && line !== session.title ? geniShort(line, 160) : ''
+    }
+  })
+}
+
 export const GENI_PROGRESS_LIMIT = 24
+export const reportSessions = (sessions: GeniSession[]) => [...sessions].sort(orderSessions).slice(0, GENI_PROGRESS_LIMIT)
+
+/** Get updates is a view over current sessions, independent of chat history.
+ * A new version immediately invalidates an old excerpt, even mid-read. */
+export function agentReport(sessions: GeniSession[], evidence: GeniEvidence[] = []) {
+  const groups = ['Needs a decision', 'Needs attention', 'Working', 'Recent', 'Offline'].map(title => ({
+    title, rows: [] as { session: GeniSession; detail: string }[]
+  }))
+  for (const session of reportSessions(sessions)) {
+    const group = !session.online ? 4 : session.state === 'waiting' || session.requests.length ? 0
+      : session.state === 'failed' ? 1 : session.state === 'working' ? 2 : 3
+    const update = evidence.find(row => row.id === session.id && row.version === session.version)
+    const readable = session.read && session.online && !session.inbox && !session.accountChanged
+    const text = readable ? update?.text || session.line : ''
+    const detail = !text || text === session.status || text === session.title ? '' : geniShort(text, 240)
+    groups[group].rows.push({ session, detail })
+  }
+  return groups.filter(group => group.rows.length)
+}
+
 /** Keep the original answer if even one title, status, or source changed.
  * In particular, never label a past result with today's session status. */
 export function progressRows(message: GeniMessage, sessions: GeniSession[]) {

@@ -67,6 +67,7 @@
   display: block; inset: 0; border-radius: inherit; border: 1.5px dashed currentColor;
 }
 .g-mark[data-state="offline"] > span:first-child { animation: geni-rest 4s ease-in-out infinite; }
+.g-mark[data-state="paused"] { filter: grayscale(1); opacity: .68; }
 @keyframes geni-glow { 50% { transform: scale(.86); opacity: .85; } }
 @keyframes geni-rest { 50% { transform: scale(.87); opacity: .48; } }
 @keyframes geni-orbit { to { transform: rotate(1turn); } }
@@ -93,25 +94,28 @@
   flex: none;
   align-items: center;
   gap: 5px;
-  padding: 14px 12px 8px 18px;
+  padding: 14px 12px 14px 18px;
 }
 .g-head .g-mark { width: 28px; margin-right: 4px; }
 .g-head b { font: 650 15px/1.25 var(--font-display); }
 .g-identity { display: grid; align-content: center; grid-template-columns: minmax(0, 1fr); }
-.g-role { margin-left: 8px; font: 500 11px/1.25 var(--font-body); color: var(--muted); }
 .g-identity .g-host { display: inline-block; vertical-align: bottom; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
-.g-identity > *, .g-now > span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-identity > *, .g-now > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .g-head button.g-pause { flex: none; font-size: 12px; padding: 4px 9px; gap: 6px; display: inline-flex; align-items: center; }
-.g-status-line { flex: none; display: flex; align-items: center; gap: 7px; margin: 0 17px 7px; min-height: 23px; }
+.g-panel .g-head .g-pause[data-paused="true"] { background: var(--togle-soft); color: var(--togle); border-color: transparent; }
+.g-pause svg { stroke-width: 2.6; }
+.g-status-line, .g-space-line { display: flex; align-items: center; gap: 7px; margin: -4px 18px 8px; }
+.g-scroll > .g-status-line { margin: 15px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
 .g-panel button.g-now {
-  display: flex; align-items: center; flex: 1; min-width: 0; height: auto; min-height: 24px;
+  display: flex; align-items: center; flex: 1; min-width: 0; min-height: 24px;
   background: none; border: 0; font-size: 12px; line-height: 1.4; font-weight: 500;
-  justify-content: flex-start; padding: 0 2px; color: var(--muted);
+  justify-content: flex-start; padding: 0; color: var(--muted);
 }
-.g-now > span + span { flex: none; display: inline-flex; align-items: center; margin-left: auto; gap: 4px; color: var(--togle); }
-.g-now svg { transform: rotate(-90deg); }
-.g-now:hover:not(:disabled) > span { color: var(--ink); }
-.g-now > .g-dot { margin-right: 2px; }
+.g-now b { font-weight: 600; }
+.g-now span { margin-left: auto; }
+.g-now svg { transform: rotate(-90deg); flex: none; }
+.g-now:hover:not(:disabled) { color: var(--togle); }
+.g-panel .g-back { padding: 0; margin-bottom: 13px; }
 .g-assistant-form { display: grid; gap: 6px; }
 .g-panel .g-assistant-form input { flex: 1; min-width: 0; }
 .g-assistant-form button { flex: none; }
@@ -220,8 +224,8 @@ button.g-icon[aria-pressed="true"] { color: var(--togle); background: var(--togl
 .g-segments button:hover:not(:disabled) { color: var(--ink); border-color: transparent; }
 .g-segments button[aria-pressed="true"] { background: var(--surface); border-color: var(--line); color: var(--ink); box-shadow: 0 2px 3px -3px var(--shadow); }
 .g-segments button[aria-pressed="true"] svg { color: var(--togle); }
-.g-modes { margin: 0 14px; border: none; border-radius: 11px; background: var(--raised); }
-.g-modes button { min-height: 34px; font-size: 13px; font-weight: 600; border-radius: 8px; }
+.g-modes { flex: none; margin: 0 14px; border: none; border-radius: 12px; background: color-mix(in srgb, var(--muted) 10%, transparent); }
+.g-modes button { min-height: 34px; font-size: 13px; font-weight: 570; border-radius: 9px; }
 .g-modes button[aria-pressed="true"] { border-color: transparent; box-shadow: none; }
 .g-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .g-dot[data-state] { margin: 0 7px 1px 0; }
@@ -263,6 +267,15 @@ button.g-icon[aria-pressed="true"] { color: var(--togle); background: var(--togl
 .g-welcome { border: 0; align-items: center; padding: 26px 16px; text-align: center; text-wrap: pretty; }
 .g-welcome .g-mark { width: 42px; margin-bottom: 8px; }
 .g-welcome .primary { margin-top: 5px; }
+.g-welcome.g-paused { gap: 10px; padding: 9% 5% 0; text-wrap: wrap; }
+.g-panel .g-paused h3 { font-size: 20px; letter-spacing: -.03em; }
+.g-paused p { max-width: 32ch; font-size: 13px; }
+.g-pause-mark { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%;
+  margin-bottom: 4px; background: var(--togle-soft); color: var(--togle); }
+.g-pause-mark svg { stroke-width: 3; }
+.g-paused-activity .g-status-line { margin: 6px 0; }
+.g-paused-activity button.g-now { justify-content: center; flex: none; margin: 0 auto; }
+.g-paused-activity .g-now span { display: none; }
 .g-panel button.g-more { margin-top: -8px; min-height: 25px; background: none; border: 0; color: var(--muted); font-size: 12px; font-weight: 500; }
 .g-panel button.g-more:hover { color: var(--ink); }
 .g-links { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -415,8 +428,15 @@ button.g-all { justify-content: space-between; font-size: 12px; color: var(--mut
 .g-progress button b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .g-progress button svg { color: var(--muted); flex: none; }
 .g-progress button:hover svg { color: var(--togle); }
+.g-panel .g-report h4 { margin: 4px 0 6px; font-size: 13px; }
+.g-report h4 small { margin-left: 4px; }
+.g-panel .g-report button:not(.link) { align-items: flex-start; gap: 9px; padding-inline: 0; }
+.g-report button > span:last-child { flex: 1; }
+.g-report button > span:first-child:not(:last-child) { flex: none; display: inline-flex; }
+.g-progress.g-report button b { color: var(--togle); white-space: normal; }
+.g-report button b svg { vertical-align: middle; color: currentColor; }
 .g-message.mine { margin-left: auto; padding: 9px 12px; max-width: 91%; background: var(--raised); border-radius: 13px 13px 3px; }
-.g-composer { position: relative; flex: none; display: flex; flex-direction: column; gap: 3px; border-radius: 13px; border: 1px solid var(--line); background: var(--bg); margin: 0 14px 14px; padding: 8px; }
+.g-composer { position: relative; flex: none; display: flex; flex-direction: column; gap: 3px; border-radius: 13px; border: 1px solid var(--line); background: var(--surface); margin: 0 14px 14px; padding: 8px; }
 .g-composer:focus-within { border-color: color-mix(in srgb, var(--togle) 75%, var(--line)); }
 .g-compose-line { display: flex; align-items: flex-end; gap: 7px; min-width: 0; }
 .g-compose-line .g-icon:first-child { border: 1px solid var(--line); width: 30px; height: 30px; }
@@ -425,7 +445,7 @@ button.g-all { justify-content: space-between; font-size: 12px; color: var(--mut
 .g-panel .g-private { color: var(--muted); font-size: 11px; padding: 0 0 0 42px; }
 .g-message .g-line small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 button.g-send { flex: none; height: 30px; width: 30px; padding: 0; background: var(--primary-bg); border-color: transparent; color: var(--primary-text); border-radius: 9px; }
-button.g-send:disabled { background: var(--line); color: var(--muted); opacity: .82; }
+button.g-send:disabled { opacity: .85; cursor: default; }
 .g-menu {
   position: absolute;
   z-index: 5;
@@ -534,7 +554,7 @@ button.g-send:disabled { background: var(--line); color: var(--muted); opacity: 
   .form-backdrop .g-dialog { padding: 14px; }
 }
 @media (max-width: 365px) {
-  .g-head .g-pause span, .g-role { display: none; }
+  .g-head .g-pause span { display: none; }
   .g-scroll { padding-inline: 12px; }
   .g-modes button { font-size: 12px; padding-inline: 1px; }
   .g-quick button { font-size: 11px; padding-inline: 4px; gap: 3px; }
@@ -556,8 +576,8 @@ button.g-send:disabled { background: var(--line); color: var(--muted); opacity: 
 .shell-layout:not(.nav-icons) .shell-nav button:has(.dot.live) { gap: 6px; padding-right: 5px; }
 .g-row > svg:last-child, .g-plan-next > svg:last-child, .g-more > svg, .g-scope > svg { transform: rotate(-90deg); }
 .g-confirm .g-row small { white-space: normal; }
-.g-status-line button.g-space-name {
-  display: inline-flex; gap: 3px; min-width: 0; max-width: 36%; padding: 2px 6px; min-height: 24px;
+.g-space-line button.g-space-name {
+  display: inline-flex; gap: 3px; min-width: 0; max-width: 100%; padding: 2px 6px; min-height: 24px;
   align-items: center; font-size: 12px; color: var(--ink);
 }
 .g-space-name span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }

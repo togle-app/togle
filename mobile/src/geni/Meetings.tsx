@@ -1,10 +1,10 @@
 import { assistantName } from '../../../src/shared/geni-presence';
 import React, { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GENI_CALENDARS, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
 import { meetingDraft, type GeniPage } from '../../../src/shared/geni-client';
 import { conflicts, meetingTime, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
-import { AgentMark } from '../icons';
+import { AgentMark, Icon } from '../icons';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Item, Links, SourcePicker, TimeFields, Tip, g, useGeni } from './Common';
 
@@ -192,17 +192,33 @@ function Preparation({event}: {event: GeniEvent}) {
 }
 
 const meetingStyles = StyleSheet.create({
-  date: { minWidth: 46, alignItems: 'center', padding: 5, borderWidth: 1, borderRadius: 12 },
+  date: { minWidth: 40, alignItems: 'center', padding: 4, borderWidth: 1, borderRadius: 12 },
+  upcoming: { fontSize: 13, marginTop: 9 },
+  link: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 42, alignSelf: 'flex-start', flexShrink: 1 },
+  label: { flexShrink: 1 },
+  dark: { backgroundColor: '#1b2033', borderColor: '#3c4668' },
+  light: { backgroundColor: '#f3f4ff', borderColor: '#c4cbf6' },
+  meeting: { borderWidth: 1, padding: 14, borderRadius: 15, gap: 11 },
+  primary: { borderRadius: 10, minHeight: 42, alignItems: 'center', justifyContent: 'center' },
   month: { textTransform: 'uppercase' },
 });
 
+function MeetingLink({icon, label, onPress}: {icon: 'calendar' | 'geniChat'; label: string; onPress(): void}) {
+  const { s, colors } = useTheme();
+  return <Pressable style={meetingStyles.link} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}>
+    <Icon name={icon} size={16} color={colors.accent} />
+    <Text style={[s.label, meetingStyles.label, {color:colors.accent}]}>{label}</Text>
+  </Pressable>;
+}
+
 function UpcomingMeeting({event}: {event: GeniEvent}) {
   const { client, view } = useGeni();
-  const { s, colors } = useTheme();
+  const { s, colors, isDark } = useTheme();
   const {day,month,label} = meetingTime(event.start!, event.minutes, view.now, view.zone);
   const count = event.sources.length;
   const linked = view.sessions.filter(session => event.sources.includes(session.id));
-  return <Card tint>
+  const prepare = event.prepared ? 'Open preparation' : 'Prepare meeting';
+  return <View style={[meetingStyles.meeting, isDark ? meetingStyles.dark : meetingStyles.light]}>
     <View style={g.row}>
       <View style={[meetingStyles.date,{backgroundColor:colors.bg,borderColor:colors.line}]}>
         <Text style={[s.small,meetingStyles.month,{color:colors.accent}]}>{month}</Text>
@@ -215,10 +231,13 @@ function UpcomingMeeting({event}: {event: GeniEvent}) {
     </View>
     {count > 0 && <View style={g.row}>
       {linked.slice(0, 3).map(session => <AgentMark key={session.id} agent={session.agent} size={20} bare />)}
-      <Text style={[s.secondary, s.grow]}>{count} linked session{count !== 1 && 's'}</Text>
+      <Text style={[s.meta, s.grow]}>{count} linked session{count !== 1 && 's'}</Text>
     </View>}
-    <Button primary title={event.prepared ? 'Open preparation' : 'Prepare meeting'} onPress={() => client.meeting(event.id)} />
-  </Card>;
+    <Pressable accessibilityRole="button" accessibilityLabel={prepare} onPress={() => client.meeting(event.id)}
+      style={({pressed}) => [meetingStyles.primary,{backgroundColor: pressed ? colors.accent : colors.ink}]}>
+      <Text style={[s.label, {color: colors.surface}]}>{prepare}</Text>
+    </Pressable>
+  </View>;
 }
 
 export function MeetingHome() {
@@ -245,15 +264,15 @@ export function MeetingHome() {
   return (
     <>
       <View style={g.row}>
-        <Text style={[s.h2, s.grow]}>Meetings</Text>
-        <Button title={view.calendars.some(c => c.connected) ? 'Calendars' : 'Connect calendar'} link onPress={() => client.push({page: 'calendars'})} />
+        <Text style={[s.device, s.grow]}>Meetings</Text>
+        <MeetingLink icon="calendar" label={view.calendars.some(c => c.connected) ? 'Calendars' : 'Connect calendar'} onPress={() => client.push({page: 'calendars'})} />
       </View>
       <Chip label="Schedule meeting" icon="plus" onPress={() => { client.run('/schedule'); }} />
-      <Text style={s.section}>Upcoming · {view.zone}</Text>
+      <Text style={[s.small, meetingStyles.upcoming]}>Upcoming{view.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? ' · ' + view.zone : ''}</Text>
       {!next.length && <Text style={s.secondary}>No upcoming meetings.</Text>}
       {next.slice(0, all ? undefined : 3).map(row => <UpcomingMeeting key={row.id} event={row} />)}
       {next.length > 3 && !all && <Button title={'All upcoming · ' + next.length} link onPress={() => expand(true)} />}
-      <Button title={next.length ? 'Prepare without a date' : 'Prepare meeting'} link onPress={() => { client.run('/prepare'); }} />
+      <MeetingLink icon="geniChat" label={next.length ? 'Prepare without a date' : 'Prepare meeting'} onPress={() => { client.run('/prepare'); }} />
       <Text style={s.meta}>Prepare here. Start live notes on {view.host}.</Text>
       {list('Preparation', drafts)}
       {list('Previous briefs', older)}

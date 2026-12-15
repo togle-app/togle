@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
-  Animated, Clipboard, Easing, Pressable, StyleSheet, Text, TextInput,
+  Animated, Clipboard, Easing, Image, Pressable, StyleSheet, Text, TextInput,
   View, type TextInputProps,
 } from 'react-native';
 import {
@@ -43,17 +43,14 @@ export const g = StyleSheet.create({
   chip: { flexDirection: 'row', paddingHorizontal: 13, paddingVertical: 9, minHeight: 41, alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 12, borderWidth: 1 },
   symbol: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 13 },
   bar: { padding: 3, gap: 2, flexDirection: 'row', borderRadius: 13 },
-  segment: { flex: 1, flexDirection: 'row', gap: 6, minHeight: 42, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center', borderRadius: 11 },
+  segment: { flex: 1, flexDirection: 'row', gap: 6, minHeight: 40, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center', borderRadius: 9 },
   segmentLabel: { flexShrink: 1, textAlign: 'center' },
   input: { fontSize: 15 },
   multi: { minHeight: 104, maxHeight: 225, textAlignVertical: 'top' },
-  mark: { borderRadius: 18, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  online: { backgroundColor: '#5849e5' },
-  halo: { ...StyleSheet.absoluteFill, borderStyle: 'dashed', borderRadius: 18, borderWidth: 1.25 },
-  orbit: { ...StyleSheet.absoluteFill, borderTopLeftRadius: 14, borderBottomRightRadius: 16,
-    borderTopRightRadius: 10, borderBottomLeftRadius: 10, borderWidth: 1.25, borderTopColor: '#affff5',
-    borderRightColor: '#9b8fff88', borderBottomColor: '#e0e8ffb0', borderLeftColor: '#ffffff40' },
-  inner: { margin: 2, borderTopColor: '#ffffff55', borderRightColor: '#96fbff', borderLeftColor: '#b7c2ff' },
+  mark: { alignItems: 'center', justifyContent: 'center' },
+  halo: { ...StyleSheet.absoluteFill, borderStyle: 'dashed', borderRadius: 18, borderWidth: 1.5 },
+  paused: { opacity: 0.68 },
+  layer: { position: 'absolute' },
   space: { marginTop: 8 },
   smallGap: { gap: 7 },
   half: { flex: 1, minWidth: 105 },
@@ -62,34 +59,51 @@ export const g = StyleSheet.create({
   subdued: { opacity: 0.5 },
 });
 
-export function GeniMark({ status, compact, animate = true }: { status: Status; compact?: boolean; animate?: boolean }) {
-  const { colors } = useTheme();
+// Generated from the desktop mark by scripts/render-geni.cjs. Each orbit
+// turns independently on the UI thread, even while session updates arrive.
+const orbits = [
+  { source: require('../../assets/icons/geniOrbit.png'), duration: 4500, end: '360deg' },
+  { source: require('../../assets/icons/geniInner.png'), duration: 7200, end: '-360deg' },
+  { source: require('../../assets/icons/geniOuter.png'), duration: 9000, end: '360deg' },
+];
+const breathe = Easing.inOut(Easing.bezier(0.42, 0, 0.58, 1));
+
+export function GeniMark({ status, compact }: { status: Status; compact?: boolean }) {
+  const { colors, isDark } = useTheme();
   const still = useStill();
   const [pulse] = useState(() => new Animated.Value(0));
+  const [turns] = useState(() => orbits.map(() => new Animated.Value(0)));
   const online = status === 'online';
   const paused = status === 'paused';
-  const shade = online ? '#ffffff' : paused ? colors.wait : colors.muted;
   useEffect(() => {
-    pulse.setValue(0);
-    if (!animate || still || paused) return;
-    const loop = Animated.loop(Animated.timing(pulse, {
-      toValue: 1, duration: online ? 7200 : 4600, easing: online ? Easing.linear : Easing.inOut(Easing.sin),
-      isInteraction: false, useNativeDriver: true,
-    }));
-    loop.start();
-    return () => loop.stop();
-  }, [pulse, still, online, paused, animate]);
-  const size = compact ? 22 : 32;
+    const values = [pulse, ...turns];
+    values.forEach(value => value.setValue(0));
+    if (still || paused) return;
+    const loops = values.slice(0, online ? values.length : 1).map((value, i) =>
+      Animated.loop(Animated.timing(value, {
+        toValue: 1, duration: i ? orbits[i - 1].duration : online ? 3000 : 4000,
+        easing: i ? Easing.linear : breathe, isInteraction: false, useNativeDriver: true,
+      })),
+    );
+    loops.forEach(loop => loop.start());
+    return () => loops.forEach(loop => loop.stop());
+  }, [turns, pulse, still, online, paused]);
+  const size = compact ? 21 : 32;
+  const edge = size * 32 / 21;
+  const layer = { width: edge, height: edge, left: (size - edge) / 2, top: (size - edge) / 2 };
+  const cycle = (min: number) => pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, min, 1] });
+  const glow = { opacity: cycle(online ? 0.85 : 0.48), transform: [{scale: cycle(online ? 0.86 : 0.87)}] };
+  const shade = paused ? (isDark ? '#a5a5a5' : '#5e5e5e') : colors.muted;
   return (
-    <View accessible={false} style={[g.mark, { width: size, height: size }, online ? g.online : { backgroundColor: paused ? colors.amber : colors.raised }]}>
+    <View accessible={false} pointerEvents="none" style={[g.mark, {width: size, height: size, borderRadius: size / 2},
+      !online && {backgroundColor: colors.raised}, paused && g.paused]}>
       {online ? <>
-        <Animated.View style={[g.orbit, {transform: [{rotate: pulse.interpolate({inputRange:[0, 1], outputRange:['0deg','360deg']})}]}]} />
-        <Animated.View style={[g.orbit, g.inner, {transform: [{rotate: pulse.interpolate({inputRange:[0, 1], outputRange:['0deg','-360deg']})}]}]} />
-      </> : <Animated.View style={[g.halo, {
-        borderColor: shade,
-        opacity: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 0.4, 1] }),
-      }]} />}
-      <Icon name={paused ? 'pause' : 'sparkle'} size={compact ? 14 : 20} color={shade} />
+        <Image fadeDuration={0} source={require('../../assets/icons/geniBase.png')} style={[g.layer, layer]} />
+        {orbits.map((ring, i) => <Animated.Image key={ring.duration} fadeDuration={0} source={ring.source}
+          style={[g.layer, layer, {transform: [{rotate: turns[i].interpolate({inputRange:[0, 1], outputRange:['0deg', ring.end]})}]}]} />)}
+      </> : <Animated.View style={[g.halo, {borderColor: shade}, glow]} />}
+      <Animated.Image fadeDuration={0} source={require('../../assets/icons/geniSpark.png')}
+        style={[g.layer, layer, online ? glow : {tintColor: shade}]} />
     </View>
   );
 }

@@ -5,11 +5,11 @@ import {
 import { deviceStore } from '../account';
 import type { Device, PhoneClient, Task } from '../device-client';
 import { Icon } from '../icons';
-import { Button, useGutter, useKeyboardSpace, usePageTitle, useTheme } from '../ui';
+import { Button, useGutter, useKeyboardSpace, useTheme } from '../ui';
 import { GENI_LOCAL, type GeniSession } from '../../../src/shared/geni';
 import { assistantName, assistantStatus } from '../../../src/shared/geni-presence';
 import { GeniClient, displayState, otherNotices, type GeniPage } from '../../../src/shared/geni-client';
-import { Card, GeniContext, Glyph, Item, SwitchBar, g, type PhoneActions, type Status } from './Common';
+import { Card, GeniContext, GeniMark, Glyph, Item, SwitchBar, g, type PhoneActions, type Status } from './Common';
 import { AgentHome, AgentPage } from './AgentPages';
 import { CallPage } from './Calls';
 import { MeetingHome, MeetingPage } from './Meetings';
@@ -19,6 +19,10 @@ import { Chat, Composer } from './Chat';
 type Props = Omit<PhoneActions, 'open'> & {
   userId: string;
   active: boolean;
+  connection?: React.ReactNode;
+  pairing?: boolean;
+  openAccount?(): void;
+  openSettings?(): void;
   phone?: PhoneClient;
   devices: Device[];
   onStatus(status: Status, count: number): void;
@@ -26,6 +30,14 @@ type Props = Omit<PhoneActions, 'open'> & {
   onName(name: string): void;
   openSession(device: Device, task: Task): void;
 };
+
+function PhoneSettings({openSettings, openAccount}: Pick<Props, 'openSettings' | 'openAccount'>) {
+  if (!openSettings && !openAccount) return null;
+  return <Card>
+    {openSettings && <Item icon="wrench" title="Togle settings" onPress={openSettings} />}
+    {openAccount && <Item icon="lock" title="Togle account" divider={!!openSettings} onPress={openAccount} />}
+  </Card>;
+}
 
 const preference = 'geni-desktop-v1';
 
@@ -37,9 +49,11 @@ function usable(device: Device) {
  * never chat history. Losing a grant unmounts the entire conversation. */
 export function GeniTab(props: Props) {
   const { userId, active, phone, devices, agents, onStatus, selectedName } = props;
-  const { s } = useTheme();
-  const gutter = useGutter();
-  const title = usePageTitle();
+  const { s, colors } = useTheme();
+  const gutter = Math.max(18, useGutter());
+  const keyboard = useKeyboardSpace();
+  const [settings, showSettings] = useState(false);
+  const {connection, pairing} = props;
   const computers = devices.filter(d => d.role === 'computer');
   const available = computers.filter(usable);
   const store = useMemo(() => deviceStore(userId), [userId]);
@@ -73,25 +87,31 @@ export function GeniTab(props: Props) {
 
   const host = phone?.queryGeni && available.find(device => device.device === selected);
   const picking = !host || chooser;
+  const previous = computers.find(device => device.device === selected);
   useEffect(() => {
-    const idle = selected === '' && only ? available.find(item => item.device === only) : host;
+    if (!picking || pairing) showSettings(false);
+  }, [picking, pairing]);
+  useEffect(() => {
+    const idle = phone?.queryGeni && selected === '' && only ? available.find(item => item.device === only) : host;
     const badge = idle?.geni?.badge;
     if (badge || !idle) onStatus(badge?.status ?? 'offline', badge?.count ?? 0);
-  }, [host, selected, only, available, onStatus]);
+  }, [host, selected, only, available, onStatus, phone?.queryGeni]);
   useEffect(() => {
-    if (!active || !picking) return;
+    if (!active || !picking || pairing) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (host) showChooser(false);
+      if (settings) showSettings(false);
+      else if (host) showChooser(false);
       else agents();
       return true;
     });
     return () => back.remove();
-  }, [active, picking, host, agents]);
+  }, [active, picking, host, agents, settings, pairing]);
 
   const choose = (device: string) => {
     Keyboard.dismiss();
     select(device);
     showChooser(false);
+    showSettings(false);
     warn('');
     store.write(preference, device).catch(() => warn('Couldn’t save your desktop preference.'));
   };
@@ -99,7 +119,7 @@ export function GeniTab(props: Props) {
   if (!entered && !active) return null;
   if (selected === undefined) return <ActivityIndicator style={s.grow} />;
   return (
-    <View style={s.fill}>
+    <View style={[s.fill, {backgroundColor: colors.surface}]}>
       {!!warning && <Text style={s.error}>{warning}</Text>}
       {host && phone && (
         <View style={chooser ? styles.hidden : s.grow}>
@@ -108,50 +128,73 @@ export function GeniTab(props: Props) {
         </View>
       )}
       {picking && (
-        <ScrollView contentContainerStyle={[s.page, styles.column, {paddingHorizontal: gutter}]}>
-          <View style={g.row}>
-            {host && <Glyph label={'Back to ' + selectedName} icon="left" onPress={() => showChooser(false)} />}
-            <Text accessibilityRole="header" style={[title, s.grow]}>Ask {selectedName}</Text>
+        <View ref={keyboard.ref} onLayout={keyboard.onLayout} style={[s.grow, styles.column, {paddingBottom: keyboard.space}]}>
+          <View style={[styles.head, {paddingHorizontal: gutter}]}>
+            <View style={styles.title}>
+              <View style={g.leading}>
+                <Text accessibilityRole="header" style={[s.h2, styles.headline]} numberOfLines={1}>Ask {selectedName}</Text>
+                <View style={styles.name}>
+                  <View style={[styles.dot, {backgroundColor: host ? colors.good : colors.muted}]} />
+                  <Text style={[s.small, styles.short]} numberOfLines={1}>{phone && previous ? previous.name : 'No desktop connected'}</Text>
+                </View>
+              </View>
+              <Glyph icon="wrench" label="Geni settings" active={settings}
+                disabled={!!pairing} onPress={() => { Keyboard.dismiss(); showSettings(!settings); }} />
+            </View>
           </View>
-          <Text style={s.h2}>Choose a desktop</Text>
-          <Text style={s.secondary}>{host ?
-            'Each desktop has its own assistant. Switching clears unsent drafts on this phone.' :
-            'Geni uses the AI connection on your desktop to follow shared agents and prepare meetings.'}</Text>
-          {!!computers.length && phone && (
-            <Card>
-              {computers.map((device, index) => {
-                const canUse = usable(device) && !!phone.queryGeni;
-                const detail = !device.online ? 'Offline' : !phone.queryGeni || device.updateRequired ? 'Update Togle' :
-                  canUse ? 'Available' : device.geni ? 'Enable phone access on this desktop' : 'Waiting for Geni or a desktop update';
-                return <Item key={device.device} icon="laptop" title={device.name} selected={selected === device.device}
-                  disabled={!canUse} divider={index > 0} detail={detail} onPress={() => choose(device.device)} />;
-              })}
-            </Card>
-          )}
-          {(!phone || !computers.length) ? (
-            <>
-              <Text style={s.text}>Pair with a computer in Agents to get started.</Text>
-              <Button title="Open Agents" primary onPress={agents} />
-            </>
-          ) : available.length !== computers.length && (
-            <>
-              <Text style={s.secondary}>On the desktop, allow actions and replies in Devices. Then open Ask Geni, tap the wrench and allow this phone under Phone access.</Text>
-              <Button title="Check again" onPress={() => {
-                phone.refreshSessions?.();
-                computers.filter(d => d.online && !usable(d)).forEach(d => phone.refreshGeni?.(d.device));
-              }} />
-            </>
-          )}
-        </ScrollView>
+          <ScrollView key={settings ? 'preferences' : 'desktops'} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[styles.page, {paddingHorizontal: gutter}]}>
+            {settings ? <>
+              <Text style={s.h2}>Geni settings</Text>
+              <Text style={s.secondary}>Select a desktop to manage its AI connection, skills and calendars.</Text>
+              <PhoneSettings {...props} />
+              <Button title="Done" link onPress={() => showSettings(false)} />
+            </> : <>
+              {host && <Button title={'Back to ' + selectedName} link onPress={() => showChooser(false)} />}
+              {phone && computers.length ? <>
+                <Text style={s.h2}>Choose a desktop</Text>
+                <Text style={s.secondary}>{host
+                  ? 'Switching desktops clears unsent drafts. Your Agents list stays the same.'
+                  : 'Geni runs on one desktop at a time. Choose where to manage agents and prepare meetings.'}</Text>
+                <Card>
+                  {computers.map((device, index) => {
+                    const canUse = usable(device) && !!phone.queryGeni;
+                    const detail = !device.online ? 'Offline' : !phone.queryGeni || device.updateRequired ? 'Update Togle' :
+                      canUse ? device.geni?.badge?.status === 'paused' ? 'Paused' : 'Available' :
+                      device.geni ? 'Phone access is off' : 'Waiting for Geni or a desktop update';
+                    return <Item key={device.device} icon="laptop" title={device.name} selected={selected === device.device}
+                      disabled={!canUse} divider={index > 0} detail={detail} onPress={() => choose(device.device)} />;
+                  })}
+                </Card>
+                {available.length !== computers.length && <>
+                  {computers.some(d => d.online && d.geni && !d.geni.allowed) &&
+                    <Text style={s.secondary}>On the desktop, allow actions and replies in Devices. Open Ask Geni, select the wrench and allow this phone under Phone access.</Text>}
+                  <Button title="Check again" onPress={() => {
+                    phone.refreshSessions?.();
+                    computers.filter(d => d.online && !usable(d)).forEach(d => phone.refreshGeni?.(d.device));
+                  }} />
+                </>}
+              </> : <>
+                {!pairing && <View style={[styles.setup, {backgroundColor: colors.bg}]}>
+                  <GeniMark status="offline" />
+                  <Text style={s.title}>Geni runs on your desktop</Text>
+                  <Text style={s.secondary}>Connect to follow your agents and prepare meetings here. Your desktop supplies the AI.</Text>
+                </View>}
+                {connection}
+                {phone && !computers.length && <Button title="Open Agents" link onPress={agents} />}
+              </>}
+            </>}
+          </ScrollView>
+        </View>
       )}
     </View>
   );
 }
 
-function Connected({ phone, devices, host, active, onStatus, onName, openSession, agents, todo, addTodo, choose }:
+function Connected({ phone, devices, host, active, onStatus, onName, openSession, agents, todo, addTodo, choose, openSettings, openAccount }:
   Props & {host: Device; phone: PhoneClient; choose(): void}) {
   const { colors, s } = useTheme();
-  const gutter = Math.max(16, useGutter());
+  const gutter = Math.max(18, useGutter());
   const keyboard = useKeyboardSpace();
   const device = host.device;
   const client = useMemo(() => new GeniClient(query => phone.queryGeni!(device, query)), [phone, device]);
@@ -170,7 +213,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   const showBack = !home || (mode === 'meeting' && !!event);
   const { width, fontScale } = useWindowDimensions();
   const compact = width / fontScale < 370;
-  const canChat = home && status === 'online';
+  const canChat = (home || page.page === 'updates') && status === 'online';
   const name = assistantName(view);
   const now = view && !state.offline ? assistantStatus(view) : undefined;
   useEffect(() => {
@@ -178,6 +221,14 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     return () => onName('Geni');
   }, [onName, name]);
   const [pausing, pause] = useState(false);
+  const working = !!now?.active.length;
+  const activity = home && view?.enabled && now && <Pressable accessibilityRole="button" accessibilityLabel="Activity"
+    accessibilityHint={now.status} onPress={() => client.push({page: 'activity'})}
+    style={[styles.now, !working && styles.activity, {borderColor: colors.line}]}>
+    <Text style={[s.label, {color:colors.muted}]}>Activity</Text>
+    <Text style={[s.meta, s.grow, styles.status]} accessibilityLiveRegion="polite" numberOfLines={2}>{now.status}</Text>
+    <Icon name="right" size={12} color={colors.muted} />
+  </Pressable>;
 
   useEffect(() => {
     if (!host.geni?.badge && view) onStatus(status, 0);
@@ -279,21 +330,20 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     <View style={[s.fill, styles.column, {paddingBottom: keyboard.space, backgroundColor: colors.surface}]} ref={keyboard.ref} onLayout={keyboard.onLayout}>
       <View style={[styles.head, {paddingHorizontal: gutter, borderColor: colors.line, backgroundColor: colors.surface}]}>
         <View style={styles.title}>
-          {showBack && <Glyph icon="left" label="Back in Geni" onPress={client.back} />}
           <View style={g.leading}>
             {current && (view?.spaces?.length ?? 0) > 1 ?
               <Pressable accessibilityRole="button" accessibilityLabel={'Choose workspace, ' + current.name}
                 accessibilityHint={elsewhere ? elsewhere + ' to review in other workspaces' : undefined}
                 onPress={() => client.push({page:'spaces'})} style={styles.name}>
-                <Text style={[s.h2, home && styles.headline, styles.short]} numberOfLines={1}>Ask {name} · {current.name}</Text>
+                <Text style={[s.h2, styles.headline, styles.short]} numberOfLines={1}>Ask {name} · {current.name}</Text>
                 {!!elsewhere && <Text style={[s.small,{color:colors.wait}]}>{elsewhere > 9 ? '9+' : elsewhere}</Text>}
                 <Icon name="down" color={colors.muted} size={12} />
               </Pressable> :
-              <Text style={[s.h2, home && styles.headline]} accessibilityRole="header" numberOfLines={1}>Ask {name}{current ? ' · ' + current.name : ''}</Text>}
+              <Text style={[s.h2, styles.headline]} accessibilityRole="header" numberOfLines={1}>Ask {name}{current ? ' · ' + current.name : ''}</Text>}
             <Pressable style={styles.name} accessibilityRole="button" accessibilityLabel={'Choose desktop, ' + host.name} accessibilityHint={now?.model} onPress={choose}>
-              <View style={[styles.dot, {backgroundColor: status === 'online' ? colors.good : status === 'paused' ? colors.wait : colors.muted}]} />
               <View style={styles.context}>
                 <View style={styles.name}>
+                  <View style={[styles.dot, {backgroundColor: status === 'offline' ? colors.muted : colors.good}]} />
                   <Text style={[s.small, styles.short]} numberOfLines={1}>{host.name}</Text>
                   <Icon name="down" color={colors.muted} size={12} />
                 </View>
@@ -301,20 +351,15 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
               </View>
             </Pressable>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel={(view?.paused ? 'Resume ' : 'Pause ') + name}
-            style={styles.pause} onPress={togglePause} disabled={pausing || !view?.enabled || state.offline}>
-            <Icon name={view?.paused ? 'play' : 'pause'} size={15} color={colors.accent} />
-            {!(showBack && compact) && <Text style={[s.label, {color:colors.accent}]}>{view?.paused ? 'Resume' : 'Pause'}</Text>}
-          </Pressable>
+          {!!view?.enabled && !state.offline && <Pressable accessibilityRole="button" accessibilityLabel={(view?.paused ? 'Resume ' : 'Pause ') + name}
+            style={[styles.pause, view.paused && {backgroundColor:colors.tint}]} onPress={togglePause} disabled={pausing}>
+            <Icon name={view.paused ? 'play' : 'geniPause'} size={15} color={colors.accent} />
+            {!compact && <Text style={[s.small, {color:colors.accent}]}>{view.paused ? 'Resume' : 'Pause'}</Text>}
+          </Pressable>}
           <Glyph icon="wrench" label="Geni settings" active={settings} disabled={!view} onPress={client.settings} />
         </View>
-        {home && view?.enabled && now && <Pressable accessibilityRole="button" accessibilityLabel="Activity" accessibilityHint={now.status}
-          onPress={() => client.push({page: 'activity'})} style={styles.now}>
-          <Text style={[s.meta, s.grow]} accessibilityLiveRegion="polite" numberOfLines={2}>{now.status}</Text>
-          <Text style={[s.label, {color:colors.accent}]}>Activity</Text>
-          <Icon name="right" size={12} color={colors.accent} />
-        </Pressable>}
-        {home && status !== 'paused' && <SwitchBar value={mode} options={[['agents', 'Manage agents', 'agents'], ['meeting', 'Meeting help', 'calendar']]} onSelect={client.mode} />}
+        {working && activity}
+        {status === 'online' && <SwitchBar value={mode} options={[['agents', 'Manage agents', 'geniList'], ['meeting', 'Meeting help', 'geniWave']]} onSelect={client.mode} />}
       </View>
       {!!(error || notice) && (
         <Pressable onPress={() => client.tell()} accessibilityRole="button" accessibilityHint="Dismiss">
@@ -328,21 +373,35 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
           <GeniContext.Provider value={{client, state, view, open, agents, todo, addTodo}}>
             <ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
               contentContainerStyle={[styles.page, home && status === 'online' && styles.home, { paddingHorizontal: gutter }]}>
+              {showBack && page.page !== 'settings' && <Pressable accessibilityRole="button" accessibilityLabel="Back in Geni"
+                style={styles.back} onPress={client.back}>
+                <Icon name="left" color={colors.accent} size={16} />
+                <Text style={[s.label, {color:colors.accent}]}>Back</Text>
+              </Pressable>}
               {home ? (
                 status === 'paused' ? (
-                  <Card>
-                    <Text style={s.h2}>{name} is paused</Text>
-                    <Text style={s.text}>Agent monitoring, scheduled calls and live suggestions are paused on {host.name}. You can still work in Agents.</Text>
-                    <Text style={s.secondary}>Missed calls won’t run when you resume.</Text>
-                  </Card>
+                  <View style={styles.paused}>
+                    <View style={[styles.pauseMark, {backgroundColor:colors.tint}]}>
+                      <Icon name="geniPause" color={colors.accent} size={25} />
+                    </View>
+                    <Text style={[s.h2, styles.center]}>{name} is paused</Text>
+                    <Text style={[s.secondary, styles.center]}>Your agents keep working. {name} won’t send messages or act on updates until you resume.</Text>
+                    {view.schedules.some(job => !job.finished && !job.paused) &&
+                      <Text style={[s.secondary, styles.center]}>Scheduled calls are skipped while paused. They won’t run late.</Text>}
+                    <Text style={[s.secondary, styles.center]}>Both modes are paused on {host.name}. Desktop notes and recording can continue.</Text>
+                  </View>
+                ) : status === 'offline' ? (
+                  <View style={[styles.setup, {backgroundColor:colors.bg}]}>
+                    <GeniMark status="offline" />
+                    <Text style={s.title}>{name} is {view.enabled ? 'offline' : 'off'}</Text>
+                    <Text style={s.secondary}>{view.enabled ? 'Check your AI connection' : 'Turn on ' + name} on {host.name}. You can still work in Agents.</Text>
+                    <Button title="Choose desktop" primary onPress={choose} />
+                  </View>
                 ) : (
                   <>
-                    {status === 'offline' && <Card>
-                      <Text style={s.title}>Check your AI connection on {host.name}</Text>
-                      <Item icon="agents" title="Open Agents" onPress={agents} />
-                    </Card>}
                     {mode === 'agents' ? <AgentHome /> : <MeetingHome />}
                     <Chat />
+                    {mode === 'agents' && !working && activity}
                   </>
                 )
               ) : (
@@ -351,6 +410,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
                   <CallPage page={page} />
                   <MeetingPage page={page} />
                   <Preferences page={page} />
+                  {page.page === 'settings' && <PhoneSettings openAccount={openAccount} openSettings={openSettings} />}
                 </React.Fragment>
               )}
             </ScrollView>
@@ -366,13 +426,20 @@ const styles = StyleSheet.create({
   hidden: { display: 'none' },
   page: { paddingTop: 12, paddingBottom: 16, gap: 11 },
   home: { paddingTop: 1 },
-  headline: { fontSize: 23, lineHeight: 29 },
+  setup: { alignItems: 'flex-start', gap: 10, padding: 18, borderRadius: 12 },
+  paused: { alignItems: 'center', gap: 10, paddingTop: '9%', paddingHorizontal: '5%' },
+  pauseMark: { width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  center: { textAlign: 'center', maxWidth: 280 },
+  headline: { fontSize: 24, lineHeight: 29 },
   context: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1, alignItems: 'center', columnGap: 7, rowGap: 1 },
   model: { maxWidth: '100%' },
-  head: { gap: 5, paddingVertical: 8 },
+  head: { gap: 14, paddingTop: 14, paddingBottom: 6 },
   dot: { height: 7, width: 7, borderRadius: 4, marginRight: 2 },
-  now: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36 },
-  pause: { minHeight: 44, minWidth: 44, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 4 },
+  now: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 42 },
+  activity: { borderTopWidth: 1, marginTop: 6, paddingTop: 7 },
+  status: { textAlign: 'right' },
+  back: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, alignSelf: 'flex-start' },
+  pause: { minHeight: 40, minWidth: 44, borderRadius: 10, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8 },
   title: { flexDirection: 'row', gap: 5, alignItems: 'center' },
   name: { flexDirection: 'row', maxWidth: '100%', gap: 4, alignItems: 'center' },
   short: { flexShrink: 1 },

@@ -173,6 +173,20 @@ test('pause and identity changes invalidate drafts across clients. Manual sessio
   assert.equal((await query({ op: 'history' })).length, 0)
 })
 
+test('quiet agent feed prioritizes decisions and shows only shared, current, readable lines', () => {
+  const rows = [workspaceSession('older', 'Build', 'Codex'),
+    { ...workspaceSession('recent', 'Tests', 'Claude Code'), at: 120 },
+    { ...workspaceSession('decision', 'Which release?', 'Codex'), state: 'waiting', status: 'Waiting' },
+    { ...workspaceSession('inactive', 'Earlier job', 'Claude Code'), state: 'idle', at: 150 }]
+  const digest = T.geniLogic.recentAgentWork(rows)
+  assert.deepEqual(digest.map(row => row.session.id), ['decision', 'recent', 'older'])
+  assert.equal(digest[0].detail, 'Doing work')
+  assert.equal(rows[0].id, 'older')
+  for (const flag of [{ read: false }, { accountChanged: true }, { online: false }, { inbox: true }]) {
+    assert.equal(T.geniLogic.recentAgentWork([{ ...rows[0], ...flag }])[0].detail, '')
+  }
+})
+
 test('progress filters intersect device, agent and state, with distinct account and app reads', () => {
   const { updateScope, isProgressRequest } = T.geniLogic
   const list = [workspaceSession('one', 'Export', 'Codex'),
@@ -191,6 +205,49 @@ test('progress filters intersect device, agent and state, with distinct account 
   assert.equal(isProgressRequest('Update the app'), false)
   assert.equal(isProgressRequest('Ask Claude to update the file'), false)
   assert.equal(isProgressRequest('Ask Claude for a status update'), true)
+})
+
+test('Get updates keeps drafts and history separate, rereads changed sessions and discards hidden results', async t => {
+  const { host, sessions, requests, changes, query, grant } = await setup(t)
+  await grant()
+  const reads = []
+  const client = new T.GeniClient(async q => {
+    if (q.op === 'updates') reads.push(q.ids)
+    return host.query(q, 'phone')
+  })
+  const stop = client.watchProgress()
+  t.after(() => { stop(); client.dispose() })
+  const ready = () => new Promise((resolve, reject) => {
+    const off = client.subscribe(() => {
+      const latest = client.get().latest
+      if (sessions.every(session => latest?.some(item => item.id === session.id && item.version === session.version))) {
+        clearTimeout(timer)
+        off()
+        resolve()
+      }
+    })
+    const timer = setTimeout(() => { off(); reject(new Error('report did not update')) }, 3000)
+  })
+  await client.refresh()
+  client.setDraft('/inbox notes')
+  const opened = ready()
+  client.push({ page: 'updates' })
+  await opened
+  await client.refresh()
+  assert.deepEqual(reads, [['one', 'two']])
+  const changed = ready()
+  const old = client.get().latest
+  sessions[1] = { ...sessions[1], version: key(), line: 'New test result' }
+  const groups = T.geniLogic.agentReport(sessions, old)
+  assert.equal(groups.flatMap(group => group.rows).find(row => row.session.id === 'two').detail, 'New test result')
+  await client.refresh()
+  await changed
+  assert.deepEqual(reads, [['one', 'two'], ['two']])
+  client.back()
+  assert.equal(client.get().latest, undefined)
+  assert.equal(client.get().draft, '/inbox notes')
+  assert.deepEqual(await query({ op: 'history', mode: 'agents' }), [])
+  assert.equal(requests.length + changes.length, 0)
 })
 
 test('visible progress follows changed reports only, no worker turn, AI request or rewritten history', async t => {

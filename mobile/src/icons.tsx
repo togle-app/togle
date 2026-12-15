@@ -6,6 +6,12 @@ import type { PhoneReceipt } from './phone-report';
 import { useTheme } from './ui';
 
 const icons = {
+  geniList: require('../assets/icons/geniList.png'),
+  geniWave: require('../assets/icons/geniWave.png'),
+  geniUsage: require('../assets/icons/geniUsage.png'),
+  geniPause: require('../assets/icons/geniPause.png'),
+  geniExternal: require('../assets/icons/geniExternal.png'),
+  geniChat: require('../assets/icons/geniChat.png'),
   wrench: require('../assets/icons/wrench.png'),
   pause: require('../assets/icons/pause.png'),
   play: require('../assets/icons/play.png'),
