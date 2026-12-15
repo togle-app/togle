@@ -17,7 +17,10 @@ const run = (file: string, args: string[]): Promise<string> =>
 /** Every program running on this computer, with the one that started it and the command line it was started with. */
 export async function listProcesses(): Promise<Proc[]> {
   if (process.platform === 'win32') {
-    const script = 'Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ p = [int]$_.ProcessId; pp = [int]$_.ParentProcessId; c = [string]$_.CommandLine } } | ConvertTo-Json -Compress'
+    // Node expects UTF-8. A legacy console encoding can turn a typographic
+    // quote into a literal " after JSON serialization, invalidating the list.
+    const script = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ' +
+      'Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ p = [int]$_.ProcessId; pp = [int]$_.ParentProcessId; c = [string]$_.CommandLine } } | ConvertTo-Json -Compress'
     const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
     const rows = JSON.parse(out.trim() || '[]') as { p: number; pp: number; c: string | null }[] | { p: number; pp: number; c: string | null }
     return (Array.isArray(rows) ? rows : [rows]).map((row) => ({ pid: row.p, ppid: row.pp, command: row.c ?? '' }))

@@ -160,7 +160,9 @@ test('the real process list holds this test and its parent, and a program and wh
   const me = all.find((p) => p.pid === process.pid)
   assert.ok(me, 'this process is listed')
   assert.ok(me.ppid > 0)
-  const marker = `togle-test-${Date.now()}`
+  // Windows PowerShell's default output encoding can turn curly quotes
+  // into unescaped JSON delimiters and lose non-Latin project names.
+  const marker = `togle-test-${Date.now()}` + (process.platform === 'win32' ? '-“Résumé”-東京' : '')
   const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, 60000) /* ${marker} */`], { stdio: 'ignore', windowsHide: true })
   try {
     await until(async () => T.matching(await T.listProcesses(), process.pid, marker).length === 1, 'the child to be found by its command line')
