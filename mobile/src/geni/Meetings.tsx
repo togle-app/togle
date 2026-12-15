@@ -1,8 +1,10 @@
+import { assistantName } from '../../../src/shared/geni-presence';
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { GENI_CALENDARS, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
 import { meetingDraft, type GeniPage } from '../../../src/shared/geni-client';
-import { conflicts, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
+import { conflicts, meetingTime, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
+import { AgentMark } from '../icons';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Item, Links, SourcePicker, TimeFields, Tip, g, useGeni } from './Common';
 
@@ -123,7 +125,7 @@ function Sources({ event }: { event: GeniEvent }) {
   return (
     <>
       <Text style={s.h2}>Agents & sessions</Text>
-      <Text style={s.secondary}>Geni can read the selected sessions for {event.title}. Meeting guests won’t receive this context.</Text>
+      <Text style={s.secondary}>{assistantName(view)} can read the selected sessions for {event.title}. Meeting guests won’t receive this context.</Text>
       {usual && <Card><Text style={s.secondary}>You linked these sessions twice for this meeting series.</Text>
         <Chip label="Clear selection" onPress={() => change([])} /></Card>}
       <SourcePicker value={ids} onChange={change} />
@@ -189,6 +191,36 @@ function Preparation({event}: {event: GeniEvent}) {
   );
 }
 
+const meetingStyles = StyleSheet.create({
+  date: { minWidth: 46, alignItems: 'center', padding: 5, borderWidth: 1, borderRadius: 12 },
+  month: { textTransform: 'uppercase' },
+});
+
+function UpcomingMeeting({event}: {event: GeniEvent}) {
+  const { client, view } = useGeni();
+  const { s, colors } = useTheme();
+  const {day,month,label} = meetingTime(event.start!, event.minutes, view.now, view.zone);
+  const count = event.sources.length;
+  const linked = view.sessions.filter(session => event.sources.includes(session.id));
+  return <Card tint>
+    <View style={g.row}>
+      <View style={[meetingStyles.date,{backgroundColor:colors.bg,borderColor:colors.line}]}>
+        <Text style={[s.small,meetingStyles.month,{color:colors.accent}]}>{month}</Text>
+        <Text style={s.device}>{day}</Text>
+      </View>
+      <View style={g.leading}>
+        <Text style={s.title}>{event.title}</Text>
+        <Text style={s.meta}>{label}</Text>
+      </View>
+    </View>
+    {count > 0 && <View style={g.row}>
+      {linked.slice(0, 3).map(session => <AgentMark key={session.id} agent={session.agent} size={20} bare />)}
+      <Text style={[s.secondary, s.grow]}>{count} linked session{count !== 1 && 's'}</Text>
+    </View>}
+    <Button primary title={event.prepared ? 'Open preparation' : 'Prepare meeting'} onPress={() => client.meeting(event.id)} />
+  </Card>;
+}
+
 export function MeetingHome() {
   const { client, view, state } = useGeni();
   const { s } = useTheme();
@@ -212,17 +244,19 @@ export function MeetingHome() {
   );
   return (
     <>
-      <Text style={s.h2}>Prepare with Geni</Text>
-      <Text style={s.secondary}>Build a private brief from agent sessions and return to it on {view.host}.</Text>
-      <View style={g.wrap}>
-        <Chip label="Prepare meeting" icon="plus" active onPress={() => { client.run('/prepare'); }} />
-        <Chip label="Schedule meeting" icon="calendar" onPress={() => { client.run('/schedule'); }} />
+      <View style={g.row}>
+        <Text style={[s.h2, s.grow]}>Meetings</Text>
+        <Button title={view.calendars.some(c => c.connected) ? 'Calendars' : 'Connect calendar'} link onPress={() => client.push({page: 'calendars'})} />
       </View>
-      {list('Upcoming · ' + view.zone, next)}
+      <Chip label="Schedule meeting" icon="plus" onPress={() => { client.run('/schedule'); }} />
+      <Text style={s.section}>Upcoming · {view.zone}</Text>
+      {!next.length && <Text style={s.secondary}>No upcoming meetings.</Text>}
+      {next.slice(0, all ? undefined : 3).map(row => <UpcomingMeeting key={row.id} event={row} />)}
+      {next.length > 3 && !all && <Button title={'All upcoming · ' + next.length} link onPress={() => expand(true)} />}
+      <Button title={next.length ? 'Prepare without a date' : 'Prepare meeting'} link onPress={() => { client.run('/prepare'); }} />
+      <Text style={s.meta}>Prepare here. Start live notes on {view.host}.</Text>
       {list('Preparation', drafts)}
       {list('Previous briefs', older)}
-      <Item icon="calendar" title="Calendars" detail={view.calendars.filter(c => c.connected).map(c => GENI_CALENDARS[c.id]).join(' · ') || 'Google and Outlook'}
-        onPress={() => client.push({page: 'calendars'})} />
     </>
   );
 }

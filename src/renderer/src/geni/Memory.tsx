@@ -1,3 +1,4 @@
+import { assistantName } from '@shared/geni-presence'
 import { useState } from 'react'
 import { geniDate } from '@shared/geni'
 import { activeHabits, preferenceArea, preferenceScope, type GeniHabit, type GeniPreference, type PreferenceArea } from '@shared/geni-memory'
@@ -41,11 +42,11 @@ function Teach({ saved, initial }: { saved?: GeniPreference; initial?: string })
     if (await client.change({ op: 'preference', area, text, id: original?.id, version: original?.version })) client.back()
   }
   return <>
-    <Heading>{original ? 'Edit preference' : 'Teach Geni'}</Heading>
+    <Heading>{original ? 'Edit preference' : 'Teach ' + assistantName(state.view)}</Heading>
     <label>Use for<select value={area} onChange={e => choose(e.target.value as PreferenceArea)}>
       {(['all', 'agents', 'meeting'] as const).map(a => <option key={a} value={a}>{preferenceArea(a)}</option>)}
     </select></label>
-    <label>What should Geni remember?<textarea rows={4} value={text} maxLength={240} autoFocus onChange={e => setText(e.target.value)}
+    <label>What should {assistantName(state.view)} remember?<textarea rows={4} value={text} maxLength={240} autoFocus onChange={e => setText(e.target.value)}
       placeholder={area === 'meeting' ? 'Keep replies short and use my first language.' : 'Show blockers first. Group updates by project.'} /></label>
     <small>Relevant preferences go to your connected AI when you ask for help. They cannot grant permissions.</small>
     <button className="primary" disabled={!text.trim() || state.busy} onClick={() => void save()}>Save preference</button>
@@ -61,12 +62,12 @@ export function Memory({ initial, edit }: { initial?: string; edit?: string }) {
   if (edit && !saved) return <p>This preference is no longer available.</p>
   if (initial !== undefined || edit) return <Teach initial={initial} saved={saved} />
   return <>
-    <Heading>What Geni remembers</Heading>
+    <Heading>What {assistantName(view)} remembers</Heading>
     <Toggle title="Learn my habits" checked={m.enabled} disabled={state.busy}
       detail="Learn from your choices on this desktop and linked phones. Pause to stop learning and applying preferences."
       onChange={enabled => void client.change({ op: 'learn', enabled })} />
-    <p className="g-sub">Patterns stay on {view!.host} and expire after 90 days. Geni asks before creating a skill or schedule.</p>
-    <Section title="Preferences" detail={<button className="link" onClick={() => client.push({ page: 'memory', initial: '' })}>Teach Geni</button>}>
+    <p className="g-sub">Patterns stay on {view!.host} and expire after 90 days. {assistantName(view)} asks before creating a skill or schedule.</p>
+    <Section title="Preferences" detail={<button className="link" onClick={() => client.push({ page: 'memory', initial: '' })}>Teach {assistantName(view)}</button>}>
       {!m.notes.length && <p className="g-sub">Try “Remember that I want a single sentence for each decision.”</p>}
       {m.notes.map(n => <div key={n.id} className="g-box">
         <small>{preferenceArea(n.area)}</small><p>{n.text}</p>
@@ -77,7 +78,7 @@ export function Memory({ initial, edit }: { initial?: string; edit?: string }) {
       </div>)}
     </Section>
     <Section title="Habits">
-      {!m.habits.length && <p className="g-sub">When you repeat a check, choose meeting settings or reuse a request, you’ll see what Geni learns here.</p>}
+      {!m.habits.length && <p className="g-sub">When you repeat a check, choose meeting settings or reuse a request, you’ll see what {assistantName(view)} learns here.</p>}
       {m.habits.map(item => <Habit key={item.id} item={item} />)}
     </Section>
     {confirm ? <div className="g-confirm">

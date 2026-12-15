@@ -1,3 +1,4 @@
+import { assistantName, ASSISTANT_PURPOSE, routeLabel, validAssistantName } from '../../../src/shared/geni-presence';
 import { Memory } from './Memory';
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
@@ -6,6 +7,20 @@ import { type GeniPage } from '../../../src/shared/geni-client';
 import { GENI_SKILLS, safeSkillKey } from '../../../src/shared/geni-logic';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Item, Tip, g, useGeni } from './Common';
+
+function AssistantName({current}: {current: string}) {
+  const { s } = useTheme();
+  const { client, state } = useGeni();
+  const [name, setName] = useState(current);
+  const trimmed = name.trim();
+  const valid = validAssistantName(trimmed);
+  return <Card>
+    <Field label="Assistant name" value={name} maxLength={24} onChangeText={setName} autoCorrect={false} />
+    <Text style={s.secondary}>{valid ? ASSISTANT_PURPOSE : 'Start with a letter. Use up to 24 characters.'}</Text>
+    {trimmed !== current && <Button title="Save name" disabled={!valid || state.busy} primary
+      onPress={() => { client.change({ op: 'assistant-name', name: trimmed }); }} />}
+  </Card>;
+}
 
 function Settings() {
   const { client, state, view } = useGeni();
@@ -21,15 +36,16 @@ function Settings() {
   return (
     <>
       <Text accessibilityRole="header" style={s.h2}>Geni settings</Text>
+      {view.assistant && <AssistantName key={view.assistant} current={assistantName(view)} />}
       <Card>
         <Text style={s.title}>{view.host}</Text>
-        <Text style={s.secondary}>{view.connection.name || 'Set up AI'} · {view.connection.available ? view.connection.tools ? 'Connected' : 'Chat only' : 'Offline'}</Text>
+        <Text style={s.secondary}>{routeLabel(view.connection) || 'Set up AI'} · {view.connection.available ? view.connection.tools ? 'Connected' : 'Chat only' : 'Offline'}</Text>
         <Text style={s.meta}>AI suggestions {view.proactive ? 'on' : 'off'}. Change the AI connection, desktop permissions and suggestions on this computer.</Text>
       </Card>
       <Card>
         {!!view.spaces?.length && <Item title="Geni workspaces" detail={view.spaces.find(space => space.current)?.name}
           onPress={() => client.push({page: 'spaces'})} />}
-        {view.memory && <Item title="What Geni remembers" detail={view.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'}
+        {view.memory && <Item title={'What ' + assistantName(view) + ' remembers'} detail={view.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'}
           onPress={() => client.push({page: 'memory'})} />}
         <Item title="My skills" divider icon="slash" detail="Save and edit shortcuts" onPress={() => client.push({page: 'skills'})} />
         <Item title="Usage & reserve" icon="usage" divider detail={'Keep ' + view.reserve + '% available'} onPress={() => client.push({page: 'usage'})} />

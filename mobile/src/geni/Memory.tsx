@@ -1,3 +1,4 @@
+import { assistantName } from '../../../src/shared/geni-presence';
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 import { geniDate } from '../../../src/shared/geni';
@@ -39,9 +40,9 @@ function Teach({initial, saved}: {initial?: string; saved?: GeniPreference}) {
     if (await client.change({op: 'preference', text, area, id: original?.id, version: original?.version})) client.back();
   };
   return <>
-    <Text style={s.h2}>{original ? 'Edit preference' : 'Teach Geni'}</Text>
+    <Text style={s.h2}>{original ? 'Edit preference' : 'Teach ' + assistantName(state.view)}</Text>
     <SwitchBar<PreferenceArea> value={area} options={[['all','Everywhere'], ['agents','Agents'], ['meeting','Meetings']]} onSelect={choose} />
-    <Field label="What should Geni remember?" multiline maxLength={240} value={text}
+    <Field label={'What should ' + assistantName(state.view) + ' remember?'} multiline maxLength={240} value={text}
       placeholder="Keep replies short and show blockers first." onChangeText={change} />
     <Text style={s.secondary}>Relevant preferences go to your connected AI when you ask for help. They cannot grant permissions.</Text>
     <Button primary title="Save preference" disabled={!text.trim() || state.busy} onPress={submit} />
@@ -58,7 +59,7 @@ export function Memory({initial, edit}: {initial?: string; edit?: string}) {
   if (edit && !saved) return <Tip>This preference is no longer available.</Tip>;
   if (initial !== undefined || edit) return <Teach saved={saved} initial={initial} />;
   return <>
-    <Text style={s.h2}>What Geni remembers</Text>
+    <Text style={s.h2}>What {assistantName(view)} remembers</Text>
     <Card>
       <Text style={s.title}>{m.enabled ? 'Learning on' : 'Learning paused'}</Text>
       <Text style={s.secondary}>Patterns stay on {view.host} for up to 90 days. Pausing stops learning and applying preferences.</Text>
@@ -67,7 +68,7 @@ export function Memory({initial, edit}: {initial?: string; edit?: string}) {
     </Card>
     <View style={g.row}>
       <Text style={[s.title, s.grow]}>Preferences</Text>
-      <Chip active label="Teach Geni" icon="plus" onPress={() => client.push({page: 'memory', initial: ''})} />
+      <Chip active label={'Teach ' + assistantName(view)} icon="plus" onPress={() => client.push({page: 'memory', initial: ''})} />
     </View>
     {!m.notes.length && <Tip>Try “Remember that I want one sentence for each decision.”</Tip>}
     {m.notes.map(n => <Card key={n.id}>

@@ -279,12 +279,13 @@ export class ClaudeProvider implements LLMProvider {
    * Streams the answer. With tools, the model may call them first: each round's content (its thinking included)
    * goes back with the tool results, and on the last allowed round tools are switched off so it has to answer.
    */
-  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage }: StreamOptions): Promise<void> {
+  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage, onModel }: StreamOptions): Promise<void> {
     const settings = getSettings().claude
     const lane = settings.lanes[input.lane]
     if (input.fixedModel && !this.own(input.model)) throw new Error('The selected Claude API model is no longer available. Choose another model in Settings.')
     // The agent's own model for deep answers, when it's one of Claude's.
     const model = this.own(input.model) ? input.model : lane.model
+    onModel?.(model)
     // Which efforts each model takes: listed before the first request (a model that takes none fails with one), a few
     // seconds at most.
     if (!this.models.length && Date.now() - this.modelsAskedAt > MODELS_RETRY_MS) {

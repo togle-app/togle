@@ -1,3 +1,4 @@
+import { stageLabels, validAssistantName, workLabels } from './geni-presence'
 import { isAgentLogin } from './agent-account'
 import type { GeniResponse } from './geni'
 import { isUsage } from './phone-report'
@@ -29,7 +30,11 @@ function proposal(p: Row): boolean {
   }
   return false
 }
+const work = (w: Row) => typeof w.kind === 'string' && Object.prototype.hasOwnProperty.call(workLabels, w.kind) &&
+  (w.stage === undefined || typeof w.stage === 'string' && Object.prototype.hasOwnProperty.call(stageLabels, w.stage)) &&
+  num(w.at) && opt(w, 'model connection')
 const chat = (m: Row) => fields(m, 'id text') && (m.role === 'assistant' || m.role === 'user') && num(m.at) &&
+  (m.author === undefined || validAssistantName(m.author)) && (m.work === undefined || row(m.work) && work(m.work)) &&
   (m.progress === undefined || row(m.progress) && str(m.progress.query) && opt(m.progress, 'session') && num(m.progress.total) &&
     list(m.progress.rows, r => fields(r, 'version text'))) &&
   (m.sources === undefined || strings(m.sources)) && (m.proposals === undefined || list(m.proposals, proposal))
@@ -55,11 +60,18 @@ function snapshot(data: Row): boolean {
       (data.spaces !== undefined && (!list(data.spaces, s => fields(s, 'id name status') && num(s.count) &&
         (s.current === undefined || bool(s.current)))))) return false
   try { new Intl.DateTimeFormat('en', { timeZone: String(data.zone) }) } catch { return false }
+  if (data.assistant !== undefined && !validAssistantName(data.assistant)) return false
+  const presence = data.presence
+  if (presence !== undefined && (!row(presence) || !list(presence.active, work) ||
+      typeof presence.suggestions !== 'string' || !['off', 'ready', 'limited', 'unavailable', 'quiet'].includes(presence.suggestions) ||
+      (presence.lastCheck !== undefined && !num(presence.lastCheck)) ||
+      (presence.latest !== undefined && (!row(presence.latest) || !work(presence.latest) || !num(presence.latest.ended) ||
+        typeof presence.latest.outcome !== 'string' || !['completed', 'failed', 'stopped'].includes(presence.latest.outcome))))) return false
   const c = data.connection
-  if (!row(c) || !str(c.name) || !bool(c.available) || !bool(c.tools) || !row(c.tokens) || !num(c.tokens.input) ||
+  if (!row(c) || !str(c.name) || !opt(c, 'model') || !bool(c.available) || !bool(c.tools) || !row(c.tokens) || !num(c.tokens.input) ||
       !num(c.tokens.output) || !num(c.tokens.cached) || !num(c.tokens.requests) ||
       !isUsage({ readings: [], limits: c.windows })) return false
-  if (c.routes !== undefined && (!row(c.routes) || !Object.values(c.routes).every(r => row(r) && str(r.name) &&
+  if (c.routes !== undefined && (!row(c.routes) || !Object.values(c.routes).every(r => row(r) && str(r.name) && opt(r, 'model') &&
       bool(r.available) && isUsage({ readings: [], limits: r.windows })))) return false
   return list(data.sessions, s => fields(s, 'id version key host device runner agent project title state status line') &&
     bool(s.online) && num(s.at) && list(s.requests, q => fields(q, 'id kind text') && opt(q, 'folder danger') &&

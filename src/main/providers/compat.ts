@@ -163,8 +163,9 @@ export class CompatProvider implements LLMProvider {
    * Streams the answer. With tools, the model may call them first: their results go back in the next request,
    * and on the last allowed round it's told to answer instead.
    */
-  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage }: StreamOptions): Promise<void> {
+  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage, onModel }: StreamOptions): Promise<void> {
     const { baseUrl } = this.config(), model = input.model || this.config().model
+    onModel?.(model)
     if (!model) throw new Error('Pick a model first, in Settings.')
     const where = `${baseUrl} ${model}`
     // Said as Train says it when a model has no tools at all: one message, whichever finds out first.

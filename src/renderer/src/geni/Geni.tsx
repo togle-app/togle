@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { geniDate } from '@shared/geni'
 import { noticeCount, otherNotices } from '@shared/geni-client'
+import { assistantName } from '@shared/geni-presence'
 import { upcoming } from '@shared/geni-logic'
 import { Icon } from '../Icon'
 import { GeniMark, ToolButton } from './Common'
@@ -11,15 +12,17 @@ const loadPanel = () => import('./Panel')
 const prepare = () => { void loadPanel().catch(() => {}) }
 
 export function GeniButton() {
-  const { open, toggle, status, view, call, nav, state } = useGeni()
+  const { open, toggle, status, view, call, nav, state, now } = useGeni()
   const count = call.listening ? 0 : noticeCount(view) + otherNotices(view)
   const display = state.offline ? 'offline' : status
+  const ask = 'Ask ' + assistantName(view)
   return <>
     {!!call.recordingSince && <button className="g-rec-indicator" onClick={nav.showLive} title="Return to live recording">
       <Icon name="record" size={12} />Recording</button>}
-    {!open && <button className="g-trigger" aria-expanded={false} aria-controls="geni-panel" aria-label="Ask Geni" title={'Ask Geni · ' + display}
+    {!open && <button className="g-trigger" aria-expanded={false} aria-controls="geni-panel" aria-label={ask} data-state={display}
+      title={now ? ask + ' · ' + now.status + ' · ' + now.context : ask + ' · ' + display}
       onPointerEnter={prepare} onFocus={prepare} onClick={toggle}>
-      <GeniMark state={display} /><span>Ask Geni</span>
+      <GeniMark state={display} /><span>{ask}</span>
       {count > 0 && display === 'online' && <span className="g-count" aria-label={count + ' to review'}>{count > 9 ? '9+' : count}</span>}
     </button>}
   </>
@@ -49,7 +52,7 @@ export function MeetingPlan() {
 /** The status indicator and meeting controls work immediately. Load the
  * review screens on first use and keep them mounted to preserve drafts. */
 export function GeniPanel() {
-  const { open, setOpen } = useGeni()
+  const { open, setOpen, view } = useGeni()
   const [Panel, ready] = useState<typeof import('./Panel').Panel>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -63,9 +66,9 @@ export function GeniPanel() {
   }, [open, Panel])
   if (Panel) return <Panel />
   if (!open) return null
-  return <aside className="g-panel" aria-label="Ask Geni" id="geni-panel" aria-busy={!failed}>
+  return <aside className="g-panel" aria-label={'Ask ' + assistantName(view)} id="geni-panel" aria-busy={!failed}>
     <header className="g-head">
-      <b className="g-grow">Geni</b>
+      <b className="g-grow">Ask {assistantName(view)}</b>
       <ToolButton title="Close Geni" icon="close" onClick={() => setOpen(false)} />
     </header>
     <div className="g-scroll" role="status">{failed ? 'Geni couldn’t open. Restart Togle to try again.' : 'Opening Geni…'}</div>

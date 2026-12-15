@@ -2,11 +2,28 @@
 
 Open **Ask Geni** in the desktop title bar. Use **Manage agents** to decide what needs your attention across computers, or **Meeting help** to prepare and follow a call. Your existing To-do, Agents and Meetings screens still work independently. A count on the closed button shows new findings and waiting requests. During meetings the count stays quiet.
 
+## Know who's working
+
+Geni is your personal assistant. It tracks shared agents, explains what needs a decision, and helps prepare and follow meetings. Workers keep their own sign-ins and sessions. In the wrench menu, edit **Assistant name** and save it. The name belongs to this workspace and manager account. It follows that assistant to the phone. A reviewed message or delegation tells the worker who sent it on your behalf.
+
+The header shows the desktop, model and current activity. **Activity** shows what’s running, the last completed, stopped or failed request in this desktop session, delegated tasks, upcoming calls and action history. Check the **AI** section in Activity for the connection and model assigned to chat, replies and recaps, screenshots and optional AI suggestions.
+
+| What you see | What it means |
+| --- | --- |
+| AI idle · Local alerts on | Togle checks shared activity locally. No AI request is running. |
+| Watching for changes | You enabled AI suggestions. The desktop can request a check when relevant work changes and usage permits. |
+| Reading agent updates | The assistant is reading existing evidence. The workers stay undisturbed. |
+| Comparing agent progress | The assistant is using your selected AI to interpret those results. |
+| Local · No AI call | Togle answered without a model. |
+| Paused | The header still shows the configured model. Resume when you want monitoring to continue. |
+
+Try “Who are you?”, “What are you doing right now?” or “Which model are you using?” Togle answers these questions locally. While idle, the header shows the configured model. During a request, Togle reports the model selected by the provider adapter, which can change when conserving usage. Each new answer keeps its own model label. Private meeting activity stays on the desktop.
+
 ## Try it with two agents
 
 1. In Togle, connect your AI plan or an API model in Settings. Geni uses the models configured on this desktop. Each agent continues using its own sign-in and permissions. A text-only model can answer questions. Choose a model with tool support to propose changes.
 2. In **Manage agents**, choose **Get updates** or type `/updates Claude`. Togle reads shared status and recent replies without asking a worker to respond, marking a chat read or making a model request. The latest report follows changed sessions while open. For more than 24 matches, use **View all matches** to browse the rest. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
-3. Ask “Which decision is holding up the release?” or “What can wait until tomorrow?” Open a source to see the original conversation in Agents. Compare suspected duplicates and keep both or review a stop. The same question from several sessions can be answered once for the recipients you choose. Permission requests stay separate.
+3. Ask “Get updates from Codex and tell me what to do next.” Geni can compare recent evidence from up to eight sessions with the last matching saved update, when one exists. It sends that context and your request to the selected model. Ask for a follow-up in the same message to review a proposed action. Open a source to see the original conversation in Agents. Compare suspected duplicates and keep both or review a stop. The same question from several sessions can be answered once for the recipients you choose. Permission requests stay separate.
 4. Ask “Tell the tests agent to prioritize the login regression.” Review the recipient, computer and proposed text. Sending adds the message to the original session. It may be queued if the agent is busy. **Activity** links back to the session. A changed request, session or destination can require a fresh review.
 
 Geni can read context and propose actions. Changes require your review or an approved schedule. Some actions open an existing Togle or Studio control to finish, including native permission prompts, sign-in and terminal interaction. A Geni grant of YOLO expires when the turn ends or after ten minutes. An existing manual grant remains yours to manage.
@@ -40,6 +57,8 @@ Togle uses account details the agent reports to compare sign-ins. **Verified sig
 ## Suggestions, workers and cost
 
 The wrench stays in Geni's header. Local checks use pending requests, overlapping work, deadlines, available reports and account limits. **AI suggestions** is optional. It lets Geni send a short summary of changed work to the background model to prioritize decisions. It skips unchanged evidence, active calls and known budget limits. Geni spaces these checks at least ten minutes apart during normal use and can reuse the last suggestion after reopening with the same connection. Interactive questions, automatic meeting replies and delegated work can each consume tokens.
+
+When a plan runs low and another approved worker has a recent reading with room to spare, choose **Review delegation**. Select the sessions and check the target computer and timing. A linked release meeting can also offer a one-time check 15 minutes before it starts. Both choices open a review. Only confirming the review sends or schedules the request.
 
 In **Worker access**, choose the agent, device and work folder. For a remote device, enable starting tasks in the desired shared folder on its host. Use the same **Shared project label** only for folders containing the same work. **Account name** is a display label. Verified matches count once across devices. For other matches, use **Shares usage with** only when the profiles are billed together. Select Geni there if the worker shares the manager’s allowance. Review **Confirm sign-in and save** before allowing automatic selection or company inbox checks.
 
@@ -111,7 +130,7 @@ Sign in using the system browser. Togle uses a temporary local callback port. **
 
 ## Data and verification
 
-Geni saves its account bindings, settings, conversations, learning records, preparation, skills, job history and review receipts in the desktop's encrypted app storage. Use **Clear this chat** in settings to clear a saved conversation. The connection chosen for a request can receive relevant session information, tool results, meeting excerpts and any selected image. The manager does not need the worker's own sign-in. Review the permissions and retention settings of each provider and worker, especially for workplace data.
+Geni saves its account bindings, assistant names, settings, conversations, learning records, preparation, skills, job history and review receipts in the desktop's encrypted app storage. Use **Clear this chat** in settings to clear a saved conversation. The connection chosen for a request can receive relevant session information, tool results, meeting excerpts and any selected image. The manager does not need the worker's own sign-in. Review the permissions and retention settings of each provider and worker, especially for workplace data.
 
 For development, run `npm run typecheck`, `npm test`, `npm run test:geni:ui` and `npm run test:give` from the desktop checkout. For the phone, run `npm --prefix mobile run typecheck`, `npm --prefix mobile run lint` and `npm --prefix mobile test -- --runInBand`. Tests use isolated accounts, provider responses and device fixtures. The desktop flow uses the built renderer. The Give test runs the real bridge and agent runner against a local model fixture and a stand-in worker. Calendar sign-in, OS capture permissions and physical device audio need separate testing in the target environment.
 

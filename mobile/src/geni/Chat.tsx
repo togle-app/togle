@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { assistantName, workModel } from '../../../src/shared/geni-presence';
 import { GENI_TEXT_LIMIT, geniShort, type GeniMessage, type GeniProposal } from '../../../src/shared/geni';
 import { shortcutItems } from '../../../src/shared/geni-client';
 import { progressRows } from '../../../src/shared/geni-logic';
@@ -29,7 +30,10 @@ function Message({ message }: { message: GeniMessage }) {
     <Card>
       <View style={g.row}>
         <Icon name="sparkle" color={colors.accent} size={18} />
-        <Text style={[s.title, s.grow]}>Geni</Text>
+        <View style={g.leading}>
+          <Text style={s.title}>{message.author || 'Geni'}</Text>
+          {message.work && <Text style={s.meta}>{workModel(message.work)}</Text>}
+        </View>
         <Copy text={message.text} />
       </View>
       {report ? <>
@@ -72,7 +76,7 @@ export function Chat() {
           </View>
           <View style={g.row}>
             <ActivityIndicator color={colors.accent} />
-            <Text style={s.secondary} accessibilityLiveRegion="polite">Geni is working…</Text>
+            <Text style={s.secondary} accessibilityLiveRegion="polite">{assistantName(state.view)} is working…</Text>
           </View>
         </>
       )}
@@ -83,7 +87,8 @@ export function Chat() {
 export function Composer() {
   const { client, state } = useGeni();
   const { s, colors } = useTheme();
-  const gutter = useGutter();
+  const gutter = Math.max(14, useGutter());
+  const { width, fontScale } = useWindowDimensions();
   const field = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [list, setList] = useState(false);
   const text = state.draft;
@@ -96,9 +101,12 @@ export function Composer() {
     Keyboard.dismiss();
     client.run(value);
   };
-  const hint = state.mode === 'agents' ? 'Ask about your agents…' : state.event ? 'Ask about this meeting…' : 'Prepare or schedule a meeting…';
+  const name = assistantName(state.view);
+  const narrow = width / fontScale < 365;
+  const hint = state.mode === 'agents' ? (narrow || name.length > 7 ? 'Ask ' + name : 'Ask ' + name + ' or type / for skills') :
+    state.event ? 'Ask about this meeting…' : narrow ? 'Plan a meeting…' : 'Prepare or schedule a meeting…';
   return (
-    <View style={[styles.dock, {paddingHorizontal: gutter, backgroundColor: colors.surface, borderColor: colors.line}]}>
+    <View style={[styles.dock, {paddingHorizontal: gutter, backgroundColor: colors.surface}]}>
       {show && (
         <ScrollView style={styles.skills} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
           {items.map(item => (
@@ -114,16 +122,18 @@ export function Composer() {
           {!items.length && <Item title="Create skill" detail={text} icon="plus" onPress={() => submit('/create ' + text.slice(1))} />}
         </ScrollView>
       )}
-      <View style={[styles.entry, {backgroundColor: colors.bg, borderColor: colors.line}]}>
-        <Glyph label={show ? 'Close skills' : 'Choose skill'} icon={show ? 'close' : 'slash'} active={show} onPress={() => {
-          if (searching) client.setDraft('');
-          setList(!show);
-        }} />
-        <TextInput multiline accessibilityLabel="Ask Geni a question" placeholder={hint} placeholderTextColor={colors.muted}
+      <View style={[styles.entry, {backgroundColor: colors.surface, borderColor: colors.line}]}>
+        <View style={[styles.skill, {borderColor: colors.line}]}>
+          <Glyph label={show ? 'Close skills' : 'Choose skill'} icon={show ? 'close' : 'slash'} active={show} onPress={() => {
+            if (searching) client.setDraft('');
+            setList(!show);
+          }} />
+        </View>
+        <TextInput multiline accessibilityLabel={'Ask ' + name + ' a question'} placeholder={hint} placeholderTextColor={colors.muted}
           ref={field} style={[s.text, s.grow, styles.input]} maxLength={GENI_TEXT_LIMIT} value={text}
           onChangeText={value => { setList(false); client.setDraft(value); }} />
-        {state.pending ? <Glyph label="Stop Geni’s answer" icon="stop" onPress={client.stop} /> :
-          <Pressable accessibilityLabel="Send to Geni" accessibilityRole="button"
+        {state.pending ? <Glyph label={'Stop ' + name + '’s answer'} icon="stop" onPress={client.stop} /> :
+          <Pressable accessibilityLabel={'Send to ' + name} accessibilityRole="button"
             accessibilityState={{disabled}} disabled={disabled} onPress={() => submit(text)}
             style={[styles.send, {backgroundColor: disabled ? colors.line : colors.accent}]}>
             <Icon name="arrowUp" color={disabled ? colors.muted : colors.surface} />
@@ -135,9 +145,10 @@ export function Composer() {
 
 const styles = StyleSheet.create({
   mine: { alignSelf: 'flex-end', maxWidth: '90%', borderRadius: 15, borderBottomRightRadius: 5, paddingVertical: 10, paddingHorizontal: 14 },
-  dock: { borderTopWidth: 1, paddingVertical: 10 },
+  dock: { paddingVertical: 10 },
+  skill: { borderWidth: 1, borderRadius: 11, width: 40, height: 40, alignItems: 'center', justifyContent: 'center', margin: 2 },
   skills: { maxHeight: 220, marginBottom: 6 },
-  entry: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, padding: 3, borderRadius: 20, borderWidth: 1 },
-  input: { minHeight: 44, paddingVertical: 11, maxHeight: 135 },
-  send: { width: 42, height: 42, margin: 1, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  entry: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, padding: 3, borderRadius: 14, borderWidth: 1 },
+  input: { minHeight: 44, fontSize: 15, paddingVertical: 11, maxHeight: 135 },
+  send: { width: 40, height: 40, margin: 2, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
 });

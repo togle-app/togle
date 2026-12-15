@@ -1,57 +1,94 @@
+import { ASSISTANT_PURPOSE, ASSISTANT_ROLE, assistantName, assistantStatus, jobRoutes, latestWorkLabel, routeLabel, workAction, workModel } from '../../../src/shared/geni-presence';
 import { Routine } from './Memory';
 import React, { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   GENI_SOURCE_LIMIT, geniDate, geniTarget, geniTaskName, type GeniDecision,
   type GeniEvidence, type GeniInsight, type GeniRequestItem, type GeniSession, type GeniTodo,
 } from '../../../src/shared/geni';
 import { agentScope, type GeniPage } from '../../../src/shared/geni-client';
-import { matchesSession, questionKey } from '../../../src/shared/geni-logic';
+import { beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '../../../src/shared/geni-logic';
 import { commonReview, type GeniNative } from '../../../src/shared/geni-review';
+import { Icon } from '../icons';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Glyph, Item, Links, Tip, useGeni, g } from './Common';
 
+const styles = StyleSheet.create({
+  section: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6, gap: 3 },
+  links: { justifyContent: 'space-between' },
+  action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  actions: { flexDirection: 'row', alignItems: 'stretch', gap: 6 },
+  shortcut: { flexGrow: 1, flexShrink: 1, borderRadius: 11, borderWidth: 1, paddingHorizontal: 4,
+    minHeight: 44, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 4 },
+  center: { flexShrink: 1, textAlign: 'center' },
+});
+
 function Insight({ item }: { item: GeniInsight }) {
   const { s, colors } = useTheme();
-  const { client, view, state } = useGeni();
+  const { client, view, state, open } = useGeni();
   const { kind, sources } = item;
+  const later = beforeReleaseMeeting(view, item);
   const session = view.sessions.find(row => row.id === sources[0]);
-  const label = item.run ? 'View report' : item.job ? 'View schedule' : kind === 'duplicate' ? 'Compare sessions' :
-    kind === 'capacity' ? 'Check usage' : kind === 'question' ? 'Answer together' : kind === 'meeting' ? 'Prepare' :
-    item.proposal?.kind === 'call' ? 'Review check' : session?.requests.length ? 'Review request' : 'Review session';
+  const label = insightAction(item, session);
   return (
-    <Card>
+    <View style={[styles.section, {borderColor: colors.line}]}>
       <View style={g.row}>
-        <Text style={[s.section, s.grow, {color: item.priority <= 2 ? colors.wait : colors.accent}]}>
-          {item.priority <= 2 ? 'Needs attention' : kind === 'result' ? 'Agent report' : 'Suggested next step'}
-        </Text>
+        <Text style={[s.title, s.grow]}>{item.title}</Text>
         <Glyph label={kind === 'duplicate' ? 'Keep both' : 'Dismiss suggestion'} icon="close" disabled={state.busy}
           onPress={() => { client.change({ op: 'dismiss', id: item.id }); }} />
       </View>
-      <Text style={s.device}>{item.title}</Text>
       <Text style={s.text}>{item.detail}</Text>
-      {!!sources.length && <Links ids={sources.slice(0, 2)} />}
-      <View style={g.wrap}>
-        <Chip label={label} active onPress={() => client.insight(item)} />
-        {item.event && kind !== 'meeting' && <Chip label="Meeting brief" onPress={() => client.meeting(item.event)} />}
+      <View style={[g.wrap, styles.links]}>
+        {sources.slice(0, 2).map(id => {
+          const row = view.sessions.find(r => r.id === id);
+          return row ? <Pressable key={id} accessibilityRole="button" accessibilityLabel={'Open ' + row.title}
+            style={styles.action} onPress={() => open(row)}>
+            <Text style={[s.label, styles.center, {color:colors.muted}]} numberOfLines={2}>{row.title}</Text>
+            <Icon name="right" size={13} color={colors.muted} />
+          </Pressable> : null;
+        })}
+        <Button link title={label} onPress={() => client.insight(item)} />
+        {later && <Button link title={later.label} onPress={() => client.review({ kind: 'call', call: later.call })} />}
+        {item.event && kind !== 'meeting' && <Button link title="Meeting brief" onPress={() => client.meeting(item.event)} />}
       </View>
-    </Card>
+    </View>
   );
 }
 
 export function AgentHome() {
   const { client, view, state } = useGeni();
-  const { s } = useTheme();
+  const { s, colors } = useTheme();
   const { working, waiting, devices } = agentScope(view);
-  const [first, ...other] = view.insights;
+  const featured = view.insights.slice(0, 3);
+  const remaining = view.insights.length - featured.length;
   const catchUp = view.catchUp;
   const updates = catchUp && view.sessions.filter(row => row.at > catchUp.from && row.at <= catchUp.to);
   const scheduled = view.schedules.filter(job => !job.finished && !job.paused).length;
+  const shortcuts = [
+    ['Delegate', 'plus', () => { client.run('/delegate'); }],
+    ['Agent calls', 'clock', () => client.push({page: 'calls'})],
+    ['Usage', 'usage', () => client.push({page: 'usage'})],
+  ] as const;
   return (
     <>
-      <Item title={working + ' working  ·  ' + waiting + ' waiting'} label="View sessions"
-        detail={devices + (devices === 1 ? ' device' : ' devices') + ' online'} icon="agents"
-        onPress={() => client.push({page: 'sessions'})} />
+      <View style={g.tight}>
+        <View style={g.row}>
+          <Pressable style={[styles.action, s.grow]} accessibilityRole="button" accessibilityLabel="View sessions"
+            onPress={() => client.push({page: 'sessions'})}>
+            <Text style={s.meta}>{devices}{'\u00a0'}device{devices !== 1 && 's'} · {working}{'\u00a0'}working · {waiting}{'\u00a0'}waiting</Text>
+          </Pressable>
+          <Button title="Get updates" link disabled={!!state.pending || !view.sessions.length}
+            onPress={() => { client.run('/updates'); }} />
+        </View>
+        <View style={styles.actions}>
+          {shortcuts.map(([label, icon, action]) => <Pressable key={label} onPress={action}
+            accessibilityRole="button" accessibilityLabel={label}
+            style={({pressed}) => [styles.shortcut, {borderColor: colors.line, backgroundColor: pressed ? colors.tint : colors.surface}]}>
+            <Icon name={icon} size={14} color={colors.muted} />
+            <Text style={[s.label, styles.center]}>{label}{label === 'Agent calls' && scheduled ? ' · ' + scheduled : ''}</Text>
+          </Pressable>)}
+        </View>
+      </View>
       {!!updates?.length && <Card tint>
         <View style={g.row}>
           <Text style={[s.title, s.grow]}>Changed while paused</Text>
@@ -59,32 +96,16 @@ export function AgentHome() {
         </View>
         <Links ids={updates.map(row => row.id)} />
       </Card>}
-      {first ? (
-        <>
-          <Insight item={first} />
-          {!!other.length && <Button title={other.length + ' more to review'} onPress={() => client.push({page: 'decisions'})} />}
-        </>
-      ) : !state.messages.length && !state.pending && (
-        <Card>
-          <Text style={s.device}>{view.sessions.length ? 'Nothing needs a decision' : 'Keep your agents in sync'}</Text>
-          <Text style={s.secondary}>{view.sessions.length ?
-            'I’ll flag blockers, duplicate work and low allowances as sessions change.' :
-            'Start a task or open a session in Agents. I’ll watch for decisions and help you share the work.'}</Text>
-        </Card>
+      {featured.map(item => <Insight key={item.id} item={item} />)}
+      {remaining > 0 && <Button title={remaining + ' more to review'} onPress={() => client.push({page: 'decisions'})} />}
+      {!featured.length && !state.messages.length && !state.pending && (
+        <View style={[styles.section, {borderColor:colors.line}]}>
+          <Text style={s.title}>I’m {assistantName(view)}, your personal assistant.</Text>
+          <Text style={s.text}>{ASSISTANT_PURPOSE}</Text>
+          {!!view.sessions.length && <Button title="What needs my attention?" link onPress={() => { client.run('What needs my attention across my agents?'); }} />}
+        </View>
       )}
       <Routine />
-      <View style={g.wrap}>
-        <Chip label="Get updates" icon="refresh" disabled={!!state.pending || !view.sessions.length}
-          onPress={() => { client.run('/updates'); }} />
-        <Chip label="Delegate" icon="agents" onPress={() => { client.run('/delegate'); }} />
-        <Chip label="Usage" icon="usage" onPress={() => client.push({page: 'usage'})} />
-      </View>
-      <Card>
-        <Item title="Agent calls" icon="calendar" detail={scheduled ? scheduled + ' scheduled' : 'Set up a check or review results'}
-          onPress={() => client.push({page: 'calls'})} />
-        <Item divider title="Activity" icon="history" detail={view.activity[0]?.label}
-          onPress={() => client.push({page: 'activity'})} />
-      </Card>
     </>
   );
 }
@@ -92,10 +113,31 @@ export function AgentHome() {
 function Activity() {
   const { s } = useTheme();
   const { view, client, open } = useGeni();
+  const {detail, active, latest, running, waiting, next, monitor} = assistantStatus(view);
   return (
     <>
+      <Text style={s.h2}>{assistantName(view)} · {ASSISTANT_ROLE}</Text>
+      <Text style={s.text}>{ASSISTANT_PURPOSE} You decide what I send or change.</Text>
+      <Card>
+        <Text style={s.section}>Right now</Text>
+        {!active.length && <Text style={s.title}>{detail}</Text>}
+        {active.map((work, i) => <Text key={i} style={s.text}>{workAction(work)} · {workModel(work)}</Text>)}
+        {latest && <Text style={s.secondary}>{latestWorkLabel(latest)} · {workModel(latest)} · {geniDate(latest.ended, view.zone)}</Text>}
+        <Item title={monitor} icon="sparkle" onPress={client.settings}
+          detail={view.presence?.lastCheck ? 'Last AI check · ' + geniDate(view.presence.lastCheck, view.zone) : 'AI suggestions are managed on ' + view.host} />
+        {[...waiting, ...running].map(r => <Item key={r.id} title={r.title} detail={r.agent + ' · ' + r.host + ' · ' + r.status}
+          onPress={() => client.push({ page: 'report', id: r.id })} />)}
+        {next && <Item title="Next agent call" detail={geniDate(next.due, view.zone)} icon="clock" onPress={() => client.push({page: 'calls'})} />}
+      </Card>
+      <Text style={s.section}>AI on {view.host}</Text>
+      <Card>
+        {jobRoutes(view.connection).map(([label, route]) => <View key={label} style={g.tight}>
+          <Text style={s.meta}>{label}</Text>
+          <Text style={s.text}>{routeLabel(route)}{!route.available && ' · Offline'}</Text>
+        </View>)}
+      </Card>
       <Text style={s.h2}>Activity</Text>
-      {!view.activity.length && <Tip>Geni’s actions and skipped calls will appear here.</Tip>}
+      {!view.activity.length && <Tip>{assistantName(view)}’s actions and skipped calls will appear here.</Tip>}
       {view.activity.map(item => {
         const session = view.sessions.find(row => row.id === item.session);
         return <Card key={item.id}>
@@ -276,7 +318,7 @@ function Decision({ decision: d, epoch }: { decision: GeniDecision; epoch: strin
         {d.action === 'choose' && <Text style={s.title}>{request?.choices?.[d.choice]}</Text>}
         {d.action === 'send' && !!d.quote && <Tip>{d.quote}</Tip>}
         {'text' in d && <Field label={d.action === 'reply' ? 'Your answer' : 'Message'} multiline value={text} onChangeText={edit} />}
-        {d.action === 'send' && <Text style={s.meta}>Sent as Geni on your behalf. The agent may queue it until the current turn ends.</Text>}
+        {d.action === 'send' && <Text style={s.meta}>{assistantName(view)} will send this on your behalf. The agent may queue it until the current turn ends.</Text>}
         {d.action === 'stop' && (
           <>
             <Evidence session={session} />
@@ -287,7 +329,7 @@ function Decision({ decision: d, epoch }: { decision: GeniDecision; epoch: strin
           <>
             <Tip warn>The agent can run commands and change files without asking, including pending actions. Changes may be irreversible.</Tip>
             {session.requests.filter(row => row.kind !== 'question').map(row => <RequestText key={row.id} item={row} />)}
-            <Text style={s.secondary}>Automatic approval ends with this turn, after 10 minutes, or when you pause Geni.</Text>
+            <Text style={s.secondary}>Automatic approval ends with this turn, after 10 minutes, or when you pause {assistantName(view)}.</Text>
           </>
         )}
       </Card>

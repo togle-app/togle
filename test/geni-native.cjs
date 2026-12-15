@@ -18,7 +18,7 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     let body = ''
     for await (const chunk of req) body += chunk
     const input = JSON.parse(body)
-    const manager = input.messages.some(m => String(m.content).includes('You are Geni'))
+    const manager = input.messages.some(m => m.role === 'system' && String(m.content).includes('personal assistant in Togle'))
     const proposing = manager && input.messages.at(-1).role === 'user' &&
       String(input.messages.at(-1).content).includes('Tell the agent about Wednesday')
     const delta = proposing ? { tool_calls: [{ index: 0, id: 'proposal', function: {
@@ -46,6 +46,11 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     const start = await snapshot()
     assert.equal(start.connection.available, true, start.note)
     assert.equal(start.connection.tools, true)
+    assert.equal(start.connection.model, 'test-deep')
+    for (const lane of ['quick', 'vision', 'background']) assert.equal(start.connection.routes[lane].model, 'test-' + lane)
+    const identity = await ask('What model are you using?')
+    assert.equal(identity.work.kind, 'local')
+    assert.match(identity.text, /test-vision/)
     assert.ok(start.sessions.find(s => s.id === target.key)?.send)
     assert.throws(() => invoke('geni:query', { op: 'snapshot' }), /main Togle window/)
     const before = await said(target.key)
@@ -55,6 +60,8 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     const reply = await ask('Tell the agent about Wednesday', { session: target.key })
     assert.equal(posts.length, 2)
     assert.equal(posts[0].model, 'test-deep')
+    assert.equal(reply.work.model, posts[0].model)
+    assert.equal((await snapshot()).presence.latest.model, posts[0].model)
     assert.ok(posts[0].tools.some(t => t.function.name === 'session_send'))
     assert.deepEqual(await said(target.key), before)
     const decision = reply.proposals[0].decision
@@ -79,6 +86,8 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     const answer = await ask('Suggest a reply.', { mode: 'meeting', live: live.id, event, intent: 'reply', turn: current.transcript.at(-1).id })
     assert.equal(answer.text, 'Private test response.')
     assert.equal(posts.at(-1).model, 'test-quick')
+    assert.equal(answer.work.model, posts.at(-1).model)
+    assert.equal((await snapshot()).presence.latest.kind, 'reply')
     assert.match(JSON.stringify(posts.at(-1).messages), /Is Wednesday available/)
     assert.deepEqual(await dispatch({ op: 'history', event }), [])
     await invoke('session:listening', false)
@@ -106,9 +115,12 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     const create = async (name, source) => (await submit({ op: 'space-save', revision: (await snapshot()).setup.revision,
       name, source, members: [] })).id
     const company = await create('Company', connection.id)
+    await submit({ op: 'assistant-name', name: 'Mira' })
     const preference = 'Put the marigold report first'
     await submit({ op: 'preference', area: 'agents', text: preference })
-    await ask('Prepare my operations brief')
+    const brief = await ask('Prepare my operations brief')
+    assert.equal(brief.author, 'Mira')
+    assert.equal(brief.work.model, (await snapshot()).connection.model)
     assert.equal(posts.at(-1).model, 'test-deep')
     assert.match(JSON.stringify(posts.at(-1).messages), /marigold report/)
     assert.equal(fs.readFileSync(path.join(profile, 'geni-' + company + '.bin')).includes(Buffer.from(preference)), false)
@@ -118,11 +130,14 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     assert.notEqual((await snapshot()).context, companyContext)
     assert.deepEqual((await snapshot()).memory.notes, [])
     await assert.rejects(dispatch({ op: 'history', context: companyContext, mode: 'agents' }), /changed|again|expired/)
-    await ask('How should I plan my day?')
+    assert.equal((await snapshot()).assistant, 'Geni')
+    const day = await ask('How should I plan my day?')
+    assert.equal(day.work.model, (await snapshot()).connection.model)
     assert.equal(posts.at(-1).model, 'local-personal')
-    assert.doesNotMatch(JSON.stringify(posts.at(-1)), /marigold|operations brief|Wednesday/)
+    assert.doesNotMatch(JSON.stringify(posts.at(-1)), /Mira|marigold|operations brief|Wednesday/)
     await submit({ op: 'space-switch', id: company })
     assert.equal((await snapshot()).memory.notes[0].text, preference)
+    assert.equal((await snapshot()).assistant, 'Mira')
     assert.doesNotMatch(JSON.stringify(await dispatch({ op: 'history', mode: 'agents' })), /plan my day/)
     assert.ok(fs.existsSync(path.join(profile, 'geni-' + home + '.bin')))
     await submit({ op: 'space-switch', id: home })

@@ -201,8 +201,22 @@ export type GeniInsight = {
   /** An optional next step, never an executed action. */
   proposal?: GeniProposal
 }
+/** Only descriptive metadata is shared. Never include a prompt, tool arguments or meeting content. */
+export type GeniWorkKind = 'updates' | 'local' | 'analysis' | 'chat' | 'prep' | 'reply' | 'recap' | 'compare' | 'vision' | 'suggestion'
+/** Short-lived descriptions of authorized reads. Never include tool arguments or worker messages. */
+export type GeniStage = 'sessions' | 'usage' | 'meetings' | 'tasks' | 'settings' | 'calls'
+export type GeniWork = { kind: GeniWorkKind; at: number; model?: string; connection?: string; stage?: GeniStage }
+export interface GeniPresence {
+  active: GeniWork[]
+  latest?: GeniWork & { ended: number; outcome: 'completed' | 'stopped' | 'failed' }
+  suggestions: 'off' | 'ready' | 'limited' | 'unavailable' | 'quiet'
+  lastCheck?: number
+}
+
 export interface GeniRoute {
   name: string
+  /** Model selected for this job. Older desktops may only report a connection. */
+  model?: string
   available: boolean
   windows: UsageWindow[]
   saving?: boolean
@@ -211,7 +225,7 @@ export interface GeniRoute {
 
 export interface GeniConnection extends GeniRoute {
   tools: boolean
-  /** Only jobs which use a different connection than the main Geni chat. */
+  /** Jobs which use a different model or connection from the main chat. */
   routes?: Partial<Record<'background' | 'quick' | 'vision', GeniRoute>>
   /** Budget of requests billed to Geni for the current local day, when reported. */
   tokens: { input: number; cached: number; output: number; requests: number }
@@ -219,6 +233,8 @@ export interface GeniConnection extends GeniRoute {
 export interface GeniBadge { status: 'online' | 'paused' | 'offline'; count: number }
 
 export interface GeniSnapshot {
+  assistant?: string
+  presence?: GeniPresence
   memory?: import('./geni-memory').GeniMemory
   spaces?: import('./geni-space').SpaceLabel[]
   setup?: import('./geni-space').SpaceSetup
@@ -264,6 +280,9 @@ export type GeniProposal =
   | { kind: 'native'; operation: string; fields: Record<string, string | number | boolean> }
 
 export interface GeniMessage {
+  /** The speaker and route at the time of this answer, even after settings change. */
+  author?: string
+  work?: GeniWork
   id: string
   at: number
   role: 'user' | 'assistant'
@@ -291,13 +310,14 @@ export interface GeniPrompt {
   additional?: string[]
   /** Private questions live only in the current window, never in synced history. */
   context?: Pick<GeniMessage, 'role' | 'text'>[]
-  intent?: 'reply' | 'recap' | 'impact' | 'draft'
+  intent?: 'reply' | 'recap' | 'impact' | 'draft' | 'updates'
   /** Reference to one user-reviewed image held in memory in the main process. */
   image?: string
   /** A final, remote speaker turn selected for automatic private help. */
   turn?: string
 }
 export type GeniCommand =
+  | { op: 'assistant-name'; name: string }
   | import('./geni-memory').MemoryChange
   | { op: 'space-switch'; id: string }
   | { op: 'reschedule'; id: string; version: number; call: GeniCall }

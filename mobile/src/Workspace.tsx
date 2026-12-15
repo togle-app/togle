@@ -124,6 +124,7 @@ export function Workspace({
   const [tab, setTab] = useState<Tab>('Agents');
   const [geniStatus, setGeniStatus] = useState<Status>('offline');
   const [geniCount, setGeniCount] = useState(0);
+  const [geniName, setGeniName] = useState('Geni');
   const badge = useCallback((status: Status, count: number) => {
     setGeniStatus(status);
     setGeniCount(count);
@@ -718,7 +719,7 @@ export function Workspace({
         </Pane>
         <Pane active={tab === 'Ask Geni'} full>
           <GeniTab key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
-            phone={connected ? chatClient ?? undefined : undefined} onStatus={badge}
+            phone={connected ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}
             openSession={openSession} addTodo={text => !!todos.current?.add(text)}
             agents={() => { closeSession(); setTab('Agents'); }} todo={() => setTab('To-do')} />
         </Pane>
@@ -773,7 +774,7 @@ export function Workspace({
             <Pressable
               key={name}
               accessibilityRole="tab"
-              accessibilityLabel={name}
+              accessibilityLabel={name === 'Ask Geni' ? 'Ask ' + geniName : name}
               accessibilityHint={name === 'Ask Geni' ? geniStatus + (geniCount ? ', ' + geniCount + ' to review' : '') : undefined}
               accessibilityState={{ selected: tab === name }}
               android_ripple={{
@@ -812,13 +813,13 @@ export function Workspace({
                   </View>
                 )}
               </View>
-              <Text
+              <Text numberOfLines={1}
                 style={[
                   s.tiny,
                   { color: tab === name ? colors.accent : colors.muted },
                 ]}
               >
-                {name}
+                {name === 'Ask Geni' ? 'Ask ' + geniName : name}
               </Text>
             </Pressable>
           ))}

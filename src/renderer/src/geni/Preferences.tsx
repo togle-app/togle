@@ -1,9 +1,28 @@
 import { useState } from 'react'
+import { assistantName, ASSISTANT_PURPOSE, jobRoutes, routeLabel, validAssistantName } from '@shared/geni-presence'
 import { GENI_SKILLS, safeSkillKey } from '@shared/geni-logic'
 import type { GeniSkill } from '@shared/geni'
 import { Icon } from '../Icon'
 import { Heading, Row, Section, Toggle } from './Common'
 import { useGeni } from './desktop'
+
+function AssistantName({ current }: { current: string }) {
+  const { client, state } = useGeni()
+  const [name, setName] = useState(current)
+  const trimmed = name.trim()
+  const valid = validAssistantName(trimmed)
+  return <form className="g-assistant-form" onSubmit={e => {
+    e.preventDefault()
+    if (!state.busy && valid && trimmed !== current) void client.change({ op: 'assistant-name', name: trimmed })
+  }}>
+    <label htmlFor="g-name">Assistant name</label>
+    <div className="g-line">
+      <input id="g-name" autoComplete="off" value={name} maxLength={24} onChange={e => setName(e.target.value)} />
+      {trimmed !== current && <button className="primary" disabled={state.busy || !valid}>Save name</button>}
+    </div>
+    <p className="g-sub">{valid ? ASSISTANT_PURPOSE : 'Start with a letter. Use up to 24 characters.'}</p>
+  </form>
+}
 
 export function Preferences() {
   const { view, state, client, settings } = useGeni()
@@ -21,25 +40,23 @@ export function Preferences() {
   const event = state.mode === 'meeting' ? state.event : undefined
   return <>
     <Heading>Geni settings</Heading>
+    <AssistantName current={assistantName(v)} key={assistantName(v)} />
     <div className="g-box">
-      <Row icon="sparkle" title={v.connection.name || 'Set up AI'} note={v.host + ' · ' + (v.connection.available ?
+      <Row icon="sparkle" title={routeLabel(v.connection) || 'Set up AI'} note={v.host + ' · ' + (v.connection.available ?
         v.connection.tools ? 'Connected' : 'Chat only' : 'Check your connection')} onClick={() => settings('ai')} />
-      {v.connection.routes && <details className="g-detail"><summary>Other AI connections</summary>
-        {(['quick', 'vision', 'background'] as const).map(lane => {
-          const route = v.connection.routes?.[lane]
-          return route && <p key={lane}>{lane === 'quick' ? 'Replies' : lane === 'vision' ? 'Screenshots' : 'Suggestions'} · {route.name}{!route.available && ' · Offline'}</p>
-        })}
-      </details>}
+      <details className="g-detail"><summary>Models by task</summary>
+        {jobRoutes(v.connection).map(([label, route]) => <p key={label}>{label} · {routeLabel(route)}{!route.available && ' · Offline'}</p>)}
+      </details>
       <Toggle title="Geni on this desktop" detail="Turning this off also disconnects Geni on linked phones."
         checked={v.enabled} onChange={enabled => void client.change({ op: 'enable', enabled })} disabled={state.busy} />
       {v.enabled && <Toggle title="AI suggestions" checked={v.proactive} disabled={state.busy}
-        detail={'Use ' + (v.connection.routes?.background?.name ?? v.connection.name) + ' to suggest priorities from changes in work and usage. This uses tokens. Local alerts stay on.'}
+        detail={'Use ' + routeLabel(v.connection.routes?.background ?? v.connection) + ' to suggest priorities from changes in work and usage. This uses tokens. Local alerts stay on.'}
         onChange={enabled => void client.change({ op: 'proactive', enabled })} />}
     </div>
     {v.setup && <Row icon="server" title="Geni workspaces" note={v.spaces?.find(s => s.current)?.name || 'Separate work and personal accounts'}
       onClick={() => client.push({ page: 'spaces' })} />}
     <Section title="Personalize">
-      {v.memory && <Row icon="sparkle" title="What Geni remembers" note={v.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'} onClick={() => client.push({ page: 'memory' })} />}
+      {v.memory && <Row icon="sparkle" title={'What ' + assistantName(v) + ' remembers'} note={v.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'} onClick={() => client.push({ page: 'memory' })} />}
       <Row icon="slash" title="Skills" note="Create shortcuts for repeat requests" onClick={() => client.push({ page: 'skills' })} />
       <Row icon="usage" title="Usage & reserve" note={'Keep ' + v.reserve + '% available'} onClick={() => client.push({ page: 'usage' })} />
       {v.profiles && <Row icon="monitor" title="Agent profiles" note="Use multiple sign-ins on this desktop" onClick={() => client.push({ page: 'profiles' })} />}

@@ -1,7 +1,7 @@
 /** Model adapter. Tool calls can read authorized state or prepare ONE review.
  * Only a separate, authenticated user action can apply a proposal. */
 import type { Tool } from '../providers/types'
-import type { GeniProposal, GeniPrompt, GeniRequestItem, GeniSession, GeniSnapshot } from '@shared/geni'
+import type { GeniProposal, GeniStage, GeniPrompt, GeniRequestItem, GeniSession, GeniSnapshot } from '@shared/geni'
 import { geniShort, geniTarget, geniWorkerId } from '@shared/geni'
 import { GENI_OPERATIONS, isGeniOperation, operationNames, type GeniFields, type GeniOperation } from '@shared/geni-operations'
 import type { MeetingClip } from '@shared/geni-media'
@@ -11,12 +11,26 @@ import { sessionIndex, sessionList, type MoreSessions } from './session-list'
 import { externalUrl } from '@shared/links'
 import { requireThat } from './validation'
 
+function readStage(name: GeniOperation): GeniStage {
+  if (name.endsWith('.usage') || name === 'agent.reserve') return 'usage'
+  switch (GENI_OPERATIONS[name][0]) {
+    case 'Agents': case 'Sessions': case 'Message queues': case 'Projects and groups': case 'Files and images': case 'Terminal':
+      return 'sessions'
+    case 'Agent calls': return 'calls'
+    case 'To-do': return 'tasks'
+    case 'Calendar and preparation': case 'Meeting': case 'Meeting history': case 'Microphone and recordings': case 'Speakers':
+      return 'meetings'
+    default: return 'settings'
+  }
+}
+
 export type NativeReader = (name: GeniOperation, fields: GeniFields) => Promise<unknown>
 export type ToolContext = {
   view: GeniSnapshot
   prompt: GeniPrompt
   allowed: GeniSession[]
   phone: boolean
+  onRead?: (stage?: GeniStage) => void
   skillReads?: Set<string>
   preferredReads?: string[]
   turns?: string[]
@@ -232,7 +246,9 @@ async function read(name: GeniOperation, fields: GeniFields, ctx: ToolContext, p
     }
     case 'agent.reserve': return view.reserve
     case 'geni.status':
-    case 'ai.status': return { host: view.host, paused: view.paused, connection: view.connection.name, online: view.connection.available }
+    case 'ai.status': return { host: view.host, assistant: view.assistant, paused: view.paused,
+      connection: view.connection.name, model: view.connection.model, online: view.connection.available,
+      suggestions: view.presence?.suggestions, active: view.presence?.active.map(w => ({ kind: w.kind, model: w.model })) }
     case 'geni.usage': return view.connection.tokens
     case 'geni.insights': return view.insights.slice(0, 8).map(i => ({ title: i.title, detail: i.detail }))
     case 'schedules.list': return view.schedules.map(j => ({ id: j.id, task: j.call.kind, due: j.due, paused: j.paused, finished: j.finished }))
@@ -534,8 +550,12 @@ export function makeTools(ctx: ToolContext, names = relevantOperations(ctx.promp
             return added.length ? 'Now available: ' + added.join(', ') : 'Use the operations already listed.'
           }
           if (effect === 'read') {
-            const result = name === 'sessions.list' || name === 'sessions.page' ? await list(name, f, remaining) :
-              name === 'call.recordings' ? await clips(f) : await read(name, f, ctx, pages)
+            ctx.onRead?.(readStage(name))
+            let result: unknown
+            try {
+              result = name === 'sessions.list' || name === 'sessions.page' ? await list(name, f, remaining) :
+                name === 'call.recordings' ? await clips(f) : await read(name, f, ctx, pages)
+            } finally { ctx.onRead?.() }
             ctx.check()
             if (result === undefined || result === null) return 'Unavailable in this context. Ask the user to review it in Togle.'
             ctx.skillReads?.add(name)

@@ -1,3 +1,4 @@
+import { assistantName } from '../../../src/shared/geni-presence';
 import { Routine } from './Memory';
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -50,13 +51,13 @@ function Usage() {
         <Chip icon="refresh" label={updating ? 'Updating…' : 'Refresh'} onPress={refresh} disabled={updating} />
       </View>
       <Card>
-        <Text style={s.title}>Geni · {connection.name}</Text>
+        <Text style={s.title}>{assistantName(view)} · {connection.name}</Text>
         <Allowance left={same ? same[0].left : remaining(connection.windows, now)} />
         {accountLimits([...connection.windows, ...(same ?? []).flatMap(row => row.worker.windows)], now)
           .map((limit, i) => <Text key={i} style={s.meta}>{limit}</Text>)}
         <Text style={s.secondary}>{tokens.requests.toLocaleString()} requests today · {tokens.input.toLocaleString()} input · {tokens.output.toLocaleString()} output · {tokens.cached.toLocaleString()} cached tokens</Text>
         {!!reused && <Text style={s.meta}>Reused {reused} previous {reused === 1 ? 'check' : 'checks'}</Text>}
-        {connection.saving && <Tip>Geni is saving tokens. Local status checks remain available.</Tip>}
+        {connection.saving && <Tip>{assistantName(view)} is saving tokens. Local status checks remain available.</Tip>}
         {same?.map(({worker}) => <WorkerRow key={worker.id} worker={worker} />)}
       </Card>
       <Card>
@@ -113,7 +114,7 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
   const [draft, set] = useState(() => ({ ...initial, when: initial.when || Math.ceil((view.now + 600000) / 900000) * 900000 }));
   const [picking, pick] = useState(false);
   const [preview, showPreview] = useState(false);
-  const { call, choice, conditional, familiar, target, workers, auto, sources, worker, problem, scheduled } = callPreview(view, draft);
+  const { call, choice, conditional, familiar, target, workers, auto, sources, worker, problem, scheduled, meeting } = callPreview(view, draft);
   const kindChanged = (kind: GeniJobKind) => {
     if (draft.kind === kind) return;
     set({ ...suggestedCall(kind, view, initial.sources), timing: draft.timing, when: draft.when, event: draft.event });
@@ -127,7 +128,8 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
   };
   return (
     <>
-      <Text style={s.h2}>Delegate to an agent</Text>
+      <Text style={s.h2}>{edit ? 'Edit schedule' : scheduled ? 'Schedule an agent call' : 'Delegate to an agent'}</Text>
+      {meeting && <Text style={s.meta}>{meeting.title}{!!meeting.start && ' · ' + geniDate(meeting.start, view.zone)}</Text>}
       <SwitchBar value={call.kind} options={[['release', 'Release'], ['inbox', 'Inbox'], ['custom', 'Custom']]}
         onSelect={kindChanged} />
       {call.kind === 'custom' ? (
@@ -149,7 +151,7 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
         <Card>
           <Text style={s.section}>Worker</Text>
           {!!auto.length && <Item title="Automatic" icon="sparkle" selected={target === 'auto'}
-            detail={'Choose among ' + auto.length + ' approved workers above the ' + view.reserve + '% reserve'}
+            detail={auto.length + ' approved worker' + (auto.length === 1 ? '' : 's') + ' · Keep ' + view.reserve + '% in reserve'}
             onPress={() => set({...draft, target: 'auto'})} />}
           {workers.map(row => <Item key={row.id} title={geniWorkerName(row)} agent={row.name}
             detail={row.online ? [row.folder, row.busy + ' working', target === 'auto' && auto.includes(row.id) && 'Approved'].filter(Boolean).join(' · ') : 'Offline'}
@@ -158,9 +160,9 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
             <>
               {target === 'auto' && <Text style={s.title}>Current choice · {geniWorkerName(worker)}</Text>}
               <Allowance left={choice.left} />
-              {conditional && choice.retryAt && <Tip>Limit resets {geniDate(choice.retryAt, view.zone)}. Geni checks again before starting and skips the call if capacity is low.</Tip>}
+              {conditional && choice.retryAt && <Tip>Limit resets {geniDate(choice.retryAt, view.zone)}. {assistantName(view)} checks again before starting and skips the call if capacity is low.</Tip>}
               {familiar ? <Text style={s.meta}>Your usual agent for this project, when allowance and workload match.</Text> :
-                target === 'auto' ? <Text style={s.meta}>Geni compares remaining allowance, then workload, at the time of the call.</Text> :
+                target === 'auto' ? <Text style={s.meta}>{assistantName(view)} compares remaining allowance, then workload, at the time of the call.</Text> :
                 choice.metered ? <Tip warn>Separately billed usage. This call may incur charges.</Tip> :
                 !choice.automatic && !choice.limited && <Tip warn>No current subscription limit. A one-time call can use paid tokens.</Tip>}
             </>

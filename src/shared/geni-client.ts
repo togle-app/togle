@@ -5,6 +5,7 @@ import {
   type GeniOwnerCommand, type GeniPrompt, type GeniProposal, type GeniQuery, type GeniResponse, type GeniResult,
   type GeniSnapshot
 } from './geni'
+import { assistantName } from './geni-presence'
 import { builtins, GENI_PROGRESS_LIMIT, inboxCall, inboxIntent, orderSessions, progressText, safeSkillKey, suggestedCall, updateScope } from './geni-logic'
 
 export type GeniPage =
@@ -45,7 +46,7 @@ const home: GeniPage = { page: 'home' }
 
 export function shortcutItems(state: GeniUI, search = ''): GeniShortcutItem[] {
   const items: GeniShortcutItem[] = builtins(state.mode, !!state.live, !!state.event, !!state.after)
-    .map(([key, name, description]) => ({ key, name, description }))
+    .map(([key, name, description]) => ({ key, name: name.replace('Geni', assistantName(state.view)), description }))
   const mine = (state.view?.skills ?? []).map(s => ({ ...s, description: s.instructions }))
   const favorites = state.view?.memory?.favoriteSkills ?? []
   const top = favorites.map(id => mine.find(s => s.id === id)).filter(s => !!s).slice(0, 3)
@@ -305,7 +306,7 @@ export class GeniClient {
     const first = sources.find(id => this.state.view?.sessions.some(s => s.id === id))
     if (item.run) this.push({ page: 'report', id: item.run })
     else if (item.job) this.push({ page: 'calls' })
-    else if (kind === 'capacity') this.push({ page: 'usage' })
+    else if (kind === 'capacity' && proposal?.kind !== 'call') this.push({ page: 'usage' })
     else if (kind === 'meeting') this.meeting(item.event)
     else if (kind === 'question') this.push({ page: 'answers', ids: sources })
     else if (proposal) this.review(proposal)
@@ -507,7 +508,19 @@ export class GeniClient {
     }
     const ask = (words: string, intent?: GeniPrompt['intent']) => this.ask([words, args].filter(Boolean).join(' '), { ...details, intent })
     switch (key) {
-      case 'updates': return ask(args ? 'Get updates from' : 'Get updates')
+      case 'updates': {
+        if (details.image) { this.error('Remove the screenshot to read agent updates.'); return }
+        // A filter such as a project called “Urgent” is a literal search,
+        // even when the same word in a chat could request prioritization.
+        // Older desktops can interpret filters as AI questions. In that
+        // case show the matching sessions directly on the paired phone.
+        if (!view.presence && args) {
+          const scope = this.state.mode === 'meeting' && this.state.event ? view.sessions.filter(s => sources.includes(s.id)) : view.sessions
+          go({ page: 'pick', action: 'review', ids: updateScope('Get updates from ' + args, scope).map(s => s.id) })
+          return
+        }
+        return ask(args ? 'Get updates from' : 'Get updates', view.presence ? 'updates' : undefined)
+      }
       case 'agenda': return ask('Prepare a short agenda with the decisions we need and the evidence for each.')
       case 'risks': return ask('Which blockers and open questions should I raise in this meeting?')
       case 'recap': return ask('Catch me up on this discussion.', 'recap')

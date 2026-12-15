@@ -25,6 +25,7 @@ import { GeniSpaces, managerAccount, type Directory } from './geni/spaces'
 import { privateGeniStorage } from './geni/store'
 import { scopedNative } from './geni/scoped-native'
 import { GeniHost, type GeniProvider } from './geni/host'
+import { geniRoutes } from './geni/routes'
 import { GeniWorkspace, digest } from './geni/workspace'
 import { DesktopCalendars } from './geni/calendar'
 import { MeetingMediaHost } from './geni/media'
@@ -423,11 +424,7 @@ function geniProvider(pinned?: string): GeniProvider {
           label: minutes >= 1440 ? minutes / 1440 + 'd' : minutes >= 60 ? minutes / 60 + 'h' : minutes + 'm', usedPercent, resetsAt
         })), limitedUntil: plan.limitedUntil, saving: !!plan.saving }
     }
-    const connection: GeniProvider['connection'] = { ...route(source), tools: provider.supportsTools }
-    if (profile) for (const lane of ['quick', 'vision', 'background'] as const) {
-      const id = profile.tasks[lane].sourceId
-      if (id !== source) (connection.routes ??= {})[lane] = route(id)
-    }
+    const connection = geniRoutes(settings, source, profile, route, provider.supportsTools)
     const account = managerAccount(source, profile, sourceAccount)
     return { account, identity, provider, connection }
   } catch {

@@ -271,7 +271,7 @@ export class ChatGPTProvider implements LLMProvider {
    * function calls) go back into the next request with the tool results, the way Codex continues a turn
    * with store=false. On the last allowed round tools are switched off so the model has to answer.
    */
-  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage }: StreamOptions): Promise<void> {
+  async stream(input: CompletionInput, { signal, onDelta, onToolCall, onAccepted, onUsage, onModel }: StreamOptions): Promise<void> {
     const { lanes } = getSettings().chatgpt
     const lane = lanes[input.lane]
     // Near the plan's limit every job uses the quick answers' model, at its own effort, so what's left lasts.
@@ -283,6 +283,7 @@ export class ChatGPTProvider implements LLMProvider {
     const agentModel = input.model && known.some((m) => m.id === input.model) ? input.model : undefined
     if (input.fixedModel && !agentModel) throw new Error('The selected model is no longer available on this ChatGPT account. Choose another model in Settings.')
     const model = input.fixedModel ? agentModel! : saving ? lanes.quick.model : agentModel || lane.model
+    onModel?.(model)
     const effort = this.effortFor(model, input.effort ?? lane.effort)
     // The Fast tier when the lane asks for it and the plan offers it for this model (not near the limit: for some
     // models it uses more of it).

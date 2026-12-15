@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { assistantName } from '@shared/geni-presence'
 import { geniDate, geniError, geniTarget, geniTaskName, type GeniSession } from '@shared/geni'
 import type { MeetingClip, MeetingPicture, MeetingScreen } from '@shared/geni-media'
 import { Icon } from '../Icon'
@@ -205,7 +206,7 @@ export function AfterMeeting({ id }: { id: string }) {
   return <div className="g-after">
     {!reviewing && status === 'online' && !state.live && <div className="g-actions">
       <button className="small" onClick={() => { client.followUp(id, event?.id); show() }}>
-        <Icon name="sparkle" size={14} />Follow up with Geni</button>
+        <Icon name="sparkle" size={14} />Follow up with {assistantName(view)}</button>
       {!!changes.length && <small>{changes.length === 1 ? '1 session changed' : changes.length + ' sessions changed'} during this call</small>}
     </div>}
     {(!open || client.page.page !== 'recordings') && <Recordings id={id} />}
@@ -242,7 +243,7 @@ function SelectedSessions() {
   const ids = sessions.map(s => s.id)
   const call = state.live ?? state.after!
   if (!view!.sessions.length) return null
-  return <Section title={state.live ? 'Context for Geni' : 'Compare with agent work'} detail={!!others.length &&
+  return <Section title={state.live ? 'Context for ' + assistantName(view) : 'Compare with agent work'} detail={!!others.length &&
     <button className="link" onClick={() => client.push({ page: 'call-sources', call })}>
       {state.additional?.length ? 'Edit selection' : 'Add sessions'}</button>}>
     {hasSources ? <Links ids={ids} /> : <p className="g-sub">Choose sessions to compare with this meeting.</p>}
@@ -280,7 +281,7 @@ export function SuggestedReply() {
   const { suggesting, reply, dismissReply, editReply, next } = useGeni()
   if (!reply) return suggesting ? <div className="g-suggesting" role="status">Drafting a private reply…</div> : null
   return <section className="g-reply" aria-label="Private reply suggestion">
-    <div className="g-line"><b>Suggested reply</b><small>Private</small>
+    <div className="g-line"><b>Suggested reply</b><small title={reply.model}>Private{reply.model && ' · ' + reply.model}</small>
       <ToolButton icon="close" title="Dismiss suggestion" onClick={dismissReply} /></div>
     <small role="status" title={reply.question}>{reply.question}</small>
     <textarea rows={3} aria-label="Private reply" value={reply.text} onChange={e => editReply(e.target.value)} />

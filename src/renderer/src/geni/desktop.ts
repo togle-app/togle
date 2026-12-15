@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { assistantStatus } from '@shared/geni-presence'
 import { GeniClient, displayState, type GeniPage } from '@shared/geni-client'
 import { geniError, geniRequestId, type GeniSession } from '@shared/geni'
 import type { MeetingPicture, MeetingScreen } from '@shared/geni-media'
@@ -17,7 +18,7 @@ type Navigation = {
   inMeetings: boolean
   viewingLive: boolean
 }
-type ReplyDraft = { text: string; question: string; edited?: boolean; at: number }
+type ReplyDraft = { text: string; question: string; edited?: boolean; at: number; model?: string }
 type FollowUp = { call: string; changes: GeniSession[] }
 type Dialog = 'monitor' | 'record' | 'picture' | 'capture'
 const api = window.togle
@@ -71,7 +72,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     show()
   }, [client, open, show])
   const openTask = useCallback((key: string, destination?: TaskDestination) => {
-    if (window.innerWidth < 1100) setOpen(false)
+    if (window.innerWidth < 1160) setOpen(false)
     nav.openTask(key, destination)
   }, [nav.openTask])
   const settings = useCallback((at?: SettingsPart) => { setOpen(false); openSettings(at) }, [])
@@ -173,7 +174,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     if (linked) {
       void api.geni({ op: 'history', event: linked.id, context: view.context }).then(answer => {
         if (answer.op === 'history' && call.callKey === interaction.current.call.callKey && view.context === interaction.current.view?.context)
-          setBrief(answer.data.findLast(m => m.role === 'assistant')?.text || '')
+          setBrief(answer.data.findLast(m => m.role === 'assistant' && (!m.work || m.work.kind === 'prep'))?.text || '')
       }).catch(() => {})
     }
     setReplies(!!plan?.replies && status === 'online', false)
@@ -263,7 +264,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
       lastQuestion.current = last.id
       void client.privateReply(last.id).then(message => {
         if (!message?.text || request !== pending.current || interaction.current.call.transcript.at(-1)?.id !== last.id) return
-        const draft = { text: message.text, question: last.text, at: message.at }
+        const draft = { text: message.text, question: last.text, at: message.at, model: message.work?.model }
         if (edited.current) setNext(draft)
         else { setReply(draft); setNext(undefined) }
       }).catch(error => {
@@ -274,7 +275,9 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     return () => clearTimeout(timer)
   }, [auto, last?.id, last?.text, last?.speaker, call.speaking, call.listening, status, client])
 
-  return { state, view, status, client, open, show, setOpen, toggle, nav, openTask, settings, call, summary, sources, endedTitle,
+  const now = view && !state.offline ? assistantStatus(view, state.live && auto && status === 'online' ?
+    { screen: !!monitor, suggesting } : undefined) : undefined
+  return { state, view, status, now, client, open, show, setOpen, toggle, nav, openTask, settings, call, summary, sources, endedTitle,
     dismissSummary: () => setSummary(undefined), brief, auto, setReplies, reply, next, suggesting,
     editReply: (text: string) => setReply(value => value && { ...value, text, edited: true }),
     dismissReply: () => { setReply(next); setNext(undefined) },

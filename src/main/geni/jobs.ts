@@ -7,7 +7,7 @@ import { recordActivity, type GeniData, type GeniStore, type RunRecord, type Sch
 import { asData, digest, newId, type Check, type GeniWorkspace } from './workspace'
 import { checkCall, requireThat } from './validation'
 
-type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events'>
+type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events' | 'assistant'>
 export type JobHost = {
   store: GeniStore
   workspace: Pick<GeniWorkspace, 'start' | 'checkStart' | 'evidence' | 'refreshUsage'>
@@ -289,7 +289,7 @@ export class GeniJobs {
       requireThat(!current.route.reason && current.route.choice?.worker.id === worker.id, current.route.reason || 'The recommended agent changed. Review the call again.')
       guard()
       attempted = true
-      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard)
+      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard, view.assistant)
     } catch (error) {
       const unknown = error instanceof RemoteStartUnconfirmed
       const detail = unknown ? 'Waiting for the host to confirm delivery. Check the worker before retrying.' : privateError(error)

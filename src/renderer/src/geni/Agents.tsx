@@ -1,11 +1,12 @@
+import { ASSISTANT_PURPOSE, ASSISTANT_ROLE, assistantName, jobRoutes, latestWorkLabel, routeLabel, workAction, workModel } from '@shared/geni-presence'
 import { Routine } from './Memory'
 import { useEffect, useState } from 'react'
 import { geniDate, geniTarget, geniTaskName, type GeniEvidence, type GeniInsight, type GeniProposal,
   type GeniRequestItem, type GeniSession } from '@shared/geni'
-import { matchesSession, questionKey } from '@shared/geni-logic'
+import { beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '@shared/geni-logic'
 import { agentScope } from '@shared/geni-client'
 import { Icon, type IconName } from '../Icon'
-import { GeniSessionRow, Heading, Links, Row, SessionPicker, Time, ToolButton } from './Common'
+import { GeniSessionRow, Heading, Links, Row, Section, SessionPicker, Time, ToolButton } from './Common'
 import { useGeni } from './desktop'
 
 const styles: Record<GeniInsight['kind'], [IconName, string]> = {
@@ -34,26 +35,27 @@ function useEvidence(ids: string[], versions: string[]) {
 
 export function Insight({ item, full = false }: { item: GeniInsight; full?: boolean }) {
   const { view, client, state } = useGeni()
-  const { kind, sources, proposal } = item
-  const [icon, label] = styles[kind]
-  const sessions = view!.sessions.filter(s => sources.includes(s.id))
-  const session = sessions[0]
+  const { kind, sources } = item
+  const later = beforeReleaseMeeting(view!, item)
+  const [, label] = styles[kind]
+  const session = view!.sessions.find(s => s.id === sources[0])
   const dismiss = async () => {
     if (await client.change({ op: 'dismiss', id: item.id }) && full) client.back()
   }
   const open = () => client.insight(item)
-  const title = item.run ? 'View report' : item.job ? 'View schedule' : kind === 'duplicate' ? 'Compare sessions' :
-    kind === 'capacity' ? 'Compare usage' : kind === 'question' ? 'Answer together' : kind === 'meeting' ? 'Prepare' :
-      proposal?.kind === 'call' ? 'Review check' : session?.requests.length ? 'Review request' : 'Review session'
-  return <article className="g-focus" data-urgent={item.priority <= 2}>
-    <div className="g-kicker"><Icon name={icon} />{label}<span className="g-grow" />
-      <ToolButton title={kind === 'duplicate' ? 'Keep both' : 'Dismiss recommendation'} icon="close" onClick={() => void dismiss()} disabled={state.busy} /></div>
-    <h3>{item.title}</h3><p>{item.detail}</p>
-    {!!sources.length && <Links ids={sources} max={3} />}
+  const title = insightAction(item, session)
+  return <article className="g-focus" data-urgent={item.priority <= 2} aria-label={label}>
+    <div className="g-line"><h3>{item.title}</h3>
+      {kind !== 'duplicate' && <ToolButton title="Dismiss recommendation" icon="close" size={13} onClick={() => void dismiss()} disabled={state.busy} />}
+    </div>
+    <p>{item.detail}</p>
     <div className="g-actions">
-      <button className="primary small" onClick={open}>{title}</button>
-      {kind === 'duplicate' && <button className="ghost small" onClick={() => void dismiss()}>Keep both</button>}
-      {item.event && kind !== 'meeting' && <button className="ghost small" onClick={() => client.meeting(item.event)}>Meeting brief</button>}
+      {!!sources.length && <Links ids={sources} max={3} />}
+      <button className="link" onClick={open}>{title}</button>
+      {kind === 'duplicate' && <button className="link" onClick={() => void dismiss()}>Keep both</button>}
+      {later && <button className="link" onClick={() => client.review({ kind: 'call', call: later.call })}>
+        <Icon name="clock" size={13} />{later.label}</button>}
+      {item.event && kind !== 'meeting' && <button className="link" onClick={() => client.meeting(item.event)}>Meeting brief</button>}
     </div>
   </article>
 }
@@ -62,38 +64,37 @@ export function AgentHome() {
   const { client, view, state } = useGeni()
   const v = view!
   const { working, waiting, devices } = agentScope(v)
-  const [first, ...remaining] = v.insights
+  const featured = v.insights.slice(0, 3)
+  const remaining = v.insights.length - featured.length
   const changes = v.catchUp && v.sessions.filter(s => s.at > v.catchUp!.from && s.at <= v.catchUp!.to)
   const active = v.schedules.filter(j => !j.finished && !j.paused).length
   const messages = state.messages.length > 0 || state.pending
   return <>
-    <button className="g-scope" onClick={() => client.push({ page: 'sessions' })}>
-      <span><b>{working}</b> working</span><span><b>{waiting}</b> waiting</span><span>{devices} device{devices !== 1 && 's'}</span><Icon name="chevron" size={13} />
-    </button>
+    <div className="g-line g-summary">
+      <button className="g-scope" onClick={() => client.push({ page: 'sessions' })}>
+        {devices} device{devices !== 1 && 's'} · {working} working · {waiting} waiting
+      </button>
+      <button className="link" disabled={!v.sessions.length || !!state.pending} onClick={() => void client.run('/updates')}>Get updates</button>
+    </div>
+    <div className="g-actions g-quick">
+      <button onClick={() => void client.run('/delegate')}><Icon name="plus" />Delegate</button>
+      <button onClick={() => client.push({ page: 'calls' })}><Icon name="clock" />Agent calls{active ? ' · ' + active : ''}</button>
+      <button onClick={() => client.push({ page: 'usage' })}><Icon name="usage" />Usage</button>
+    </div>
     {!!changes?.length && <div className="g-note">
       <div className="g-line"><b>Changed while paused</b>
         <ToolButton title="Dismiss catch-up" icon="close" onClick={() => void client.change({ op: 'catch-up' }, undefined, true)} /></div>
       <Links ids={changes.map(s => s.id)} />
     </div>}
-    {first ? <>
-      <Insight item={first} />
-      {!!remaining.length && <button className="g-more" onClick={() => client.push({ page: 'decisions' })}>
-        {remaining.length} more to review <Icon name="chevron" size={12} /></button>}
-    </> : !messages && <div className="g-welcome">
-      <h3>{v.sessions.length ? 'Nothing needs a decision' : 'Keep your agents in sync'}</h3>
-      <p>{v.sessions.length ? 'I’ll flag blockers, duplicated work and low allowances as your sessions change.' :
-        'Open a session in Agents or connect another device. I’ll watch for decisions and help you share the work.'}</p>
+    {featured.map(item => <Insight key={item.id} item={item} />)}
+    {remaining > 0 && <button className="g-more" onClick={() => client.push({ page: 'decisions' })}>
+      {remaining} more to review <Icon name="chevron" size={12} /></button>}
+    {!featured.length && !messages && <div className="g-intro">
+      <b>I’m {assistantName(v)}, your personal assistant.</b>
+      <p>{v.sessions.length ? 'I’ll flag blockers and overlapping work. Ask me to compare progress, recommend what can wait or prepare a handoff.' : ASSISTANT_PURPOSE}</p>
+      {v.sessions.length > 0 && <button className="link" onClick={() => void client.run('What needs my attention across my agents?')}>What needs my attention?</button>}
     </div>}
     <Routine />
-    <div className="g-actions g-quick">
-      <button disabled={!v.sessions.length || !!state.pending} onClick={() => void client.run('/updates')}><Icon name="refresh" />Get updates</button>
-      <button onClick={() => void client.run('/delegate')}><Icon name="agents" />Delegate</button>
-      <button onClick={() => client.push({ page: 'usage' })}><Icon name="usage" />Usage</button>
-    </div>
-    <div className="g-box g-tight">
-      <Row icon="calendar" title="Agent calls" note={active ? active + ' scheduled' : undefined} onClick={() => client.push({ page: 'calls' })} />
-      <Row icon="history" title="Activity" note={v.activity[0]?.label} onClick={() => client.push({ page: 'activity' })} />
-    </div>
   </>
 }
 
@@ -107,8 +108,35 @@ export function Decisions() {
 }
 
 export function Activity() {
-  const { client, view, openTask } = useGeni()
-  return <><Heading>Activity</Heading>
+  const { client, view, openTask, now } = useGeni()
+  const v = view!
+  const { detail, active, latest, monitor, running, waiting, next } = now!
+  return <><Heading>{assistantName(v)} · {ASSISTANT_ROLE}</Heading>
+    <p>{ASSISTANT_PURPOSE} You decide what I send or change.</p>
+    <Section title="Right now">
+      {!active.length && <b>{detail}</b>}
+      {active.map((work, i) => <div className="g-receipt" key={i}>
+        <div className="g-line"><b>{workAction(work)}</b><Time at={work.at} /></div>
+        <p>{workModel(work)}</p>
+      </div>)}
+      {latest && <div className="g-receipt">
+        <div className="g-line"><b>{latestWorkLabel(latest)}</b><Time at={latest.ended} /></div>
+        <p>{workModel(latest)}</p>
+      </div>}
+      <Row icon="sparkle" title={monitor} note={v.presence?.lastCheck ? 'Last AI check · ' + geniDate(v.presence.lastCheck, v.zone) :
+        v.proactive ? 'AI reviews important changes when usage allows' : 'Local rules check for blockers and low allowances'}
+        onClick={client.settings} />
+      {[...waiting, ...running].map(r => <Row key={r.id} icon="agents" title={r.title}
+        note={r.agent + ' · ' + r.host + ' · ' + r.status} onClick={() => client.push({ page: 'report', id: r.id })} />)}
+      {next && <Row icon="clock" title="Next agent call" note={geniDate(next.due, v.zone)}
+        onClick={() => client.push({ page: 'calls' })} />}
+    </Section>
+    <Section title={'AI on ' + v.host} detail={<button className="link" onClick={() => client.push({ page: 'usage' })}>Usage</button>}>
+      {jobRoutes(v.connection).map(([label, route]) => <div key={label} className="g-model">
+        <small>{label}</small><span>{routeLabel(route)}{!route.available && ' · Offline'}</span>
+      </div>)}
+    </Section>
+    <Heading>Activity</Heading>
     {!view!.activity.length && <p className="g-sub">Reviewed changes and agent reports will appear here.</p>}
     {view!.activity.map(row => <div key={row.id} className="g-receipt">
       <div className="g-line"><b>{row.label}</b><Time at={row.at} /></div>
@@ -229,7 +257,7 @@ export function DecisionReview({ decision: d, epoch }: { decision: Extract<GeniP
       {d.action === 'choose' && <b>{q?.choices?.[d.choice]}</b>}
       {d.action === 'send' && d.quote && <blockquote>{d.quote}</blockquote>}
       {'text' in d && <textarea autoFocus rows={5} maxLength={4000} placeholder="Write a message" aria-label="Message" value={text} onChange={e => setText(e.target.value)} />}
-      {d.action === 'send' && <p>Sent as Geni · on your behalf. The agent may queue it until the current turn ends.</p>}
+      {d.action === 'send' && <p>{assistantName(view)} will send this on your behalf. The agent may queue it until the current turn ends.</p>}
       {d.action === 'yolo' && d.enabled && <>
         <p className="g-danger">The agent can run commands and change files without asking, including pending actions. Changes may be irreversible.</p>
         {s.requests.filter(r => r.kind !== 'question').map(r => <pre key={r.id}>{r.text}</pre>)}

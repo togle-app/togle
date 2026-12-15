@@ -1,3 +1,4 @@
+import { validAssistantName } from '@shared/geni-presence'
 import { SPACE_MEMBERS } from '@shared/geni-space'
 import { remoteFolderName, remoteFolderPath } from '@shared/reach'
 import { isDeviceId } from '@shared/courier-protocol'
@@ -89,6 +90,8 @@ export function checkEvent(d: GeniEventDraft): void {
 function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
   requireThat(object(c))
   switch (c.op) {
+    case 'assistant-name':
+      return requireThat(validAssistantName(c.name) && hideSecrets(c.name) === c.name, 'Use a name beginning with a letter, up to 24 characters.')
     case 'space-switch': return requireThat(id(c.id))
     case 'learn': return requireThat(bool(c.enabled))
     case 'reset-memory': return
@@ -183,7 +186,8 @@ export function checkQuery(value: unknown, owner: boolean): asserts value is Gen
       const p = query.prompt
       requireThat(id(query.epoch) && object(p) && id(p.id) && (p.mode === 'agents' || p.mode === 'meeting') && prose(p.text) &&
         optional(p.skill, id) && optional(p.event, id) && optional(p.session, word) &&
-        (p.intent === undefined || ['reply', 'recap', 'impact', 'draft'].includes(p.intent)))
+        (p.intent === undefined || ['reply', 'recap', 'impact', 'draft', 'updates'].includes(p.intent)))
+      if (p.intent === 'updates') requireThat(!p.image && !p.turn && !p.skill)
       if (p.mode === 'agents') requireThat(!p.event && !p.live && !p.after && !p.turn && !p.image)
       if (p.additional !== undefined) requireThat(owner && (p.live || p.after) && ids(p.additional, GENI_SOURCE_LIMIT))
       if (p.context !== undefined) requireThat(owner && (p.live || p.after) && !p.turn && Array.isArray(p.context) &&

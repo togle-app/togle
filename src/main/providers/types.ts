@@ -62,6 +62,8 @@ export interface StreamOptions {
   onToolCall?: (name: string, args: Record<string, unknown>) => void
   /** The backend accepted the request (its response started); called once. */
   onAccepted?: () => void
+  /** Actual model ID selected after applying per-task routing and plan limits. */
+  onModel?: (model: string) => void
   /** What this request cost, once it has ended. Providers that can't tell don't call it. */
   onUsage?: (usage: Usage) => void
 }

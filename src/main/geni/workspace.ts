@@ -1,3 +1,4 @@
+import { onBehalf } from '@shared/geni-presence'
 import type { SpaceMember } from '@shared/geni-space'
 import { changedLogin, isAgentLogin, unknownLogin, type AgentLogin } from '@shared/agent-account'
 /** Reads the same local views and permission-filtered Reach reports as Agents.
@@ -352,12 +353,12 @@ export class GeniWorkspace {
     return { ...policy, folder, root: digest(localFolder(folder)) }
   }
 
-  async start(worker: GeniWorker, title: string, text: string, id: string, check: Check): Promise<string> {
+  async start(worker: GeniWorker, title: string, text: string, id: string, check: Check, assistant?: string): Promise<string> {
     if (!this.mayUse(worker.id, worker.login?.tag)) return stale()
     if (worker.accountChanged) throw new Error(changedLogin)
     if ((worker.mailbox || worker.auto) && (!worker.login?.tag || !worker.confirmed)) throw new Error(unknownLogin)
     if (!worker.start || !worker.online || !worker.folder) return stale()
-    const prompt = 'Geni · on your behalf\n' + text
+    const prompt = onBehalf(assistant) + '\n' + text
     if (worker.device === GENI_LOCAL) {
       const folder = await realpath(worker.folder)
       if (digest(localFolder(folder)) !== worker.root) return stale()
@@ -381,12 +382,12 @@ export class GeniWorkspace {
     return key && remoteTaskKey(worker.device, key)
   }
 
-  async sendPicture(target: GeniTarget, policies: WorkerPolicy[], bytes: Uint8Array, text: string, check: Check): Promise<string> {
+  async sendPicture(target: GeniTarget, policies: WorkerPolicy[], bytes: Uint8Array, text: string, check: Check, assistant?: string): Promise<string> {
     const { session } = this.current(target, policies)
     if (!session.files) return stale()
     check()
     const expected = session.origin ?? this.members?.find(m => m.id === geniWorkerId(session.device, session.runner))?.login
-    const words = 'Geni · on your behalf\n' + (text.trim() || 'Review this meeting screenshot.')
+    const words = onBehalf(assistant) + '\n' + (text.trim() || 'Review this meeting screenshot.')
     if (session.device === GENI_LOCAL) {
       await this.hub.checkSessionAccount?.(session.key, expected)
       const file = await savePastedPicture(bytes, 'image/png')
@@ -405,7 +406,7 @@ export class GeniWorkspace {
 
   /** Refetch immediately before dispatch. The UI and the model never receive
    * host approval capabilities, and a draft cannot silently follow a new turn. */
-  async decide(d: GeniDecision, policies: WorkerPolicy[], check: Check): Promise<string> {
+  async decide(d: GeniDecision, policies: WorkerPolicy[], check: Check, assistant?: string): Promise<string> {
     const { local, task, session } = this.current(d, policies)
     const { key, device } = session
     const expected = session.origin ?? this.members?.find(m => m.id === geniWorkerId(device, session.runner))?.login
@@ -434,7 +435,7 @@ export class GeniWorkspace {
       case 'send': {
         if (!session.send) return stale()
         if (/^\s*\//.test(d.text)) throw new Error('Run agent commands directly in the session.')
-        const text = 'Geni · on your behalf\n' + d.text.trim()
+        const text = onBehalf(assistant) + '\n' + d.text.trim()
         const state = local ? await this.hub.sendFromPhone(key, text, d.quote, expected) :
           await remote({ what: 'send-message', task: key, text, quote: d.quote, id: newId(), createdAt: this.now() })
         return state === 'queued' ? 'Queued a message for the next turn' : 'Sent a message'

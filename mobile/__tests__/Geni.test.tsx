@@ -19,7 +19,10 @@ function snapshot(host: string): GeniSnapshot {
   return {
     revision: 2, now, zone: 'Europe/Berlin', host, paused: false, enabled: true, proactive: false,
     epoch: 'epoch-1', reserve: 10, reused: 1,
-    connection: { name: 'Work AI', available: true, tools: true, windows: [], tokens: {requests: 1, input: 15, output: 66, cached: 0} },
+    assistant: 'Geni', presence: {active: [], suggestions: 'off'},
+    connection: { name: 'Work AI', model: 'planning-test', available: true, tools: true, windows: [],
+      routes: {quick: {name: 'Fast AI', model: 'reply-test', available: true, windows: []}},
+      tokens: {requests: 1, input: 15, output: 66, cached: 0} },
     sessions: [{
       id: 'session', key: 'session', device: 'local', host, agent: 'Codex', runner: 'codex', title: 'Release notes',
       project: 'Example', status: 'Waiting', online: true, state: 'waiting', at: now, version: 'v1',
@@ -79,6 +82,7 @@ async function workspace(second = false) {
         const c = value.request.change;
         if (value.request.epoch !== view.epoch) throw Error('Stale action');
         switch (c.op) {
+          case 'assistant-name': view.assistant = c.name; break;
           case 'pause': view.paused = c.paused; view.epoch += '-p'; break;
           case 'preference':
             if (view.memory) view.memory.notes = [{id: 'preference', area: c.area, text: c.text, version: 1}];
@@ -129,8 +133,41 @@ async function workspace(second = false) {
   const change = (label: string, value: string) => Renderer.act(async () => { field(label)!.props.onChangeText(value); });
   const dispose = () => Renderer.act(() => tree.unmount());
   const writes = () => query.mock.calls.map(row => row[1]).filter(q => q.op === 'change').map(q => q.request.change);
-  return { query, button, press, field, change, writes, dispose, phone, emit, views, more };
+  const labels = () => tree.root.findAllByType(Text).map(n => {
+    const children = n.props.children;
+    return Array.isArray(children) ? children.filter(c => typeof c === 'string').join('') : children;
+  });
+  return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
+
+test('tracks the named assistant and the active and configured models of the selected desktop', async () => {
+  const { press, button, field, change, views, labels, writes, dispose } = await workspace(true);
+  try {
+    views.work.presence!.active = [{kind: 'analysis', at: now, model: 'actual-model'}];
+    await press('Ask Geni');
+    await press('Work laptop');
+    expect(labels()).toContain('Comparing agent progress');
+    expect(labels().join(' ')).toContain('actual-model');
+    await press('Activity');
+    expect(labels()).toEqual(expect.arrayContaining(['Work AI · planning-test', 'Fast AI · reply-test']));
+    await press('Back in Geni');
+    await press('Geni settings');
+    await change('Assistant name', 'Mira');
+    await press('Save name');
+    expect(writes()).toEqual([{op: 'assistant-name', name: 'Mira'}]);
+    await press('Geni settings');
+    expect(button('Ask Mira')).toBeDefined();
+    expect(field('Ask Mira a question')).toBeDefined();
+    await press('Pause Mira');
+    expect(labels()).toContain('Mira is paused');
+    await press('Resume Mira');
+    await press('Choose desktop, Work laptop');
+    await press('Mac mini');
+    expect(button('Ask Mira')).toBeUndefined();
+    expect(field('Ask Geni a question')).toBeDefined();
+    expect(labels().join(' ')).not.toContain('actual-model');
+  } finally { dispose(); }
+});
 
 test('Ask Geni has a tab, preserves context across Agents and discards it across managers and lost grants', async () => {
   const { query, button, press, field, change, dispose, emit, phone } = await workspace(true);
@@ -229,6 +266,29 @@ test('prepares a shared brief and reviews invitations without any live meeting c
     });
     expect(query.mock.calls.flatMap(([, q]) => q.op === 'ask' ? [q.prompt.live, q.prompt.image] : []).filter(Boolean)).toEqual([]);
   } finally { await dispose(); }
+});
+
+test('a low allowance offers a reviewed check before a linked meeting without contacting a worker', async () => {
+  const { press, writes, views, labels, dispose, button } = await workspace();
+  try {
+    views.work.events = [{ id: 'event', title: 'Release review', start: now + 3_600_000, minutes: 30, sources: ['session'],
+      calendar: 'local', guests: [], version: 1 }];
+    views.work.insights = [{ id: 'budget', kind: 'capacity', title: 'Work plan · 6% left', detail: 'Use the laptop.',
+      priority: 1, sources: [], proposal: {kind: 'call', call: {kind: 'release', target: 'local/codex', timing: 'now', sources: []}} }];
+    await press('Ask Geni');
+    await press('Review delegation');
+    expect(button('Run check')?.props.disabled).toBe(true);
+    await press('Back in Geni');
+    await press('Check 15 min before Release review');
+    expect(labels()).toContain('Schedule an agent call');
+    expect(labels().join(' ')).toContain('Release review');
+    expect(writes()).toEqual([]);
+    await press('Schedule call');
+    expect(writes()).toEqual([expect.objectContaining({ op: 'call', call: expect.objectContaining({
+      kind: 'release', timing: 'once', when: now + 45 * 60_000, target: 'local/codex',
+      event: 'event', sources: ['session'], sourceVersions: {session: 'v1'}, scopes: {'local/codex': 'scope1'},
+    }) })]);
+  } finally { dispose(); }
 });
 
 test('schedules a weekday call on the reviewed worker and moves a finding into local To-do only', async () => {

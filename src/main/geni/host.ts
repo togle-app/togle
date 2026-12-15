@@ -4,8 +4,9 @@ import type { LLMProvider, Usage } from '../providers/types'
 import type { TodoFile } from '../todo'
 import {
   GENI_SKILL_LIMIT, geniWorkerId, GENI_CALL_KINDS, geniError, geniShort, type GeniBadge, type GeniConnection, type GeniDesktopCommand, type GeniInsight, type GeniMessage, type GeniPrompt,
-  type GeniQuery, type GeniResponse, type GeniResult, type GeniSession, type GeniSnapshot, type GeniTodo, type GeniWrite
+  type GeniWork, type GeniPresence, type GeniQuery, type GeniResponse, type GeniResult, type GeniSession, type GeniSnapshot, type GeniTodo, type GeniWrite
 } from '@shared/geni'
+import { assistantAnswer, DEFAULT_ASSISTANT, onBehalf } from '@shared/geni-presence'
 import { noticeCount } from '@shared/geni-client'
 import { isProgressRequest, localFields, questionKey, recommendations, relatedWork } from '@shared/geni-logic'
 import { answer, canSuggest, expandSkill, observation, readUpdates, suggest, type LiveContext } from './brain'
@@ -48,7 +49,8 @@ export type GeniHostOptions = {
   storage?: Persistence
   now?(): number
 }
-type Turn = { controller: AbortController; thread: string; phone?: string }
+type Turn = { controller: AbortController; thread: string; phone?: string; work?: GeniWork; private?: boolean }
+type Completion = NonNullable<GeniPresence['latest']>
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const emptyTokens = () => ({ input: 0, cached: 0, output: 0, requests: 0 })
 const threadOf = (event?: string, mode?: string) => event || (mode === 'meeting' ? 'meeting' : 'agents')
@@ -83,6 +85,9 @@ export class GeniHost {
   private refresh?: Promise<void>
   private observation?: { key: string; insight?: GeniInsight; at: number }
   private briefing?: AbortController
+  private checking?: GeniWork
+  private latest?: Completion
+  private privateLatest?: Completion
   private nextSuggestion = 0
   private nextUsage = 0
   private nextPrune = 0
@@ -191,6 +196,7 @@ export class GeniHost {
     this.epoch = newId()
     this.nextUsage = 0
     this.observation = undefined
+    this.checking = this.latest = this.privateLatest = undefined
     this.count = 0
     this.seenTurns.clear()
     for (const t of this.turns.values()) t.controller.abort()
@@ -221,7 +227,7 @@ export class GeniHost {
     }
   }
 
-  private async snapshot(phone?: string, skill?: string): Promise<GeniSnapshot> {
+  private async snapshot(phone?: string, skill?: string, includeMeeting = false): Promise<GeniSnapshot> {
     this.checkIdentity()
     const epoch = this.epoch
     const revision = this.revision
@@ -262,6 +268,7 @@ export class GeniHost {
       historyVersion: digest(this.account, Object.entries(data.chats).filter(([key]) => key.startsWith(this.account + '/')).map(([key, chat]) => [key, chat.at(-1)?.id])),
       context: this.context, revision: this.revision, now, zone: localZone, epoch, enabled, paused: !!data.pausedAt,
       pausedAt: data.pausedAt, catchUp: data.catchUp, host: this.workspace.host(), proactive: data.proactive && data.proactiveAccount === this.account, reserve: data.reserve,
+      assistant: data.assistantNames?.[this.account] || DEFAULT_ASSISTANT,
       connection, sessions, workers, events, calendars: this.planner.info(), todos, skills: data.skills,
       activity: data.activity, insights: [], reused: data.reused,
       schedules: data.jobs.map(({ owner, ...job }) => phone && phone !== owner ? { ...job, editable: false } : job),
@@ -286,6 +293,19 @@ export class GeniHost {
         insights.sort((a, b) => a.priority - b.priority || rank(b) - rank(a))
       }
       view.insights = insights
+    }
+    // Ordinary questions are saved into shared history. Only the desktop UI
+    // and the private meeting itself can see private activity, even indirectly.
+    const privateView = includeMeeting && !phone
+    const active = [...this.turns.values()].flatMap(t => !t.controller.signal.aborted && t.work && (!t.private || privateView) ? [t.work] : [])
+    if (this.checking && this.briefing && !this.briefing.signal.aborted) active.push(this.checking)
+    const latest = privateView && this.privateLatest && (!this.latest || this.latest.ended <= this.privateLatest.ended) ? this.privateLatest : this.latest
+    view.presence = {
+      active: canRead ? active : [], latest: canRead ? latest : undefined,
+      suggestions: !view.proactive ? 'off' : !canRead || this.options.currentCall() ? 'quiet' :
+        !connection.available || connection.routes?.background?.available === false ? 'unavailable' :
+          !canSuggest(view) ? 'limited' : 'ready',
+      lastCheck: view.proactive && canRead ? this.observation?.at : undefined
     }
     const count = noticeCount(view)
     if (data === this.store.data && revision === this.revision) this.lastCountRevision = revision
@@ -371,10 +391,20 @@ export class GeniHost {
     if (!sessions.length || key === this.observation?.key) return
     this.nextSuggestion = view.now + minutes(10)
     const controller = this.briefing = new AbortController()
+    const route = view.connection.routes?.background || view.connection
+    this.checking = { kind: 'suggestion', at: view.now, model: route.model, connection: route.name }
+    this.changed()
+    let completed = false
     const timeout = setTimeout(() => controller.abort(), minutes(1))
     try {
       const account = this.account
       const insight = await suggest(view, { check, signal: controller.signal,
+        onModel: model => {
+          if (this.checking && !controller.signal.aborted && model !== this.checking.model) {
+            this.checking = { ...this.checking, model }
+            this.changed()
+          }
+        },
         provider: this.options.ai().provider, usage: u => this.usage(u, account) })
       check()
       if (!controller.signal.aborted) {
@@ -384,11 +414,15 @@ export class GeniHost {
           requireThat(data.proactive && !controller.signal.aborted)
           data.observation = next
         })
-        if (!controller.signal.aborted) this.observation = next
+        if (!controller.signal.aborted) { this.observation = next; completed = true }
       }
     } finally {
       clearTimeout(timeout)
+      if (this.checking && !controller.signal.aborted)
+        this.latest = { ...this.checking, ended: this.now(), outcome: completed ? 'completed' : 'failed' }
+      this.checking = undefined
       this.briefing = undefined
+      this.changed()
     }
   }
 
@@ -435,9 +469,10 @@ export class GeniHost {
       requireThat((!this.options.isolated || this.ownsCall(call)) && call === this.options.currentCall(), 'This meeting ended.')
     }
     check()
-    const delivery = await this.workspace.sendPicture(target, this.store.data.policies, bytes, words, check)
+    const assistant = this.store.data.assistantNames?.[this.account]
+    const delivery = await this.workspace.sendPicture(target, this.store.data.policies, bytes, words, check, assistant)
     const message = delivery === 'queued' ? 'Screenshot queued' : 'Screenshot sent'
-    await this.store.update(data => recordActivity(data, this.now(), message, 'Geni · on your behalf', { session: target.id }))
+    await this.store.update(data => recordActivity(data, this.now(), message, onBehalf(assistant), { session: target.id }))
     return message
   }
 
@@ -450,7 +485,7 @@ export class GeniHost {
     switch (query.op) {
       case 'snapshot':
         if (query.refresh && !this.reason()) await this.workspace.refreshUsage(true)
-        return { op: query.op, data: await this.snapshot(phone) }
+        return { op: query.op, data: await this.snapshot(phone, undefined, !phone) }
       case 'history': {
         if (query.event) requireThat(this.store.data.events.some(e => e.id === query.event), 'Select a meeting first.')
         return { op: query.op, data: this.history(threadOf(query.event, query.mode), phone) }
@@ -536,7 +571,8 @@ export class GeniHost {
     }
     requireThat(this.turns.size < 5 && !this.turns.has(prompt.id), 'Geni is still answering. Try again in a moment.')
     const controller = new AbortController()
-    const turn = { controller, thread, phone }
+    const turn: Turn = { controller, thread, phone, private: !!(prompt.live || prompt.after) }
+    let completed = false
     const call = prompt.live ?? prompt.after
     const owner = call && this.store.data.callAccounts?.[digest(call)]
     requireThat(call && this.options.isolated ? owner === account : !owner || owner === account, 'Open this meeting with its original Geni account.')
@@ -556,13 +592,15 @@ export class GeniHost {
     this.briefing?.abort()
     try {
       check()
-      const view = await this.snapshot(phone, prompt.skill)
+      const view = await this.snapshot(phone, prompt.skill, turn.private)
       const event = view.events.find(e => e.id === prompt.event)
       version = event?.version
       requireThat(!prompt.event || event, 'Select the meeting again.')
       if (call && this.options.linkedSessions) linked = digest(this.options.linkedSessions(call))
       check()
-      const passive = !!prompt.live && !prompt.intent && !prompt.image && isProgressRequest(expandSkill(prompt, view))
+      const words = expandSkill(prompt, view)
+      const passive = !!prompt.live && !prompt.image && (prompt.intent === 'updates' ||
+        !prompt.intent && (isProgressRequest(words) || !!assistantAnswer(view, words)))
       const live = prompt.live ? await this.options.live(prompt, passive) : prompt.after ? await this.options.savedMeeting?.(prompt.after) : undefined
       if (prompt.after) requireThat(live && live.call === prompt.after && !live.image && this.options.currentCall() !== prompt.after,
         'Open a saved meeting that has ended.')
@@ -580,7 +618,7 @@ export class GeniHost {
         if (event) {
           requireThat(event.call === (prompt.live ?? prompt.after), 'Choose the preparation linked to this meeting.')
           live.title = event.title
-          live.brief = this.history(event.id).findLast(m => m.role === 'assistant')?.text
+          live.brief = this.history(event.id).findLast(m => m.role === 'assistant' && (!m.work || m.work.kind === 'prep'))?.text
           live.sources = [...new Set([...event.sources, ...live.sources])]
         }
       }
@@ -588,6 +626,7 @@ export class GeniHost {
       const skillReads = prompt.skill ? new Set<string>() : undefined
       const skillVersion = view.skills.find(s => s.id === prompt.skill)?.version
       const result = await answer({
+        onWork: work => { check(); turn.work = work; this.changed() },
         skillReads, preferredReads: preferredReads(this.store.data, account, prompt, view.now),
         check, view, phone: !!phone, prompt, history: live ? prompt.context ?? [] : history, live, workspace: this.workspace, native: phone ? undefined : this.options.readNative,
         catalog: !phone && prompt.mode === 'agents' && !prompt.session ? {
@@ -610,21 +649,29 @@ export class GeniHost {
       if (!live) {
         await this.store.update(data => {
           check()
-          if (event) {
+          if (event && result.work?.kind === 'prep') {
             const current = data.events.find(e => e.id === event.id)
             requireThat(current && current.version === event.version, 'The meeting changed. Ask again with the current sources.')
             current.prepared = true
           }
           const question: GeniMessage = { id: prompt.id, role: 'user', at: view.now, text: asData(prompt.text, 4000) }
           remember(data, account + '/' + thread, question, result)
-          if (prompt.skill || !result.progress) learnRequest(data, account, prompt, view.now, skillReads, skillVersion, history)
+          if (prompt.skill || !result.progress && result.work?.kind !== 'local') learnRequest(data, account, prompt, view.now, skillReads, skillVersion, history)
         })
       }
       check()
+      completed = true
       return result
     } finally {
       clearTimeout(timeout)
       this.turns.delete(prompt.id)
+      if (turn.work && this.epoch === epoch) {
+        const result: Completion = { ...turn.work, ended: this.now(),
+          outcome: completed ? 'completed' : controller.signal.aborted ? 'stopped' : 'failed' }
+        if (turn.private) this.privateLatest = result
+        else this.latest = result
+        this.changed()
+      }
     }
   }
 
@@ -652,7 +699,10 @@ export class GeniHost {
     check()
     if (c.op === 'cancel') {
       const active = this.turns.get(c.id)
-      if (active?.phone === phone) active?.controller.abort()
+      if (active && active.phone === phone) {
+        active.controller.abort()
+        this.changed()
+      }
       return { message: 'Stopped.' }
     }
     if (c.op === 'pause' && c.paused || c.op === 'enable' && !c.enabled) {
@@ -691,6 +741,7 @@ export class GeniHost {
     const active = () => { accepted(); running() }
     const acting = () => { accepted(); tools() }
     const now = this.now()
+    const assistant = this.store.data.assistantNames?.[this.account]
     switch (c.op) {
       case 'pause':
       case 'enable': {
@@ -703,8 +754,9 @@ export class GeniHost {
               delete data.pausedAt
             }
           } else data.enabled = c.enabled
-          skipDue(data, now, c.op === 'pause' ? 'Geni was paused.' : 'Geni was off.')
-          const label = !data.enabled ? 'Geni is off' : data.pausedAt ? 'Geni paused' : 'Geni resumed'
+          const name = assistant || DEFAULT_ASSISTANT
+          skipDue(data, now, name + (c.op === 'pause' ? ' was paused.' : ' was off.'))
+          const label = name + (!data.enabled ? ' is off' : data.pausedAt ? ' paused' : ' resumed')
           recordActivity(data, now, label, this.workspace.host())
           return label
         })
@@ -725,12 +777,19 @@ export class GeniHost {
           if (!c.allowed || previous && grant !== previous) {
             for (const job of data.jobs) if (job.owner === c.id && !job.finished) { job.paused = true; ++job.version }
           }
-          recordActivity(data, now, c.allowed ? 'Phone connected to Geni' : 'Phone access removed',
+          recordActivity(data, now, c.allowed ? 'Phone connected to ' + (assistant || DEFAULT_ASSISTANT) : 'Phone access removed',
             this.options.phones().find(p => p.id === c.id)?.name ?? 'Phone')
         })
         this.invalidate()
-        return { message: c.allowed ? 'Ask Geni is available on this phone.' : 'Phone access removed.' }
+        return { message: c.allowed ? 'Ask ' + (assistant || DEFAULT_ASSISTANT) + ' is available on this phone.' : 'Phone access removed.' }
       }
+      case 'assistant-name':
+        await this.store.update(data => {
+          accepted()
+          if (c.name === DEFAULT_ASSISTANT) delete data.assistantNames?.[this.account]
+          else (data.assistantNames ??= {})[this.account] = c.name
+        })
+        return { message: 'Assistant name saved.' }
       case 'proactive':
         await this.store.update(data => {
           accepted()
@@ -841,10 +900,10 @@ export class GeniHost {
         acting()
         const account = this.account
         const project = (await this.workspace.sessions(this.store.data.policies)).find(s => s.id === c.decision.id)?.projectId
-        const label = await this.workspace.decide(c.decision, this.store.data.policies, acting)
+        const label = await this.workspace.decide(c.decision, this.store.data.policies, acting, assistant)
         const session = c.decision.id
         await this.store.update(data => {
-          recordActivity(data, now, label, 'Geni · on your behalf', { session })
+          recordActivity(data, now, label, onBehalf(assistant), { session })
           if (project && account === this.account && ['reply','choose','decide','send'].includes(c.decision.action) && !this.reason())
             learnFocus(data, account, project, session, now)
         })
@@ -860,8 +919,8 @@ export class GeniHost {
         for (const d of c.decisions) {
           try {
             acting()
-            const label = await this.workspace.decide(d, this.store.data.policies, acting)
-            await this.store.update(data => recordActivity(data, now, label, 'Geni · on your behalf', { session: d.id }))
+            const label = await this.workspace.decide(d, this.store.data.policies, acting, assistant)
+            await this.store.update(data => recordActivity(data, now, label, onBehalf(assistant), { session: d.id }))
           } catch { failed.push(d.id) }
         }
         return { failed, message: failed.length ? 'Answered ' + (selected.length - failed.length) + ' of ' + selected.length +

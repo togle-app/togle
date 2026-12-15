@@ -36,6 +36,7 @@ export interface GeniData {
   receipts: Receipt[]
   usageByAccount?: Record<string, GeniConnection['tokens'] & { day: string }>
   proactiveAccount?: string
+  assistantNames?: Record<string, string>
   learning?: Record<string, import('./learning').Learning>
   callAccounts?: Record<string, string>
 }

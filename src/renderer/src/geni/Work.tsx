@@ -1,3 +1,4 @@
+import { assistantName } from '@shared/geni-presence'
 import { Routine } from './Memory'
 import { loginLabel, type ProfileAgent } from '@shared/agent-account'
 import { useState } from 'react'
@@ -50,7 +51,7 @@ export function Usage() {
       const account = rows.filter(row => row.group === key)
       const own = key === 'account:geni'
       const first = account[0]
-      const title = own ? 'Geni · ' + v.connection.name : first.worker.account || geniWorkerName(first.worker)
+      const title = own ? assistantName(v) + ' · ' + v.connection.name : first.worker.account || geniWorkerName(first.worker)
       const left = first ? first.left : remaining(v.connection.windows, v.now)
       const limits = accountLimits([...(own ? v.connection.windows : []), ...account.flatMap(row => row.worker.windows)], v.now)
       return <section key={key} className="g-confirm">
@@ -178,7 +179,7 @@ export function WorkerForm({ worker: w }: { worker: GeniWorker }) {
       {login ? <>
         <label>Shares usage with<select value={pool} onChange={e => setPool(e.target.value)}>
           <option value="">{w.login?.state === 'verified' ? 'Same verified account only' : 'Separate plan'}</option>
-          <option value="geni">Geni · {view!.connection.name}</option>
+          <option value="geni">{assistantName(view)} · {view!.connection.name}</option>
           {pool && pool !== 'geni' && !others.some(([id]) => id === pool) && <option value={pool}>Linked plan</option>}
           {others.map(([id, other]) => <option key={id} value={id}>{geniWorkerName(other)}{other.account && ' · ' + other.account}</option>)}
         </select></label>
@@ -200,7 +201,7 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
   const v = view!
   const [draft, setDraft] = useState(() => ({ ...initial, when: initial.when || Math.ceil((v.now + 600_000) / 900_000) * 900_000 }))
   const [picking, setPicking] = useState(false)
-  const { workers, auto, target, candidates, call, choice, conditional, familiar, sources, worker, scheduled, missing, problem } = callPreview(v, draft)
+  const { workers, auto, target, candidates, call, choice, conditional, familiar, sources, worker, scheduled, meeting, missing, problem } = callPreview(v, draft)
   const submit = async () => {
     const saved = await client.change(edit ? { op: 'reschedule', ...edit, call } : { op: 'call', call })
     if (saved && edit) { client.back(); return }
@@ -212,6 +213,7 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
   }
   return <>
     <Heading>{edit ? 'Edit schedule' : scheduled ? 'Schedule an agent call' : 'Delegate to an agent'}</Heading>
+    {meeting && <p className="g-sub">{meeting.title}{meeting.start && ' · ' + geniDate(meeting.start, v.zone)}</p>}
     <div className="g-segments">{(['release', 'inbox', 'custom'] as const).map(kind =>
       <button key={kind} aria-pressed={kind === call.kind} onClick={() => changeKind(kind)}>
         {kind === 'release' ? 'Release' : kind === 'inbox' ? 'Inbox' : 'Custom'}</button>)}</div>
@@ -234,9 +236,9 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
       <div className="g-line"><b>{geniWorkerName(worker)}</b><small>{worker.busy} busy</small></div>
       <small>{worker.folder}</small>
       <Allowance left={choice.left} reserve={v.reserve} />
-      {conditional && choice.retryAt ? <small>Limit resets {geniDate(choice.retryAt, v.zone)}. Geni will check again at run time and skip this call if there’s too little left.</small> :
-        familiar ? <small>You usually choose this agent for this project. Geni uses that preference when allowance and workload match.</small> :
-        target === 'auto' ? <small>{scheduled ? 'At run time' : 'Now'}, Geni picks the most remaining allowance above {v.reserve}%, then the lighter workload.</small> :
+      {conditional && choice.retryAt ? <small>Limit resets {geniDate(choice.retryAt, v.zone)}. {assistantName(v)} will check again at run time and skip this call if there’s too little left.</small> :
+        familiar ? <small>You usually choose this agent for this project. {assistantName(v)} uses that preference when allowance and workload match.</small> :
+        target === 'auto' ? <small>{scheduled ? 'At run time' : 'Now'}, {assistantName(v)} picks the most remaining allowance above {v.reserve}%, then the lighter workload.</small> :
         choice.metered ? <small>Separately billed usage. This call may incur charges.</small> :
           !choice.automatic && !choice.limited && <small>Current subscription limits are unavailable. One-time calls can use paid tokens.</small>}
     </div>}

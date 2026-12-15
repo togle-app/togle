@@ -14,6 +14,8 @@ const windows = (provider, usedPercent) => [{ provider, label: 'Weekly', usedPer
 
 module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   let ui, live
+  const comparing = Promise.withResolvers()
+  const prompt = 'Get updates from Codex and tell me what to do next.'
   const calls = [], changes = [], images = [], clips = [], chunks = []
   const sessions = [
     session('codex:t1', 'Add the status column', 'Codex', 'The migration is ready for review.'),
@@ -36,7 +38,11 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   }
   const provider = { id: 'ui', supportsTools: true, stream: async (input, options) => {
     calls.push(input)
-    if (!live && input.user.includes('this meeting recording')) {
+    if (input.user.includes(prompt)) {
+      options.onModel('actual-model')
+      await comparing.promise
+      options.onDelta('Confirm the migration target on Studio PC. Release notes can wait.')
+    } else if (!live && input.user.includes('this meeting recording')) {
       const { items } = JSON.parse(await input.tools.find(t => t.name === 'call_recordings').run({}))
       assert.equal(items.length, 1)
       const action = input.user.includes('Delete this') ? 'call_deleteRecording' : 'call_playRecording'
@@ -55,7 +61,8 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
       'Decide whether to deploy the database migration before the pricing page.')
     options.onUsage({ input: 120, cached: 60, output: 18 })
   } }
-  const ai = { identity: 'fixture', connection: { name: 'ChatGPT', available: true, tools: true, windows: windows('ChatGPT', 42) }, provider }
+  const ai = { identity: 'fixture', connection: { name: 'ChatGPT', model: 'gpt-test', available: true, tools: true, windows: windows('ChatGPT', 42),
+    routes: { quick: { name: 'ChatGPT', model: 'reply-test', available: true, windows: [] } } }, provider }
   const send = (name, arg) => { if (ui?.window && !ui.window.isDestroyed()) ui.window.webContents.send(name, arg) }
   let temporary
   const disk = new Map(), setups = [], profiles = []
@@ -111,7 +118,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   })
   const checkLayout = async name => {
     await ui.fitsWidth()
-    const overflow = await ui.evaluate(`[...document.querySelectorAll('.g-scroll, .g-page, .g-head, .g-composer, .g-dialog, .g-live-tools, .g-plan')]
+    const overflow = await ui.evaluate(`[...document.querySelectorAll('.g-status-line, .g-scroll, .g-page, .g-head, .g-composer, .g-dialog, .g-live-tools, .g-plan')]
         .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el=>[el.className, el.clientWidth, el.scrollWidth])`)
     await ui.capture('geni-' + name)
     assert.deepEqual(overflow, [], name)
@@ -130,7 +137,41 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await click('Ask Geni')
     await text('working')
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-trigger').length"), 0, 'one Geni surface at a time')
+    await text('Studio PC · gpt-test')
     await checkLayout('home')
+    ui.window.setContentSize(1290, 860)
+    await ui.paint()
+    assert.equal(await ui.evaluate('getComputedStyle(document.querySelector(".g-panel")).position'), 'relative')
+    await checkLayout('desktop')
+    ui.window.setContentSize(1050, 836)
+    await ui.paint()
+    await click('Review delegation')
+    await text('Select the sessions to check.')
+    assert.equal(await ui.evaluate('document.querySelector(".g-page select").value'), workers[1].id)
+    await checkLayout('suggested-delegation')
+    await click('Back')
+    await click('Activity')
+    await text('Right now')
+    await text('ChatGPT · reply-test')
+    await checkLayout('activity')
+    await click('Back')
+    await click('Geni settings')
+    await ui.fill('#g-name', 'Mira')
+    await click('Save name')
+    await text('Ask Mira')
+    await click('Geni settings')
+    await click('Close Mira')
+    await click('Ask Mira')
+    await fill('Who are you?')
+    await click('Send to Mira')
+    await text('I’m Mira, your personal assistant')
+    await text('Local · No AI call')
+    await checkLayout('identity')
+    await click('Geni settings')
+    await ui.fill('#g-name', 'Geni')
+    await click('Save name')
+    await text('Ask Geni')
+    await click('Geni settings')
     await ask('/remember Lead with blockers')
     await text('Teach Geni')
     await checkLayout('teach')
@@ -160,6 +201,20 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     host.notice()
     await text('A new result appeared on the Mac.')
     assert.equal(calls.length + changes.length, 0, 'no AI call or message on a live progress update')
+    try {
+      await ask(prompt)
+      await text('Comparing agent progress')
+      await text('actual-model')
+      await checkLayout('comparing')
+    } finally {
+      comparing.resolve()
+    }
+    await text('Confirm the migration target')
+    assert.equal(calls.length, 1)
+    assert.match(calls[0].user, /new result appeared/)
+    assert.equal(changes.length, 0)
+    await ui.wait('document.querySelector(".g-thread .g-message:last-child")?.innerText.includes("actual-model")')
+    await checkLayout('analysis')
     await ask('Tell Codex to check the migration')
     await text('Review message')
     assert.equal(changes.length, 0)
@@ -186,6 +241,10 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await click('Pause Geni')
     await text('Geni is paused')
     await checkLayout('paused')
+    assert.equal(await ui.evaluate('document.querySelectorAll(\'.g-panel button[aria-label="Resume Geni"]\').length'), 1)
+    await click('Activity')
+    await text('ChatGPT · reply-test')
+    await click('Back')
     await click('Resume Geni')
     await text('working')
     await fill('/')
@@ -200,7 +259,8 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     assert.equal(changes.length, 1)
     await click('Meeting help')
     await text('Upcoming')
-    await click('Schedule')
+    await checkLayout('meeting-home')
+    await click('Schedule meeting')
     await text('Schedule meeting')
     await ui.fill('.g-page input:not([type])', 'Release planning')
     await checkLayout('schedule')
@@ -211,6 +271,11 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await ui.evaluate("document.querySelector('.g-session-row').click()")
     await click('Use 1 session')
     await text('Draft agenda')
+    await click('All meetings')
+    await text('1 linked session')
+    await checkLayout('upcoming')
+    await click('Prepare meeting')
+    await text('Agents & sessions')
     await click('Message an agent')
     await ui.wait("!!document.querySelector('.g-panel textarea[aria-label=\"Message\"]')")
     await click('Back')
@@ -229,6 +294,8 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     const turn = { id: 'one', speaker: 'them', text: 'Are we ready to ship?', at: Date.now() }
     await ui.emit('onTranscript', turn)
     await ui.wait("document.querySelector('.g-reply textarea')?.value.startsWith('We can ship')")
+    await text('Listening for questions')
+    await text('Private · reply-test')
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-reply').length"), 1)
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-composer').length"), 1)
     await checkLayout('live')

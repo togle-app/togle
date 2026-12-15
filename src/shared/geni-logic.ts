@@ -1,6 +1,7 @@
+import { assistantName } from './geni-presence'
 import { profileAgent, unknownLogin, changedLogin } from './agent-account'
 import {
-  GENI_CALL_KINDS, GENI_WEEKDAYS, geniJobTitle, geniShort, geniTarget, geniTaskName, geniWorkerName,
+  GENI_CALL_KINDS, GENI_SOURCE_LIMIT, GENI_WEEKDAYS, geniJobTitle, geniShort, geniTarget, geniTaskName, geniWorkerName,
   type GeniCall, type GeniEvent, type GeniFinding, type GeniInsight, type GeniJob, type GeniJobKind, type GeniMessage, type GeniMode,
   type GeniRun, type GeniSession, type GeniSnapshot, type GeniWorker
 } from './geni'
@@ -62,7 +63,7 @@ export type GeniCapacity = {
   group: string
   busy: number
 }
-type CapacityView = Pick<GeniSnapshot, 'workers' | 'reserve' | 'now' | 'connection'> & Partial<Pick<GeniSnapshot, 'sessions' | 'memory'>>
+type CapacityView = Pick<GeniSnapshot, 'workers' | 'reserve' | 'now' | 'connection'> & Partial<Pick<GeniSnapshot, 'sessions' | 'memory' | 'assistant'>>
 
 /** An explicit quota link can span products. A detected account is scoped to
  * the provider. Display labels and workspace names are never evidence. */
@@ -226,6 +227,16 @@ export function matchingTasks(sessions: GeniSession[]): [GeniSession, GeniSessio
 export function upcoming(events: GeniEvent[], now: number): GeniEvent[] {
   return events.filter(e => e.start && !e.cancelled && !e.endedAt && !e.past && e.start + e.minutes * 60_000 > now).sort((a, b) => a.start! - b.start!)
 }
+/** Dates use the manager desktop's zone, including on a travelling phone. */
+export function meetingTime(start: number, minutes: number, now: number, timeZone: string) {
+  const date = new Date(start)
+  const day = date.toLocaleDateString(undefined, { timeZone, day: 'numeric' })
+  const month = date.toLocaleDateString(undefined, { timeZone, month: 'short' })
+  const when = localFields(start, timeZone).day === localFields(now, timeZone).day ? 'Today' :
+    date.toLocaleDateString(undefined, { timeZone, weekday: 'short' })
+  const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { timeZone, hour: '2-digit', minute: '2-digit' })
+  return { day, month, label: when + ' · ' + clock(start) + ' – ' + clock(start + minutes * 60000) }
+}
 export function conflicts(draft: Pick<GeniEvent, 'start' | 'minutes'>, events: GeniEvent[], id?: string): GeniEvent[] {
   const start = draft.start
   if (!start) return []
@@ -372,14 +383,16 @@ export function recommendations(view: Pick<GeniSnapshot, 'sessions' | 'runs' | '
   function budget(group: string, who: string, left: number): void {
     if (mentioned.has(group) || left > threshold) return
     mentioned.add(group)
+    const alternate = view.connection.tools && better && better.group !== group && better.left! > threshold ? better : undefined
     insights.push({ id: 'budget/' + group + '/' + Math.floor(left / 5), kind: 'capacity', priority: left <= view.reserve ? 5 : 7,
       title: who + ' · ' + left + '% left',
-      detail: better && better.group !== group && better.left! > left ?
-        'For a release check, ' + geniWorkerName(better.worker) + ' has ' + better.left + '% left. Review the scope before delegating.' :
+      detail: alternate ?
+        'For a release check, ' + geniWorkerName(alternate.worker) + ' reports ' + alternate.left + '% left. Choose which sessions to include.' :
         'Keep the remaining allowance for urgent work. Reuse a current result or schedule a check after the reset.',
-      sources: [] })
+      sources: [],
+      proposal: alternate ? { kind: 'call', call: { kind: 'release', timing: 'now', target: alternate.worker.id, sources: [] } } : undefined })
   }
-  if (own !== undefined) budget('account:geni', 'Geni', own)
+  if (own !== undefined) budget('account:geni', assistantName(view), own)
   for (const c of pool) if (c.left !== undefined) budget(c.group, c.worker.account || geniWorkerName(c.worker), c.left)
   const next = meetings.find(e => !e.prepared && e.start! > now)
   if (next) insights.push({ id: 'event/' + next.id + '/' + next.version, kind: 'meeting', priority: 9,
@@ -420,16 +433,46 @@ export function builtins(mode: GeniMode, live = false, prep = false, after = fal
 export function safeSkillKey(value: string): string {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32)
 }
-export function isProgressRequest(text: string): boolean {
+// Keep requests for other parts of Togle out of the agent evidence path.
+function otherTopic(words: string) {
+  return /\b(?:quota|tokens?|usage|limits?|subscription|accounts?|billing|calendar|recording|microphone|screen|meetings?|transcript|inbox|mailbox|app update|software|settings|system|version|connection|plan status|to-do(?:s)?|todos?)\b/i.test(words) &&
+    !/\b(?:agents?|sessions?|workers?)\b/i.test(words)
+}
+
+function progressTopic(text: string): boolean {
   const words = text.toLowerCase().trim().replace(/^(?:(?:please|can you|could you|would you)\s+)+/, '')
-  // Account, usage, calendar and app status have their own read operations.
-  if (/\b(?:quota|tokens?|usage|limits?|subscription|accounts?|billing|calendar|recording|microphone|screen|meeting|transcript|inbox|mailbox|app update|software|settings|system|version|connection|plan status)\b/.test(words) &&
-      !/\b(?:agents?|sessions?|workers?)\b/.test(words)) return false
+  if (otherTopic(words)) return false
   if (/\b(?:to|please|and|then|should)\s+update\s+(?!me\b|us\b)/.test(words) ||
       /^update\s+(?!me\b|us\b|from\b|on\b|for\b|about\b)/.test(words)) return false
   return /^(?:(?:any|latest|all|agent|session|work|project|new|my)\s+)*(?:updates?|progress|status)\b/.test(words) ||
     /^(?:get|collect|request|show|gather|chase|check|give me|read|refresh|ask|tell|send|ping|fetch|summarize|what|how)\b.*\b(?:updates?|progress|status|how (?:it|they).?s going|are .+ doing)\b/.test(words) ||
     /^(?:what (?:is|are) .+ doing|how (?:is|are) .+ (?:doing|going)|what changed|catch me up)\b/.test(words)
+}
+
+// Keep a list of workers ("Codex and Claude") together. A second request
+// ("and tell Claude ...") is not part of the first request's search filter.
+const followUp = /(?:\b(?:and|then|also|but|plus)\b|[,;.!?])\s*(?:(?:and|then|also|please)\s+)*(?=(?:ask|tell|send|have|give|suggest|let|help|which|who|how|when|what|find|start|stop|run|schedule|flag|use|review|show|check|draft|open|pause|resume|turn|set|prioriti[sz]e|delegate|create|add|move|cancel|approve|reject|notify|remind|keep|report|fix|do|can|is|are|recommend|compare|summari[sz]e|rank|list|explain)\b)/i
+const analysisWords = /\b(?:summari[sz]e|summary|prioriti[sz]e|recommend|compare|explain|decide|why|since|yesterday|earlier|next steps?|urgent|blockers?|needs? (?:my|our) (?:attention|decision)|should|then)\b/i
+const decisionQuestion = /\b(?:what changed|catch me up|what (?:should|do) (?:i|we) (?:do|focus on|prioriti[sz]e)|which (?:agents?|sessions?) should|what needs my attention)\b/i
+
+/** Plain status checks stay entirely local. Comparisons need evidence and
+ * the original instructions, including any requested follow-up. */
+export function progressAnalysis(text: string): boolean {
+  const [first, second] = text.split(followUp, 2)
+  if (otherTopic(first)) return false
+  return decisionQuestion.test(first) || progressTopic(first) && (!!second || analysisWords.test(text))
+}
+
+export function isProgressRequest(text: string): boolean {
+  return progressTopic(text) && !progressAnalysis(text)
+}
+
+/** Select relevant evidence for analysis. The model still receives the whole
+ * user request, including any separate instruction or comparison. */
+export function analysisSessions(text: string, sessions: GeniSession[]): GeniSession[] {
+  const start = text.split(followUp, 1)[0].split(/\bsince\b/i, 1)[0]
+  const scope = start.replace(/^(?:summari[sz]e|compare)\b/i, 'get').trim()
+  return /\b(?:updates?|progress|status)\s+(?:from|for|on|of|about)\s/i.test(scope) ? updateScope(scope, sessions) : sessions
 }
 
 const genericScope = /^(?:the|my|our|any|an?|their|all|each|both|shared|working|active|running|waiting|idle|finished|completed|failed|stopped|offline|online|new|latest|agents?|sessions?|workers?|tasks?|work|progress|updates?|status|everyone|doing|going|me|us|please|now|and|or|from|about|for|on|in|of|at|with|is|are|has|been|devices?|projects?)$/
@@ -508,6 +551,35 @@ export function progressText(sessions: GeniSession[], rows: { text: string }[], 
   return lines.join('\n\n')
 }
 
+export function insightAction(item: GeniInsight, session?: GeniSession): string {
+  if (item.run) return 'View report'
+  if (item.job) return 'View schedule'
+  if (item.kind === 'capacity') return item.proposal?.kind === 'call' ? 'Review delegation' : 'Compare usage'
+  if (item.kind === 'duplicate') return 'Compare sessions'
+  if (item.kind === 'question') return 'Answer together'
+  if (item.kind === 'meeting') return 'Prepare'
+  if (item.proposal?.kind === 'call') return 'Review check'
+  return session?.requests.length ? 'Review request' : 'Review session'
+}
+
+/** Only offer a timed release check for an upcoming meeting that already has
+ * relevant, available sources. Both paths still open the same editable review. */
+export function beforeReleaseMeeting(view: GeniSnapshot, item: GeniInsight) {
+  if (item.kind !== 'capacity' || item.proposal?.kind !== 'call' || item.proposal.call.kind !== 'release') return
+  const lead = 15 * 60_000
+  const release = /\b(?:release|launch|ship(?:ping)?|deploy(?:ment)?|rollout)\b/i
+  const event = upcoming(view.events, view.now).find(e => {
+    if (!e.start || e.start <= view.now + lead || e.start > view.now + 86_400_000 ||
+        !e.sources.length || e.sources.length > GENI_SOURCE_LIMIT ||
+        view.schedules.some(j => j.call.event === e.id && j.call.kind === 'release' && !j.finished)) return false
+    const selected = e.sources.map(id => view.sessions.find(s => s.id === id))
+    return selected.every(s => s?.online && !s.inbox) && (release.test(e.title) || selected.some(s => release.test(s!.title)))
+  })
+  if (!event?.start) return
+  const call: GeniCall = { ...item.proposal.call, sources: event.sources, timing: 'once', event: event.id, when: event.start - lead }
+  return { label: 'Check 15 min before ' + geniShort(event.title, 40), call }
+}
+
 export function suggestedCall(kind: GeniJobKind, view: GeniSnapshot, sources: string[] = [], instructions = ''): GeniCall {
   const workers = eligibleWorkers(view.workers, kind)
   const candidates = kind === 'release' ? automaticWorkers(workers) : []
@@ -577,6 +649,7 @@ export function callPreview(v: GeniSnapshot, draft: GeniCall) {
   const { choice, reason, conditional, familiar } = routeCall(v, call)
   const sources = call.sources.map(id => v.sessions.find(row => row.id === id)).filter((row): row is GeniSession => !!row)
   const worker = choice?.worker
+  const meeting = call.event ? v.events.find(event => event.id === call.event && !event.cancelled && !event.past && !event.endedAt) : undefined
   const missing = target === 'auto' ? !auto.length : !workers.some(row => row.id === target)
   const problem = !workers.length ? call.kind === 'inbox' ? 'Designate a work agent with existing mailbox access.' :
     'Choose a local working folder or a shared project first.' :
@@ -586,10 +659,10 @@ export function callPreview(v: GeniSnapshot, draft: GeniCall) {
     sources.length !== call.sources.length || sources.some(s => !s.online) ? 'Choose available sessions.' :
     call.kind === 'custom' && !draft.instructions?.trim() ? 'Add instructions for this task.' :
     call.kind === 'custom' && inboxIntent(draft.instructions || '') ? 'Use Company inbox to keep this request with a designated work agent.' :
-    call.event && !v.events.some(event => event.id === call.event && !event.cancelled && !event.past && !event.endedAt) ?
+    call.event && !meeting ?
       'The linked meeting has ended or is no longer available.' :
     scheduled && (!draft.when || draft.when <= v.now) ? 'Choose a future time.' : reason
-  return { workers, auto, target, candidates, call, choice, conditional, familiar, sources, worker, scheduled, missing, problem }
+  return { workers, auto, target, candidates, call, choice, conditional, familiar, sources, worker, scheduled, meeting, missing, problem }
 }
 
 export function suggestedTitle(call: GeniCall): string {

@@ -3,6 +3,7 @@ import { Memory } from './Memory'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type GeniMessage, type GeniProposal, type GeniTodo, GENI_TEXT_LIMIT } from '@shared/geni'
 import { otherNotices, shortcutItems, type GeniPage } from '@shared/geni-client'
+import { ASSISTANT_ROLE, assistantName, workModel } from '@shared/geni-presence'
 import { progressRows } from '@shared/geni-logic'
 import { proposalLabel } from '@shared/geni-review'
 import { Icon } from '../Icon'
@@ -48,7 +49,8 @@ function ChatRow({ row }: { row: GeniMessage }) {
     } else client.review(p, row.epoch)
   }
   return <article className={'g-message' + (mine ? ' mine' : '')}>
-    {!mine && <div className="g-line"><b>Geni</b><Copy value={row.text} /></div>}
+    {!mine && <div className="g-line"><b>{row.author || 'Geni'}</b>
+      {row.work && <small className="g-grow" title={row.work.connection}>{workModel(row.work)}</small>}<Copy value={row.text} /></div>}
     {report ? <div className="g-progress">
       {report.rows.slice(0, all ? undefined : 4).map(({ session, detail, evidence }) =>
         <button key={session.id} aria-label={'Open session ' + session.title} title={detail} onClick={() => openTask(session.id)}>
@@ -77,7 +79,7 @@ function Conversation() {
     {state.messages.map(m => <ChatRow key={m.id} row={m} />)}
     {state.pending && <>
       <article className="g-message mine"><p className="g-body">{state.pending.text}</p></article>
-      <article className="g-message"><div role="status" className="g-body g-response">{state.pending.answer ? <Markdown text={state.pending.answer} streaming /> : 'Reading context…'}</div></article>
+      <article className="g-message"><div role="status" className="g-body g-response">{state.pending.answer ? <Markdown text={state.pending.answer} streaming /> : 'Waiting for a response…'}</div></article>
     </>}
   </div>
 }
@@ -95,13 +97,13 @@ function Composer() {
   const menu = !hidden && (forced || /^\/[^\s/]*$/.test(text)) && !state.pending
   const list = menu ? shortcutItems(state, text.startsWith('/') ? text : '') : []
   const active = Math.min(index, list.length - 1)
-  const placeholder = image ? 'Ask about this screenshot…' : state.mode === 'agents' ? 'What needs your attention?' :
+  const placeholder = image ? 'Ask about this screenshot…' : state.mode === 'agents' ? 'Ask ' + assistantName(state.view) + ' or type / for skills' :
     live ? 'Ask about the discussion…' : after ? 'Ask about decisions and next steps…' : state.event ? 'Prepare for this meeting…' : 'Plan a meeting…'
   useLayoutEffect(() => {
     const area = field.current
     if (area && open) {
       area.style.height = '0px'
-      area.style.height = Math.min(118, Math.max(38, area.scrollHeight)) + 'px'
+      area.style.height = Math.min(118, Math.max(30, area.scrollHeight)) + 'px'
     }
   }, [text, open])
   useEffect(() => {
@@ -136,7 +138,11 @@ function Composer() {
       <img src={attached.preview} alt="Screenshot ready to attach" /><b className="g-grow">{attached.screen}</b>
       <ToolButton icon="close" title="Remove screenshot" onClick={discard} />
     </div>}
-    <textarea ref={field} rows={1} aria-label="Ask Geni a question" placeholder={placeholder}
+    <div className="g-compose-line">
+      <ToolButton icon="slash" title="Skills" pressed={!!menu} onClick={() => {
+        hide(!!menu); force(!menu); choose(0); field.current?.focus()
+      }} />
+      <textarea ref={field} rows={1} aria-label={'Ask ' + assistantName(state.view) + ' a question'} placeholder={placeholder}
       aria-controls={menu ? 'geni-skills' : undefined} aria-activedescendant={menu && active >= 0 ? 'g-option-' + active : undefined}
       value={text} maxLength={GENI_TEXT_LIMIT} onChange={e => {
         client.setDraft(e.target.value)
@@ -153,15 +159,11 @@ function Composer() {
           else submit()
         }
       }} />
-    <div className="g-line">
-      <ToolButton icon="slash" title="Skills" pressed={!!menu} onClick={() => {
-        hide(!!menu); force(!menu); choose(0); field.current?.focus()
-      }} />
       {live && !image && <ToolButton icon="camera" title="Attach a screenshot" onClick={() => setDialog('capture')} />}
-      <small className="g-grow">{live || after ? 'Private · Only you' : state.view?.host}</small>
       {state.pending ? <ToolButton icon="stop" title="Stop answer" onClick={client.stop} /> :
-        <button className="g-send" aria-label="Send to Geni" disabled={!text.trim()} onClick={() => submit()}><Icon name="arrowUp" /></button>}
+        <button className="g-send" aria-label={'Send to ' + assistantName(state.view)} disabled={!text.trim()} onClick={() => submit()}><Icon name="arrowUp" /></button>}
     </div>
+    {(live || after) && <small className="g-private">Private · Only you</small>}
   </div>
 }
 
@@ -169,7 +171,7 @@ function Offline() {
   const { status, state, view, client, settings } = useGeni()
   const unavailable = !view || state.offline
   if (unavailable) return <div className="g-welcome">
-    <h3>{state.offline ? 'Can’t reach Geni' : 'Connecting…'}</h3>
+    <h3>{state.offline ? 'Can’t reach ' + assistantName(view) : 'Connecting…'}</h3>
     {state.offline && <button onClick={() => void client.refresh()}>Try again</button>}
   </div>
   if (view.setup?.locked || view.setup?.unreadable) return <div className="g-welcome">
@@ -183,16 +185,17 @@ function Offline() {
   </div>
   const paused = status === 'paused'
   return <div className="g-welcome">
-    <GeniMark state={status} />
-    <h3>{!view.enabled ? 'Geni is off' : paused ? 'Geni is paused' : 'Connect your AI'}</h3>
-    <p>{paused ? 'Monitoring and scheduled calls are on hold. Your agents keep working. Missed calls won’t run on resume.' :
-      !view.enabled ? 'Turn on Geni to follow agents and prepare for meetings.' :
+    {!paused && <GeniMark state={status} />}
+    <h3>{!view.enabled ? assistantName(view) + ' is off' : paused ? assistantName(view) + ' is paused' : 'Connect your AI'}</h3>
+    <p>{paused ? state.live ?
+      'Notes continue. Replies and screen monitoring are on hold. Choose a screen again after you resume.' :
+      'Your agents keep working. Monitoring and scheduled calls are on hold. Missed calls won’t run on resume.' :
+      !view.enabled ? 'Turn on ' + assistantName(view) + ' to follow agents and prepare for meetings.' :
       'Sign in with ChatGPT or choose an API connection to get help with your agents and meetings.'}</p>
-    <button className="primary" disabled={state.busy} onClick={() => {
+    {!paused && <button className="primary" disabled={state.busy} onClick={() => {
       if (!view.enabled) void client.change({ op: 'enable', enabled: true })
-      else if (paused) void client.change({ op: 'pause', paused: false })
       else settings('ai')
-    }}>{!view.enabled ? 'Turn on Geni' : paused ? 'Resume Geni' : 'Open AI settings'}</button>
+    }}>{!view.enabled ? 'Turn on ' + assistantName(view) : 'Open AI settings'}</button>}
   </div>
 }
 
@@ -265,13 +268,15 @@ function Page({ page }: { page: GeniPage }) {
 }
 
 export function Panel() {
-  const { open, state, client, status, view, setOpen, auto } = useGeni()
+  const { open, state, client, status, view, setOpen, auto, now } = useGeni()
   const current = view?.spaces?.find(s => s.current)
   const elsewhere = state.live ? 0 : otherNotices(view)
   const top = client.page
   const home = top.page === 'home'
   const inSettings = state.stack.some(p => p.page === 'settings')
   const display = state.offline ? 'offline' : status
+  const name = assistantName(view)
+  const paused = view?.paused
   const pending = state.pending
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -293,7 +298,7 @@ export function Panel() {
     lastAnswer.current = pending?.id || ''
   }, [thread, top, latest, pending, open, home])
   useEffect(() => { if (pending) following.current = true }, [pending?.id])
-  return <aside className="g-panel" aria-label="Ask Geni" hidden={!open} id="geni-panel" onKeyDown={e => {
+  return <aside className="g-panel" aria-label={'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
     e.preventDefault()
     if (home) setOpen(false)
@@ -301,18 +306,33 @@ export function Panel() {
   }}>
     <header className="g-head">
       {!home && <ToolButton title="Back" icon="back" onClick={client.back} />}
-      <GeniMark state={display} /><span className="g-grow"><b>Geni</b><small>{display === 'paused' ? 'Paused' :
-        display === 'online' ? 'Online' : 'Offline'}</small></span>
+      <GeniMark state={display} />
+      <div className="g-identity g-grow">
+        <b title={name + ' · ' + ASSISTANT_ROLE}>Ask {name}{home && name.length <= 7 && <span className="g-role">{ASSISTANT_ROLE}</span>}</b>
+        {now && view ? <small title={[...new Set([view.host, now.connection, now.model])].filter(Boolean).join(' · ')}>
+          <span className="g-host">{view.host}</span> · {now.model || now.connection}</small> :
+          <small>{state.offline ? 'Offline' : 'Connecting…'}</small>}
+      </div>
+      {view?.enabled && !view.setup?.locked && !view.setup?.unreadable &&
+        <button className="g-pause" aria-label={(paused ? 'Resume ' : 'Pause ') + name}
+          onClick={() => void client.change({ op: 'pause', paused: !paused }, undefined, true)}>
+          <Icon name={paused ? 'play' : 'pause'} size={13} /><span>{paused ? 'Resume' : 'Pause'}</span>
+        </button>}
+      <ToolButton title="Geni settings" icon="wrench" pressed={inSettings} onClick={client.settings} disabled={!view} />
+      <ToolButton title={'Close ' + name} icon="close" onClick={() => setOpen(false)} />
+    </header>
+    {now && home && <div className="g-status-line">
+      <button type="button" className="g-now" aria-label="Activity" title={now.status + ' · View activity and models'}
+        disabled={!view?.enabled || !!view.setup?.locked || !!view.setup?.unreadable} onClick={() => client.push({ page: 'activity' })}>
+        <i className="g-dot" data-state={display === 'online' ? now.active.length ? 'working' : 'online' : 'offline'} />
+        <span role="status">{now.status}</span>{view?.enabled && <span>Activity <Icon name="chevron" size={12} /></span>}
+      </button>
       {current && <button className="g-space-name" title={'Switch workspace · ' + current.name}
         onClick={() => client.push({ page: 'spaces' })}><span>{current.name}</span>
         {elsewhere > 0 && <b className="g-count" aria-label={elsewhere + ' to review in other workspaces'}>{elsewhere > 9 ? '9+' : elsewhere}</b>}
         <Icon name="chevron" size={12} /></button>}
-      {view?.enabled && !view.setup?.locked && !view.setup?.unreadable && <ToolButton icon={view.paused ? 'play' : 'pause'} title={view.paused ? 'Resume Geni' : 'Pause Geni'}
-        onClick={() => void client.change({ op: 'pause', paused: !view.paused })} />}
-      <ToolButton title="Geni settings" icon="wrench" pressed={inSettings} onClick={client.settings} disabled={!view} />
-      <ToolButton title="Close Geni" icon="close" onClick={() => setOpen(false)} />
-    </header>
-    {home && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
+    </div>}
+    {home && display === 'online' && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
       <button aria-pressed={state.mode === 'agents'} onClick={() => client.mode('agents')}><Icon name="agents" />Manage agents</button>
       <button aria-pressed={state.mode === 'meeting'} onClick={() => client.mode('meeting')}><Icon name="mic" />Meeting help
         {!!state.live && <span className="g-dot" />}</button>

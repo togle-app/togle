@@ -1,7 +1,9 @@
+import { assistantName } from '@shared/geni-presence'
 import { useState } from 'react'
 import { GENI_CALENDARS, geniDate, type GeniCalendarInfo, type GeniEvent, type GeniEventDraft } from '@shared/geni'
-import { conflicts, suggestedCall, upcoming } from '@shared/geni-logic'
+import { conflicts, meetingTime, suggestedCall, upcoming } from '@shared/geni-logic'
 import { meetingDraft } from '@shared/geni-client'
+import { AgentMark } from '../AgentMark'
 import { Icon } from '../Icon'
 import { Heading, Links, Row, Section, SessionPicker, ToolButton } from './Common'
 import { useGeni } from './desktop'
@@ -120,7 +122,7 @@ export function EventForm({ initial, event }: { initial: GeniEventDraft; event?:
         {external && <label>Guests<textarea rows={2} placeholder="Email addresses, separated by commas" value={guests} onChange={e => setGuests(e.target.value)} /></label>}
         <button className="link" onClick={() => client.push({ page: 'calendars' })}>{connected.length ? 'Manage calendars' : 'Connect Google or Outlook'}</button>
         {Number.isFinite(start) && start + draft.minutes * 60_000 <= v.now && <small>Choose a future time.</small>}
-      </> : <p className="g-sub">Next, choose the agent sessions Geni should use. Set a date and invite guests whenever you’re ready.</p>}
+      </> : <p className="g-sub">Next, choose the agent sessions {assistantName(view)} should use. Set a date and invite guests whenever you’re ready.</p>}
     </>}
     {!!collisions.length && <p className="g-note">Overlaps with {collisions.map(e => e.title).join(', ')}.</p>}
     <button className="primary" disabled={state.busy || !valid} onClick={() => void submit()}>
@@ -140,7 +142,7 @@ export function Sources({ event }: { event: GeniEvent }) {
   }
   return <>
     <Heading>Agents & sessions</Heading>
-    <p className="g-sub">Choose what Geni can read to prepare for “{event.title}”. Checking progress won’t interrupt agents.</p>
+    <p className="g-sub">Choose what {assistantName(view)} can read to prepare for “{event.title}”. Checking progress won’t interrupt agents.</p>
     {usual && <div className="g-note">You chose these sessions for the last two meetings in this series.
       <button className="link" onClick={() => setIds([])}>Clear selection</button></div>}
     <SessionPicker view={view!} value={ids} onChange={setIds} byAgent />
@@ -198,7 +200,7 @@ function Preparation({ event }: { event: GeniEvent }) {
     </div>}
     <div className="g-box">
       <Row icon="agents" title={'Agents & sessions' + (event.sources.length ? ' · ' + event.sources.length : '')}
-        note={!event.sources.length && (v.memory?.meetings[event.id]?.sources ? 'Review your usual sessions' : 'Add the work Geni should read')} onClick={() => client.push({ page: 'sources', id: event.id })} />
+        note={!event.sources.length && (v.memory?.meetings[event.id]?.sources ? 'Review your usual sessions' : 'Add the work ' + assistantName(view) + ' should read')} onClick={() => client.push({ page: 'sources', id: event.id })} />
       {!!event.sources.length && <Links ids={event.sources} />}
     </div>
     <div className="g-actions">
@@ -211,6 +213,27 @@ function Preparation({ event }: { event: GeniEvent }) {
         {plan ? 'Check 15 min before' : 'Delegate a check'}</button>}
     </div>
   </>
+}
+
+function UpcomingMeeting({ event }: { event: GeniEvent }) {
+  const { client, view, nav } = useGeni()
+  const { day, month, label } = meetingTime(event.start!, event.minutes, view!.now, view!.zone)
+  const linked = view!.sessions.filter(s => event.sources.includes(s.id))
+  const count = event.sources.length
+  return <article className="g-upcoming">
+    <div className="g-line">
+      <time dateTime={new Date(event.start!).toISOString()}><small>{month}</small>{day}</time>
+      <div className="g-grow"><b>{event.title}</b><small>{label}</small></div>
+    </div>
+    {count > 0 && <div className="g-actions">
+      {linked.slice(0, 3).map(s => <AgentMark key={s.id} name={s.agent} runner={s.runner} quiet />)}
+      <small>{count} linked session{count !== 1 && 's'}</small>
+    </div>}
+    <div className="g-actions">
+      <button className="primary g-grow" onClick={() => client.meeting(event.id)}>{event.prepared ? 'Open preparation' : 'Prepare meeting'}</button>
+      <button onClick={() => nav.start(event.id)}>Start</button>
+    </div>
+  </article>
 }
 
 export function MeetingHome() {
@@ -227,17 +250,18 @@ export function MeetingHome() {
       row.endedAt ? 'Ended' : row.prepared ? 'Prepared' : row.start ? GENI_CALENDARS[row.calendar] : 'Open preparation'].filter(Boolean).join(' · ')}
     onClick={() => row.endedAt && row.call ? client.followUp(row.call, row.id) : client.meeting(row.id)} />
   return <>
-    <Heading action={<ToolButton icon="calendar" title="Manage calendars" onClick={() => client.push({ page: 'calendars' })} />}>Meetings</Heading>
-    <div className="g-actions">
-      <button className="primary" onClick={() => nav.start()}><Icon name="mic" />Start meeting</button>
-      <button onClick={() => void client.run('/prepare')}>Prepare</button>
-      <button onClick={() => void client.run('/schedule')}>Schedule</button>
+    <Heading action={<button className="link" onClick={() => client.push({ page: 'calendars' })}>
+      <Icon name="calendar" />{v.calendars.some(c => c.connected) ? 'Calendars' : 'Connect calendar'}</button>}>Meetings</Heading>
+    <div className="g-actions g-meeting-actions">
+      <button onClick={() => void client.run('/schedule')}><Icon name="plus" />Schedule meeting</button>
+      <button onClick={() => nav.start()}><Icon name="mic" />Start now</button>
     </div>
-    <Section title="Upcoming" detail={<button className="link" onClick={() => client.push({ page: 'calendars' })}>Calendars</button>}>
-      {!next.length && <p className="g-sub">No upcoming meetings. Start a private prep or connect a calendar to see what’s next.</p>}
-      {next.slice(0, all ? undefined : 3).map(item)}
+    <Section title="Upcoming">
+      {!next.length && <p className="g-sub">No upcoming meetings. Prepare now or connect your calendar.</p>}
+      {next.slice(0, all ? undefined : 3).map(row => <UpcomingMeeting key={row.id} event={row} />)}
       {next.length > 3 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show less' : 'All upcoming · ' + next.length}</button>}
     </Section>
+    <button className="link" onClick={() => void client.run('/prepare')}><Icon name="ask" />Prepare without a date</button>
     {!!preps.length && <Section title="Preparation">{preps.map(item)}</Section>}
     {!!older.length && <details className="g-detail"><summary>Past meetings · {older.length}</summary>{older.map(item)}</details>}
     <div className="g-box">

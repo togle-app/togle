@@ -43,12 +43,17 @@ export const g = StyleSheet.create({
   chip: { flexDirection: 'row', paddingHorizontal: 13, paddingVertical: 9, minHeight: 41, alignItems: 'center', justifyContent: 'center', gap: 6, borderRadius: 12, borderWidth: 1 },
   symbol: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 13 },
   bar: { padding: 3, gap: 2, flexDirection: 'row', borderRadius: 13 },
-  segment: { flex: 1, minHeight: 42, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center', borderRadius: 11 },
+  segment: { flex: 1, flexDirection: 'row', gap: 6, minHeight: 42, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center', borderRadius: 11 },
+  segmentLabel: { flexShrink: 1, textAlign: 'center' },
   input: { fontSize: 15 },
   multi: { minHeight: 104, maxHeight: 225, textAlignVertical: 'top' },
   mark: { borderRadius: 18, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  halo: { ...StyleSheet.absoluteFill, borderRadius: 18, borderWidth: 1.5 },
-  dot: { position: 'absolute', width: 9, height: 9, bottom: 0, right: 0, borderRadius: 5, borderWidth: 1.5 },
+  online: { backgroundColor: '#5849e5' },
+  halo: { ...StyleSheet.absoluteFill, borderStyle: 'dashed', borderRadius: 18, borderWidth: 1.25 },
+  orbit: { ...StyleSheet.absoluteFill, borderTopLeftRadius: 14, borderBottomRightRadius: 16,
+    borderTopRightRadius: 10, borderBottomLeftRadius: 10, borderWidth: 1.25, borderTopColor: '#affff5',
+    borderRightColor: '#9b8fff88', borderBottomColor: '#e0e8ffb0', borderLeftColor: '#ffffff40' },
+  inner: { margin: 2, borderTopColor: '#ffffff55', borderRightColor: '#96fbff', borderLeftColor: '#b7c2ff' },
   space: { marginTop: 8 },
   smallGap: { gap: 7 },
   half: { flex: 1, minWidth: 105 },
@@ -63,29 +68,28 @@ export function GeniMark({ status, compact, animate = true }: { status: Status; 
   const [pulse] = useState(() => new Animated.Value(0));
   const online = status === 'online';
   const paused = status === 'paused';
-  const shade = online ? colors.accent : paused ? colors.wait : colors.muted;
+  const shade = online ? '#ffffff' : paused ? colors.wait : colors.muted;
   useEffect(() => {
     pulse.setValue(0);
     if (!animate || still || paused) return;
     const loop = Animated.loop(Animated.timing(pulse, {
-      toValue: 1, duration: online ? 2250 : 4600, easing: Easing.inOut(Easing.sin),
+      toValue: 1, duration: online ? 7200 : 4600, easing: online ? Easing.linear : Easing.inOut(Easing.sin),
       isInteraction: false, useNativeDriver: true,
     }));
     loop.start();
     return () => loop.stop();
   }, [pulse, still, online, paused, animate]);
-  const size = compact ? 24 : 32;
+  const size = compact ? 22 : 32;
   return (
-    <View accessible={false} style={[g.mark, { width: size, height: size, backgroundColor: online ? colors.tint : paused ? colors.amber : colors.raised }]}>
-      {animate && !still && !paused && (
-        <Animated.View style={[g.halo, {
-          borderColor: shade,
-          opacity: pulse.interpolate({ inputRange: [0, 0.22, 1], outputRange: [0, online ? 0.8 : 0.38, 0] }),
-          transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.8, online ? 1.35 : 1] }) }],
-        }]} />
-      )}
-      <Icon name={paused ? 'pause' : 'sparkle'} size={compact ? 19 : 23} color={shade} />
-      <View style={[g.dot, { borderColor: colors.surface, backgroundColor: online ? colors.good : shade }]} />
+    <View accessible={false} style={[g.mark, { width: size, height: size }, online ? g.online : { backgroundColor: paused ? colors.amber : colors.raised }]}>
+      {online ? <>
+        <Animated.View style={[g.orbit, {transform: [{rotate: pulse.interpolate({inputRange:[0, 1], outputRange:['0deg','360deg']})}]}]} />
+        <Animated.View style={[g.orbit, g.inner, {transform: [{rotate: pulse.interpolate({inputRange:[0, 1], outputRange:['0deg','-360deg']})}]}]} />
+      </> : <Animated.View style={[g.halo, {
+        borderColor: shade,
+        opacity: pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 0.4, 1] }),
+      }]} />}
+      <Icon name={paused ? 'pause' : 'sparkle'} size={compact ? 14 : 20} color={shade} />
     </View>
   );
 }
@@ -126,16 +130,18 @@ export function Chip({ label, icon, onPress, active, disabled, danger }: Action 
 }
 
 export function SwitchBar<T extends string>({ value, options, onSelect }: {
-  value: T; options: readonly (readonly [T, string])[]; onSelect(key: T): void;
+  value: T; options: readonly (readonly [T, string, SymbolName?])[]; onSelect(key: T): void;
 }) {
   const { colors, s } = useTheme();
   return (
     <View style={[g.bar, {backgroundColor: colors.raised}]} accessibilityRole="radiogroup">
-      {options.map(([key, label]) => (
+      {options.map(([key, label, icon]) => (
         <Pressable key={key} onPress={() => onSelect(key)}
           accessibilityRole="radio" accessibilityState={{checked: key === value}} accessibilityLabel={label}
           style={[g.segment, key === value && {backgroundColor: colors.surface}]}>
-          <Text style={[s.label, {color: key === value ? colors.accent : colors.muted}]}>{label}</Text>
+          {icon && <Icon name={icon} size={16}
+            color={key === value ? colors.accent : colors.muted} />}
+          <Text style={[s.label, g.segmentLabel, {color: key === value ? colors.ink : colors.muted}]}>{label}</Text>
         </Pressable>
       ))}
     </View>

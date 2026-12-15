@@ -1,3 +1,4 @@
+import { onBehalf } from '@shared/geni-presence'
 import { GENI_LOCAL, geniDate, geniRequestId, geniTaskName, type GeniSession, type GeniSnapshot } from '@shared/geni'
 import { commonReview, type GeniNative } from '@shared/geni-review'
 import { isGeniOperation, GENI_OPERATIONS } from '@shared/geni-operations'
@@ -92,14 +93,14 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
         const call = await api.callSession(callId)
         if (!call || !project || !worker || !text) return openCall()
         return apply(async m => {
-          const [sent] = await api.giveCall({ call: callId, tasks: [], prompt: 'Geni · on your behalf\n' + text,
+          const [sent] = await api.giveCall({ call: callId, tasks: [], prompt: onBehalf(view.assistant) + '\n' + text,
             start: { runner: worker.runner, folder: project } })
           if (!sent?.ok) throw new Error(sent?.problem || 'Unable to start the task.')
           m.openTask(sent.key)
         }, 'Start task with meeting', true, 'Give the full notes and transcript of “' + call.title + '” to ' +
           worker.name + ' in ' + project + '?\n\n' + text)
       }
-      return go(() => api.openTaskBox({ prompt: text ? 'Geni · on your behalf\n' + text : undefined, runner: worker?.runner,
+      return go(() => api.openTaskBox({ prompt: text ? onBehalf(view.assistant) + '\n' + text : undefined, runner: worker?.runner,
         title: value('title') || undefined, asks: f.asks ? true : undefined, newTask: op === 'session.start' ? true : undefined,
         device: device === GENI_LOCAL ? undefined : device, folder: project, group: group || undefined,
         todo: todo && { text: todo.text, line: todo.line }, remoteCall: callId || undefined }), 'Review in New task',
@@ -117,7 +118,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
     }
     case 'session.interrupt':
       if (local && target?.send && text.trim() && !text.trim().startsWith('/'))
-        return apply(() => api.interruptRunnerTask(key, 'Geni · on your behalf\n' + text), 'Interrupt & send', true)
+        return apply(() => api.interruptRunnerTask(key, onBehalf(view.assistant) + '\n' + text), 'Interrupt & send', true)
       return openSession()
     case 'session.endCommands':
       if (!target?.online || target.terminal) return openSession()
@@ -166,7 +167,7 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
       if (!target || local || !text || text.trim().startsWith('/')) return openSession()
       return apply(() => api.queueReachReply(target.device, { what: 'send-message', task: key, id: geniRequestId(),
         ifLogin: target.origin ?? view.workers.find(w => w.device === target.device && w.runner === target.runner)?.login?.tag,
-        createdAt: Date.now(), text: 'Geni · on your behalf\n' + text }), 'Queue for delivery')
+        createdAt: Date.now(), text: onBehalf(view.assistant) + '\n' + text }), 'Queue for delivery')
     case 'outbox.cancel': return apply(() => api.cancelQueuedReachReply(resolveDevice(view, host), value('replyId')), title, true)
     case 'queue.send':
     case 'queue.remove':
