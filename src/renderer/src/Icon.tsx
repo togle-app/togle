@@ -2,6 +2,17 @@ import type { ReactNode } from 'react'
 
 // Feather/Lucide shapes on a 24-unit grid.
 const SHAPES = {
+  wrench: <path d="M21 6.6a5.6 5.6 0 0 1-7 6.8l-7.1 7.1a2.4 2.4 0 0 1-3.4-3.4l7.1-7.1a5.6 5.6 0 0 1 6.8-7l-3.6 3.6 3.6 3.6z" />,
+  pause: <><rect x="5" y="4" width="4" height="16" rx="1" /><rect x="15" y="4" width="4" height="16" rx="1" /></>,
+  record: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" fill="currentColor" /></>,
+  calendar: <><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M3 10h18M8 3v4M16 3v4M7 14h2m3 0h1m3 0h1m-10 3h2m3 0h1" /></>,
+  arrowUp: <path d="M12 20V4m-7 7 7-7 7 7" />,
+  slash: <path d="M16 3 8 21" />,
+  trash: <path d="M3 6h18M9 6V3h6v3m4 0-1 14H6L5 6m5 4v6m4-6v6" />,
+  refresh: <path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6" />,
+  link: <path d="m9 15 6-6m-5-2 3-3a5 5 0 1 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3" />,
+  corner: <path d="M14 4h6v6m0-6L9 15M17 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h6" />,
+  crop: <path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14" />,
   mic: <><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" /></>,
   sidebar: <><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M9 3v18" /></>,
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></>,

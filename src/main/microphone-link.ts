@@ -4,7 +4,7 @@ import path from 'node:path'
 import { existsSync, readFileSync, promises as fs, watch, type FSWatcher } from 'node:fs'
 import { spawn } from 'node:child_process'
 import {
-  encodeLinkMessage, LinkLineReader, MICROPHONE_LINK_FILE, MICROPHONE_PRODUCT, readLinkFile, readLinkState,
+  encodeLinkMessage, LinkLineReader, studioProjection, type StudioRead, MICROPHONE_LINK_FILE, MICROPHONE_PRODUCT, readLinkFile, readLinkState,
   type MicrophoneLaunch, type MicrophoneLinkFile, type MicrophoneLinkMethod, type MicrophoneLinkPage, type MicrophoneLinkState
 } from '@shared/microphone-link'
 import { MICROPHONE_SIGN_IN, type MicrophoneSettings, type TogleMicrophoneStatus } from '@shared/microphone'
@@ -163,12 +163,23 @@ export class MicrophoneLink extends EventEmitter {
     return this.status()
   }
 
+  /** An inspection must never launch Studio, enable audio or request access. */
+  async inspect(operation: StudioRead): Promise<unknown> {
+    if (!this.connected) await this.refresh()
+    if (!this.connected) return
+    return studioProjection(operation, await this.request('inspect', { operation }))
+  }
+
   /** Opens Togle Studio's window, starting the app first when it isn't running. */
   async show(page: MicrophoneLinkPage = 'settings'): Promise<void> {
     if (!this.connected) await this.refresh()
     if (this.connected) { await this.request('show', { page }); return }
     if (!this.canStart()) throw new Error("Togle Studio isn't installed.")
     await this.launch([], true)
+    if (typeof page === 'object') {
+      await this.waitFor(status => status.running, LAUNCH_WAIT_MS)
+      await this.request('show', { page })
+    }
   }
 
   private accept(value: unknown): void {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, Text } from 'react-native';
+import { Linking, Text, TextInput } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
 import type { Device, Task } from '../src/device-client';
@@ -398,4 +398,33 @@ test('a pause previews a conversation and a canceled touch leaves it unread', as
     await Renderer.act(() => tree?.unmount());
     jest.useRealTimers();
   }
+});
+
+test('priority groups work across devices and search keeps each session on its original computer', async () => {
+  const first = device([task('working', 'Website', 'working')]);
+  const second = {...device([task('approve', 'Billing', 'waiting')]), name: 'Mac mini', device: 'mac'};
+  const open = jest.fn();
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<Agents active devices={[first, second]} loadReport={jest.fn()} onOpen={open} />);
+  });
+  const texts = () => tree.root.findAllByType(Text).map(row => row.props.children);
+  const press = (label: string) => Renderer.act(async () => {
+    const node = tree.root.findAll(n => n.props.accessibilityLabel === label && typeof n.props.onPress === 'function')[0];
+    node.props.onPress();
+  });
+  try {
+    await press('By priority');
+    expect(texts().indexOf('Task approve')).toBeLessThan(texts().indexOf('Task working'));
+    expect(texts()).toContain('Codex · Mac mini · Billing');
+    const search = tree.root.findByType(TextInput);
+    await Renderer.act(async () => { search.props.onChangeText('bill'); });
+    expect(texts()).not.toContain('Task working');
+    const result = tree.root.findAll(n => typeof n.props.onPress === 'function' && n.props.accessibilityHint === 'Opens the conversation on Mac mini')[0];
+    await Renderer.act(async () => result.props.onPress());
+    expect(open).toHaveBeenCalledWith(second, second.tasks[0]);
+    await press('Clear search');
+    await press('By device');
+    expect(texts()).toContain('Task working');
+  } finally { await Renderer.act(() => tree.unmount()); }
 });

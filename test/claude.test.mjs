@@ -497,3 +497,19 @@ test('an explicit task model does not opt into a different server-side fallback 
   assert.equal(sent[0].body.fallbacks, undefined)
   assert.doesNotMatch(sent[0].headers.get('anthropic-beta') || '', /server-side-fallback/)
 })
+
+test('a scoped discovery call can expose the next tool to Claude within one response', async () => {
+  const claude = await provider()
+  const sent = api([
+    message({ content: [{ type: 'tool_use', id: 'toolu_1', name: 'geni_find', input: { query: 'meeting' } }], stop: 'tool_use' }),
+    message({ content: [{ type: 'text', text: 'Ready.' }] })
+  ])
+  const parameters = { type: 'object', properties: {}, additionalProperties: false }
+  const tools = [{ name: 'geni_find', description: 'Discover actions.', parameters, run: async () => {
+    tools.push({ name: 'events_list', description: 'List meetings.', parameters, run: async () => '[]' })
+    return 'Now available: events_list'
+  } }]
+  await ask(claude, { lane: 'deep', tools, maxToolRounds: 3 })
+  assert.deepEqual(sent[0].body.tools.map(t => t.name), ['geni_find'])
+  assert.deepEqual(sent[1].body.tools.map(t => t.name), ['geni_find', 'events_list'])
+})

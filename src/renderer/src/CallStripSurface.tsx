@@ -25,11 +25,13 @@ export function CallStripSurface() {
   }, [])
   if (!state) return null
   return (
-    <div className="call-strip-bar" role="group" aria-label="Call being written down">
+    <div className={'call-strip-bar' + (state.recording ? ' recording' : '')} role="group" aria-label={state.recording ? 'Recording audio and taking notes' : 'Call being written down'}>
       <span className="call-strip-live" aria-hidden="true" />
       <span className="call-strip-clock" aria-label="Time into the call">{clockText(now - state.since)}</span>
       <button onClick={() => api.callStripAction('mark')} title="Mark this moment">Mark</button>
-      <button onClick={() => api.callStripAction('stop')} title="End the call">Stop</button>
+      {state.recording && <button className="strip-stop-recording" onClick={() => api.callStripAction('stop-recording')}
+        title="Stop recording and keep taking notes" aria-label="Stop recording">{state.told ? 'Stop recording' : 'Stop rec'}</button>}
+      <button onClick={() => api.callStripAction('stop')} title="End the call">{state.recording && state.told ? 'End notes' : 'Stop'}</button>
       {!state.told && (copied
         ? <button className="primary" onClick={() => api.callStripAction('told')} title="Click when you have told the others the call is written down">I told them</button>
         : <button className="tell" onClick={() => { api.callStripAction('copy'); setCopied(true) }} title="Copies the line to say or paste in the chat">Tell the others</button>)}

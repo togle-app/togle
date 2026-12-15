@@ -1,3 +1,4 @@
+import { accountOf } from './account'
 // Claude Code on this computer. Togle runs each task as one of Claude Code's own background sessions (`claude --bg`) and
 // opens its screen when someone looks at it (`claude attach`, in a terminal of Togle's own): the person has the program
 // they know, with its keys, its commands and its questions, and the task goes on when the screen is closed and when Togle
@@ -263,6 +264,15 @@ export class ClaudeBackend implements Backend {
   private async run(command: string[], args: string[], cwd: string): Promise<{ ok: boolean; text: string }> {
     const { ok, text } = await exec(command[0], [...command.slice(1), ...args], { cwd, env: claudeEnv(this.options.env ?? process.env), timeout: 60_000 })
     return { ok, text }
+  }
+
+  async account(cwd?: string) {
+    const [file, ...args] = await this.command()
+    const result = await exec(file, [...args, 'auth', 'status', '--json'], {
+      env: claudeEnv(this.options.env ?? process.env), cwd, timeout: 6000
+    })
+    const row = rec(JSON.parse(result.out))
+    return accountOf('claude', result.ok || row.loggedIn === false ? row : undefined)
   }
 
   private async billing(cwd?: string): Promise<'subscription' | 'api' | 'signed-out' | 'unknown'> {

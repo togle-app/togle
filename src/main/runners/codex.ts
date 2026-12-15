@@ -1,3 +1,4 @@
+import { accountOf } from './account'
 // Codex on this computer. Togle runs each task as a thread on Codex's shared server (its "daemon", see codex-daemon.ts) and
 // opens the thread's screen when someone looks at it: Codex's own terminal program, `codex --remote unix:// resume <thread>`, in
 // a terminal of Togle's own. The person has the program they know, with its keys and commands, and the thread goes on when the
@@ -41,6 +42,8 @@ import { cleanWords, loadPty, openTerminal, TerminalTask, type TerminalChunk } f
 import type { Backend, Detected, ResumeOptions, ScreenSide, StartOptions, TaskHandle, TerminalSide, WrapRunnerCommand } from './types'
 
 export interface CodexOptions {
+  /** Additional profiles run on their own app server, never the default daemon. */
+  isolated?: boolean
   /** What starts Codex, before the word `app-server`. Found on this computer when left out. */
   command?: string[]
   wrapCommand?: WrapRunnerCommand
@@ -256,7 +259,7 @@ class CodexTask extends TaskBase implements ScreenSide {
   }
 
   async show(checkAccess?: () => void, size?: TerminalSize): Promise<void> {
-    if (this.screenTask) return
+    if (this.screenTask || !this.server.shared) return
     if (!THREAD_ID.test(this.thread)) throw new Error('That is not a thread Codex knows.')
     const pty = await loadPty()
     if (!pty) {
@@ -675,7 +678,9 @@ const KEEP_MOST = 60
 
 export class CodexBackend implements Backend {
   readonly runner = 'codex' as const
-  readonly screens = true
+  // A profile has its own stdio app server. The terminal client only
+  // connects to the system-wide daemon and must not attach to a profile.
+  get screens(): boolean { return !this.options.isolated }
   /** The connection to Codex's shared server, while there is one (or while one is being made: the server may be starting). */
   private shared: Promise<CodexServer> | null = null
   /** The same connection, once it is made. */
@@ -699,6 +704,12 @@ export class CodexBackend implements Backend {
   private readonly costs: SessionCosts
   constructor(private readonly options: CodexOptions) {
     this.costs = new SessionCosts(options.keep && path.join(options.keep, 'api-usage.json'))
+  }
+
+  async account() {
+    const server = await this.listing()
+    const response = rec(await server.peer.request('account/read', { refreshToken: false }, 5000))
+    return accountOf('codex', response.account)
   }
 
   private async billing(server: CodexServer): Promise<string> {
@@ -762,6 +773,7 @@ export class CodexBackend implements Backend {
 
   /** The connection to Codex's shared server. `start`: the server is started when it is not running; otherwise this fails. */
   private async join(start: boolean): Promise<CodexServer> {
+    if (this.options.isolated) return this.listing()
     const pending = this.shared
     if (pending) {
       try {
@@ -814,7 +826,7 @@ export class CodexBackend implements Backend {
    */
   private async listing(): Promise<CodexServer> {
     if (this.joined) return this.joined
-    if (!this.shared && Date.now() - this.lookedAt > 8_000) {
+    if (!this.options.isolated && !this.shared && Date.now() - this.lookedAt > 8_000) {
       this.lookedAt = Date.now()
       try {
         return await this.join(false)
@@ -997,6 +1009,9 @@ export class CodexBackend implements Backend {
 
   /** Picks up the threads Togle ran before that are at work or waiting now, with what they ask. */
   async restore(adopt: (task: TaskHandle) => void): Promise<void> {
+    // An isolated server terminates with this desktop. Its saved threads
+    // remain available from list/resume, but no daemon needs a watcher.
+    if (this.options.isolated) return
     this.adopted = adopt
     await this.ready()
     if (!this.known.size) return
@@ -1107,6 +1122,7 @@ export class CodexBackend implements Backend {
   }
 
   private async remember(task: CodexTask): Promise<void> {
+    if (this.options.isolated) return
     await this.ready()
     const id = task.id ?? ''
     if (!THREAD_ID.test(id)) return

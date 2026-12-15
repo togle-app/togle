@@ -189,6 +189,8 @@ async function run() {
   assert.equal(fs.existsSync(file), false, 'nor the file')
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, 'call-agents.json'), 'utf8')), {}, 'nor the plain file')
 
+  await require('./geni-native.cjs')({ main, invoke, target, said, profile, wait, idle })
+
   // Done: quit.
   clearTimeout(timeout)
   console.log('GIVE PASS: the To-do button sent to an existing conversation, to-do links followed delivery, and live and saved calls reached existing and new tasks.')

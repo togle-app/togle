@@ -1,3 +1,5 @@
+import { AfterMeeting } from './geni/Live'
+import { MeetingPlan } from './geni/Geni'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Agent, CallSearchHit, CallSession, CallSessionSummary } from '@shared/types'
 import { namesToConfirm } from '@shared/confirm-names'
@@ -53,6 +55,7 @@ interface Props {
   callKey?: string
   /** The call going on now, if any. */
   liveId?: string
+  temporary?: Pick<CallSession, 'id' | 'title' | 'startedAt' | 'transcript' | 'marks'>
   onOpenLive: () => void
   /** Starts writing a call down at once. */
   onWriteDown: () => void
@@ -92,7 +95,7 @@ let focusTaken = 0
  * looks in what was said. A call opens to who spoke while names wait, then to its notes and its transcript, and can be
  * given to an agent or shared. A right click on a call renames or deletes it.
  */
-export function MeetingsPage({ agents, callKey, liveId, onOpenLive, onWriteDown, focus, noise, microphone, openId, setOpenId }: Props) {
+export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, onWriteDown, focus, noise, microphone, openId, setOpenId }: Props) {
   // The calls read last show at once when Meetings is opened again (see kept.tsx), and are read again behind them.
   const [calls, setCalls] = useState<CallSessionSummary[] | null>(() => keptAnswer<CallSessionSummary[]>('meetings.calls') ?? null)
   // Which call is open, on which tab, and what is searched stay when the window shows another place and Meetings again.
@@ -161,6 +164,17 @@ export function MeetingsPage({ agents, callKey, liveId, onOpenLive, onWriteDown,
   }
   const removeButton = (call?: CallSessionSummary) => call && call.status !== 'live' && call.id !== liveId
     ? <RemoveMeetingButton call={call} onAsk={at => setDeleting({ call, at })} /> : null
+  if (temporary && open === temporary.id) return (
+    <div className="meetings meeting-detail call-history">
+      <div className="call-detail-top">
+        <BackToMeetings onClick={() => setOpenId(undefined)} />
+        <div className="call-detail-head"><h2>{temporary.title}</h2></div>
+      </div>
+      <p className="hint">Meeting history is off. This transcript is available until you start another meeting.</p>
+      <AfterMeeting id={temporary.id} />
+      <section className="call-detail-content"><CallTranscript record={temporary} /></section>
+    </div>
+  )
   if (open) return <MeetingDetail key={open} id={open} showNames={reviewing === open} setShowNames={show => setReviewing(show ? open : null)} noise={noise?.callId === open ? noise.finding : undefined} microphone={microphone} agents={agents} tab={openTab} onTab={setOpenTab} renameAsked={renaming} onBack={() => { returnFocus.current = open; setOpenId(undefined); setRenaming(false) }} />
   return (
     <div ref={list} className="meetings call-history">
@@ -169,6 +183,8 @@ export function MeetingsPage({ agents, callKey, liveId, onOpenLive, onWriteDown,
         {liveId ? <button className="primary" onClick={onOpenLive}>Return to live meeting</button>
           : <button className="primary" title="Start writing down a call now" onClick={onWriteDown}>Write down now</button>}
       </div>
+      {!liveId && !query && <MeetingPlan />}
+      {temporary && !liveId && !query && <button className="link" onClick={() => setOpenId(temporary.id)}>View last transcript · {temporary.title}</button>}
       {callKey && !liveId && <CallAgentsRow call={callKey} live={false} />}
       {deleting && <RemoveMeetingConfirm call={deleting.call} at={deleting.at} busy={busy} close={() => setDeleting(null)} remove={() => void remove(deleting.call)} />}
       {results ? (
@@ -402,6 +418,7 @@ function MeetingDetail({ id, showNames, setShowNames, noise, microphone, tab, on
         {removeDialog}
         {ended && noise && <NoisyMicrophone finding={noise} microphone={microphone} minutes={((record.endedAt ?? record.startedAt) - record.startedAt) / 60_000} />}
         {confirmOpen(record) && <button className="small" onClick={() => setShowNames(true)}>Confirm speaker names</button>}
+        <AfterMeeting id={record.id} />
         <MeetingPeople callId={record.id} transcript={record.transcript} onRecord={receive} heading />
         {detailTabs.map(name => (
           <section key={name} id={`meeting-panel-${name}`} className="call-detail-content" role="tabpanel" aria-labelledby={`meeting-tab-${name}`} hidden={name !== tab}>

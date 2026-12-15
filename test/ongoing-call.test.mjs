@@ -65,3 +65,21 @@ test('a voice heard before its line came in is put on the line when it arrives, 
   assert.equal(ongoing.current().transcript[0].voiceId, 'voice:2')
   assert.equal(ongoing.speakerForSegment('early').voiceId, undefined, 'used once')
 })
+
+test('a reviewed transcript bookmark follows its original turn and is idempotent', () => {
+  const { ongoing, events } = ongoingCall(OngoingCall)
+  const t = Date.now()
+  ongoing.setListening(true)
+  ongoing.add('them', 'Ship on Tuesday', t, t + 3000, 'a')
+  ongoing.add('them', 'Confirm the exact date', t + 4100, t + 5100, 'b')
+  const [a, b] = ongoing.current().transcript
+  assert.deepEqual(ongoing.markTurn(b.id, true), [b.at])
+  assert.deepEqual(ongoing.markTurn(a.id, true), [a.at, b.at])
+  assert.deepEqual(ongoing.markTurn(a.id, true), [a.at, b.at])
+  assert.deepEqual(ongoing.markTurn(b.id, false), [a.at])
+  assert.deepEqual(ongoing.markTurn(a.id, false), [])
+  assert.equal(events.filter(e => e.channel === 'call:flags').length, 4)
+  assert.throws(() => ongoing.markTurn('not-present', true), /current/)
+  ongoing.setListening(false)
+  assert.throws(() => ongoing.markTurn(a.id, true), /current/)
+})

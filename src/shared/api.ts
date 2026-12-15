@@ -32,6 +32,12 @@ export type Unsubscribe = () => void
 
 /** Bridge exposed to the renderer as `window.togle`. */
 export interface TogleApi {
+  geni(query: import('./geni').GeniQuery): Promise<import('./geni').GeniResponse>
+  onGeniChanged(cb: () => void): Unsubscribe
+  onGeniText(cb: (delta: { id: string; text: string }) => void): Unsubscribe
+  meetingMedia(request: import('./geni-media').MeetingMedia): Promise<import('./geni-media').MeetingMediaResult>
+  onMeetingPicture(cb: () => void): Unsubscribe
+  onGeniReset(cb: () => void): Unsubscribe
   /** Togle Studio, the separate app that cleans the microphone for every call app: found again, then its status. */
   microphoneStatus(): Promise<TogleMicrophoneStatus>
   /** Togle's own updates: checked against the release key before anything installs. */
@@ -49,13 +55,16 @@ export interface TogleApi {
   /** A call's noise measurement (no audio): whether to show the suggestion, which then counts as shown. */
   noiseMeasured(report: NoiseReport): Promise<boolean>
   subscriptionAccounts(): Promise<SubscriptionAccount[]>
+  addSubscriptionAccount(label: string): Promise<SubscriptionAccount>
+  removeSubscriptionAccount(id: string): Promise<void>
   signInAccount(id: string, device?: boolean): Promise<void>
   cancelAccountSignIn(id: string): Promise<void>
   signOutAccount(id: string): Promise<void>
   onAccountsChanged(cb: () => void): Unsubscribe
   apiConnections(): Promise<ApiConnection[]>
   addApiConnection(input: ApiConnectionInput): Promise<ApiConnection>
-  removeApiConnection(id: string): Promise<void>
+  setApiConnectionModel(id: string, revision: number, model: string): Promise<ApiConnection>
+  removeApiConnection(id: string, automatic?: boolean): Promise<void>
   onApiConnectionsChanged(cb: () => void): Unsubscribe
   setDictationAgent(id?: string): Promise<void>
   dictationStatus(): Promise<DictationState>
@@ -99,15 +108,15 @@ export interface TogleApi {
   /** Live captions; an empty text means the caption is gone (the final line replaces it, or it was noise). */
   onPartialTranscript(cb: (partial: PartialTranscript) => void): Unsubscribe
 
-  setListening(listening: boolean): Promise<CallSessionInfo | void>
+  setListening(listening: boolean, preparedMeeting?: string): Promise<CallSessionInfo | void>
   meetingAccessibility(prompt?: boolean): Promise<boolean>
-  followMeeting(request?: string | false): Promise<import('./call-apps').MeetingCaptureState | null>
+  followMeeting(request?: string | false, activeCall?: string): Promise<import('./call-apps').MeetingCaptureState | null>
   onMeetingCapture(cb: (state: import('./call-apps').MeetingCaptureState) => void): Unsubscribe
   onDetectedMeeting(cb: (id: string) => void): Unsubscribe
   onMeetingDeparted(cb: (id: string) => void): Unsubscribe
   pauseCallInput(speaker: Speaker, paused: boolean, manual?: boolean): Promise<import('./call-apps').MeetingCaptureState | void>
   /** Clears the call: transcript, frames (their files too), the timeline, and the call saved on disk. */
-  clearTranscript(): Promise<CurrentCall | void>
+  clearTranscript(activeCall?: string): Promise<CurrentCall | void>
   onCallReset(cb: (call: CurrentCall) => void): Unsubscribe
   callSessions(): Promise<CallSessionSummary[]>
   /** The saved calls with these words in what was said, in their notes or title, with the first lines that have them. */
@@ -117,6 +126,7 @@ export interface TogleApi {
   reviewMeetingTodo(callId: string, text: string, action: 'add' | 'dismiss'): Promise<TodoList>
   /** The agent tasks connected to a call (the one going on or about to start, or a saved one), and when each was last sent it. */
   callAgents(call: string): Promise<CallAgents>
+  onCallAgents(cb: (change: { id: string; agents: CallAgents }) => void): Unsubscribe
   /** Connects tasks to a call, or takes them off it: the list as it should be. */
   setCallAgents(call: string, keys: string[]): Promise<CallAgents>
   /**
@@ -137,7 +147,7 @@ export interface TogleApi {
   /** The person told the others on the call that it is being written down (or took that back). */
   setToldOthers(told: boolean): void
   /** Marks this moment of the call; gives every mark of the call so far. */
-  markCall(): Promise<number[]>
+  markCall(selection?: { call: string; turn: string; enabled: boolean }): Promise<number[]>
   /** Told the others, and the marks, whenever either changes. */
   onCallFlags(cb: (flags: { toldOthers: number; marks: number[] }) => void): Unsubscribe
   /** The short clip kept of a voice to confirm after a call, as samples at 16 kHz (null: none is kept any more). */
@@ -169,7 +179,7 @@ export interface TogleApi {
 
 
   /** The coding agents on this PC (Codex, Claude Code), and whether each is installed. */
-  runnerStatus(): Promise<RunnerStatus[]>
+  runnerStatus(folder?: string): Promise<RunnerStatus[]>
   runnerUsage(runner: string, sessionId?: string): Promise<import('./runner-usage').RunnerUsage>
   runnerLimits(runner: string): Promise<import('./runner-usage').UsageWindow[]>
   onRunnerLimitsChanged(cb: (event: { runner: string; windows: import('./runner-usage').UsageWindow[] }) => void): Unsubscribe

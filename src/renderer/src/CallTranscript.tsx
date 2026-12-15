@@ -26,7 +26,7 @@ export function callLength(ms: number): string {
  * the name, the time into the call), a marked moment standing out, a voice that goes on without a head of its own. A line of time
  * stands between the turns where each 5 minutes begin.
  */
-export const CallTranscript = memo(function CallTranscript({ record, citation }: { record: CallSession; citation?: { seconds: number } }) {
+export const CallTranscript = memo(function CallTranscript({ record, citation }: { record: Pick<CallSession, 'id' | 'startedAt' | 'transcript' | 'marks'>; citation?: { seconds: number } }) {
   const turns = useMemo(() => speechTurns(record.transcript), [record.transcript])
   const marked = useMemo(() => markedTurnIds(record), [record])
   const joins = useMemo(() => continuations(turns), [turns])

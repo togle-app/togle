@@ -64,7 +64,10 @@ function remoteMessage(value: unknown, withFiles = false): Extract<RemoteAct, { 
   const task = text(given.task, 'The task')
   if (typeof given.text !== 'string' || given.text.length > 4_000 || (!withFiles && !given.text.trim()) ||
       (given.quote !== undefined && (typeof given.quote !== 'string' || given.quote.length > 500))) throw new Error('Enter a message of up to 4,000 characters.')
-  return { what: 'send-message', task, id: given.id, createdAt: given.createdAt, text: given.text, ...(given.quote ? { quote: given.quote } : {}) }
+  if (given.ifLogin !== undefined && (typeof given.ifLogin !== 'string' || !/^[a-f0-9]{32}$/.test(given.ifLogin)))
+    throw new Error('Check the sign-in on this agent.')
+  return { what: 'send-message', task, id: given.id, createdAt: given.createdAt, text: given.text,
+    ...(given.quote ? { quote: given.quote } : {}), ...(given.ifLogin ? { ifLogin: given.ifLogin } : {}) }
 }
 
 const DEVICE_CHANGE = {

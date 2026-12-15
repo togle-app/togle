@@ -143,9 +143,13 @@ export interface TaskHandle {
 }
 
 export interface Backend {
+  /** Official account status for this specific installation, when available. */
+  account?(folder?: string): Promise<import('@shared/agent-account').AgentLogin>
   usage?(sessionId?: string): Promise<import('@shared/runner-usage').RunnerUsage>
   limits?(): Promise<import('@shared/runner-usage').UsageWindow[]>
   readonly runner: RunnerKind
+  readonly profile?: string
+  profileCommand?(command: string): string
   /** Its name as the person reads it, for an agent Togle does not know by name (one added in Settings). */
   readonly name?: string
   /** Its tasks run in the background and open as the agent's own screen, following the person's own settings (Claude Code). */

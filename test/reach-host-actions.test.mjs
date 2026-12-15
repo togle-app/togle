@@ -375,3 +375,33 @@ test('a reply queued for a restarted server waits for a fresh report, and the ag
   await until(() => !desktop.queuedReplies(hostId, task.key).length, 'the runner acknowledgement to clear the outbox')
   assert.deepEqual(relay.errors, [])
 })
+
+test('the receiving host checks a remote reply against the reviewed sign-in even for an older session', { timeout: 15_000 }, async t => {
+  const { device, add } = await cloudflareWorld(t)
+  const folder = await folderFor(t)
+  const tasks = new Tasks()
+  const task = { ...tasks.tasks[0], folder, state: 'working', pending: [] }
+  tasks.tasks = [task]
+  tasks.phone = { detail: async () => ({ task, log: [] }), history: async () => null, model: async () => null,
+    usage: async () => ({ kind: 'unavailable', reason: 'temporary' }), limits: () => [] }
+  let current = 'a'.repeat(32)
+  const sent = []
+  tasks.phoneMessage = async (...args) => { sent.push(args); return 'sent' }
+  tasks.checkSessionAccount = async (key, expected) => {
+    if (key !== task.key || expected !== current) throw new Error('Agent account changed')
+  }
+  const desktop = await device('Managing PC', 'computer', { account: signedIn('token-work-reply') })
+  const host = await device('Linux host', 'server', { tasks })
+  await desktop.connectAccount()
+  await add(desktop, host)
+  await host.setSharedFolder(folder, { actOnThis: true, managingControl: desktop.state().me.device })
+  const hostId = host.state().me.device
+  await until(() => desktop.remoteTasks().find(r => r.device === hostId)?.tasks[0]?.canSend, 'a shared conversation')
+  const message = { what: 'send-message', id: '3'.repeat(24), task: task.key, text: 'Work only', ifLogin: current, createdAt: Date.now() }
+  current = 'b'.repeat(32)
+  await assert.rejects(desktop.act(hostId, message), /account changed/)
+  assert.deepEqual(sent, [])
+  current = message.ifLogin
+  assert.equal(await desktop.act(hostId, { ...message, id: '5'.repeat(24) }), 'sent')
+  assert.deepEqual(sent, [[task.key, 'Work only', undefined, current]])
+})

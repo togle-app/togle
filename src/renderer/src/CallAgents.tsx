@@ -85,7 +85,13 @@ export function CallAgentsRow({ call, live }: { call: string; live: boolean }) {
     setMessage(null)
     setAsked(askedOn.get(call) ?? [])
     void api.callAgents(call).then((found) => { if (current && found) setAgents(found) }, () => undefined)
-    return () => { current = false }
+    const off = api.onCallAgents(change => {
+      if (change.id !== call) return
+      current = false
+      setAgents(change.agents)
+      setUnticked(previous => previous.filter(id => change.agents.keys.includes(id)))
+    })
+    return () => { current = false; off() }
   }, [call])
   const change = async (keys: string[]): Promise<void> => {
     try {

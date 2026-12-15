@@ -1,0 +1,395 @@
+import { learnRun, scheduleReviewed } from './learning'
+import { geniError, geniJobTitle, geniShort, geniWorkerName, type GeniCall, type GeniEvidence, type GeniFinding,
+  type GeniJob, type GeniResult, type GeniSession, type GeniSnapshot } from '@shared/geni'
+import { callInstructions, routeCall, weekdayAt } from '@shared/geni-logic'
+import { RemoteStartUnconfirmed } from '../reach/start-receipts'
+import { recordActivity, type GeniData, type GeniStore, type RunRecord, type Schedule } from './store'
+import { asData, digest, newId, type Check, type GeniWorkspace } from './workspace'
+import { checkCall, requireThat } from './validation'
+
+type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events'>
+export type JobHost = {
+  store: GeniStore
+  workspace: Pick<GeniWorkspace, 'start' | 'checkStart' | 'evidence' | 'refreshUsage'>
+  view(): Promise<Snapshot>
+  now(): number
+  check(owner?: string): Check
+  reason(): string | undefined
+  account?(): string
+}
+const MAX_DELAY = 60_000
+const MINUTE = 60_000
+const running = (run: RunRecord) => ['sending', 'working', 'waiting'].includes(run.status)
+const privateError = (error: unknown) => asData(geniError(error), 240)
+// Reordering the same source selection does not change the investigation.
+// Preserve the original order on the run itself for numbered worker findings.
+const inputId = (sources: GeniSession[]) => digest(sources.map(s => [s.id, s.version]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+const taskKey = (call: GeniCall) => digest(call.kind, call.target, Object.entries(call.scopes!).sort(),
+  call.instructions?.trim() || '', [...call.sources].sort())
+
+/** A worker can take time to appear in the next device report. Count
+ * accepted starts during that gap so equal allowances favor the lighter
+ * workload, including across two workers billing the same account. */
+function withPending(view: Snapshot, runs: RunRecord[], except?: string): Snapshot {
+  const visible = new Set(view.sessions.map(s => s.id))
+  const pending = new Map<string, number>()
+  for (const run of runs) {
+    if (run.id === except || run.session && visible.has(run.session)) continue
+    if (run.status !== 'sending' && !(running(run) && view.now - run.at < 2 * MINUTE)) continue
+    pending.set(run.worker, (pending.get(run.worker) ?? 0) + 1)
+  }
+  if (!pending.size) return view
+  return { ...view, workers: view.workers.map(w => ({ ...w, busy: w.busy + (pending.get(w.id) ?? 0) })) }
+}
+const clean = (value: unknown, size: number) => typeof value === 'string' ?
+  geniShort(asData(value, size * 2).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/ig, '[email]'), size) : ''
+
+/** Worker output is evidence only. No tool, URL or action is executed from a report. */
+export function readResult(run: Pick<RunRecord, 'kind' | 'sources'>, evidence: GeniEvidence):
+  { result: string; findings?: GeniFinding[] } {
+  if (evidence.kind !== 'agent') return { result: 'No final reply was shared. Check the session.' }
+  if (run.kind === 'custom') return { result: geniShort(evidence.text, 1600) }
+  const mail = run.kind === 'inbox'
+  try {
+    const data: unknown = JSON.parse(evidence.text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
+    if (Array.isArray(data)) {
+      const findings: GeniFinding[] = []
+      for (const item of data.slice(0, mail ? 5 : 3)) {
+        if (!item || typeof item !== 'object') continue
+        const title = clean(item.title, 120)
+        const next = clean(item.next, 480)
+        if (!title || !next) continue
+        const source = Number.isSafeInteger(item.source) ? run.sources[item.source - 1] : undefined
+        const finding: GeniFinding = { title, next, urgent: item.urgent === true }
+        if (mail) {
+          finding.sender = clean(item.sender, 80)
+          finding.due = clean(item.due, 80)
+          finding.draft = clean(item.draft, 700)
+        } else if (source) finding.source = source
+        findings.push(finding)
+      }
+      if (!data.length) return { result: mail ? 'The worker reported no open decisions.' : 'The worker reported no gaps.' }
+      findings.sort((a, b) => Number(b.urgent) - Number(a.urgent))
+      if (findings.length) return { result: findings.map(f => f.title).join(' · '), findings }
+    }
+  } catch { /* Some workers answer in prose. Never retain an unstructured inbox dump. */ }
+  return { result: mail ? 'No structured inbox summary was returned. Check access on the work agent.' : geniShort(evidence.text, 900) }
+}
+
+function consume(job: Schedule, now: number, last: NonNullable<GeniJob['last']>): void {
+  if (job.call.timing === 'weekdays') job.due = weekdayAt(job.call.when!, now)
+  else job.finished = true
+  if (last.status === 'skipped') job.misses = (job.misses ?? 0) + 1
+  else if (last.status === 'reused' || last.status === 'started') delete job.misses
+  job.last = last
+  ++job.version
+}
+
+export function skipDue(state: GeniData, now: number, reason: string): void {
+  for (const job of state.jobs) {
+    if (job.paused || job.finished || job.due > now) continue
+    consume(job, now, { at: now, status: 'skipped', detail: reason })
+    recordActivity(state, now, 'Skipped ' + geniJobTitle(job.call), reason)
+  }
+}
+
+function reviewed(call: GeniCall, view: Snapshot, scheduled: boolean) {
+  const sources = call.sources.map(id => {
+    const source = view.sessions.find(s => s.id === id)
+    requireThat(source?.online, 'A selected session is unavailable. Check the source device.')
+    requireThat(scheduled || source.version === call.sourceVersions?.[id], 'A source changed. Review its current status.')
+    return source
+  })
+  const choices = call.target === 'auto' ? call.candidates! : [call.target]
+  const workers = view.workers.filter(w => choices.includes(w.id) && w.scope === call.scopes?.[w.id])
+  if (!scheduled) requireThat(choices.length === workers.length, 'A worker or its folder changed. Review the call again.')
+  requireThat(workers.length, 'The approved agent or project is unavailable.')
+  if (call.event) requireThat(view.events.some(e => e.id === call.event && !e.cancelled && !e.endedAt && !e.past),
+    'The linked meeting has ended or is no longer available.')
+  const allowed = new Set(workers)
+  const scoped = { ...view, workers: view.workers.map(w => allowed.has(w) ? w : { ...w, start: false }) }
+  const route = routeCall(scoped, call, !scheduled && call.timing !== 'now')
+  return { sources, route }
+}
+
+function alreadyStarted(runs: RunRecord[], key: string, input: string, call: GeniCall, view: Snapshot): RunRecord | undefined {
+  return runs.find(run => {
+    if (run.key !== key || run.input !== input || run.stale) return false
+    if (running(run) || run.status === 'unknown' && !run.seen) return true
+    if (run.status !== 'done' || run.kind === 'custom' || !run.ended) return false
+    const worker = view.sessions.find(s => s.id === run.session)
+    if (!worker?.online || worker.version !== run.workerVersion) return false
+    if (run.kind === 'inbox' && call.timing !== 'now') return false
+    return view.now - run.ended < (run.kind === 'inbox' ? 2 : 15) * MINUTE
+  })
+}
+
+export class GeniJobs {
+  private checking = new Set<string>()
+  private lastLookup = new Map<string, number>()
+  constructor(private readonly host: JobHost) {}
+
+  async recover(): Promise<void> {
+    const { store, now } = this.host
+    const reason = this.host.reason()
+    if (!store.data.runs.some(r => r.status === 'sending') && !store.data.jobs.some(j => !j.finished &&
+      (j.last?.status === 'pending' || j.due <= now())) && !store.data.jobs.some(j => j.last?.status === 'pending')) return
+    await store.update(data => {
+      for (const run of data.runs) if (run.status === 'sending') {
+        run.status = 'unknown'
+        run.result = 'The desktop closed before delivery was confirmed. Check the worker before trying again.'
+      }
+      for (const job of data.jobs) if (job.last?.status === 'pending')
+        job.last = { ...job.last, status: 'skipped', detail: 'Delivery could not be confirmed. Check the worker.' }
+      skipDue(data, now(), reason || 'Togle was closed at the scheduled time.')
+    })
+  }
+
+  async submit(call: GeniCall, check: Check, owner?: string, edit?: { id: string; version: number }): Promise<GeniResult> {
+    checkCall(call)
+    requireThat(!edit || call.timing !== 'now', 'Choose a future time.')
+    if (call.timing === 'now') return this.dispatch(call, check, owner)
+    await this.host.workspace.refreshUsage()
+    const view = await this.host.view()
+    const { route } = reviewed(call, view, false)
+    requireThat(route.choice && !route.reason, route.reason)
+    const job: Schedule = {
+      id: newId(), version: 1, owner, call, paused: false,
+      due: call.timing === 'weekdays' ? weekdayAt(call.when!, view.now, true) : call.when!
+    }
+    return this.host.store.update(data => {
+      check()
+      const now = this.host.now()
+      requireThat(call.when! > now && job.due > now, 'Choose a future time.')
+      const previous = edit && data.jobs.find(j => j.id === edit.id)
+      if (edit) {
+        requireThat(previous && previous.version === edit.version && !previous.finished, 'The schedule changed. Review it again.')
+        requireThat(!owner || previous.owner === owner, 'Edit this schedule on its original device.')
+      }
+      requireThat(previous || data.jobs.filter(j => !j.finished).length < 60, 'Remove a scheduled call first.')
+      requireThat(!data.jobs.some(j => j !== previous && !j.finished && j.due === job.due && taskKey(j.call) === taskKey(call)),
+      'This call is already scheduled.')
+      scheduleReviewed(data, this.host.account?.(), call, now)
+      if (previous) {
+        scheduleReviewed(data, this.host.account?.(), previous.call, now)
+        Object.assign(previous, { due: job.due, call, version: previous.version + 1 })
+        delete previous.misses
+        recordActivity(data, now, 'Updated ' + geniJobTitle(call), previous.paused ? 'Still paused' : 'Schedule changed')
+        return { message: previous.paused ? 'Schedule updated. Still paused.' : 'Schedule updated.', id: previous.id }
+      }
+      data.jobs.unshift(job)
+      recordActivity(data, now, 'Scheduled ' + geniJobTitle(call), call.timing === 'weekdays' ? 'Every weekday' : 'Once')
+      return { message: 'Agent call scheduled.', id: job.id }
+    })
+  }
+
+  change(id: string, version: number, action: 'pause' | 'resume' | 'remove', check: Check): Promise<GeniResult> {
+    return this.host.store.update(data => {
+      check()
+      const now = this.host.now()
+      const job = data.jobs.find(j => j.id === id)
+      requireThat(job && job.version === version, 'The schedule changed. Check the latest time.')
+      scheduleReviewed(data, this.host.account?.(), job.call, now)
+      if (action === 'remove') data.jobs.splice(data.jobs.indexOf(job), 1)
+      else {
+        requireThat(!job.finished, 'That call has already ended.')
+        job.paused = action === 'pause'
+        if (!job.paused && job.due <= now) consume(job, now, { at: now, status: 'skipped', detail: 'This schedule was paused.' })
+        ++job.version
+      }
+      const message = action === 'remove' ? 'Schedule removed' : job.paused ? 'Schedule paused' : job.finished ? 'Missed call skipped' : 'Schedule resumed'
+      recordActivity(data, now, message, geniJobTitle(job.call))
+      return { message }
+    })
+  }
+
+  async due(): Promise<void> {
+    const { store } = this.host
+    const now = this.host.now()
+    const jobs = store.data.jobs.filter(j => !j.finished && !j.paused && j.due <= now && !this.checking.has(j.id))
+    if (!jobs.length) return
+    const reason = this.host.reason()
+    if (reason) return store.update(data => skipDue(data, this.host.now(), reason))
+    for (const job of jobs) {
+      if (this.checking.has(job.id)) continue
+      this.checking.add(job.id)
+      try {
+        requireThat(this.host.now() - job.due <= MAX_DELAY, 'The desktop was asleep or unavailable at the scheduled time.')
+        const check = this.host.check(job.owner)
+        await this.dispatch(job.call, check, job.owner, job)
+      } catch (error) {
+        await store.update(data => {
+          const current = data.jobs.find(row => row.id === job.id)
+          if (!current || current.version !== job.version || current.finished || current.paused) return
+          const at = this.host.now()
+          const detail = privateError(error)
+          consume(current, at, { at, status: 'skipped', detail })
+          recordActivity(data, at, 'Skipped ' + geniJobTitle(current.call), detail)
+        })
+      } finally { this.checking.delete(job.id) }
+    }
+  }
+
+  private async dispatch(call: GeniCall, check: Check, owner?: string, scheduled?: Schedule): Promise<GeniResult> {
+    const { store, workspace } = this.host
+    check()
+    await workspace.refreshUsage(true)
+    const view = await this.host.view()
+    check()
+    const { sources } = reviewed(call, view, !!scheduled)
+    const key = taskKey(call)
+    const input = inputId(sources)
+    const id = newId()
+    const title = geniJobTitle(call)
+    // Atomically claim a scheduled occurrence or reuse an existing dispatch.
+    const claim = await store.update(data => {
+      check()
+      const job = scheduled && data.jobs.find(j => j.id === scheduled.id)
+      const at = this.host.now()
+      if (scheduled) {
+        requireThat(job && !job.paused && !job.finished && job.version === scheduled.version, 'Schedule changed.')
+        requireThat(at - job.due <= MAX_DELAY, 'The worker was unavailable at the scheduled time.')
+      }
+      const existing = alreadyStarted(data.runs, key, input, call, view)
+      if (existing) {
+        if (existing.status === 'unknown') throw new Error('The last delivery is unconfirmed. Check the worker and mark the report reviewed first.')
+        if (job) consume(job, at, { at, status: 'reused', detail: 'Existing check on ' + existing.host, run: existing.id })
+        data.reused++
+        recordActivity(data, at, 'Reused ' + title, existing.agent + ' · ' + existing.host, { run: existing.id, session: existing.session })
+        return { message: running(existing) ? 'This check is already running.' : 'Reused the recent report.', id: existing.id,
+          session: existing.session, reused: true }
+      }
+      const { route } = reviewed(call, withPending(view, data.runs), !!scheduled)
+      requireThat(route.choice && !route.reason, route.reason)
+      requireThat(data.runs.filter(running).length < 40, 'Review active calls before starting another.')
+      const worker = route.choice.worker
+      const run: RunRecord = { id, key, input, account: this.host.account?.(), scope: worker.scope, at, owner, title, agent: worker.name, worker: worker.id, host: worker.host,
+        status: 'sending', job: job?.id, kind: call.kind, sources: call.sources,
+        completeTitle: call.kind === 'custom' && title === call.instructions?.trim() || undefined }
+      data.runs.unshift(run)
+      if (job) consume(job, at, { at, status: 'pending', detail: 'Confirming delivery', run: id })
+      return { worker }
+    })
+    if (!claim.worker) return claim
+    const { worker } = claim
+    let session: string
+    let attempted = false
+    try {
+      const guard = () => {
+        check()
+        requireThat(!scheduled || store.data.jobs.some(job => job.id === scheduled.id && !job.paused && job.last?.run === id),
+          'The schedule changed before dispatch.')
+      }
+      guard()
+      // Disk and permission checks can take time. Compare against the exact
+      // source versions and the current account budget just before dispatch.
+      const latest = await this.host.view()
+      const current = reviewed(call, withPending(latest, store.data.runs, id), !!scheduled)
+      requireThat(inputId(current.sources) === input, 'A source changed while preparing the call.')
+      requireThat(!current.route.reason && current.route.choice?.worker.id === worker.id, current.route.reason || 'The recommended agent changed. Review the call again.')
+      guard()
+      attempted = true
+      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard)
+    } catch (error) {
+      const unknown = error instanceof RemoteStartUnconfirmed
+      const detail = unknown ? 'Waiting for the host to confirm delivery. Check the worker before retrying.' : privateError(error)
+      await store.update(data => {
+        const run = data.runs.find(r => r.id === id)!
+        run.status = unknown ? 'unknown' : 'failed'
+        run.result = detail
+        run.ended = this.host.now()
+        if (!attempted) run.seen = true
+        const job = data.jobs.find(j => j.last?.run === id)
+        if (job) { job.misses = (job.misses ?? 0) + 1; job.last = { at: run.ended, status: 'skipped', detail, run: id } }
+        recordActivity(data, run.ended, unknown ? 'Unconfirmed delivery' : 'Couldn’t start ' + title, detail, { run: id })
+      })
+      throw new Error(detail)
+    }
+    await store.update(data => {
+      const run = data.runs.find(r => r.id === id)!
+      run.session = session
+      run.status = 'working'
+      const job = data.jobs.find(j => j.last?.run === id)
+      if (job) { delete job.misses; job.last = { at: run.at, status: 'started', detail: geniWorkerName(worker), run: id } }
+      recordActivity(data, this.host.now(), 'Delegated ' + title, geniWorkerName(worker), { run: id, session })
+    })
+    return { message: 'Started on ' + geniWorkerName(worker) + '.', id, session }
+  }
+
+  async reconcile(view: Snapshot): Promise<void> {
+    const runs = this.host.store.data.runs.filter(r => r.status !== 'sending' && (running(r) || r.status === 'unknown' && !r.seen ||
+      !r.stale && r.status === 'done' && !r.seen))
+    for (const run of runs) {
+      if (this.host.reason() || this.checking.has(run.id)) continue
+      this.checking.add(run.id)
+      try { await this.collect(run, view) } finally { this.checking.delete(run.id) }
+    }
+  }
+
+  private async collect(run: RunRecord, view: Snapshot): Promise<void> {
+    const { workspace, store } = this.host
+    const now = this.host.now()
+    const worker = view.workers.find(w => w.id === run.worker)
+    if (run.status === 'unknown') {
+      if (!worker?.online || !this.canProbe(run.id, 60_000)) return
+      const session = await workspace.checkStart(worker, run.id).catch(() => undefined)
+      if (!session) return
+      await store.update(data => {
+        const saved = data.runs.find(r => r.id === run.id)
+        if (!saved || saved.status !== 'unknown') return
+        saved.status = 'working'
+        saved.session = session
+        saved.result = undefined
+        saved.ended = undefined
+        const job = data.jobs.find(j => j.last?.run === saved.id)
+        if (job) { delete job.misses; job.last = { at: saved.at, status: 'started', detail: geniWorkerName(worker), run: saved.id } }
+        recordActivity(data, now, 'Delivery confirmed', saved.title, { session, run: run.id })
+      })
+      return
+    }
+    const session = view.sessions.find(s => s.id === run.session)
+    if (!session?.online) return
+    const sources = run.sources.map(id => view.sessions.find(s => s.id === id))
+    const stale = run.sources.length > 0 && (sources.some(s => !s) || inputId(sources as GeniSession[]) !== run.input)
+    const update = async (patch: Partial<RunRecord>) => {
+      await store.update(data => {
+        const saved = data.runs.find(r => r.id === run.id)
+        if (!saved || saved.status !== run.status) return
+        Object.assign(saved, patch)
+        if (patch.status === 'done') learnRun(data, saved, now)
+        if (patch.ended) recordActivity(data, patch.ended, run.title, patch.status === 'done' ? 'Report ready' : session.status,
+          { run: run.id, session: session.id })
+      })
+    }
+    if (run.status === 'done') {
+      if (stale || session.version !== run.workerVersion) await update({ stale: true })
+      return
+    }
+    if (session.state === 'waiting' || session.state === 'working') {
+      if (run.status !== session.state) await update({ status: session.state })
+      return
+    }
+    if (session.state === 'failed' || session.state === 'stopped') {
+      await update({ status: session.state, result: run.kind === 'inbox' ? session.status : asData(session.line || session.status, 500), ended: now })
+      return
+    }
+    if (!this.canProbe(run.id, 5_000)) return
+    const check = this.host.check()
+    const evidence = await workspace.evidence(session, 10_000)
+    check()
+    // A saved native history can lag the status event by a few seconds.
+    if (evidence.kind !== 'agent' && now - Math.max(session.at, run.at) < 30_000) return
+    const result = readResult(run, evidence)
+    await update({ ...result, stale, status: 'done', ended: now, workerVersion: session.version })
+    this.lastLookup.delete(run.id)
+  }
+
+  private canProbe(id: string, interval: number): boolean {
+    const now = this.host.now()
+    const previous = this.lastLookup.get(id)
+    if (previous && now - previous < interval) return false
+    if (this.lastLookup.size >= 150) this.lastLookup.delete(this.lastLookup.keys().next().value!)
+    this.lastLookup.set(id, now)
+    return true
+  }
+}

@@ -70,12 +70,71 @@ export interface MicrophoneLinkState {
   version: string
 }
 
-export type MicrophoneLinkMethod = 'hello' | 'state' | 'watch' | 'start' | 'stop' | 'show'
-export type MicrophoneLinkPage = 'settings' | 'calibrate'
+/** Optional additions to v1. Older servers simply open Settings for a review.
+ * A review can only focus a Studio control. Permission to record, erase a
+ * recording, enroll or sign in is never conveyed over this channel. */
+const STUDIO_READS = ['mic.listening', 'mic.access', 'recording.state', 'recording.list', 'plan.status', 'app.info'] as const
+export type StudioRead = typeof STUDIO_READS[number]
+export const studioRead = (name: unknown): name is StudioRead => STUDIO_READS.some(op => op === name)
+
+const REVIEWS = [
+  'mic.unmute', 'mic.refresh', 'mic.system', 'mic.calibrate', 'mic.cancelCalibration', 'mic.resetCalibration', 'mic.meter',
+  'recording.request', 'recording.consent', 'recording.cancel', 'recording.mark', 'recording.stop',
+  'recording.delete', 'recording.play', 'plan.startTrial', 'account.provider', 'account.cancel'
+] as const
+export type StudioReview = {
+  operation: typeof REVIEWS[number]
+  recording?: string
+  enabled?: boolean
+  provider?: 'github' | 'google'
+}
+export function studioReview(input: unknown): StudioReview | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return
+  const p = input as Partial<StudioReview>
+  if (!p.operation || !REVIEWS.includes(p.operation)) return
+  const operation = p.operation
+  if (['recording.play', 'recording.delete', 'recording.consent', 'recording.cancel'].includes(operation)) {
+    if (typeof p.recording !== 'string' || !/^[a-f0-9-]{36}$/.test(p.recording)) return
+    return { operation, recording: p.recording }
+  }
+  if (operation === 'account.provider')
+    return p.provider === 'google' || p.provider === 'github' ? { operation, provider: p.provider } : undefined
+  if (operation === 'mic.meter') return typeof p.enabled === 'boolean' ? { operation, enabled: p.enabled } : undefined
+  return { operation }
+}
+
+/** The only projections permitted across the Studio link, on both sides.
+ * Recording IDs and durations are enough to select an entry. Keep audio,
+ * titles, activity history, device identifiers and account details in Studio. */
+export function studioProjection(kind: StudioRead, input: unknown): unknown {
+  if (!input || typeof input !== 'object') return
+  const data = input as Record<string, unknown>
+  const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+  const id = (v: unknown) => typeof v === 'string' && /^[a-f0-9-]{36}$/.test(v) ? v : undefined
+  const choice = (v: unknown, values: string[]) => typeof v === 'string' && values.includes(v) ? v : undefined
+  switch (kind) {
+    case 'mic.listening': return { apps: count(data.apps), callDetected: data.callDetected === true }
+    case 'mic.access': return { access: choice(data.access, ['unknown', 'denied', 'restricted', 'granted', 'not-determined']) ?? 'unknown' }
+    case 'recording.state': return { phase: choice(data.phase, ['off', 'tell', 'starting', 'recording', 'saving']),
+      id: id(data.id), startedAt: count(data.startedAt), marks: count(data.marks) }
+    case 'recording.list': return Array.isArray(input) ? input.slice(0, 25).flatMap(row => {
+      if (!row || typeof row !== 'object' || !id(row.id)) return []
+      return [{ id: id(row.id), startedAt: count(row.startedAt), durationMs: count(row.durationMs), marks: count(row.marks) }]
+    }) : undefined
+    case 'plan.status': return { plan: choice(data.plan, ['pro', 'beta', 'trial', 'free']), trialAvailable: data.trialAvailable === true,
+      usedSeconds: count(data.usedSeconds), freeSeconds: count(data.freeSeconds), passThrough: data.passThrough === true }
+    case 'app.info': return { version: typeof data.version === 'string' && /^[\d\w.+-]{1,64}$/.test(data.version) ? data.version : undefined,
+      platform: choice(data.platform, ['darwin', 'linux', 'win32']), arch: choice(data.arch, ['arm64', 'x64', 'ia32', 'arm']) }
+  }
+}
+
+export type MicrophoneLinkMethod = 'hello' | 'state' | 'watch' | 'start' | 'stop' | 'show' | 'inspect'
+export type MicrophoneLinkPage = 'settings' | 'calibrate' | StudioReview
 
 export type MicrophoneLinkRequest =
   | { id: number; method: 'hello'; params: { token: string; client: string; version: string } }
   | { id: number; method: 'state' | 'watch' }
+  | { id: number; method: 'inspect'; params: { operation: StudioRead } }
   | { id: number; method: 'start' | 'stop'; params?: { reason?: 'call' | 'user' } }
   | { id: number; method: 'show'; params?: { page?: MicrophoneLinkPage } }
 

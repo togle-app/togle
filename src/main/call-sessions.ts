@@ -182,13 +182,15 @@ export class CallSessions extends EventEmitter {
       return this.write({
         version: 1, ...owner, updatedAt: Date.now(), frameSession,
         accountId: previous?.accountId ?? owner.accountId,
+        geniContext: previous?.geniContext ?? owner.geniContext,
+        notesIdentity: previous?.notesIdentity ?? owner.notesIdentity,
         meeting: previous?.meeting ?? owner.meeting,
         title: previous?.title || 'Untitled call', titleSource: previous?.titleSource, titleKey: previous?.titleKey, titleRetryAt: previous?.titleRetryAt,
         // What earlier versions kept with a call (its brief, suggestions, running notes, answers) stays as it was.
         customTitle: previous?.customTitle, brief: previous?.brief ?? '', group: previous?.group ?? false,
         transcript, suggestions: previous?.suggestions ?? [], notes: previous?.notes ?? '', callAnswers: previous?.callAnswers ?? [],
         personalNotes: previous?.personalNotes, minutes: previous?.minutes,
-        toldOthers: state.toldOthers || previous?.toldOthers || undefined, marks: state.marks?.length ? [...state.marks] : previous?.marks, confirm: previous?.confirm,
+        toldOthers: state.toldOthers || previous?.toldOthers || undefined, marks: state.marks ? [...state.marks] : previous?.marks, confirm: previous?.confirm,
         summary: previous?.summary || '',
         learning: previous?.learning ?? { state: 'not-reviewed', pending: emptyLessons(), changes: [] }
       })
@@ -203,7 +205,8 @@ export class CallSessions extends EventEmitter {
       const previous = await this.read(snapshot.id)
       if (previous && previous.agentId !== snapshot.agentId) throw new Error('A saved call cannot change its owning agent.')
       if (previous?.accountId && snapshot.accountId && previous.accountId !== snapshot.accountId) throw new Error('A saved call cannot change its subscription account.')
-      return this.write({ ...snapshot, accountId: previous?.accountId ?? snapshot.accountId })
+      return this.write({ ...snapshot, accountId: previous?.accountId ?? snapshot.accountId,
+        geniContext: previous?.geniContext ?? snapshot.geniContext, notesIdentity: previous?.notesIdentity ?? snapshot.notesIdentity })
     })
   }
 
@@ -212,7 +215,8 @@ export class CallSessions extends EventEmitter {
     return this.queue(async () => {
       const record = this.deleted.has(id) ? null : await this.read(id)
       if (!record) throw new Error('This call is no longer available.')
-      return this.write({ ...change(record), id: record.id, agentId: record.agentId, accountId: record.accountId, updatedAt: Date.now() })
+      return this.write({ ...change(record), id: record.id, agentId: record.agentId, accountId: record.accountId,
+        geniContext: record.geniContext, notesIdentity: record.notesIdentity, updatedAt: Date.now() })
     })
   }
 

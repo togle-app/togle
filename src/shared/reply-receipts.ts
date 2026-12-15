@@ -8,8 +8,8 @@ export type ReplyReceiptCheck = { id: string; digest: string }
 export type ReplyReceiptMatch = ReplyReceiptCheck & { delivery: PhoneDelivery }
 export const REPLY_RECEIPT_CHECK_LIMIT = 8
 
-export function replyReceiptDigest({ task, text, quote, createdAt, attachments }: Omit<Reply, 'what' | 'id'>): string {
-  return createHash('sha256').update(JSON.stringify([task, text, quote, createdAt, ...(attachments ? [attachments] : [])])).digest().toString('base64url')
+export function replyReceiptDigest({ task, text, quote, createdAt, attachments, ifLogin }: Omit<Reply, 'what' | 'id'>): string {
+  return createHash('sha256').update(JSON.stringify([task, text, quote, createdAt, ...(attachments ? [attachments] : []), ...(ifLogin ? [ifLogin] : [])])).digest().toString('base64url')
 }
 
 export function isReplyReceiptChecks(value: unknown): value is ReplyReceiptCheck[] {

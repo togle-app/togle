@@ -367,20 +367,22 @@ async function serve(shutdown: AbortController): Promise<void> {
       tasks: {
         groups,
         status: () => hostHub.status(),
+        checkSessionAccount: (key, expected) => hostHub.checkSessionAccount(key, expected),
         start: (request, checkAccess) => work(() => hostHub.start(request, checkAccess)),
-        reviewFolder: (folder, checkAccess) => work(() => hostHub.reviewRemoteClaudeFolder(folder, checkAccess)),
+        reviewFolder: (folder, checkAccess, runner) => work(() => hostHub.reviewRemoteClaudeFolder(folder, checkAccess, runner)),
         list: async view => {
           const folder = host.state().sharedFolder
           return folder && await fs.realpath(folder).catch(() => null) === folder ? hostHub.list(view) : []
         },
         answer: (key, id, decision) => running().hub.answer(key, id, decision),
         decideApproval: (key, id, decision, matches) => running().hub.decideApproval(key, id, decision, matches),
-        setYolo: (key, enabled, version, allowed) => running().hub.setYolo(key, enabled, version, allowed),
+        workIdentity: key => running().hub.workIdentity(key),
+        setYolo: (key, enabled, version, allowed, lease) => running().hub.setYolo(key, enabled, version, allowed, lease),
         terminal: (key, folder, size) => work(() => hostHub.acquireRemoteTerminal(key, folder, size)),
         replyChoice: (key, id, choice) => running().hub.replyChoice(key, id, choice),
         stop: key => work(() => hostHub.stop(key)),
         endCommands: key => work(() => hostHub.endCommands(key)),
-        phoneMessage: (key, words, quote) => work(() => hostHub.sendFromPhone(key, words, quote)),
+        phoneMessage: (key, words, quote, expected) => work(() => hostHub.sendFromPhone(key, words, quote, expected)),
         phoneQueue: (key, revision, action, index) => work(() => hostHub.changePhoneQueue(key, revision, action, index)),
         terminalHandoff: {
           offer: (task, chatOnly) => hostHub.handoffOffer(task, chatOnly),
@@ -393,6 +395,7 @@ async function serve(shutdown: AbortController): Promise<void> {
           model: (key, sessionId) => hostHub.model(key, sessionId),
           usage: (runner, session, view) => hostHub.usage(runner, session, view),
           limits: runner => hostHub.limits(runner),
+          limitsAt: runner => hostHub.limitsAt(runner),
           queue: key => hostHub.phoneQueue(key)
         }
       }

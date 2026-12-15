@@ -1,3 +1,4 @@
+import { CallAudioControl, LiveTools } from './geni/Live'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PartialTranscript, TranscriptEntry } from '@shared/types'
 import { markedLineIds, speakerLabel } from '@shared/meeting'
@@ -97,6 +98,7 @@ export function LiveCall({ title, since, transcript, flags, inputs, callKey, lev
         <Meter label={inputs.me.state === 'paused' && inputs.me.detail ? 'You · ' + inputs.me.detail : 'You'} title="Your microphone" state={heard('me')} level={() => levels().me} speaking={speaking} />
         <Meter label="Call" title="The call's sound, from this computer" state={heard('them')} level={() => levels().them} />
         {onToggleMic && <button className="small" onClick={onToggleMic} title="Control your microphone in Togle’s notes">{inputs.me.state === 'paused' ? 'Include my mic' : 'Pause my mic'}</button>}
+        <CallAudioControl />
       </div>
       {(inputs.me.state === 'unavailable' || inputs.them.state === 'unavailable') && (
         <div className="live-problem" role="status">
@@ -104,6 +106,7 @@ export function LiveCall({ title, since, transcript, flags, inputs, callKey, lev
           <button onClick={onReconnect}>Reconnect audio</button>
         </div>
       )}
+      <LiveTools />
       {!flags.toldOthers && <TellOthers onTold={() => api.setToldOthers(true)} />}
       <MeetingPeople callId={callKey} transcript={transcript} showYou />
       {callKey && <CallAgentsRow call={callKey} live />}

@@ -7,7 +7,7 @@
   "scripts": {
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "lint": "eslint App.tsx src/*.tsx src/account.ts",
+    "lint": "eslint App.tsx src/*.tsx src/geni/*.tsx src/account.ts",
     "start": "expo start",
     "test": "jest",
     "configure": "node scripts/configure.mjs",

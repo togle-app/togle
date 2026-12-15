@@ -10,6 +10,16 @@ const answers = new Map<string, unknown>()
 const states = new Map<string, unknown>()
 const watchers = new Map<string, Set<() => void>>()
 
+/** Bring a queue back to its original Chat, including when it is not on
+ * screen. Preserve anything already typed and never use a secret input. */
+export function restoreTaskDraft(key: string, words: string[]): void {
+  if (!words.length) return
+  const name = 'reply:' + key
+  const draft = states.get(name)
+  states.set(name, (typeof draft === 'string' && draft.trim() ? draft.trimEnd() + '\n\n' : '') + words.join('\n'))
+  for (const notify of [...(watchers.get(name) ?? [])]) notify()
+}
+
 const localFolds = new Map<string, boolean>()
 
 /** Each screen or agent owns its disclosure preference, shared by every window and restored on launch. */

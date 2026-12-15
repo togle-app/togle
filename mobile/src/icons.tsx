@@ -6,6 +6,21 @@ import type { PhoneReceipt } from './phone-report';
 import { useTheme } from './ui';
 
 const icons = {
+  wrench: require('../assets/icons/wrench.png'),
+  pause: require('../assets/icons/pause.png'),
+  play: require('../assets/icons/play.png'),
+  calendar: require('../assets/icons/calendar.png'),
+  slash: require('../assets/icons/slash.png'),
+  arrowUp: require('../assets/icons/arrowUp.png'),
+  copy: require('../assets/icons/copy.png'),
+  refresh: require('../assets/icons/refresh.png'),
+  plus: require('../assets/icons/plus.png'),
+  sparkle: require('../assets/icons/sparkle.png'),
+  alert: require('../assets/icons/alert.png'),
+  history: require('../assets/icons/history.png'),
+  stop: require('../assets/icons/stop.png'),
+  link: require('../assets/icons/link.png'),
+  close: require('../assets/icons/close.png'),
   todo: require('../assets/icons/todo.png'),
   agents: require('../assets/icons/agents.png'),
   laptop: require('../assets/icons/laptop.png'),

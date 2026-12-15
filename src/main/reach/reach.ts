@@ -1,3 +1,6 @@
+import { profileAgent } from '@shared/agent-account'
+import { isAgentLogin, changedLogin } from '@shared/agent-account'
+import { GeniLinkHost, type GeniService } from '@shared/geni-link'
 // Reach on this device: its keys, its place among the person's devices, its connection to Studio's courier, adding a
 // device by its code, and what passes between devices. Everything between two devices is locked for the two of them;
 // the courier carries it and reads only who it is from and for.
@@ -79,17 +82,19 @@ export interface ReachStore {
 export interface ReachTasks {
   list(view?: 'managed'): Promise<TaskView[]>
   status?(): Promise<RunnerStatus[]>
+  checkSessionAccount?(key: string, expected?: string): Promise<void>
   start?(request: StartRequest, checkAccess: () => void): Promise<TaskView>
-  reviewFolder?(folder: string, checkAccess: () => void): Promise<HostedTerminal>
+  reviewFolder?(folder: string, checkAccess: () => void, runner?: string): Promise<HostedTerminal>
   groups?: { get(): TaskGroups; change(change: GroupChange): Promise<unknown> | unknown }
   answer(key: string, request: string, decision: 'refuse'): void
   decideApproval?(key: string, request: string, decision: 'allow-once' | 'refuse', matches: (request: ViewRequest) => boolean): void
-  setYolo?(key: string, enabled: boolean, version: string, allowed: () => boolean): void
+  workIdentity?(key: string): RemoteTask['work']
+  setYolo?(key: string, enabled: boolean, version: string, allowed: () => boolean, lease?: string): void
   replyChoice(key: string, inputId: string, choice: number): void
   stop(key: string): Promise<void>
   endCommands(key: string): Promise<number>
   phone?: PhoneReportSources
-  phoneMessage?(key: string, text: string, quote?: string): Promise<PhoneDelivery>
+  phoneMessage?(key: string, text: string, quote?: string, ifLogin?: string): Promise<PhoneDelivery>
   phoneQueue?(key: string, revision: string, action: 'send' | 'remove', index?: number): Promise<void>
   terminalHandoff?: {
     offer(task: TaskView, chatOnly: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
@@ -179,7 +184,7 @@ type RunningStart = {
   until: number
   task: Promise<StartedTask>
 }
-type FolderReview = { folder: string; until: number; checkAccess(): void }
+type FolderReview = { folder: string; runner: string; until: number; checkAccess(): void }
 type SharedPicture = { device: string; task: string; revision: number; expires: number; source: PictureSource }
 type SharingSettings = { actOnThis?: boolean; sharedFolder?: string; shareSubfolders?: boolean; shareTerminalSessions?: boolean; shareTerminalHistory?: boolean; terminalHistoryScope?: string | null; terminalPeers?: string[]; terminalOwner?: string; terminalJoined?: Record<string, number> }
 
@@ -234,7 +239,8 @@ function startOfferValid(offer: RemoteStartOffer | undefined): offer is RemoteSt
     typeof offer.folder === 'string' && offer.folder.length > 0 && offer.folder.length <= 180 &&
     Array.isArray(offer.agents) && offer.agents.length > 0 && offer.agents.length <= 40 &&
     offer.agents.every(agent => agent && typeof agent.runner === 'string' && /^[\w.-]{1,100}$/.test(agent.runner) &&
-      typeof agent.name === 'string' && agent.name.length <= 120)
+      typeof agent.name === 'string' && agent.name.length <= 120 && (agent.login === undefined || isAgentLogin(agent.login)) &&
+      (agent.profile === undefined || typeof agent.profile === 'string' && agent.profile.length <= 100))
 }
 
 function withinFolder(workspace: string, folder: string): boolean {
@@ -270,6 +276,13 @@ export class Reach extends EventEmitter<{
 }> {
   private readonly options: ReachOptions
   private readonly access: HostAccess
+  private readonly geni = new GeniLinkHost(
+    (device, note) => this.send(device, note, TASK_REPORT_WAIT_MS),
+    device => {
+      const pass = this.book?.trusted(device, this.now)
+      return this.options.kind === 'computer' && !!this.deviceSessions?.channel(device) &&
+        !!pass && this.access.mayApproveFromPhone(pass)
+    }, () => this.now)
   private identity?: Identity
   private removedDevice?: string
   private serverRegistration?: string
@@ -609,6 +622,24 @@ export class Reach extends EventEmitter<{
     this.link?.stop()
     this.terminalHost.close()
     this.checkRemoteRequests()
+  }
+
+  registerGeni(service: GeniService): void { this.geni.register(service) }
+  notifyGeni(content = true): void { this.geni.changed(content) }
+
+  /** Eligibility is about durable grants. A scheduled job can still run
+   * when the phone is asleep. Live traffic additionally requires a current
+   * encrypted session, an online member and access to conversations. */
+  geniPhones(): { id: string; name: string; pairing: string; eligible: boolean }[] {
+    if (this.options.kind !== 'computer' || !this.book || this.legacyBinding || this.accountPaused()) return []
+    return this.book.list().filter(peer => peer.role === 'phone').map(peer => {
+      const pass = this.book?.trusted(peer.device, this.now)
+      const pairing = createHash('sha256').update(JSON.stringify([this.managingDesktop(), this.identity?.device,
+        peer.device, peer.joinedAt])).digest('hex')
+      return { id: peer.device, name: peer.name, pairing, eligible: !!pass && !!this.deviceSessions &&
+        this.standing === 'member' && this.link?.welcome?.connection === 'on' && !this.deviceSessions.updateRequired(peer.device) &&
+        this.access.sharesConversationsWith('phone') && this.access.mayView(pass) && this.access.mayReply(pass) }
+    })
   }
 
   // ---- What the window shows ------------------------------------------------------------------------------------------
@@ -1755,11 +1786,12 @@ export class Reach extends EventEmitter<{
     return this.outbox.remove(device, id)
   }
 
-  async sendFiles(device: string, act: Extract<RemoteAct, { what: 'send-message' }>, files: FileInput[]): Promise<PhoneDelivery | undefined> {
+  async sendFiles(device: string, act: Extract<RemoteAct, { what: 'send-message' }>, files: FileInput[], check?: () => void): Promise<PhoneDelivery | undefined> {
     const host = this.remote.get(device)
     if (this.options.kind !== 'computer' || !host?.attachments || host.canAct !== true || !host.tasks.some(task => task.key === act.task && task.canSend))
       throw new Error('This device isn’t accepting attachments for this session.')
     const offers = await this.uploadFiles(device, act.task, act.id, files)
+    check?.()
     return this.act(device, { ...act, attachments: offers })
   }
 
@@ -2198,11 +2230,12 @@ export class Reach extends EventEmitter<{
     const token = this.startToken(device, folder)
     const status = await tasks.status().catch((): RunnerStatus[] => [])
     const agents = status.filter(agent => agent.installed && /^[\w.-]{1,100}$/.test(agent.runner))
-      .slice(0, 40).map(({ runner, name }) => ({ runner, name: hideSecrets(name).slice(0, 120) }))
+      .slice(0, 40).map(({ runner, name, profile, login }) => ({ runner, name: hideSecrets(name).slice(0, 120),
+        ...(profile ? { profile: hideSecrets(profile).slice(0, 100) } : {}), ...(login ? { login } : {}) }))
     if (agents.length && this.access.mayUseTerminal(device) && this.startToken(device, folder) === token)
-      return { token, folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents, startReceipts: true,
+      return { token, workspace: createHash('sha256').update(JSON.stringify([device, folder])).digest('hex'), folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents, startReceipts: true,
         ...(this.shareSubfolders ? { browseFolders: true, createFolders: true } : {}),
-        ...(tasks.reviewFolder && agents.some(agent => agent.runner === 'claude') ? { reviewClaudeFolder: true } : {}) }
+        ...(tasks.reviewFolder && agents.some(agent => profileAgent(agent.runner) === 'claude') ? { reviewClaudeFolder: true } : {}) }
   }
 
   private async foldersFrom(pass: Pass, act: RemoteFolderRead): Promise<RemoteFolders> {
@@ -2231,11 +2264,11 @@ export class Reach extends EventEmitter<{
     if (receipt?.scope === this.startReceiptScope(root)) return receipt.task
   }
 
-  private rememberFolderReview(key: string, folder: string, checkAccess: () => void): void {
+  private rememberFolderReview(key: string, folder: string, checkAccess: () => void, runner: string): void {
     const now = this.now
     for (const [id, review] of this.folderReviews) if (review.until <= now) this.folderReviews.delete(id)
     if (this.folderReviews.has(key) || this.folderReviews.size < 2_048) {
-      this.folderReviews.set(key, { folder, checkAccess, until: now + ACT_FRESH_MS })
+      this.folderReviews.set(key, { folder, runner, checkAccess, until: now + ACT_FRESH_MS })
     }
   }
 
@@ -2248,10 +2281,12 @@ export class Reach extends EventEmitter<{
     if (!attachmentId(act.id) || typeof act.runner !== 'string' || typeof act.text !== 'string' ||
       (!act.text.trim() && !act.attachments) || act.text.length > 4_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(act.text))
       throw new Error('Choose an agent and enter a task of up to 4,000 characters.')
+    if (act.expectedLogin !== undefined && (typeof act.expectedLogin !== 'string' || !/^[a-f0-9]{32}$/.test(act.expectedLogin)))
+      throw new Error(changedLogin)
     if (act.group !== undefined && (typeof act.group !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.group))) throw new Error('Choose a group shared by the host.')
     if (act.folder !== undefined && !remoteFolderPath(act.folder)) throw new Error('Choose a folder shared by the host.')
     this.groupAccess(pass, root, act.token)
-    const request = createHash('sha256').update(JSON.stringify([act.token, act.runner, act.text, act.group, act.folder, ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
+    const request = createHash('sha256').update(JSON.stringify([act.token, act.runner, act.text, act.group, act.folder, ...(act.expectedLogin ? [act.expectedLogin] : []), ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
     const key = `${pass.device}:${act.id}`
     const saved: StartReceipt = { request, scope: this.startReceiptScope(root), until: this.now + START_RECEIPT_MS }
     for (const [id, entry] of this.remoteStarts) if (entry.until <= this.now) this.remoteStarts.delete(id)
@@ -2281,6 +2316,8 @@ export class Reach extends EventEmitter<{
       try {
         const offer = await this.startOffer(pass.device)
         if (!offer?.agents.some(agent => agent.runner === act.runner)) throw new Error('That agent is unavailable on the host.')
+        if (act.expectedLogin && offer.agents.find(agent => agent.runner === act.runner)?.login?.tag !== act.expectedLogin)
+          throw new Error(changedLogin)
         const group = act.group === undefined ? undefined
           : this.groupList(recentTasks(await this.localTasks(), this.now), root).find(row => row.group.id === act.group)
         if (act.group !== undefined && !group?.folder) throw new Error('That group cannot start a task in the shared project.')
@@ -2299,11 +2336,12 @@ export class Reach extends EventEmitter<{
         enteredRunner = true
         let view: TaskView
         try {
-          view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true }, checkAccess)
+          view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true,
+            ...(act.expectedLogin ? { expectedLogin: act.expectedLogin } : {}) }, checkAccess)
         } catch (error) {
-          if (act.runner === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
+          if (profileAgent(act.runner) === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
             requiresReview = true
-            this.rememberFolderReview(key, folder, checkAccess)
+            this.rememberFolderReview(key, folder, checkAccess, act.runner)
           }
           throw error
         }
@@ -2390,7 +2428,7 @@ export class Reach extends EventEmitter<{
           const allowed = () => {
             try { review.checkAccess(); return true } catch { return false }
           }
-          return { terminal: await openReview(review.folder, review.checkAccess), allowed }
+          return { terminal: await openReview(review.folder, review.checkAccess, review.runner), allowed }
         }
         const task = (await this.localTasks()).find(item => item.key === request.task && item.mine && (item.screen || item.terminal))
         if (!task) throw new Error('This session has no terminal shared with your desktop.')
@@ -2776,6 +2814,8 @@ export class Reach extends EventEmitter<{
         !identity || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') {
       throw new Error('Remote access to this device is unavailable.')
     }
+    if (note.kind.startsWith('geni-') && !this.deviceSessions?.channel(device))
+      throw new Error('Open a secure connection to this Geni first.')
     const keep = note.kind === 'book'
     const sessions = this.deviceSessions
     if (!keep && sessions && !sessions.channel(device)) {
@@ -2866,6 +2906,7 @@ export class Reach extends EventEmitter<{
   }
 
   private resetTaskPeer(device: string, reconnecting = false): void {
+    this.geni.close(device)
     const peer = this.taskPeers.get(device)
     clearTimeout(peer?.recovery?.timer)
     clearTimeout(peer?.awaitingReport?.timer)
@@ -2884,6 +2925,7 @@ export class Reach extends EventEmitter<{
   }
 
   private resetTaskPeers(reconnecting = false): void {
+    this.geni.close()
     for (const device of this.taskPeers.keys()) this.resetTaskPeer(device, reconnecting)
     if (!reconnecting) this.retainedTaskReports.clear()
     this.receivedReports.clear()
@@ -2974,6 +3016,11 @@ export class Reach extends EventEmitter<{
       : undefined
     await Promise.all(tasks.map(async task => {
       if (task.mine) {
+        if (root && desktopReports && terminalKeys.has(task.key) && task.state === 'working' &&
+            list.some(row => row.key === task.key && row.folder === root)) {
+          const work = this.options.tasks?.workIdentity?.(task.key)
+          if (work) task.work = work
+        }
         if (phoneControls) {
           task.canRefuse = false
           task.canEndCommands = false
@@ -2992,7 +3039,7 @@ export class Reach extends EventEmitter<{
         return
       }
       if (offer?.needsTerminal && !terminalKeys.has(task.key)) return
-      if (offer) task.handoff = offer.kind === 'saved' && offer.token && local?.runner === 'claude' &&
+      if (offer) task.handoff = offer.kind === 'saved' && offer.token && local && profileAgent(local.runner) === 'claude' &&
         terminalKeys.has(task.key) && this.options.tasks?.reviewFolder ? { ...offer, reviewClaudeFolder: true } : offer
       if (offer?.kind === 'terminal' && offer.token && !offer.interrupts) task.takeOverToken = offer.token
     }))
@@ -3422,6 +3469,14 @@ export class Reach extends EventEmitter<{
         this.emit('changed')
         return
       }
+      case 'geni-watch':
+      case 'geni-query':
+        if (protectedBySession && this.options.kind === 'computer' && pass.role === 'phone' &&
+            this.connectedDevice(pass.device, 'phone') && !this.accountPaused() && !this.legacyBinding) {
+          // Leave the receive loop free for pause, cancellation and revocation.
+          void this.geni.receive(pass.device, note).catch(() => {})
+        }
+        return
       case 'phone-read':
         await this.reportTo(pass, note)
         return
@@ -3700,7 +3755,7 @@ export class Reach extends EventEmitter<{
           throw error
         }
         const words = withFilePaths(act.text.replace(/\r\n?/g, '\n'), paths)
-        const delivery = await this.options.tasks!.phoneMessage!(act.task, words, act.quote).catch(async error => {
+        const delivery = await this.options.tasks!.phoneMessage!(act.task, words, act.quote, ...(act.ifLogin ? [act.ifLogin] : [])).catch(async error => {
           if (error instanceof PhoneMessageNotDispatched) await this.phoneReceipt(key, request, until, 'rejected')
           throw error
         })
@@ -3917,8 +3972,16 @@ export class Reach extends EventEmitter<{
       const revision = this.sharingRevision
       const needsWorkFolder = (approval && !phoneApproval) || act.what === 'set-yolo'
       const task = 'task' in act ? (await (needsWorkFolder ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task) : undefined
+      const expected = 'ifLogin' in act ? act.ifLogin : undefined
+      if (expected !== undefined && (typeof expected !== 'string' || !/^[a-f0-9]{32}$/.test(expected) ||
+          !task || !tasks.checkSessionAccount || task.origin && expected !== task.origin))
+        return answer(false, 'The agent sign-in changed. Review this session again.')
+      if (task && (expected || task.origin) && act.what !== 'stop' && act.what !== 'refuse' && !(act.what === 'set-yolo' && !act.enabled))
+        await tasks.checkSessionAccount?.(task.key, expected ?? task.origin)
       if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision || phoneControls !== this.access.hasPhoneControls(pass))
         return answer(false, 'Remote access to this task is unavailable.')
+      if ('ifUpdatedAt' in act && act.ifUpdatedAt !== undefined && task?.updatedAt !== act.ifUpdatedAt)
+        return answer(false, 'This turn changed. Review the session again.')
       let what: string
       let result: ActResult | undefined
       if (act.what === 'list-folders') {
@@ -3986,7 +4049,7 @@ export class Reach extends EventEmitter<{
             throw new Error(`Continue this session ${where} to review the folder, then reply here.`)
           }
           if (error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED && offer.kind === 'saved' &&
-              task.runner === 'claude' && tasks.reviewFolder && this.access.mayUseTerminal(pass.device) && canOpen()) {
+              profileAgent(task.runner) === 'claude' && tasks.reviewFolder && this.access.mayUseTerminal(pass.device) && canOpen()) {
             const root = this.access.sharingFolder()!
             const workspace = path.resolve(root)
             const folder = realpathSync(task.folder)
@@ -3996,7 +4059,7 @@ export class Reach extends EventEmitter<{
                   (!this.shareSubfolders && folder !== workspace)) throw new Error('Terminal access changed on the host.')
             }
             checkAccess()
-            this.rememberFolderReview(reviewKey, folder, checkAccess)
+            this.rememberFolderReview(reviewKey, folder, checkAccess, task.runner)
           }
           throw error
         }
@@ -4031,7 +4094,11 @@ export class Reach extends EventEmitter<{
         const { yolo } = task
         if (!yolo || typeof act.enabled !== 'boolean' || remoteYoloToken(yolo, task.key, { device: pass.device, revision }) !== act.token)
           return answer(false, 'The session’s YOLO setting changed. Check the session and try again.')
-        tasks.setYolo(task.key, act.enabled, yolo.version, () => revision === this.sharingRevision && this.access.holdsTerminal(pass.device))
+        const lease = act.lease
+        if (lease !== undefined && (typeof lease !== 'string' || !/^[a-f0-9]{24}$/.test(lease)))
+          return answer(false, 'That temporary setting is invalid.')
+        tasks.setYolo(task.key, act.enabled, yolo.version, () => revision === this.sharingRevision && this.access.holdsTerminal(pass.device) &&
+          (!lease || this.connectedDevice(pass.device, 'computer')), lease && pass.device + '/' + lease)
         what = `Turned YOLO mode ${act.enabled ? 'on' : 'off'} in ${task.title}`
       }
       else if (act.what === 'refuse') {

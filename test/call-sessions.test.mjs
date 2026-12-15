@@ -128,3 +128,17 @@ test('active call recovery forwards a committed snapshot into the history reposi
   assert.equal((await repo.get(session.id)).transcript[0].text, 'A short call still matters.')
 })
 
+test('the original Geni workspace and notes account survive a resume, edit and import', async () => {
+  const repo = new CallSessions()
+  const original = {...info('pinned-call'), geniContext:'company', notesIdentity:'first'}
+  await repo.capture(original,'frame',state('The decision'))
+  const wrong = {...original, geniContext:'personal', notesIdentity:'second'}
+  await repo.capture(wrong,'frame',state('And next steps'))
+  await repo.update(original.id, saved => ({...saved, ...wrong}))
+  const saved = await repo.get(original.id)
+  await repo.put({...saved, ...wrong})
+  const final = await new CallSessions().get(original.id)
+  assert.equal(final.geniContext, 'company')
+  assert.equal(final.notesIdentity, 'first')
+})
+

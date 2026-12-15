@@ -1,3 +1,4 @@
+import { profileAgent } from '@shared/agent-account'
 // What a computer tells the person's other devices about its tasks: the least they need. A task's title, agent, folder
 // name, state and one line. Commands with recognized credentials stay on the host.
 // Text that looks like a key or a password is hidden in the rest. Long output and the conversation stay on the computer.
@@ -46,7 +47,7 @@ export function phoneChoices(request: PendingRequest): string[] | undefined {
 
 /** The question a task waits on that another device can answer: one Codex question with choices that can be shown whole. */
 export function answerableQuestion(task: TaskView): { id: string; kind: 'question'; question: string; choices: string[] } | undefined {
-  if (task.runner !== 'codex' || !task.mine || task.state !== 'waiting' || (task.terminal && !task.screen)) return
+  if (profileAgent(task.runner) !== 'codex' || !task.mine || task.state !== 'waiting' || (task.terminal && !task.screen)) return
   for (const request of task.pending) {
     const choices = phoneChoices(request)
     if (choices) return { id: request.codexInputId!, kind: 'question', question: request.questions![0].text, choices }
@@ -61,6 +62,8 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
   const line = task.pending.some(request => request.kind === 'command') ? hideCommandSecrets(task.line) : hideSecrets(task.line)
   return {
     key: task.key,
+    ...(task.origin ? { origin: task.origin } : {}),
+    ...(task.accountChanged ? { accountChanged: true } : {}),
     title: clip(hideSecrets(task.title || 'A task'), 160),
     agent: task.agent ?? task.runner,
     folder: hideSecrets(path.basename(task.folder.replace(/[\\/]+$/, '')) || task.folder),
@@ -84,7 +87,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
     })),
     ...(yolo && (yolo.enabled || controls?.yolo) ? { yolo: {
       enabled: yolo.enabled,
-      ...(controls?.yolo ? { token: remoteYoloToken(yolo, task.key, controls) } : {})
+      ...(controls?.yolo ? { token: remoteYoloToken(yolo, task.key, controls), timed: true as const } : {})
     } } : {}),
     mine: task.mine,
     // A task in the background (Claude Code) is refused and stopped from here like any other, whether its screen is open on

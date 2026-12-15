@@ -295,7 +295,9 @@ export class ClaudeProvider implements LLMProvider {
     const tools = input.tools ?? []
     const maxRounds = tools.length ? (input.maxToolRounds ?? 2) : 0
     const web = !!input.webSearch && settings.webSearch !== false
-    const custom = tools.map(
+    // Geni can discover an additional tool after a lookup. Keep the ordinary
+    // (unchanged) schema order stable for the provider's prompt cache.
+    const custom = () => tools.map(
       (t): Anthropic.Beta.BetaTool => ({ name: t.name, description: t.description, input_schema: t.parameters as Anthropic.Beta.BetaTool.InputSchema, eager_input_streaming: true })
     )
     const history = (input.history ?? []).map((turn): MessageParam => ({ role: turn.role, content: turn.text }))
@@ -319,7 +321,7 @@ export class ClaudeProvider implements LLMProvider {
       }
     ]
 
-    const toolDefs: Anthropic.Beta.BetaToolUnion[] = [...custom, ...(web ? [{ type: 'web_search_20260209' as const, name: 'web_search' as const, max_uses: WEB_SEARCHES }] : [])]
+    const definitions = (): Anthropic.Beta.BetaToolUnion[] => [...custom(), ...(web ? [{ type: 'web_search_20260209' as const, name: 'web_search' as const, max_uses: WEB_SEARCHES }] : [])]
 
     const started = performance.now()
     const used: Usage = { lane: input.lane, model, input: 0, cached: 0, output: 0, reasoning: 0, rounds: 0, ms: 0, end: 'done' }
@@ -329,6 +331,7 @@ export class ClaudeProvider implements LLMProvider {
     let retries = 0
     try {
       for (let round = 0; ; round++) {
+        const toolDefs = definitions()
         const params: StreamParams = {
           model,
           max_tokens: MAX_TOKENS[input.lane],
@@ -338,7 +341,7 @@ export class ClaudeProvider implements LLMProvider {
           ...(toolDefs.length
             ? {
                 tools: toolDefs,
-                // The same in every round, as the tools are: past the lookups allowed, the model is told to answer instead.
+                // Past the lookup budget the model is asked to answer.
                 tool_choice: { type: 'auto', disable_parallel_tool_use: !input.parallelTools },
                 // A lookup brings another round: the conversation so far is cached too, for that round to read.
                 cache_control: { type: 'ephemeral' }

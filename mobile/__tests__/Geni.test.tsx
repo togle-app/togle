@@ -1,0 +1,333 @@
+import React from 'react';
+import { Text, TextInput } from 'react-native';
+import Renderer from 'react-test-renderer';
+import { Workspace } from '../src/Workspace';
+import { createPhoneClient, type PhoneState } from '../src/device-client';
+import type { GeniQuery, GeniResponse, GeniSnapshot } from '../../src/shared/geni';
+
+const mockWrite = jest.fn(async (_key: string, _value: unknown) => {});
+jest.mock('../src/account', () => ({
+  deviceStore: () => ({ read: async () => null, write: mockWrite }),
+  tokenFor: async () => 'test-token',
+}));
+jest.mock('../src/config.generated', () => ({ config: { relay: 'ws://test.invalid/v1' } }));
+jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
+
+const now = Date.parse('2026-12-15T11:00:00Z');
+
+function snapshot(host: string): GeniSnapshot {
+  return {
+    revision: 2, now, zone: 'Europe/Berlin', host, paused: false, enabled: true, proactive: false,
+    epoch: 'epoch-1', reserve: 10, reused: 1,
+    connection: { name: 'Work AI', available: true, tools: true, windows: [], tokens: {requests: 1, input: 15, output: 66, cached: 0} },
+    sessions: [{
+      id: 'session', key: 'session', device: 'local', host, agent: 'Codex', runner: 'codex', title: 'Release notes',
+      project: 'Example', status: 'Waiting', online: true, state: 'waiting', at: now, version: 'v1',
+      requests: [{id: 'prompt', text: 'Which channel?', kind: 'question', canAnswer: true}],
+      read: true, line: 'Preparing a draft', send: true, stop: true, yolo: { enabled: false, change: true },
+    }],
+    workers: [{
+      id: 'local/codex', device: 'local', host, runner: 'codex', name: 'Codex', online: true, start: true,
+      scope: 'scope1', folder: 'Example', windows: [{label: 'Today', usedPercent: 48}], measuredAt: now,
+      busy: 1, auto: true, mailbox: false,
+    }],
+    insights: [{id: 'question', kind: 'waiting', title: 'Codex needs an answer', detail: 'Which channel?', priority: 2, sources: ['session']}],
+    activity: [{id: 'activity', label: 'Read release notes', detail: 'Decision needed', at: now, session: 'session'}],
+    runs: [{
+      id: 'brief', agent: 'Claude Code', kind: 'inbox', title: 'Work briefing', worker: 'work/claude',
+      host, at: now, sources: [], status: 'done', findings: [{
+        title: 'Budget approval', next: 'Reply by noon', urgent: true, draft: 'I will review the estimate.',
+      }],
+    }],
+    calendars: [{id: 'google', connected: true, configured: true}, {id: 'outlook', connected: false, configured: false}],
+    schedules: [], skills: [], events: [], todos: [],
+  };
+}
+
+let nextId = 0;
+beforeAll(() => {
+  // The native entry point installs getRandomValues before the app starts.
+  if (!(globalThis as {crypto?: unknown}).crypto) {
+    Object.defineProperty(globalThis, 'crypto', { value: {
+      getRandomValues: (bytes: Uint8Array) => bytes.fill(++nextId),
+    }});
+  }
+});
+
+async function workspace(second = false) {
+  mockWrite.mockClear();
+  const views: Record<string, GeniSnapshot> = {work: snapshot('Work laptop'), home: snapshot('Mac mini')};
+  const phone: PhoneState = {
+    standing: 'member', link: 'member', connection: 'on', canPairDevices: true,
+    devices: Object.entries(views).slice(0, second ? 2 : 1).map(([device, row]) => ({
+      device, role: 'computer', name: row.host, online: true, canAct: true, geni: { allowed: true, revision: 1 },
+      tasks: [{ key: 'session', title: 'Release notes', agent: 'Codex', line: 'Preparing a draft',
+        state: 'waiting', folder: 'Example', mine: true, pending: [] }],
+    })),
+  };
+  const query = jest.fn(async (device: string, value: GeniQuery): Promise<GeniResponse> => {
+    const view = views[device];
+    switch (value.op) {
+      case 'snapshot': return {op: value.op, data: {...view}};
+      case 'updates': return {op: value.op, data: []};
+      case 'history': return {op: value.op, data: []};
+      case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
+        ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
+          query: value.prompt.text, total: 1, rows: [{version: 'v1', text: 'Draft release notes are ready.'}],
+        } })}};
+      case 'change': {
+        const c = value.request.change;
+        if (value.request.epoch !== view.epoch) throw Error('Stale action');
+        switch (c.op) {
+          case 'pause': view.paused = c.paused; view.epoch += '-p'; break;
+          case 'preference':
+            if (view.memory) view.memory.notes = [{id: 'preference', area: c.area, text: c.text, version: 1}];
+            break;
+          case 'learn': if (view.memory) view.memory.enabled = c.enabled; break;
+          case 'forget': if (view.memory) view.memory.notes = []; break;
+          case 'space-switch':
+            view.epoch += '-switched';
+            view.spaces = view.spaces?.map(s => ({...s, current: s.id === c.id}));
+            view.memory = undefined;
+            break;
+          case 'save-event': view.events = [{...c.draft, id: 'evt', version: 1, sources: []}]; break;
+          case 'sources': view.events = [{...view.events[0], version: 2, sources: c.ids}]; break;
+          case 'save-skill': view.skills = [{name: c.name, id: 'custom', key: c.key, instructions: c.instructions, version: 1}]; break;
+        }
+        return {op: 'change', data: {message: 'Updated', id: c.op === 'save-event' ? 'evt' : undefined}};
+      }
+    }
+  });
+  const more = jest.fn(async (_device: string) => {});
+  let emit!: (value: PhoneState) => void;
+  jest.mocked(createPhoneClient).mockImplementation(({onChange}) => {
+    emit = onChange;
+    onChange(phone);
+    return {
+      loadMoreSessions: more,
+      ready: Promise.resolve(), joinInvitation: jest.fn(), cancelPair: jest.fn(), queryGeni: query,
+      openInvite: jest.fn(), confirmAdd: jest.fn(), cancelAdd: jest.fn(),
+      readReport: jest.fn(), close: jest.fn(), answer: jest.fn(), chat: jest.fn(),
+    };
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  await Renderer.act(async () => {
+    tree = Renderer.create(<Workspace userId="u" email="owner@example.test" plan="pro" />);
+  });
+  const button = (name: string) => {
+    const nodes = tree.root.findAll(n => typeof n.props.onPress === 'function');
+    return nodes.find(n => n.props.accessibilityLabel === name) ??
+      nodes.find(n => n.findAllByType(Text).some(t => t.props.children === name));
+  };
+  const press = (name: string) => Renderer.act(async () => {
+    const node = button(name);
+    if (!node) throw new Error('Missing button ' + name);
+    if (node.props.disabled) throw new Error('Disabled button ' + name);
+    await node.props.onPress();
+  });
+  const field = (label: string) => tree.root.findAllByType(TextInput).find(n => n.props.accessibilityLabel === label);
+  const change = (label: string, value: string) => Renderer.act(async () => { field(label)!.props.onChangeText(value); });
+  const dispose = () => Renderer.act(() => tree.unmount());
+  const writes = () => query.mock.calls.map(row => row[1]).filter(q => q.op === 'change').map(q => q.request.change);
+  return { query, button, press, field, change, writes, dispose, phone, emit, views, more };
+}
+
+test('Ask Geni has a tab, preserves context across Agents and discards it across managers and lost grants', async () => {
+  const { query, button, press, field, change, dispose, emit, phone } = await workspace(true);
+  try {
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Agent usage')).toBeDefined();
+    expect(query).not.toHaveBeenCalled();
+    await press('Ask Geni');
+    expect(button('Ask Geni')?.props.accessibilityState.selected).toBe(true);
+    expect(query).not.toHaveBeenCalled();
+    await press('Work laptop');
+    expect(mockWrite).toHaveBeenCalledWith('geni-desktop-v1', 'work');
+    await change('Ask Geni a question', 'unfinished work question');
+    await press('Activity');
+    await press('Open session');
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Back to Agents')).toBeDefined();
+    await press('Ask Geni');
+    await press('Back in Geni');
+    expect(field('Ask Geni a question')?.props.value).toBe('unfinished work question');
+    await press('Choose desktop, Work laptop');
+    await press('Mac mini');
+    expect(field('Ask Geni a question')?.props.value).toBe('');
+    await press('Pause Geni');
+    expect(query).toHaveBeenCalledWith('home', expect.objectContaining({op: 'change', request: expect.objectContaining({
+      change: {op: 'pause', paused: true},
+    })}));
+    expect(field('Ask Geni a question')).toBeUndefined();
+    await press('Resume Geni');
+    await change('Ask Geni a question', 'private draft');
+    await Renderer.act(async () => {
+      const devices = phone.devices.map(d => d.device === 'home' ? {...d, geni: {allowed: false, revision: 2}} : d);
+      emit({...phone, devices});
+    });
+    expect(field('Ask Geni a question')).toBeUndefined();
+    expect(button('Work laptop')).toBeDefined();
+    await press('Work laptop');
+    expect(field('Ask Geni a question')?.props.value).toBe('');
+  } finally { await dispose(); }
+});
+
+test('reads updates without a write, reviews answers against the exact version, and keeps the wrench visible', async () => {
+  const { query, button, press, change, writes, dispose } = await workspace();
+  try {
+    await press('Ask Geni');
+    await press('Get updates');
+    expect(button('Open session Release notes')?.props.accessibilityHint).toContain('Draft release notes are ready.');
+    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({text: 'Get updates'})}));
+    expect(writes()).toEqual([]);
+    await press('Review request');
+    await press('Answer');
+    await change('Your answer', 'Use the beta channel');
+    expect(writes()).toEqual([]);
+    await press('Send answer');
+    expect(writes()).toEqual([{op: 'session', decision: { action: 'reply', id: 'session', version: 'v1', text: 'Use the beta channel', request: 'prompt' }}]);
+    await press('Geni settings');
+    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(true);
+    await press('My skills');
+    await press('New skill');
+    await change('Name', 'Morning triage');
+    await change('Instructions', 'List urgent decisions in {input}');
+    await press('Save skill');
+    await press('Geni settings');
+    await change('Ask Geni a question', '/mor');
+    await press('Morning triage');
+    await change('Ask Geni a question', '/morning-triage Notes');
+    await press('Send to Geni');
+    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({skill: 'custom'})}));
+  } finally { await dispose(); }
+});
+
+test('prepares a shared brief and reviews invitations without any live meeting controls or feed', async () => {
+  const { query, button, press, change, writes, dispose } = await workspace();
+  try {
+    await press('Ask Geni');
+    await press('Meeting help');
+    expect(button('Suggest reply')).toBeUndefined();
+    expect(button('Start recording')).toBeUndefined();
+    await press('Prepare meeting');
+    await change('Meeting title', 'Planning');
+    await press('Choose sessions');
+    await press('Codex · Work laptop');
+    await press('Save sources');
+    await press('Draft agenda');
+    expect(writes().at(-1)).toMatchObject({op: 'sources', ids: ['session'], version: 1});
+    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({event: 'evt', mode: 'meeting'})}));
+    await press('Schedule');
+    await press('Google Calendar');
+    await change('Guests', 'participant@example.test');
+    await press('Review invitations');
+    expect(writes()).toHaveLength(2);
+    await press('Send invitations');
+    expect(writes().at(-1)).toMatchObject({
+      op: 'save-event', notifyGuests: true, version: 2,
+      draft: {title: 'Planning', calendar: 'google', guests: ['participant@example.test'], start: now + 900000},
+    });
+    expect(query.mock.calls.flatMap(([, q]) => q.op === 'ask' ? [q.prompt.live, q.prompt.image] : []).filter(Boolean)).toEqual([]);
+  } finally { await dispose(); }
+});
+
+test('schedules a weekday call on the reviewed worker and moves a finding into local To-do only', async () => {
+  const { press, writes, dispose } = await workspace();
+  try {
+    await press('Ask Geni');
+    await press('Usage');
+    await press('Delegate a check');
+    await press('Codex · Work laptop');
+    await press('Weekdays');
+    await press('Schedule call');
+    expect(writes().at(-1)).toMatchObject({
+      op: 'call', call: {kind: 'release', timing: 'weekdays', candidates: ['local/codex'],
+        scopes: {'local/codex': 'scope1'}, sourceVersions: {session: 'v1'}},
+    });
+    await press('Work briefing');
+    await press('Edit draft');
+    await press('Add to-do');
+    await press('Add to-do');
+    expect(mockWrite).toHaveBeenCalledWith('personal-todos-v1', [expect.objectContaining({title: 'Budget approval · Reply by noon'})]);
+    expect(writes()).toHaveLength(1);
+  } finally { await dispose(); }
+});
+
+test('shows the selected desktop’s count without opening a chat and removes it when access is lost', async () => {
+  const {button, phone, query, emit, dispose} = await workspace();
+  try {
+    expect(button('Add device')).toBeDefined();
+    const host = phone.devices[0];
+    await Renderer.act(async () => {
+      emit({...phone, devices: [{...host, geni: {allowed: true, revision: 3, badge: {status: 'online', count: 2}}}]});
+    });
+    expect(button('Ask Geni')?.props.accessibilityHint).toBe('online, 2 to review');
+    expect(query).not.toHaveBeenCalled();
+    await Renderer.act(async () => {
+      emit({...phone, devices: [{...host, geni: {allowed: false, revision: 4}}]});
+    });
+    expect(button('Ask Geni')?.props.accessibilityHint).toBe('offline');
+    expect(query).not.toHaveBeenCalled();
+  } finally { await dispose(); }
+});
+
+test('the first manager is remembered and an older activity opens its native session across multiple pages', async () => {
+  const { button, press, dispose, emit, phone, more } = await workspace();
+  const desktop = phone.devices[0];
+  const original = desktop.tasks[0];
+  let tasks = [{...original, key: 'other'}];
+  const publish = (earlier: boolean) => emit({...phone, devices: [{...desktop, moreSessions: earlier ? true : undefined, tasks}]});
+  try {
+    await Renderer.act(async () => { publish(true); });
+    await press('Ask Geni');
+    expect(mockWrite).toHaveBeenCalledWith('geni-desktop-v1', 'work');
+    await press('Activity');
+    await press('Open session');
+    expect(more).toHaveBeenCalledWith('work');
+    expect(more).toHaveBeenCalledTimes(1);
+    await Renderer.act(async () => { publish(true); });
+    expect(more).toHaveBeenCalledTimes(1);
+    tasks = [...tasks, {...original, key: 'older'}];
+    await Renderer.act(async () => { publish(true); });
+    expect(more).toHaveBeenCalledTimes(2);
+    tasks = [...tasks, original];
+    await Renderer.act(async () => { publish(false); });
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    expect(button('Back to Agents')).toBeDefined();
+  } finally { await dispose(); }
+})
+
+test('edits the desktop’s preferences, pauses learning and discards drafts when changing workspaces on the same desktop', async () => {
+  const { views, button, press, field, change, writes, dispose } = await workspace();
+  views.work.memory = {enabled: true, notes: [], habits: [], meetings: {}, priorities: [], favoriteSkills: []};
+  views.work.spaces = [
+    {id: 'work', name: 'Work', current: true, status: 'online', count: 1},
+    {id: 'home', name: 'Personal', status: 'online', count: 0},
+  ];
+  try {
+    await press('Ask Geni');
+    expect(button('Choose workspace, Work')).toBeDefined();
+    await change('Ask Geni a question', '/remember Lead with blockers.');
+    await press('Send to Geni');
+    expect(field('What should Geni remember?')?.props.value).toBe('Lead with blockers.');
+    await press('Save preference');
+    await press('Geni settings');
+    await press('What Geni remembers');
+    await press('Pause learning');
+    expect(button('Resume learning')).toBeDefined();
+    await press('Forget');
+    await press('Geni settings');
+    await change('Ask Geni a question', 'Company draft');
+    await press('Geni settings');
+    await press('Geni workspaces');
+    await press('Personal');
+    expect(field('Ask Geni a question')?.props.value).toBe('');
+    expect(button('Choose workspace, Personal')?.props.accessibilityHint).toContain('1 to review');
+    await press('Choose workspace, Personal');
+    expect(button('Work')).toBeDefined();
+    expect(writes()).toEqual([
+      {op: 'preference', text: 'Lead with blockers.', area: 'agents'},
+      {op: 'learn', enabled: false}, {op: 'forget', id: 'preference', version: 1}, {op: 'space-switch', id: 'home'},
+    ]);
+  } finally { await dispose(); }
+});

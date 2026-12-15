@@ -7,7 +7,7 @@ import { createReadStream, promises as fs } from 'node:fs'
 import type { AgentQueuedPrompt, LogEntry, ModelInfo, PlanItem, StepKind, TaskHistory } from '@shared/runner'
 import { chatReply, RECORD_WORDS_MOST as WORDS_MOST } from '@shared/chat'
 import { tidyPlan } from '@shared/plan-items'
-import { claudeHomes, claudeTranscriptFiles, claudeTranscriptId, findClaudeTranscript } from './claude-transcripts'
+import { transcriptKey, claudeHomes, claudeTranscriptFiles, claudeTranscriptId, findClaudeTranscript } from './claude-transcripts'
 import { addedLines } from './file-changes'
 import { lastTurns } from './history-turns'
 import { isRecord as isObject, text as str, type JsonRecord as Json } from './jsonrpc'
@@ -358,12 +358,12 @@ export async function claudeModel(id: string): Promise<ModelInfo | null> {
   const found = await findClaudeTranscript(id)
   if (!found) return null
   const { file, stat: { ino, size, mtimeMs } } = found
-  const before = modelsRead.get(id)
+  const before = modelsRead.get(transcriptKey(id))
   if (before?.file === file && before.ino === ino && before.size === size && before.mtimeMs === mtimeMs) return before.info
   const info = await modelAtEnd(file, size)
   if (info !== undefined) {
-    modelsRead.delete(id)
-    modelsRead.set(id, { file, ino, size, mtimeMs, info })
+    modelsRead.delete(transcriptKey(id))
+    modelsRead.set(transcriptKey(id), { file, ino, size, mtimeMs, info })
     while (modelsRead.size > 60) modelsRead.delete(modelsRead.keys().next().value as string)
   }
   return info ?? null
@@ -861,9 +861,9 @@ async function readEarlier(held: SavedConversation, before: string, size: number
 
 async function readConversation(id: string, all: boolean, before?: string): Promise<TaskHistory | null> {
   const found = await findClaudeTranscript(id, { allowEmpty: true })
-  const held = conversations.get(id)
+  const held = conversations.get(transcriptKey(id))
   if (!found) {
-    conversations.delete(id)
+    conversations.delete(transcriptKey(id))
     return null
   }
   const { file, stat: { ino, size, birthtimeMs } } = found
@@ -871,8 +871,8 @@ async function readConversation(id: string, all: boolean, before?: string): Prom
   // Re-read from the start when a transcript is replaced or shortened.
   const kept = held?.transcript === transcript && size >= held.state.offset ? held :
     { file, transcript, state: newConversation(transcript), earlierPlaces: new Map<string, Place>() }
-  conversations.delete(id)
-  conversations.set(id, kept)
+  conversations.delete(transcriptKey(id))
+  conversations.set(transcriptKey(id), kept)
   while (conversations.size > CONVERSATIONS_KEPT) conversations.delete(conversations.keys().next().value!)
   if (before?.startsWith(CURSOR_PREFIX)) return readEarlier(kept, before, size)
   const { state } = kept
@@ -896,17 +896,17 @@ async function readConversation(id: string, all: boolean, before?: string): Prom
  */
 export function claudeConversation(id: string, all = false, before?: string): Promise<TaskHistory | null> {
   const read = () => readConversation(id, all, before)
-  const run = (reading.get(id) ?? Promise.resolve()).then(read, read)
-  reading.set(id, run)
+  const run = (reading.get(transcriptKey(id)) ?? Promise.resolve()).then(read, read)
+  reading.set(transcriptKey(id), run)
   void run.finally(() => {
-    if (reading.get(id) === run) reading.delete(id)
+    if (reading.get(transcriptKey(id)) === run) reading.delete(transcriptKey(id))
   }).catch(() => undefined)
   return run
 }
 
 /** The line of a session's file where its conversation found what a key names, read again; null when it is not held any more. */
 async function lineAt(id: string, key: string, most = DETAIL_LINE_MOST): Promise<Json | null> {
-  const held = conversations.get(id)
+  const held = conversations.get(transcriptKey(id))
   const place = held?.state.places.get(key) ?? held?.earlierPlaces.get(key)
   if (!held || !place || place.length > most) return null
   const handle = await fs.open(held.file, 'r').catch(() => null)

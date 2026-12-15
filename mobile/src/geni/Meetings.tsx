@@ -1,0 +1,245 @@
+import React, { useState } from 'react';
+import { Text, View } from 'react-native';
+import { GENI_CALENDARS, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
+import { meetingDraft, type GeniPage } from '../../../src/shared/geni-client';
+import { conflicts, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
+import { Button, useTheme } from '../ui';
+import { Card, Chip, Field, Item, Links, SourcePicker, TimeFields, Tip, g, useGeni } from './Common';
+
+function Calendars() {
+  const { client, state, view } = useGeni();
+  const { s } = useTheme();
+  return (
+    <>
+      <Text style={s.h2}>Calendars</Text>
+      <Tip>Connect or disconnect calendars in Geni settings on {view.host}. You can refresh connected calendars here.</Tip>
+      {view.calendars.map(row => (
+        <Card key={row.id}>
+          <Text style={s.title}>{GENI_CALENDARS[row.id]}</Text>
+          <Text style={s.secondary}>{row.connected ? row.account || 'Connected' : 'Not connected'}</Text>
+          {!!row.syncedAt && <Text style={s.meta}>Last synced {geniDate(row.syncedAt)}</Text>}
+          {!!row.error && <Tip warn>{row.error}</Tip>}
+          {row.connected && <Button title="Sync calendar" disabled={state.busy} onPress={() => {
+            client.change({ op: 'sync', calendar: row.id });
+          }} />}
+        </Card>
+      ))}
+    </>
+  );
+}
+
+function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: GeniEvent }) {
+  const { state, client, view } = useGeni();
+  const { s } = useTheme();
+  const [original] = useState(event);
+  const [title, setTitle] = useState(initial.title);
+  const [start, setStart] = useState(initial.start);
+  const [minutes, setMinutes] = useState(String(initial.minutes));
+  const [calendar, setCalendar] = useState(initial.calendar);
+  const [guests, setGuests] = useState(initial.guests.join(', '));
+  const [review, setReview] = useState(false);
+  const external = calendar !== 'local';
+  const dated = start !== undefined;
+  const draft: GeniEventDraft = {
+    title: title.trim(), start, calendar, minutes: Number(minutes),
+    guests: external ? guests.split(/[\n,;]+/).map(address => address.trim()).filter(Boolean) : [],
+  };
+  const removed = original?.guests.filter(address => !draft.guests.includes(address)) || [];
+  const notify = external && !!(draft.guests.length || removed.length);
+  const changed = original?.version !== event?.version;
+  const overlap = conflicts(draft, view.events, original?.id);
+  const connected = view.calendars.filter(row => row.connected);
+  const invalidDate = dated && (!Number.isFinite(start) || start + draft.minutes * 60000 <= view.now);
+  const problem = changed ? 'This meeting changed. Reopen it to edit the latest version.' :
+    external && !connected.some(row => row.id === calendar) ? 'This calendar is disconnected.' :
+    !Number.isInteger(draft.minutes) || draft.minutes < 5 || draft.minutes > 1440 ? 'Use 5 to 1,440 minutes.' :
+    invalidDate ? 'Choose a future time.' : '';
+  const submit = async () => {
+    if (notify && !review) { setReview(true); return; }
+    const result = await client.change({
+      op: 'save-event', id: original?.id, version: original?.version, draft, notifyGuests: notify && review ? true : undefined,
+    });
+    if (result?.id) {
+      client.meeting(result.id);
+      if (!original && !dated) client.push({ page: 'sources', id: result.id });
+    }
+  };
+  const action = !original && !dated ? 'Choose sessions' : original?.start || !dated ? 'Save changes' : 'Schedule meeting';
+  return (
+    <>
+      <Text style={s.h2}>{review ? 'Review invitations' : !dated ? 'Prepare a meeting' : original?.start ? 'Edit meeting' : 'Schedule a meeting'}</Text>
+      {!original && !review && dated && view.memory?.defaultMeeting && Number(minutes) === view.memory.defaultMeeting.minutes &&
+        <Text style={s.meta}>Usual length · {minutes} minutes{external && calendar === view.memory.defaultMeeting.calendar && ' · ' + GENI_CALENDARS[calendar]}</Text>}
+      {review ? (
+        <Card>
+          <Text style={s.title}>{draft.title}</Text>
+          <Text style={s.text}>{geniDate(start!, view.zone)} · {view.zone} · {draft.minutes} min</Text>
+          <Text style={s.secondary}>{GENI_CALENDARS[calendar]} will notify affected guests.</Text>
+          {!!draft.guests.length && <Text selectable style={s.text}>Invited · {draft.guests.join(', ')}</Text>}
+          {!!removed.length && <Text selectable style={s.text}>Removed · {removed.join(', ')}</Text>}
+          <Button title="Edit details" onPress={() => setReview(false)} />
+        </Card>
+      ) : (
+        <>
+          <Field label="Meeting title" value={title} onChangeText={setTitle} placeholder="What are you discussing?" maxLength={160} />
+          {dated ? (
+            <>
+              <TimeFields at={start} onChange={setStart} />
+              <Field label="Duration in minutes" value={minutes} onChangeText={setMinutes} keyboardType="number-pad" maxLength={4} />
+              <Card>
+                <Text style={s.section}>Calendar</Text>
+                {(!original || original.calendar === 'local') && <Item icon="calendar" title="Togle" detail="No invitations" selected={!external} onPress={() => setCalendar('local')} />}
+                {connected.filter(row => !original || original.calendar === 'local' || row.id === original.calendar).map(row => (
+                  <Item key={row.id} icon="calendar" title={GENI_CALENDARS[row.id]} selected={row.id === calendar}
+                    detail={row.account} onPress={() => setCalendar(row.id)} />
+                ))}
+                {!connected.length && <Text style={s.secondary}>Connect Google or Outlook on {view.host} to send invitations.</Text>}
+              </Card>
+              {external && <Field label="Guests" multiline value={guests} onChangeText={setGuests} autoCapitalize="none"
+                autoCorrect={false} placeholder="Email addresses, separated by commas" keyboardType="email-address" />}
+            </>
+          ) : <Tip>Choose agent sessions for your private brief. Add a date and guests when you’re ready.</Tip>}
+        </>
+      )}
+      {!!overlap.length && <Tip warn>Overlaps with {overlap.map(row => row.title).join(', ')}.</Tip>}
+      {!!problem && <Tip warn>{problem}</Tip>}
+      <Button primary disabled={!draft.title || !!problem || state.busy}
+        title={state.busy ? 'Saving…' : review ? original?.start ? 'Save & notify guests' : 'Send invitations' :
+          notify ? 'Review invitations' : action} onPress={submit} />
+    </>
+  );
+}
+
+function Sources({ event }: { event: GeniEvent }) {
+  const { view, client, state } = useGeni();
+  const { s } = useTheme();
+  const [original] = useState(event);
+  const usual = !event.sources.length && view.memory?.meetings[event.id]?.sources;
+  const [ids, change] = useState(usual || event.sources);
+  const missing = ids.some(id => !view.sessions.some(row => row.id === id));
+  const save = async () => {
+    if (await client.change({ op: 'sources', id: event.id, version: original.version, ids })) client.meeting(event.id);
+  };
+  return (
+    <>
+      <Text style={s.h2}>Agents & sessions</Text>
+      <Text style={s.secondary}>Geni can read the selected sessions for {event.title}. Meeting guests won’t receive this context.</Text>
+      {usual && <Card><Text style={s.secondary}>You linked these sessions twice for this meeting series.</Text>
+        <Chip label="Clear selection" onPress={() => change([])} /></Card>}
+      <SourcePicker value={ids} onChange={change} />
+      {event.version !== original.version && <Tip warn>Meeting details changed. Review the latest meeting first.</Tip>}
+      <Button title={ids.length ? 'Save sources' : 'Continue without sources'} primary disabled={state.busy || missing || event.version !== original.version} onPress={save} />
+    </>
+  );
+}
+
+function Preparation({event}: {event: GeniEvent}) {
+  const { state, client, view } = useGeni();
+  const { s } = useTheme();
+  const [confirm, setConfirm] = useState<GeniEvent>();
+  const { id, title, start, minutes, calendar, guests, sources } = event;
+  const before = start && start - 900000;
+  const plan = before && before > view.now;
+  const cancel = async () => {
+    if (!confirm) return;
+    const result = await client.change({
+      op: 'cancel-event', id: confirm.id, version: confirm.version, notifyGuests: confirm.guests.length ? true : undefined,
+    });
+    if (result) client.meeting();
+  };
+  return (
+    <>
+      <Card>
+        <Text style={s.h2}>{title}</Text>
+        <Text style={s.secondary}>{start ?
+          geniDate(start, view.zone) + ' · ' + view.zone + ' · ' + minutes + ' min · ' + GENI_CALENDARS[calendar] :
+          event.cancelled ? 'Cancelled · Preparation kept' : 'Private preparation'}</Text>
+        {!!guests.length && <Text style={s.meta} selectable>{guests.join(', ')}</Text>}
+        {!event.readOnly && !event.past && (
+          <View style={g.wrap}>
+            <Chip icon="calendar" label={start ? 'Edit' : 'Schedule'} onPress={() => client.push({
+              page: 'event', id, draft: { title, start: start || meetingDraft(view.now, true).start, minutes, calendar, guests },
+            })} />
+            {!!start && !event.cancelled && <Chip label="Cancel meeting" danger onPress={() => setConfirm(event)} />}
+          </View>
+        )}
+        {event.readOnly && <Text style={s.meta}>Edit this event in its original calendar.</Text>}
+        {confirm && <View style={g.stack}>
+          <Tip warn>{confirm.guests.length ? 'Notify ' + confirm.guests.join(', ') + ' of the cancellation?' : 'Cancel ' + confirm.title + ' and keep its preparation?'}</Tip>
+          <Button title={confirm.guests.length ? 'Cancel & notify guests' : 'Confirm cancellation'} danger disabled={state.busy} onPress={cancel} />
+          <Button title="Keep meeting" link onPress={() => setConfirm(undefined)} />
+        </View>}
+      </Card>
+      <Card>
+        <Item icon="agents" title="Agents & sessions" detail={sources.length ? sources.length + ' linked' : view.memory?.meetings[id]?.sources ? 'Review your usual sessions' : 'Choose the work to include'}
+          onPress={() => client.push({page: 'sources', id})} />
+        {!!sources.length && <Links ids={sources} />}
+      </Card>
+      <View style={g.wrap}>
+        {sources.some(key => view.sessions.some(row => row.id === key && row.online && row.send)) &&
+          <Chip label="Message an agent" onPress={() => client.messageSession(sources)} />}
+        {!event.past && <Chip label="Draft agenda" disabled={!!state.pending} onPress={() => { client.run('/agenda'); }} />}
+        <Chip label="Find blockers" disabled={!!state.pending} onPress={() => { client.run('/risks'); }} />
+        {!!sources.length && !event.past && !event.cancelled && <Chip label={plan ? 'Schedule a check' : 'Delegate a check'}
+          onPress={() => client.push({page: 'delegate', call: {
+            ...suggestedCall('release', view, sources), event: id, ...(plan ? {timing: 'once', when: before} : {}),
+          }})} />}
+      </View>
+    </>
+  );
+}
+
+export function MeetingHome() {
+  const { client, view, state } = useGeni();
+  const { s } = useTheme();
+  const [all, expand] = useState(false);
+  const event = view.events.find(row => row.id === state.event);
+  if (event) return <Preparation event={event} key={event.id} />;
+  const next = upcoming(view.events, view.now);
+  const drafts = view.events.filter(row => !row.start);
+  const older = view.events.filter(row => !!row.start && !next.includes(row) && (row.sources.length || row.prepared));
+  const list = (title: string, rows: GeniEvent[]) => !rows.length ? null : (
+    <>
+      <Text style={s.section}>{title}</Text>
+      <Card>
+        {(all ? rows : rows.slice(0, 4)).map((row, i) => <Item key={row.id} title={row.title} divider={i > 0}
+          detail={[row.start && geniDate(row.start, view.zone), row.sources.length && row.sources.length + ' linked',
+            row.cancelled && 'Cancelled', row.prepared && 'Prepared'].filter(Boolean).join(' · ')}
+          icon={row.start ? 'calendar' : 'agents'} onPress={() => client.meeting(row.id)} />)}
+        {rows.length > 4 && !all && <Button link title={'Show all ' + rows.length} onPress={() => expand(true)} />}
+      </Card>
+    </>
+  );
+  return (
+    <>
+      <Text style={s.h2}>Prepare with Geni</Text>
+      <Text style={s.secondary}>Build a private brief from agent sessions and return to it on {view.host}.</Text>
+      <View style={g.wrap}>
+        <Chip label="Prepare meeting" icon="plus" active onPress={() => { client.run('/prepare'); }} />
+        <Chip label="Schedule meeting" icon="calendar" onPress={() => { client.run('/schedule'); }} />
+      </View>
+      {list('Upcoming · ' + view.zone, next)}
+      {list('Preparation', drafts)}
+      {list('Previous briefs', older)}
+      <Item icon="calendar" title="Calendars" detail={view.calendars.filter(c => c.connected).map(c => GENI_CALENDARS[c.id]).join(' · ') || 'Google and Outlook'}
+        onPress={() => client.push({page: 'calendars'})} />
+    </>
+  );
+}
+
+export function MeetingPage({page}: {page: GeniPage}) {
+  const { view } = useGeni();
+  switch (page.page) {
+    case 'calendars': return <Calendars />;
+    case 'event': {
+      const event = view.events.find(row => row.id === page.id);
+      return page.id && !event ? <Tip>This meeting is no longer available.</Tip> :
+        <MeetingEditor initial={page.draft} event={event} />;
+    }
+    case 'sources': {
+      const event = view.events.find(row => row.id === page.id);
+      return event ? <Sources event={event} /> : <Tip>This meeting is no longer available.</Tip>;
+    }
+  }
+  return null;
+}

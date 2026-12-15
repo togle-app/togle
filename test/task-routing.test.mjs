@@ -53,3 +53,27 @@ test('old Claude choices an earlier Togle saved are read as what they stand for 
   assert.deepEqual(T.validatePreferences({ transcription: { me: 'server', them: 'server' } }), { transcription: {} })
   assert.equal(T.validatePreferences({ dictation: { speech: 'chatgpt' } }).dictation.speech, 'chatgpt')
 })
+
+test('tool support follows the exact selected model and connection for each job', () => {
+  const selected = mixed()
+  const provider = T.routedProvider(selected, id => ({
+    id, supportsTools: true, supportsToolsFor: (lane, model) => id === 'personal-codex' && model === 'gpt-6-luna'
+  }))
+  assert.equal(provider.supportsToolsFor('quick'), true)
+  assert.equal(provider.supportsToolsFor('vision'), false)
+  assert.equal(provider.supportsToolsFor('deep'), false)
+  assert.equal(provider.supportsTools, false)
+  assert.equal(provider.supportsToolsFor('background'), true)
+})
+
+test('automatic titles and meeting notes stop before reusing a reassigned connection', () => {
+  const record = {ai:chatgpt, notesIdentity:'company'}
+  const pinned = []
+  const resolve = id => { pinned.push(id); return {id} }
+  for (const current of [undefined, 'personal']) {
+    assert.throws(() => T.meetingBackgroundProvider(record, undefined, resolve, resolve, () => current), /unavailable/)
+  }
+  assert.deepEqual(pinned, [])
+  T.meetingBackgroundProvider(record, undefined, resolve, resolve, () => 'company')
+  assert.deepEqual(pinned, ['personal-codex'])
+})

@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Settings, SubscriptionAccount, PlanUsage } from '@shared/types'
-import { readJson, writeJson } from '../storage'
+import { readJson, writeJson, writeSecret } from '../storage'
 import { ChatGPTAuth } from './chatgpt'
 import { ChatGPTProvider } from '../providers/chatgpt'
 import type { LLMProvider, Usage } from '../providers/types'
@@ -22,7 +22,8 @@ export function accountChoice(settings: Settings, override?: string): string | u
 /** Each profile owns its auth, provider and usage limits. Only labels are stored here. */
 export class SubscriptionAccounts {
   private entries = new Map<string, AccountRuntime>()
-  private writing: Promise<void> = Promise.resolve()
+  private writing: Promise<unknown> = Promise.resolve()
+  private removing?: string
   private loginId?: string
   private login?: Promise<unknown>
   onChange: (account: SubscriptionAccount) => void = () => {}
@@ -68,21 +69,50 @@ export class SubscriptionAccounts {
   /** Every account as it's known now. */
   known(): SubscriptionAccount[] { return [...this.entries.values()].map(entry => this.snapshot(entry)) }
   async list(): Promise<SubscriptionAccount[]> { return this.known() }
-  async add(provider: 'chatgpt', label: string): Promise<SubscriptionAccount> {
-    if (provider !== 'chatgpt') throw new Error('Only a ChatGPT plan can be added as an account. Claude is used with an Anthropic API key.')
-    if (typeof label !== 'string' || !label.trim()) throw new Error('Enter an account label, such as Work or Personal.')
-    if (this.entries.size >= 22) throw new Error('At most 20 additional accounts can be saved.')
-    const entry = this.make({ id: randomUUID(), provider, label: label.trim().slice(0, 60) })
-    this.register(entry)
-    const save = this.writing.catch(() => {}).then(() => writeJson(FILE, [...this.entries.values()].filter(item => !item.metadata.shared).map(item => item.metadata)))
-    this.writing = save
-    await save
-    this.onChange(this.snapshot(entry))
-    return this.snapshot(entry)
+  private serialize<T>(run: () => Promise<T>): Promise<T> {
+    const task = this.writing.catch(() => {}).then(run)
+    this.writing = task
+    return task
+  }
+
+  add(provider: 'chatgpt', label: string): Promise<SubscriptionAccount> {
+    return this.serialize(async () => {
+      if (provider !== 'chatgpt') throw new Error('Only a ChatGPT plan can be added as an account. Claude is used with an Anthropic API key.')
+      if (typeof label !== 'string' || !label.trim() || label.length > 60 || /[\x00-\x1f\x7f]/.test(label))
+        throw new Error('Enter an account label, such as Work or Personal.')
+      const existing = [...this.entries.values()].map(item => item.metadata)
+      if (existing.some(item => item.label.toLowerCase() === label.trim().toLowerCase()))
+        throw new Error('Choose a different account name.')
+      const additional = existing.filter(item => !item.shared)
+      if (additional.length >= 20) throw new Error('At most 20 additional accounts can be saved.')
+      const entry = this.make({ id: randomUUID(), provider, label: label.trim() })
+      await writeJson(FILE, [...additional, entry.metadata])
+      this.register(entry)
+      this.onChange(this.snapshot(entry))
+      return this.snapshot(entry)
+    })
+  }
+
+  remove(id: string, check: () => void): Promise<void> {
+    return this.serialize(async () => {
+      const entry = this.get(id)
+      if (entry.metadata.shared) throw new Error('The original ChatGPT profile stays in Togle.')
+      const status = this.snapshot(entry)
+      if (status.signedIn || status.signingIn || status.pending) throw new Error('Sign out of this account before removing it.')
+      check()
+      this.removing = id
+      try {
+        const next = [...this.entries.values()].filter(item => item !== entry && !item.metadata.shared)
+        await writeJson(FILE, next.map(item => item.metadata))
+        this.entries.delete(id)
+        this.onChange(status)
+        await writeSecret(path.join('accounts', id, 'chatgpt-auth.bin'), null)
+      } finally { this.removing = undefined }
+    })
   }
   async signIn(id: string, device = false): Promise<void> {
     const entry = this.get(id)
-    if (this.loginId || [...this.entries.values()].some(item => item.auth.status().pending)) throw new Error('Finish or cancel the current account sign-in first.')
+    if (this.removing === id || this.loginId || [...this.entries.values()].some(item => item.auth.status().pending)) throw new Error('Finish or cancel the current account sign-in first.')
     this.loginId = id; this.onChange(this.snapshot(entry))
     const task = device ? entry.auth.signInWithDeviceCode() : entry.auth.signInWithBrowser()
     this.login = task

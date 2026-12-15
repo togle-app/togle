@@ -39,6 +39,8 @@ export interface CompletionInput {
    * is an error. Otherwise it answers without them, from what the prompt holds.
    */
   toolsRequired?: boolean
+  /** The feature can explain its own limitation when tools are unavailable. */
+  toolsUnavailable?: string
   /** Tool-calling rounds allowed before the model must answer. */
   maxToolRounds?: number
   /** Let the model call several tools at once (e.g. read three files in one round). */
@@ -104,6 +106,8 @@ export interface LLMProvider {
   readonly id: string
   /** Whether `tools` are honored; providers without support answer from the prompt alone. */
   readonly supportsTools: boolean
+  /** Capability of the selected job, including any per-task model override. */
+  supportsToolsFor?(lane: Lane, model?: string): boolean
   /** For a provider whose plan has usage limits. */
   readonly plan?: PlanLimits
   planFor?(lane: Lane): PlanLimits | undefined

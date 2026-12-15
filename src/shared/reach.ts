@@ -1,3 +1,4 @@
+import type { AgentLogin } from './agent-account'
 // Reach in Togle's window: this device among the person's devices, adding one by its code, and the tasks on the others.
 // Reach is part of Togle Studio and stays out of every release until an outside review has tried to break it.
 import type { Connection, DeviceKind } from './courier-protocol'
@@ -65,6 +66,8 @@ export interface RemoteRequest {
 
 /** A task on another device: the least this device needs to see it and answer it. */
 export interface RemoteTask {
+  origin?: string
+  accountChanged?: boolean
   key: string
   title: string
   agent: string
@@ -97,8 +100,10 @@ export interface RemoteTask {
   takeOverToken?: string
   /** This desktop can open the live terminal of the session. */
   remoteTerminal?: boolean
+  /** For desktops with full history and Terminal access to this exact shared root. */
+  work?: { instruction: string; progress: boolean }
   /** The host’s session mode. A token is present for desktops allowed to change it. */
-  yolo?: { enabled: boolean; token?: string }
+  yolo?: { enabled: boolean; token?: string; timed?: true }
   /** The recipient can send text to, or stop, this managed session. */
   canSend?: boolean
   canStop?: boolean
@@ -146,8 +151,10 @@ export function desktopHandoff(host: Pick<DeviceTasks, 'role' | 'canAct'>, task:
 /** One device's tasks, as it last shared them. */
 export interface RemoteStartOffer {
   token: string
+  /** Stable identity across reconnects. A different root requires a new review. */
+  workspace?: string
   folder: string
-  agents: { runner: string; name: string }[]
+  agents: { runner: string; name: string; login?: AgentLogin; profile?: string }[]
   browseFolders?: true
   createFolders?: true
   reviewClaudeFolder?: true
@@ -189,7 +196,7 @@ export type RemoteGroupChange = { kind: 'make'; id: string; name: string } |
   { kind: 'remove'; group: string }
 
 export type RemoteAssignment = { device: string; id: string; prompt: string; context?: { todo?: TodoRef; remoteCall?: string } } & (
-  { kind: 'existing'; task: string } | { kind: 'new'; runner: string; token: string; group?: string; folder?: string }
+  { kind: 'existing'; task: string } | { kind: 'new'; runner: string; token: string; expectedLogin?: string; group?: string; folder?: string }
 )
 
 export type RemoteStartCheck = Pick<RemoteAssignment, 'device' | 'id' | 'context'> & { kind: 'check-start' }
@@ -237,18 +244,18 @@ export function deviceUpdateInstructions(role: DeviceKind): string {
 }
 
 /** What another device may ask a computer to do with one of its tasks. */
-export type RemoteAct = {
+export type RemoteAct = { ifUpdatedAt?: number; ifLogin?: string } & ({
   what: 'refuse' | 'stop' | 'end-commands'
   task: string
   request?: string
 } | { what: 'reply-choice'; task: string; request: string; choice: number }
   | { what: 'allow-once' | 'refuse-approval'; task: string; request: string; token: string }
-  | { what: 'set-yolo'; task: string; enabled: boolean; token: string }
+  | { what: 'set-yolo'; task: string; enabled: boolean; token: string; lease?: string }
   | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string; attachments?: FileOffer[] }
   | { what: 'manage-queue'; task: string; revision: string; action: 'send' | 'remove'; index?: number }
-  | { what: 'take-over'; task: string; token: string; interrupt?: true }
+  | { what: 'take-over'; task: string; token: string; interrupt?: true })
 
-export type RemoteStart = { what: 'start-task'; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
+export type RemoteStart = { what: 'start-task'; expectedLogin?: string; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
 export type RemoteFolderRead = { what: 'list-folders'; folder: string; offset: number; token: string }
 export type RemoteFolderCreate = { what: 'create-folder'; parent: string; name: string; token: string }
 export type RemoteGroupAction = { what: 'task-group'; token: string; change: RemoteGroupChange }

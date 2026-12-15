@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { introducedName } from '@shared/meeting'
+import { introducedName, markedLineIds } from '@shared/meeting'
 import { mergeSpeakers } from '@shared/speakers'
 import { speechLesson } from '@shared/speech-words'
 import type { Speaker, TranscriptEntry } from '@shared/types'
@@ -119,6 +119,20 @@ export class OngoingCall {
   mark(): number[] {
     if (!this.inCall() || this.marks.length >= MAX_MARKS) return this.marks
     this.marks = [...this.marks, this.now()]
+    this.onChange?.()
+    this.send('call:flags', { toldOthers: this.toldOthersAt, marks: this.marks })
+    return this.marks
+  }
+
+  /** A reviewed bookmark names a line, even if several more have arrived. */
+  markTurn(id: string, enabled: boolean): number[] {
+    const line = this.transcript.find(row => row.id === id)
+    const pointsToLine = (at: number) => markedLineIds({ transcript: this.transcript, marks: [at] }).has(id)
+    if (!this.listening || !line || !pointsToLine(line.at)) throw new Error('Choose a current transcript line.')
+    const existing = this.marks.filter(pointsToLine)
+    if (!!existing.length === enabled) return this.marks
+    if (enabled && this.marks.length >= MAX_MARKS) throw new Error('Remove a mark before adding another.')
+    this.marks = enabled ? [...this.marks, line.at].sort((a, b) => a - b) : this.marks.filter(at => !existing.includes(at))
     this.onChange?.()
     this.send('call:flags', { toldOthers: this.toldOthersAt, marks: this.marks })
     return this.marks

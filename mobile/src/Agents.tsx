@@ -5,12 +5,14 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { deviceUpdateInstructions, LINUX_BETA_RELEASES } from '../../src/shared/reach';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '../../src/shared/session-filters';
+import { sessionStatus } from '../../src/shared/session-status';
 import type { Device, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Appear, Turn } from './motion';
@@ -30,6 +32,7 @@ type Props = {
   active: boolean;
   loadReport: LoadReport;
   loadMoreSessions?(device: string): Promise<void>;
+  action?: React.ReactNode;
   notice?: React.ReactNode;
   /** The line under the heading while no computer is listed. */
   hint?: string;
@@ -49,6 +52,7 @@ export function Agents({
   loadReport,
   loadMoreSessions,
   notice,
+  action,
   hint,
   kept,
   onPeek,
@@ -61,6 +65,9 @@ export function Agents({
   const compact = width <= 390;
   const columns = width >= 800 && width / fontScale >= 700 ? 2 : 1;
   const stackStatus = width / columns / fontScale < 360;
+  const [byPriority, setByPriority] = useState(false);
+  const [search, find] = useState('');
+  const term = search.trim().toLowerCase();
   const [filter, setFilter] = useState<SessionFilter>('all');
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -73,7 +80,7 @@ export function Agents({
       device,
       providers: [...new Set(device.tasks.map(task => agentName(task.agent)))],
     }))
-    .filter(group => group.providers.length || group.device.agentUsage !== undefined);
+    .filter(row => row.device.role === 'computer' || row.providers.length || row.device.agentUsage !== undefined);
   const count = usage.reduce(
     (total, group) => total + group.providers.length,
     0,
@@ -98,22 +105,24 @@ export function Agents({
   const shown = ordered
     .map(device => ({
       device,
-      tasks:
-        visibleFilter === 'all'
-          ? device.tasks
-          : device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now, device.online)),
+      tasks: device.tasks.filter(task => matchesSessionFilter(task, visibleFilter, now, device.online) &&
+        (!term || [device.name, agentName(task.agent), task.folder, task.title].join(' ').toLowerCase().includes(term))),
     }))
-    .filter(entry => visibleFilter === 'all' || entry.tasks.length || entry.device.updateRequired || canLoadEarlier(entry.device));
+    .filter(entry => (!term && visibleFilter === 'all') || entry.tasks.length || entry.device.updateRequired || canLoadEarlier(entry.device));
+  const sections = byPriority ? priorityGroups(shown) : [];
+  const deviceRows = byPriority ? shown.filter(entry => !entry.tasks.length || canLoadEarlier(entry.device) || entry.device.updateRequired)
+    .map(entry => ({...entry, tasks: []})) : shown;
   const rows: (typeof shown)[] = [];
-  for (let index = 0; index < shown.length; index += columns)
-    rows.push(shown.slice(index, index + columns));
+  for (let index = 0; index < deviceRows.length; index += columns)
+    rows.push(deviceRows.slice(index, index + columns));
 
   const toggle = (key: string) =>
     setFolded(value => ({ ...value, [key]: !value[key] }));
-  const card = ({ device, tasks }: (typeof shown)[number]) => (
+  const card = ({ device, tasks }: (typeof shown)[number], priority = false) => (
     <DeviceCard
       key={device.device}
       device={device}
+      byPriority={priority}
       tasks={tasks}
       active={active}
       compact={compact}
@@ -128,9 +137,10 @@ export function Agents({
   return (
     <>
       <View style={styles.heading}>
-        <Text accessibilityRole="header" style={heading}>
-          Agents
-        </Text>
+        <View style={s.topRow}>
+          <Text accessibilityRole="header" style={[heading, s.grow]}>Agents</Text>
+          {action}
+        </View>
         {devices.length ? (
           <Text style={s.subtitle}>{summary}</Text>
         ) : (
@@ -169,6 +179,24 @@ export function Agents({
                 toggle={toggle}
               />
             ))}
+        </View>
+      )}
+      {(counts.all > 0 || !!search) && (
+        <View style={styles.searchLine}>
+          <View style={[styles.find, s.grow, {borderColor: colors.line, backgroundColor: colors.surface}]}>
+            <TextInput accessibilityLabel="Search agents" value={search} onChangeText={find}
+              autoCorrect={false} autoCapitalize="none" placeholder="Search sessions" returnKeyType="search"
+              placeholderTextColor={colors.muted} style={[s.grow, s.message, styles.search]} />
+            {!!search && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" hitSlop={10} onPress={() => find('')}>
+              <Icon name="close" color={colors.muted} size={17} />
+            </Pressable>}
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={byPriority ? 'By device' : 'By priority'}
+            style={({pressed}) => [styles.order, {backgroundColor: pressed || byPriority ? colors.tint : colors.surface, borderColor: colors.line}]}
+            onPress={() => setByPriority(!byPriority)}>
+            <Icon name={byPriority ? 'laptop' : 'alert'} color={colors.accent} size={15} />
+            <Text style={[s.label, {color: colors.accent}]}>{byPriority ? 'By device' : 'By priority'}</Text>
+          </Pressable>
         </View>
       )}
       {counts.all > 0 && (
@@ -219,8 +247,14 @@ export function Agents({
           })}
         </View>
       )}
+      {sections.map(section => (
+        <View key={section.title} style={[s.panel, styles.group]}>
+          <Text accessibilityRole="header" style={[s.section, styles.groupHead]}>{section.title} · {section.count}</Text>
+          {section.hosts.map(row => card(row, true))}
+        </View>
+      ))}
       {columns === 1
-        ? shown.map(card)
+        ? deviceRows.map(entry => card(entry))
         : rows.map(row => (
             <View key={row[0].device.device} style={styles.columns}>
               {row.map(entry => (
@@ -231,7 +265,12 @@ export function Agents({
               {row.length < columns && <View style={s.grow} />}
             </View>
           ))}
-      {visibleFilter !== 'all' && counts[visibleFilter] === 0 && (
+      {!!term && !shown.some(row => row.tasks.length) ? (
+        <Block style={styles.empty}>
+          <Text style={s.title}>No matching sessions</Text>
+          <Button title="Clear search" onPress={() => find('')} />
+        </Block>
+      ) : visibleFilter !== 'all' && counts[visibleFilter] === 0 && (
         <Block style={styles.empty}>
           <Text accessibilityRole="header" style={s.h2}>
             {devices.some(canLoadEarlier) ? 'No matches in loaded sessions'
@@ -358,7 +397,22 @@ function DeviceUsage({
   );
 }
 
+/** Priority changes the reading order only. Every row still opens the
+ * original device and uses the same access and preview checks. */
+function priorityGroups(shown: {device: Device; tasks: Task[]}[]) {
+  const names = {waiting: 'Waiting for you', failed: 'Needs attention', working: 'Working',
+    watching: 'Background', idle: 'Idle', stopped: 'Stopped', offline: 'Offline'};
+  return (Object.keys(names) as (keyof typeof names)[]).map(key => {
+    const hosts = shown.map(({device, tasks}) => ({
+      device,
+      tasks: tasks.filter(task => (device.online ? sessionStatus(task).state : 'offline') === key),
+    })).filter(entry => entry.tasks.length);
+    return {title: names[key], hosts, count: hosts.reduce((sum, host) => sum + host.tasks.length, 0)};
+  }).filter(section => section.count);
+}
+
 function DeviceCard({
+  byPriority,
   device,
   tasks,
   active,
@@ -371,6 +425,7 @@ function DeviceCard({
   onOpen,
 }: {
   device: Device;
+  byPriority: boolean;
   tasks: Task[];
   active: boolean;
   compact: boolean;
@@ -393,7 +448,7 @@ function DeviceCard({
     finally { setLoadingMore(false); }
   };
   const deviceKey = JSON.stringify([device.device]);
-  const expanded = !folded[deviceKey];
+  const expanded = byPriority || !folded[deviceKey];
   const canPreview = active && expanded && device.online && !!onPeek;
   const preview = useRef({ tasks, onPeek });
   preview.current = { tasks, onPeek: canPreview ? onPeek : undefined };
@@ -441,8 +496,50 @@ function DeviceCard({
     else groups.set(name, [item]);
   }
   const side = compact && styles.sideCompact;
+  const sessionRow = (item: Task) => {
+    const stacked = stackStatus || !!item.waitingOn;
+    const status = <StatusPill task={item} online={device.online} active={active} />;
+    return (
+      <Pressable
+        key={item.key}
+        accessibilityRole="button"
+        accessibilityHint={'Opens the conversation on ' + device.name}
+        onPressIn={canPreview ? () => schedulePreview(item.key) : undefined}
+        onPressOut={canPreview ? () => cancelPreview(item.key) : undefined}
+        onPress={() => { cancelPreview(item.key); onOpen(item); }}
+        android_ripple={{ color: colors.line }}
+        style={({ pressed }) => [
+          styles.row,
+          side,
+          compact && styles.rowCompact,
+          s.divider,
+          pressed &&
+            Platform.OS !== 'android' && {
+              backgroundColor: colors.raised,
+            },
+        ]}
+      >
+        <AgentMark agent={item.agent} size={compact ? 27 : 31} />
+        <View style={s.grow}>
+          <Text style={[s.title, compact && styles.titleCompact]}>
+            {item.title}
+          </Text>
+          <Text style={[s.meta, styles.sub]}>
+            {[agentName(item.agent), byPriority && device.name, item.folder].filter(Boolean).join(' · ')}
+          </Text>
+          <SessionUpdated at={item.updatedAt} />
+          {stacked && <View style={styles.stackedStatus}>{status}</View>}
+        </View>
+        {!stacked && status}
+        {!compact && (
+          <Icon name="right" color={colors.muted} size={15} />
+        )}
+      </Pressable>
+    );
+  };
+  if (byPriority) return <>{tasks.map(sessionRow)}</>;
   return (
-    <View style={s.panel}>
+    <View style={[s.panel, styles.group]}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
@@ -497,48 +594,7 @@ function DeviceCard({
                   </Pressable>
                 )}
                 {!(folder && folded[key]) &&
-                  items.map(item => {
-                    const stacked = stackStatus || !!item.waitingOn;
-                    const status = <StatusPill task={item} online={device.online} active={active} />;
-                    return (
-                      <Pressable
-                        key={item.key}
-                        accessibilityRole="button"
-                        accessibilityHint={'Opens the conversation on ' + device.name}
-                        onPressIn={canPreview ? () => schedulePreview(item.key) : undefined}
-                        onPressOut={canPreview ? () => cancelPreview(item.key) : undefined}
-                        onPress={() => { cancelPreview(item.key); onOpen(item); }}
-                        android_ripple={{ color: colors.line }}
-                        style={({ pressed }) => [
-                          styles.row,
-                          side,
-                          compact && styles.rowCompact,
-                          s.divider,
-                          pressed &&
-                            Platform.OS !== 'android' && {
-                              backgroundColor: colors.raised,
-                            },
-                        ]}
-                      >
-                        <AgentMark agent={item.agent} size={compact ? 27 : 31} />
-                        <View style={s.grow}>
-                          <Text style={[s.title, compact && styles.titleCompact]}>
-                            {item.title}
-                          </Text>
-                          <Text style={[s.meta, styles.sub]}>
-                            {agentName(item.agent) +
-                              (item.folder ? ' · ' + item.folder : '')}
-                          </Text>
-                          <SessionUpdated at={item.updatedAt} />
-                          {stacked && <View style={styles.stackedStatus}>{status}</View>}
-                        </View>
-                        {!stacked && status}
-                        {!compact && (
-                          <Icon name="right" color={colors.muted} size={15} />
-                        )}
-                      </Pressable>
-                    );
-                  })}
+                  items.map(sessionRow)}
               </React.Fragment>
             );
           })
@@ -575,8 +631,14 @@ function DeviceCard({
 
 const styles = StyleSheet.create({
   moreSessions: { paddingHorizontal: 12, paddingVertical: 6 },
-  heading: { gap: 7, marginBottom: 8 },
-  usage: { borderRadius: 8 },
+  heading: { gap: 5, marginBottom: 3 },
+  group: { borderRadius: 14 },
+  groupHead: { paddingVertical: 14, paddingHorizontal: 16 },
+  searchLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  order: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1 },
+  find: { flexDirection: 'row', minHeight: 46, alignItems: 'center', gap: 6, paddingHorizontal: 13, borderWidth: 1, borderRadius: 12 },
+  search: { minHeight: 44, padding: 0 },
+  usage: { borderRadius: 12 },
   usageHeading: {
     minHeight: 48,
     flexDirection: 'row',

@@ -43,7 +43,7 @@ export class ShowWindow {
   }
 
   /** Freezes the screen under the pointer and waits for the picture (null: cancelled, or the window went away). */
-  show(targetReady: Promise<unknown>, shortcut: string): Promise<Buffer | null> {
+  show(targetReady: Promise<unknown>, shortcut: string, displayId?: string): Promise<Buffer | null> {
     if (this.settle) return Promise.resolve(null)
     this.ready = this.finishRequested = false
     return new Promise(resolve => {
@@ -54,19 +54,21 @@ export class ShowWindow {
         resolve(png)
       }
       this.settle = settle
-      void this.capture(targetReady, shortcut, settle).catch(error => {
+      void this.capture(targetReady, shortcut, settle, displayId).catch(error => {
         console.warn('[show]', (error as Error).message)
         settle(null)
       })
     })
   }
 
-  private async capture(targetReady: Promise<unknown>, shortcut: string, settle: (png: Buffer | null) => void): Promise<void> {
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  private async capture(targetReady: Promise<unknown>, shortcut: string, settle: (png: Buffer | null) => void, displayId?: string): Promise<void> {
+    const display = displayId ? screen.getAllDisplays().find(d => String(d.id) === displayId) :
+      screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    if (!display) throw new Error('That display is no longer connected.')
     const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) }
     const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
     if (this.settle !== settle) return
-    const source = sources.find((item) => item.display_id === String(display.id)) ?? (sources.length === 1 ? sources[0] : undefined)
+    const source = sources.find((item) => item.display_id === String(display.id)) ?? (sources.length === 1 && !sources[0].display_id && screen.getAllDisplays().length === 1 ? sources[0] : undefined)
     if (!source || source.thumbnail.isEmpty()) throw new Error("Togle couldn't take a picture of the screen.")
     this.shot = { dataUrl: source.thumbnail.toDataURL(), ...source.thumbnail.getSize(), shortcut }
     const win = (this.window = new BrowserWindow({

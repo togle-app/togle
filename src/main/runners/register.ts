@@ -11,6 +11,10 @@ import { agentCatalog, fetchRegistry, rememberedWhere } from './agent-catalog'
 import { ClaudeBackend } from './claude'
 import { CodexBackend } from './codex'
 import { HermesBackend } from './hermes'
+import { profileAgent, isProfile, type AgentProfile } from '@shared/agent-account'
+import { profiled, profileOutput, profileEnv } from './profiled'
+import type { RunnerProfiles } from './profiles'
+import { claudeHome } from './session-formats/claude'
 import { RunnerHub, type FreshStore, type RecordStore, type TitleStore } from './hub'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { widenSearchPath } from './search-path'
@@ -38,6 +42,7 @@ export function addedBackend(agent: AddedAgent, version: string, told?: (chunk: 
 }
 
 export interface RunnerDeps {
+  profiles?: RunnerProfiles
   /** Enable Codex's input tool for threads in the private phone smoke test. */
   pilotInputTool?: boolean
   /** `ipcMain.handle`, without the event the window's message came with. */
@@ -97,21 +102,33 @@ function word(value: unknown, what: string): string {
 export function registerRunners(deps: RunnerDeps): RunnerHub {
   // What a terminal of Togle's own prints goes to the window as it comes.
   const told = (chunk: TerminalChunk): void => deps.send('runners:terminal-data', chunk)
+  const profileBackend = (p: AgentProfile): Backend => {
+    const options = { env: profileEnv(p), told: profileOutput(p.id, told),
+      keep: deps.keepIn && path.join(deps.keepIn, 'profiles', p.id, 'state') }
+    return profiled(p.agent === 'claude' ? new ClaudeBackend(options) :
+      new CodexBackend({ ...options, isolated: true, version: deps.version }), p)
+  }
+  const claude = () => {
+    const backend = new ClaudeBackend({ told, ...(deps.keep ? { keep: deps.keep } : {}) })
+    return deps.profiles ? profiled(backend, { id: 'claude', agent: 'claude', name: '', directory: claudeHome() }) : backend
+  }
   // The agents Togle finds by itself, one by its id: what is started again when one is added back.
   const known = (runner: string): Backend | undefined =>
     runner === 'codex'
       ? new CodexBackend({ version: deps.version, told, pilotInputTool: deps.pilotInputTool, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'codex') } : {}) })
       : runner === 'claude'
-        ? new ClaudeBackend({ told, ...(deps.keep ? { keep: deps.keep } : {}) })
+        ? claude()
         : runner === 'hermes'
           ? new HermesBackend({ told, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'hermes') } : {}) })
           : undefined
   const hidden = (): string[] => deps.hidden?.() ?? []
   const hub = new RunnerHub({
+    accounts: deps.profiles,
     limitsChanged: (runner, windows) => deps.send('runners:limits-changed', { runner, windows }),
     backends: [
       // The ones the person took off Togle's lists are not started.
       ...(deps.backends ?? Object.keys(KNOWN_AGENTS).filter((runner) => !hidden().includes(runner)).map((runner) => known(runner) as Backend)),
+      ...(deps.profiles?.list ?? []).map(profileBackend),
       ...(deps.added?.() ?? []).map((agent) => addedBackend(agent, deps.version, told, deps.keepIn))
     ],
     changed: () => {
@@ -132,19 +149,29 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
           }
         }
       : {}),
-    started: deps.started,
+    started: (task, request, remote, reviewed) => {
+      if (request.rememberProfile && !remote && deps.profiles?.list.some(p => p.agent === profileAgent(request.runner)))
+        deps.profiles.setDefault(request.folder, profileAgent(request.runner), request.runner)
+      deps.started?.(task, request, remote, reviewed)
+    },
     // The agents on this computer, looked for as the person's terminal would; stand-ins are not looked for.
     ...(deps.backends ? {} : { widenPath: widenSearchPath })
   })
+  deps.profiles?.register(async (p, add) => {
+    if (add) hub.addBackend(profileBackend(p), true)
+    else await hub.removeBackend(p.id)
+  }, id => hub.canRemoveProfile(id))
   // Tasks that went on while Togle was closed are Togle's own again, with what they ask.
   void hub.restore()
   const { handle } = deps
   // What Togle works with, and the agents it finds that were taken off its lists, so that Settings can add them back.
-  const statusOf = async (): Promise<RunnerStatus[]> => {
+  const statusOf = async (folder?: string): Promise<RunnerStatus[]> => {
     const added = deps.added?.() ?? []
     // An added agent says its command, so that its Edit form can show it.
     const listed = (await hub.status()).map((status) => {
       const own = status.added ? added.find((agent) => agent.id === status.runner) : undefined
+      if (folder && deps.profiles?.preferred(folder, profileAgent(status.runner)) === status.runner)
+        return { ...status, preferred: true }
       return own ? { ...status, command: own.command } : status
     })
     // The added ones keep the order they were added in, whatever order their programs were started in (an edit starts its again,
@@ -157,7 +184,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       ...hidden().filter((runner) => runner in KNOWN_AGENTS && !hub.has(runner)).map((runner): RunnerStatus => ({ runner, name: KNOWN_AGENTS[runner], installed: false, removed: true }))
     ]
   }
-  handle('runners:status', () => statusOf())
+  handle('runners:status', folder => statusOf(typeof folder === 'string' ? folder : undefined))
   handle('runners:limits', runner => hub.limits(word(runner, 'The agent')))
   handle('runners:usage', (runner, sessionId) => {
     if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 512)) throw new Error('Invalid session ID.')
@@ -180,7 +207,8 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     const group = typeof given.group === 'string' && given.group !== 'scheduled' ? word(given.group, 'The group') : undefined
     const arrangement = deps.groups?.get()
     if (group?.startsWith('made:') && !arrangement?.made.some(item => `made:${item.id}` === group)) throw new Error('That group is gone.')
-    return { runner, folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(group ? { group } : {}), ...(given.asks === true ? { asks: true } : {}) }
+    return { runner, ...(given.expectedLogin !== undefined ? { expectedLogin: word(given.expectedLogin, 'The sign-in') } : {}),
+      ...(given.rememberProfile === true ? { rememberProfile: true } : {}), folder: word(given.folder, 'The folder'), prompt: word(given.prompt, 'The task'), title: typeof given.title === 'string' ? given.title : undefined, ...(todo ? { todo } : {}), ...(group ? { group } : {}), ...(given.asks === true ? { asks: true } : {}) }
   }
   handle('runners:start', request => hub.start(startRequest(request)))
   handle('runners:open', (key) => hub.open(word(key, 'The task')))
@@ -301,6 +329,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       if (!hub.has(id)) throw new Error(`${KNOWN_AGENTS[id]} is not on Togle’s lists.`)
       await deps.saveHidden?.([...hidden().filter((one) => one !== id), id])
       await hub.removeBackend(id)
+      return statusOf()
+    }
+    if (typeof id === 'string' && isProfile(id) && deps.profiles) {
+      await deps.profiles.remove(id)
       return statusOf()
     }
     if (!added.some((agent) => agent.id === id)) throw new Error('That agent is not on Togle’s lists.')

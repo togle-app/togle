@@ -29,6 +29,7 @@ export type PhoneUsage = {
   readings: string[]
   limits: UsageWindow[]
   measured?: RunnerUsage
+  limitsAt?: number
 }
 
 export type ChatUsage = PhoneUsage & { token?: string; unchanged?: true }
@@ -141,10 +142,11 @@ function isMeasurement(value: unknown): boolean {
       amount(source.tokens) && (source.cost === undefined || money(source.cost)))
 }
 
-function isUsage(value: unknown): value is PhoneUsage {
+export function isUsage(value: unknown): value is PhoneUsage {
   if (!record(value)) return false
   const { readings, limits } = value
   return Array.isArray(readings) && readings.length <= 24 && readings.every(line => words(line, 180)) &&
+    (value.limitsAt === undefined || (typeof value.limitsAt === 'number' && Number.isSafeInteger(value.limitsAt))) &&
     (value.measured === undefined || isMeasurement(value.measured)) &&
     Array.isArray(limits) && limits.length <= 12 && limits.every(limit =>
       record(limit) && words(limit.label, 80) && typeof limit.usedPercent === 'number' &&

@@ -3,6 +3,7 @@ import type { CurrentCall, Settings, TranscriptEntry } from '@shared/types'
 import { callAppName, type MeetingCaptureState } from '@shared/call-apps'
 import { isMicrophoneOn } from '@shared/microphone'
 import { CallCapture, warmUpAudio, type CaptureInputs } from './audio/capture'
+import { recordClip, type ClipRecorder } from './audio/meeting-recording'
 import type { NoiseFinding } from './StudioMention'
 
 const api = window.togle
@@ -11,6 +12,7 @@ const errorText = (error: unknown): string => (error as Error).message.replace(/
 export interface CallView {
   listening: boolean
   starting: boolean
+  temporary?: { id: string; startedAt: number; title: string }
   /** When the call began (epoch ms), 0 when there is none. */
   since: number
   transcript: TranscriptEntry[]
@@ -21,7 +23,15 @@ export interface CallView {
   levels(): Partial<Record<'me' | 'them', number>>
   speaking(): boolean
   manualMic: boolean
+  follow(source: string | false): Promise<void>
   toggleMic(): void
+  toggleSystemAudio(): void
+  recordingSince: number
+  savingClip: boolean
+  clipsRevision: number
+  clipsChanged(): void
+  beginClip(): Promise<void>
+  endClip(): Promise<void>
   /** The call's id: its saved record in Meetings. */
   callKey: string
   /** What the call is, when a calendar or a brief named it. */
@@ -29,7 +39,7 @@ export interface CallView {
   /** After a call: what the microphone picked up, when the room was loud. */
   noise: NoiseFinding | null
   warning: string
-  start(meeting?: string | false): Promise<void>
+  start(meeting?: string | false, preparedMeeting?: string, onStarted?: () => void): Promise<void>
   stop(): Promise<void>
   reconnect(): Promise<void>
   clearNoise(): void
@@ -38,7 +48,7 @@ export interface CallView {
 
 /**
  * Writing a call down: the microphone is you, the computer's sound is the call. A new call each time, heard on this
- * computer; nothing is asked of the AI while it goes on.
+ * computer. Geni and clip recording are independent of the transcription pipeline.
  */
 export function useCall(settings: Settings | null): CallView {
   const capture = useRef<CallCapture | null>(null)
@@ -55,6 +65,7 @@ export function useCall(settings: Settings | null): CallView {
   settingsNow.current = settings
   const [listening, setListening] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [temporary, setTemporary] = useState<CallView['temporary']>()
   const [since, setSince] = useState(0)
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [flags, setFlags] = useState<{ toldOthers: number; marks: number[] }>({ toldOthers: 0, marks: [] })
@@ -70,6 +81,9 @@ export function useCall(settings: Settings | null): CallView {
     setFlags({ toldOthers: call.toldOthers ?? 0, marks: call.marks ?? [] })
     setCallKey(call.key || call.session?.id || '')
     setTitle(call.session?.meeting?.title || '')
+    const session = call.session
+    setTemporary(session && session.status !== 'live' && settingsNow.current?.assist.rememberCalls === false ?
+      { id: session.id, startedAt: session.startedAt, title: session.meeting?.title || 'Last meeting' } : undefined)
     setSince(call.session?.status === 'live' ? call.session.startedAt : 0)
   }, [])
 
@@ -94,7 +108,7 @@ export function useCall(settings: Settings | null): CallView {
     }
   }, [load])
 
-  const start = useCallback(async (meeting?: string | false) => {
+  const start = useCallback(async (meeting?: string | false, preparedMeeting?: string, onStarted?: () => void) => {
     if (busy.current || capture.current) {
       if (busy.current && typeof meeting === 'string' && (!capture.current || followed.current?.ended)) pendingMeeting.current = meeting
       return
@@ -126,7 +140,9 @@ export function useCall(settings: Settings | null): CallView {
         const paused = manualMicPaused.current || !!followed.current && followed.current.mic !== 'open'
         await session.start((speaker, pcm, startedAt, segmentId, kind) => api.pushAudio(speaker, pcm, startedAt, segmentId, kind), paused ? ['me'] : [], { measureNoise })
         if (stopAfterStart.current || followed.current?.ended) throw new Error('The meeting has ended.')
-        const info = await api.setListening(true)
+        const info = await api.setListening(true, preparedMeeting)
+        onStarted?.()
+        setTitle(info?.meeting?.title ?? '')
         api.setToldOthers(true)
         capture.current = session
         setListening(true)
@@ -157,12 +173,43 @@ export function useCall(settings: Settings | null): CallView {
   }, [load])
   startCurrent.current = start
 
+  const clip = useRef<Promise<ClipRecorder> | null>(null)
+  const [recordingSince, setRecordingSince] = useState(0)
+  const [savingClip, setSavingClip] = useState(false)
+  const [clipsRevision, setClipsRevision] = useState(0)
+  const clipsChanged = useCallback(() => setClipsRevision(n => n + 1), [])
+  const beginClip = useCallback(async () => {
+    const session = capture.current
+    if (busy.current || !session || !listening || clip.current) return
+    setSavingClip(true)
+    const ended = (error?: unknown) => {
+      clip.current = null
+      setRecordingSince(0)
+      setSavingClip(false)
+      clipsChanged()
+      if (error) setWarning(errorText(error))
+    }
+    try {
+      const opening = clip.current = recordClip(callKey, session, api, ended)
+      await opening
+      if (clip.current === opening) { setRecordingSince(Date.now()); setSavingClip(false) }
+    } catch (error) { ended(error) }
+  }, [listening, callKey, clipsChanged])
+
+  const endClip = useCallback(async () => {
+    const opening = clip.current
+    if (!opening) return
+    setSavingClip(true)
+    try { await (await opening).stop() } catch (error) { setWarning(errorText(error)) }
+  }, [])
+
   const stop = useCallback(async () => {
     const session = capture.current
     if (busy.current) { stopAfterStart.current = true; return }
     if (!session) return
     busy.current = true
     try {
+      if (clip.current) await endClip()
       session.stop()
       const report = session.takeNoiseReport()
       capture.current = null
@@ -173,16 +220,21 @@ export function useCall(settings: Settings | null): CallView {
         const { sample: _sample, ...measured } = report
         void api.noiseMeasured(measured).then((show) => { if (show) setNoise({ report: measured }) }, () => undefined)
       }
+      // Wait for the host to finish saving and close the live context before
+      // opening the summary or letting Geni read the follow-up.
+      const ended = await api.setListening(false).catch(error => { setWarning(errorText(error)); return undefined })
+      if (ended && settingsNow.current?.assist.rememberCalls === false) {
+        setTemporary({ id: ended.id, startedAt: ended.startedAt, title: ended.meeting?.title || 'Last meeting' })
+      }
       setListening(false)
       setSince(0)
-      await api.setListening(false).catch((error) => setWarning(errorText(error)))
     } finally {
       busy.current = false
       const next = pendingMeeting.current
       pendingMeeting.current = null
       if (next) void startCurrent.current(next)
     }
-  }, [])
+  }, [endClip])
   stopCurrent.current = stop
   useEffect(() => api.onMeetingCapture(state => {
     latestMeeting.current = state
@@ -195,6 +247,25 @@ export function useCall(settings: Settings | null): CallView {
 
   const levels = useCallback(() => capture.current?.levels ?? {}, [])
   const speaking = useCallback(() => capture.current?.speaking ?? false, [])
+  const follow = useCallback(async (source: string | false) => {
+    const session = capture.current
+    if (!session || busy.current || !listening) throw new Error('This meeting has ended.')
+    const result = await api.followMeeting(source, callKey)
+    if (session !== capture.current || busy.current) return
+    const latest = latestMeeting.current
+    const next = result && latest && latest.id === result.id && latest.revision > result.revision ? latest : result
+    followed.current = next
+    setMeetingState(next)
+    // Disconnecting automatic mic control always returns to a paused mic.
+    manualMicPaused.current = !next
+    const paused = !next || next.ended || next.mic !== 'open'
+    if (paused) await session.setPaused('me', true)
+    if (session !== capture.current || followed.current !== next) return
+    await api.pauseCallInput('me', paused)
+    if (session === capture.current && followed.current === next && !paused) await session.setPaused('me', false)
+    if (next?.ended) void stopCurrent.current()
+  }, [callKey, listening])
+
   const toggleMic = useCallback(() => {
     const session = capture.current
     if (!session || followed.current || busy.current) return
@@ -210,14 +281,23 @@ export function useCall(settings: Settings | null): CallView {
       return session.setPaused('me', state ? state.ended || state.mic !== 'open' : manualMicPaused.current)
     }).catch(error => setWarning(errorText(error)))
   }, [])
+  const toggleSystemAudio = useCallback(() => {
+    const session = capture.current
+    if (!session || busy.current) return
+    const paused = session.state.them.state !== 'paused'
+    void api.pauseCallInput('them', paused).then(() => {
+      if (session === capture.current) return session.setPaused('them', paused)
+    }).catch(error => setWarning(errorText(error)))
+  }, [])
+
   // A microphone or call sound that could not be opened is tried again, and the call goes on.
   const reconnect = useCallback(async () => { setWarning(''); await capture.current?.retryMissing() }, [])
 
   return {
-    listening, starting, since, transcript, flags,
+    listening, starting, temporary, since, transcript, flags,
     inputs: meetingState && meetingState.mic !== 'open' ? { ...inputs, me: { state: 'paused', detail: meetingState.mic === 'muted' ? (meetingState.app === 'other' ? 'Muted in call' : 'Muted in ' + callAppName(meetingState.app)) : 'Mic paused · call controls unavailable' } } : inputs,
-    callKey, title, noise, warning,
-    levels, speaking, manualMic: !meetingState, toggleMic, start, stop, reconnect,
+    callKey, title, noise, warning, toggleSystemAudio, recordingSince, savingClip, clipsRevision, clipsChanged, beginClip, endClip,
+    levels, speaking, follow, manualMic: !meetingState, toggleMic, start, stop, reconnect,
     clearNoise: () => setNoise(null),
     clearWarning: () => setWarning('')
   }

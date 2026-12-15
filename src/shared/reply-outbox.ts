@@ -5,7 +5,7 @@ import type { PhoneDelivery } from './phone-report'
 import { isReplyReceiptMatches, replyReceiptDigest, REPLY_RECEIPT_CHECK_LIMIT, type ReplyReceiptCheck, type ReplyReceiptMatch } from './reply-receipts'
 
 type Message = Extract<RemoteAct, { what: 'send-message' }>
-type StoredReply = Omit<QueuedRemoteReply, 'state'> & { began?: number }
+type StoredReply = Omit<QueuedRemoteReply, 'state'> & { began?: number; ifLogin?: string }
 type Readiness = 'ready' | 'wait' | 'denied'
 interface ReplyStore {
   read<T>(name: string): Promise<T | null>
@@ -27,6 +27,7 @@ function valid(reply: StoredReply): boolean {
   return !!reply && isDeviceId(reply.device) && attachmentId(reply.id) && typeof reply.task === 'string' && !!reply.task && reply.task.length <= 200 &&
     typeof reply.text === 'string' && !!reply.text.trim() && reply.text.length <= 4_000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(reply.text) &&
     (reply.quote === undefined || (typeof reply.quote === 'string' && reply.quote.length <= 500)) && Number.isSafeInteger(reply.at) &&
+    (reply.ifLogin === undefined || typeof reply.ifLogin === 'string' && /^[a-f0-9]{32}$/.test(reply.ifLogin)) &&
     (reply.began === undefined || Number.isSafeInteger(reply.began)) && (reply.error === undefined || typeof reply.error === 'string')
 }
 
@@ -55,7 +56,7 @@ export class ReplyOutbox {
   }
 
   list(device?: string, task?: string): QueuedRemoteReply[] {
-    return this.entries.filter(reply => (!device || reply.device === device) && (!task || reply.task === task)).map(({ began: _began, ...reply }) => ({
+    return this.entries.filter(reply => (!device || reply.device === device) && (!task || reply.task === task)).map(({ began: _began, ifLogin: _login, ...reply }) => ({
       ...reply, state: reply.error ? 'failed' : this.sending.has(reply.id) ? 'sending' : 'waiting'
     }))
   }
@@ -79,11 +80,11 @@ export class ReplyOutbox {
   /** A reply already sent must keep the timestamp from its first attempt. */
   async add(device: string, message: Message, began?: number): Promise<void> {
     const { id, task, text, quote } = message
-    const reply = { device, task, id, text, quote, at: began ?? this.now(), began }
+    const reply = { device, task, id, text, quote, ifLogin: message.ifLogin, at: began ?? this.now(), began }
     if (!valid(reply)) throw new Error('This reply could not be queued.')
     await this.update(entries => {
       const existing = entries.find(item => item.id === id)
-      if (existing?.device === device && existing.task === task && existing.text === text && existing.quote === quote &&
+      if (existing?.device === device && existing.task === task && existing.text === text && existing.quote === quote && existing.ifLogin === message.ifLogin &&
         (began === undefined || existing.began === began)) return entries
       if (existing) throw new Error('Compose this reply again.')
       if (entries.length >= LIMIT) throw new Error('The reply queue is full. Remove a queued reply first.')
@@ -162,7 +163,8 @@ export class ReplyOutbox {
         const createdAt = entry.began ?? this.now()
         if (entry.began === undefined) await this.update(entries => entries.map(reply => reply.id === id ? { ...reply, began: createdAt } : reply))
         if (this.stopped || this.readiness(device, task) !== 'ready') return
-        const result = await this.send(device, { what: 'send-message', id, task, text, quote, createdAt })
+        const result = await this.send(device, { what: 'send-message', id, task, text, quote, createdAt,
+          ...(entry.ifLogin ? { ifLogin: entry.ifLogin } : {}) })
         if (result !== 'sent' && result !== 'queued') throw new RemoteReplyRefused('Check the conversation before sending again.')
         await this.complete(entry, result)
       } catch (error) {

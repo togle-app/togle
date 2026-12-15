@@ -1,0 +1,908 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { test } from 'node:test'
+import { workDir } from './helpers.mjs'
+workDir('geni-host')
+const T = await import('./.build/togle.mjs')
+const key = () => randomBytes(16).toString('hex')
+const workspaceSession = (id, title, agent) => ({ id, key: id, version: key(), title, state: 'working', agent, host: 'Desktop',
+  runner: agent.toLowerCase(), device: 'local', at: 100, line: 'Doing work', requests: [], online: true,
+  read: true, send: true, stop: true, status: 'Working', project: 'Acme' })
+async function setup(t, extra = {}) {
+  let now = 1800000000000
+  const requests = [], changes = [], reads = [], streams = []
+  const sessions = [workspaceSession('one', 'Export', 'Codex'), workspaceSession('two', 'Pricing', 'Claude')]
+  const ai = { identity: 'one', connection: { name: 'ChatGPT', available: true, tools: true, windows: [] },
+    provider: { id: 'test', supportsTools: true, stream: async (input, options) => {
+      requests.push(input)
+      options.onDelta('Private answer')
+      options.onUsage({ input: 780, cached: 200, output: 30 })
+    } } }
+  const calendar = { load: async () => {}, status: () => [], dispose: () => {} }
+  const workspace = { workers: async () => [], sessions: async () => sessions, host: () => 'Desktop', refreshUsage: async () => {},
+    reset: () => {}, releaseExpired: () => {}, thread: async s => ({ rows: [{ kind: 'agent', text: s.title + ' update' }] }),
+    evidence: async s => { reads.push(s.id); return { id: s.id, version: s.version, at: s.at, text: 'Update for ' + s.title, kind: 'agent' } },
+    decide: async (d, _, check) => { check(); changes.push(d); return 'Sent.' } }
+  const phones = [{ id: 'phone', name: 'My phone', eligible: true }]
+  const storage = { read: async () => null, write: async () => {} }
+  const host = new T.GeniHost({ now: () => now, workspace, storage, ai: () => ai, phones: () => phones, changed() {}, calendar,
+    todo: { list: async () => [] }, stream: (id, text) => streams.push({ id, text }), currentCall: () => 'live1',
+    live: () => ({ call: 'live1', transcript: [{ id: 'utterance', speaker: 'them', text: 'Confidential question?' }], sources: [] }),
+    ...extra })
+  await host.start(false)
+  t.after(() => host.dispose())
+  const query = async (q, phone) => (await host.query(q, phone)).data
+  const snapshot = phone => query({ op: 'snapshot' }, phone)
+  const change = async (change, phone, epoch, id = key()) =>
+    query({ op: 'change', request: { change, epoch: epoch ?? (await snapshot(phone)).epoch, id } }, phone)
+  const ask = async (prompt, phone, epoch) => query({ op: 'ask', prompt: { mode: 'agents', id: key(), ...prompt },
+    epoch: epoch ?? (await snapshot(phone)).epoch }, phone)
+  const grant = () => change({ op: 'allow-phone', id: 'phone', allowed: true })
+  const prepare = () => change({ op: 'save-event', draft: { title: 'Planning', minutes: 30, guests: [], calendar: 'local' } })
+  return { host, workspace, sessions, requests, changes, reads, ai, phones, streams, grant, calendar,
+    query, snapshot, change, ask, prepare, advance: m => { now += m } }
+}
+
+test('progress and custom skills are read-only and can narrow by agent', async t => {
+  const { grant, snapshot, ask, change, requests, reads, changes } = await setup(t)
+  await grant()
+  const { id } = await change({ op: 'save-skill', key: 'progress', name: 'Worker news', instructions: 'Get updates from {input}' })
+  assert.equal((await snapshot('phone')).skills[0].id, id)
+  await assert.rejects(ask({ text: '/progress', skill: id }), /missing detail/)
+  const result = await ask({ text: '/progress Claude', skill: id }, 'phone')
+  assert.match(result.text, /Update for Pricing/)
+  assert.deepEqual(result.sources, ['two'])
+  assert.deepEqual(reads, ['two'])
+  await ask({ text: 'Ask my agents for an update' })
+  assert.equal(requests.length, 0)
+  assert.equal(changes.length, 0)
+})
+
+test('AI tools stage suggestions, but only one versioned user action actually reaches a worker', async t => {
+  const { ai, ask, changes, change, snapshot } = await setup(t)
+  ai.provider.stream = async (input, options) => {
+    const list = JSON.parse(await input.tools.find(x => x.name === 'sessions_list').run({}))
+    assert.equal(list.sessions[0].id, 'S1')
+    const send = input.tools.find(x => x.name === 'session_send')
+    assert.match(await send.run({ id: 'S1', text: 'Include shipping' }), /Nothing was executed/)
+    assert.match(await send.run({ id: 'S1', text: 'Include shipping', enabled: true }), /unavailable/)
+    options.onDelta('Ready to review.')
+  }
+  const answer = await ask({ text: 'Tell Codex to update the export.' })
+  assert.equal(changes.length, 0)
+  assert.equal(answer.proposals.length, 1)
+  const decision = answer.proposals[0].decision
+  assert.equal(decision.id, 'one')
+  const id = key()
+  const submit = () => change({ op: 'session', decision }, undefined, answer.epoch, id)
+  await Promise.all([submit(), submit()])
+  await submit()
+  assert.equal(changes.length, 1)
+  await assert.rejects(change({ op: 'session', decision: { ...decision, text: 'Other' } }, undefined, answer.epoch, id), /already used/)
+  assert.equal((await snapshot()).activity[0].session, 'one')
+})
+
+test('prepare from selected sessions only. Live context and answers are never stored or sent to phones', async t => {
+  const { prepare, grant, requests, streams, change, ask, query, snapshot, host } = await setup(t)
+  await grant()
+  const { id } = await prepare()
+  await change({ op: 'sources', id, version: 1, ids: ['one'] }, 'phone')
+  const message = { mode: 'meeting', text: 'Prepare my agenda', event: id }
+  await ask(message, 'phone')
+  assert.equal(streams.length, 0)
+  assert.match(requests[0].user, /Update for Export/)
+  assert.doesNotMatch(requests[0].user, /Pricing/)
+  assert.equal(requests[0].tools.some(tool => tool.name === 'session_stop'), false)
+  await host.meetingStarted(id, 'live1')
+  const live = { ...message, live: 'live1', intent: 'reply', turn: 'utterance', text: 'Suggest' }
+  await assert.rejects(ask(live, 'phone'), /desktop/)
+  await ask(live)
+  await assert.rejects(ask(live), /already considered/)
+  assert.equal(requests[1].lane, 'quick')
+  assert.match(requests[1].user, /Confidential question/)
+  assert.deepEqual(requests[1].tools, [])
+  const history = await query({ op: 'history', event: id }, 'phone')
+  assert.equal(history.length, 2)
+  assert.equal(history[0].text, message.text)
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /Confidential question|live1/)
+  assert.doesNotMatch(JSON.stringify(host.store.data.chats), /Confidential question|live1/)
+  assert.equal((await snapshot()).connection.tokens.input, 1560)
+})
+
+test('phone grant is explicit, revocable while answering, and cannot be restored by a phone', async t => {
+  const { snapshot, ai, ask, grant, change, host } = await setup(t)
+  await assert.rejects(snapshot('phone'), /ended/)
+  await grant()
+  assert.equal((await snapshot('phone')).phones, undefined)
+  let started, finish
+  const receiving = new Promise(resolve => { started = resolve })
+  ai.provider.stream = async (_input, opts) => {
+    started()
+    await new Promise(resolve => { finish = resolve })
+    opts.onDelta('Late reply')
+  }
+  const pending = ask({ text: 'Draft a plan' }, 'phone')
+  await receiving
+  await change({ op: 'allow-phone', id: 'phone', allowed: false })
+  finish()
+  await assert.rejects(pending, /changed|ended|stopped/)
+  assert.equal(host.store.data.chats.agents, undefined)
+  await assert.rejects(snapshot('phone'), /ended/)
+})
+
+test('pause and identity changes invalidate drafts across clients. Manual sessions are preserved', async t => {
+  const { snapshot, query, grant, change, ai, changes, advance, host } = await setup(t)
+  await grant()
+  const epoch = (await snapshot()).epoch
+  await change({ op: 'pause', paused: true }, 'phone')
+  assert.equal((await snapshot()).paused, true)
+  advance(6000)
+  await change({ op: 'pause', paused: false })
+  assert.ok((await snapshot('phone')).catchUp)
+  const decision = { action: 'stop', ...T.geniTypes.geniTarget((await snapshot()).sessions[0]) }
+  await assert.rejects(change({ op: 'session', decision }, undefined, epoch), /changed/)
+  const fresh = (await snapshot()).epoch
+  ai.identity = 'another'
+  host.notice()
+  await assert.rejects(change({ op: 'session', decision }, 'phone', fresh), /changed/)
+  assert.deepEqual(changes, [])
+  assert.equal((await query({ op: 'history' })).length, 0)
+})
+
+test('progress filters intersect device, agent and state, with distinct account and app reads', () => {
+  const { updateScope, isProgressRequest } = T.geniLogic
+  const list = [workspaceSession('one', 'Export', 'Codex'),
+    { ...workspaceSession('two', 'Pricing', 'Claude Code'), host: 'Work laptop' },
+    { ...workspaceSession('three', 'Preview', 'Codex'), host: 'Work laptop', state: 'idle' },
+    workspaceSession('four', 'Settings', 'Claude Code')]
+  const ids = words => updateScope(words, list).map(s => s.id)
+  assert.deepEqual(ids('Get updates from Claude on Work laptop'), ['two'])
+  assert.deepEqual(ids('Get updates from Codex and Claude on Work laptop'), ['two', 'three'])
+  assert.deepEqual(ids('Get updates on Work laptop from working agents'), ['two'])
+  assert.deepEqual(ids('Get updates from Claude on Missing laptop'), [])
+  assert.deepEqual(ids('Get updates from Claude Code'), ['two', 'four'])
+  assert.deepEqual(ids('Ask all agents for an update'), ['one', 'two', 'three', 'four'])
+  assert.equal(isProgressRequest('Check my account status'), false)
+  assert.equal(isProgressRequest('Get the meeting status'), false)
+  assert.equal(isProgressRequest('Update the app'), false)
+  assert.equal(isProgressRequest('Ask Claude to update the file'), false)
+  assert.equal(isProgressRequest('Ask Claude for a status update'), true)
+})
+
+test('visible progress follows changed reports only, no worker turn, AI request or rewritten history', async t => {
+  const { host, sessions, reads, requests, changes, query, grant } = await setup(t)
+  await grant()
+  const records = []
+  const client = new T.GeniClient(async q => {
+    records.push(q)
+    return host.query(q, 'phone')
+  })
+  const stop = client.watchProgress()
+  t.after(() => { stop(); client.dispose() })
+  await client.refresh()
+  await client.ask('Get updates')
+  const original = client.get().messages.at(-1)
+  assert.ok(original.progress)
+  assert.deepEqual(reads, ['one', 'two'])
+  const waitForChange = () => new Promise((resolve, reject) => {
+    const off = client.subscribe(() => {
+      if (client.get().messages.at(-1)?.text.includes('Rechecked pricing')) {
+        off()
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    const timer = setTimeout(() => { off(); reject(new Error('stale progress report')) }, 3000)
+  })
+  const changed = waitForChange()
+  sessions[1] = { ...sessions[1], title: 'Rechecked pricing', version: key(), at: 110 }
+  await client.refresh()
+  await changed
+  const latest = client.get().messages.at(-1)
+  assert.equal(latest.id, original.id)
+  assert.deepEqual(latest.sources, ['two', 'one'])
+  assert.deepEqual(records.filter(q => q.op === 'updates').map(q => q.ids), [['two']])
+  assert.deepEqual(reads, ['one', 'two', 'two'])
+  assert.equal(requests.length, 0)
+  assert.equal(changes.length, 0)
+  assert.equal((await query({ op: 'history', mode: 'agents' })).at(-1).text, original.text)
+  stop()
+  sessions[1] = { ...sessions[1], title: 'Inactive', version: key() }
+  await client.refresh()
+  assert.equal(client.get().messages.at(-1).text, latest.text)
+})
+
+test('queued refresh follows a stale snapshot and preserves force', async () => {
+  const backlog = []
+  const client = new T.GeniClient(q => new Promise(done => backlog.push({ q, done })))
+  const answer = n => ({ op: 'snapshot', data: { revision: n, epoch: 'same', sessions: [], events: [] } })
+  const first = client.refresh()
+  const second = client.refresh()
+  const third = client.refresh(true)
+  assert.equal(backlog.length, 1)
+  backlog[0].done(answer(1))
+  await first
+  await new Promise(resolve => setImmediate(resolve))
+  const snapshots = backlog.filter(x => x.q.op === 'snapshot')
+  assert.equal(snapshots.length, 2)
+  assert.equal(snapshots[1].q.refresh, true)
+  assert.equal(client.get().view.revision, 1)
+  snapshots[1].done(answer(2))
+  await Promise.all([second, third])
+  assert.equal(client.get().view.revision, 2)
+  client.dispose()
+  backlog.find(x => x.q.op === 'history').done({ op: 'history', data: ['late'] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(client.get().messages, [])
+})
+
+test('inbox summaries can link existing work, without feeding raw worker output or other projects to Geni', async t => {
+  const initial = T.initialData()
+  initial.runs = [{ id: key(), worker: 'claude', title: 'Company inbox', host: 'Desktop', agent: 'Claude', kind: 'inbox',
+    session: 'one', at: 10, input: '', key: key(), status: 'done', result: 'Pricing decision',
+    findings: [{ title: 'Pricing decision', next: 'Choose a launch date', urgent: true }] }]
+  const { ai, sessions, grant, snapshot, reads, query, ask, host } = await setup(t, {
+    storage: { read: async () => structuredClone(initial), write: async () => {} }
+  })
+  Object.assign(sessions[0], { title: 'Private mail', line: 'Confidential worker message', state: 'idle',
+    requests: [{ kind: 'question', id: 'one', text: 'Secret question' }] })
+  await grant()
+  const view = await snapshot('phone')
+  assert.equal(view.runs[0].findings[0].related, 'two')
+  assert.ok(view.insights.find(row => row.kind === 'result').sources.includes('two'))
+  assert.doesNotMatch(JSON.stringify(view), /Private mail|Confidential worker message|Secret question/)
+  const result = await query({ op: 'updates', ids: ['one'] }, 'phone')
+  assert.equal(result[0].text, 'Pricing decision')
+  assert.deepEqual(reads, [])
+  ai.provider.stream = async (input, options) => {
+    const tool = input.tools.find(tool => tool.name === 'session_read')
+    const data = await tool.run({ id: 'S1' })
+    assert.doesNotMatch(data + input.user, /Private mail|Confidential worker message|Secret question/)
+    options.onDelta('Check the decision.')
+  }
+  const answer = await ask({ text: 'What decision is missing?' })
+  assert.equal(answer.text, 'Check the decision.')
+  sessions.push(workspaceSession('three', 'Pricing', 'Other'))
+  assert.equal((await snapshot()).runs[0].findings[0].related, undefined, 'an ambiguous title is not a link')
+  sessions[2].title = 'Pricing APP-148'
+  assert.equal(T.geniLogic.relatedWork({ title: 'Review APP-148', next: 'Check it' }, sessions), 'three')
+  await host.store.update(data => {
+    for (let i = 0; i < 100; i++) data.runs.unshift({ id: key(), kind: 'custom', status: 'done', seen: true })
+  })
+  assert.equal(host.store.data.runs.some(run => run.kind === 'inbox'), false)
+  const retired = await snapshot('phone')
+  assert.ok(retired.sessions.find(s => s.id === 'one').inbox)
+  assert.doesNotMatch(JSON.stringify(retired), /Private mail|Confidential worker message|Secret question/)
+  await query({ op: 'updates', ids: ['one'] }, 'phone')
+  assert.deepEqual(reads, [])
+})
+
+test('proactive suggestions are opt-in, respect the tightest shared limit and ignore timestamps and arbitrary worker output', async t => {
+  const { host, ai, sessions, workspace, requests, changes, snapshot, change, advance } = await setup(t, { currentCall: () => undefined })
+  sessions[0].line = 'Raw command and conversation that must stay local'
+  ai.provider.stream = async (input, options) => {
+    requests.push(input)
+    assert.equal(input.lane, 'background')
+    assert.equal(input.tools, undefined)
+    assert.doesNotMatch(input.user, /Raw command|More raw output|hidden text/)
+    options.onDelta(JSON.stringify({ title: 'Sequence the reviews', reason: 'Check pricing before export.', sources: [1, 2] }))
+  }
+  await host.tick()
+  assert.equal(requests.length, 0)
+  await change({ op: 'proactive', enabled: true })
+  let usedPercent = 95
+  workspace.workers = async () => [{ id: 'worker', runner: 'codex', device: 'local', busy: 1, windows: [{ label: 'week', usedPercent }], account: 'Geni' }]
+  await host.tick()
+  assert.equal(requests.length, 0, 'do not spend the shared reserve')
+  usedPercent = 54
+  ai.connection.routes = { background: { name: 'Shared plan', available: true, windows: [{ label: 'week', usedPercent: 95 }] } }
+  await host.tick()
+  assert.equal(requests.length, 0, 'the selected background account has less room')
+  ai.connection.routes.background.windows = []
+  await host.tick()
+  assert.equal(requests.length, 1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok((await snapshot()).insights.some(row => row.kind === 'suggestion' && row.sources.length === 2))
+  sessions[0].at += 200
+  sessions[0].line = 'More raw output'
+  sessions.reverse()
+  advance(11 * 60000)
+  await host.tick()
+  assert.equal(requests.length, 1, 'same signal after ten minutes')
+  sessions[0].line = 'Tests failed with hidden text'
+  await host.tick()
+  assert.equal(requests.length, 2)
+  assert.deepEqual(changes, [])
+  assert.ok((await snapshot()).insights.some(row => row.kind === 'failure'))
+  sessions[0].line = '0 tests failed'
+  assert.ok(!(await snapshot()).insights.some(row => row.kind === 'failure'))
+})
+
+test('assignment controls and shared folder creation require the owner and a valid relative folder', async t => {
+  const handled = []
+  const { grant, change } = await setup(t, { desktop: async action => { handled.push(action); return 'OK' } })
+  await grant()
+  const folder = { op: 'create-folder', device: 'p'.repeat(22), workspace: 'root_v1', parent: '', name: 'Notes' }
+  const assignment = { op: 'assignment', action: 'close' }
+  for (const request of [folder, assignment]) await assert.rejects(change(request, 'phone'), /selected desktop/)
+  await assert.rejects(change({ ...folder, parent: '../outside' }), /shared project/)
+  await assert.rejects(change({ ...folder, name: 'elsewhere/behind' }), /shared project/)
+  assert.deepEqual(handled, [])
+  for (const request of [folder, assignment]) await change(request)
+  assert.deepEqual(handled, [folder, assignment])
+})
+
+test('desktop follow-up uses only linked and explicitly selected sources with temporary private history', async t => {
+  let current = 'meeting-1'
+  const { host, snapshot, prepare, ask, grant, requests, change, query } = await setup(t, {
+    currentCall: () => current,
+    savedMeeting: async call => ({ call, transcript: [], sources: [], notes: 'Contract deadline Friday' })
+  })
+  await grant()
+  const { id } = await prepare()
+  await change({ op: 'sources', id, version: 1, ids: ['one'] })
+  await host.meetingStarted(id, current)
+  const prompt = { mode: 'meeting', text: 'What are my obligations?', event: id, after: current }
+  await assert.rejects(ask(prompt, 'phone'), /desktop/)
+  await assert.rejects(ask(prompt), /ended/)
+  await assert.rejects(ask({ ...prompt, image: key() }), /desktop/)
+  current = undefined
+  await host.meetingEnded(prompt.after)
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  client.followUp(prompt.after, id)
+  await client.ask(prompt.text)
+  assert.match(requests[0].user, /Contract deadline Friday/)
+  assert.match(requests[0].user, /Update for Export/)
+  assert.doesNotMatch(requests[0].user, /Pricing/)
+  assert.equal(requests[0].tools.some(tool => /^(meeting_|event_edit)/.test(tool.name)), false)
+  client.meetingSources(['two'])
+  await client.run('/compare')
+  assert.match(requests[1].user, /Update for Pricing/)
+  assert.equal(requests[1].history[0].text, prompt.text)
+  client.setDraft('Temporary question')
+  client.meeting(id)
+  assert.equal(client.get().draft, '')
+  assert.equal(client.get().additional, undefined)
+  assert.equal(client.get().messages.length, 0)
+  assert.deepEqual(await query({ op: 'history', event: id }, 'phone'), [])
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /Contract deadline|obligations|meeting-1/)
+  assert.doesNotMatch(JSON.stringify(host.store.data.chats), /Contract deadline|obligations|meeting-1/)
+  assert.equal((await snapshot('phone')).events[0].past, true)
+  await host.forgetCall(prompt.after)
+  assert.equal((await snapshot()).events[0].call, undefined)
+  await assert.rejects(ask(prompt), /linked/)
+})
+
+test('progress with a monitored display stays passive, image questions use the selected vision capability', async t => {
+  const captures = []
+  const { ask, ai, requests, reads } = await setup(t, { live: (_, passive) => {
+    if (!passive) captures.push('one')
+    return { call: 'live1', transcript: [], sources: ['one'], image: passive ? undefined : { url: 'data:image/png;base64,YQ==' } }
+  } })
+  const prompt = { live: 'live1', mode: 'meeting' }
+  await ask({ ...prompt, text: 'Get updates' })
+  assert.deepEqual(reads, ['one'])
+  assert.deepEqual(captures, [])
+  assert.deepEqual(requests, [])
+  ai.provider.supportsToolsFor = lane => lane !== 'vision'
+  await ask({ ...prompt, text: 'What is visible?' })
+  assert.deepEqual(captures, ['one'])
+  assert.equal(requests[0].lane, 'vision')
+  assert.deepEqual(requests[0].tools, [])
+  const result = await ask({ ...prompt, text: 'Tell Codex to review the chart' })
+  assert.match(result.text, /chat only/)
+  assert.equal(requests.length, 1)
+  await ask({ text: 'Tell Codex to review the export' })
+  assert.ok(requests[1].toolsRequired)
+  assert.ok(requests[1].tools.length)
+  ai.connection.routes = { vision: { name: 'Images', available: false, windows: [] } }
+  await assert.rejects(ask({ ...prompt, text: 'What is on my screen?' }), /Images/)
+  assert.equal(requests.length, 2)
+})
+
+test('changing preparation or linked sessions mid-answer discards stale deltas, proposals and history', async t => {
+  let keys = ['two']
+  const { ask, ai, host, query, prepare, change, streams, grant } = await setup(t, { linkedSessions: () => keys })
+  await grant()
+  const { id } = await prepare()
+  await host.meetingStarted(id, 'live1')
+  const prompt = { mode: 'meeting', text: 'Review our progress for the call', event: id, live: 'live1' }
+  ai.provider.stream = async (_, options) => {
+    await change({ op: 'sources', id, version: 2, ids: ['one'] }, 'phone')
+    options.onDelta('A result based on the wrong team')
+  }
+  await assert.rejects(ask(prompt), /meeting changed/i)
+  ai.provider.stream = async (_, options) => {
+    keys = []
+    options.onDelta('A result from an unlinked session')
+  }
+  await assert.rejects(ask(prompt), /linked sessions changed/i)
+  assert.deepEqual(streams, [])
+  assert.deepEqual(await query({ op: 'history', event: id }), [])
+  await assert.rejects(change({ op: 'meeting-ended', call: 'live1' }))
+  assert.equal(host.store.data.events[0].endedAt, undefined)
+})
+
+test('a late history read cannot hide either device’s completed exchange or duplicate an answer still streaming', async t => {
+  const { host, ask, grant } = await setup(t)
+  await grant()
+  const wait = Promise.withResolvers()
+  const captured = Promise.withResolvers()
+  let firstRead = true, delay
+  const client = new T.GeniClient(async q => {
+    const result = await host.query(q, 'phone')
+    if (q.op === 'history' && firstRead) {
+      firstRead = false
+      captured.resolve()
+      await wait.promise
+    }
+    if (q.op === 'ask' && delay) {
+      delay.sent.resolve()
+      await delay.receive.promise
+    }
+    return result
+  })
+  t.after(() => client.dispose())
+  await ask({ text: 'What did I miss on my laptop?' })
+  await client.refresh()
+  await captured.promise
+  await client.ask('Which decision is next?')
+  wait.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(client.get().messages.filter(m => m.role === 'user').map(m => m.text),
+    ['What did I miss on my laptop?', 'Which decision is next?'])
+  delay = { sent: Promise.withResolvers(), receive: Promise.withResolvers() }
+  const answer = client.ask('What changed in pricing?')
+  await delay.sent.promise
+  await client.loadHistory()
+  assert.equal(client.get().messages.length, 4)
+  assert.equal(client.get().pending.text, 'What changed in pricing?')
+  delay.receive.resolve()
+  await answer
+  assert.equal(client.get().messages.length, 6)
+  assert.equal(client.get().pending, undefined)
+})
+
+test('a busy fleet ignores timestamp churn while new decisions displace ordinary work in background evidence', async t => {
+  const { sessions, snapshot } = await setup(t)
+  for (let i = 0; i < 30; i++) sessions.push(workspaceSession('worker' + i, 'Review ' + i, 'Claude'))
+  const initial = T.geniObservation(await snapshot())
+  assert.equal(initial.sessions.length, 18)
+  const omitted = sessions.find(s => !initial.sessions.some(item => item.id === s.id))
+  omitted.at += 1000
+  sessions.reverse()
+  assert.equal(T.geniObservation(await snapshot()).key, initial.key)
+  omitted.requests = [{ kind: 'question', id: 'new', text: 'Which release?' }]
+  const priority = T.geniObservation(await snapshot())
+  assert.notEqual(priority.key, initial.key)
+  assert.equal(priority.sessions[0].id, omitted.id)
+})
+
+test('startup closes interrupted event links and keeps a paid suggestion across restarts with the same evidence', async t => {
+  let saved = T.initialData()
+  saved.proactive = true
+  saved.events = [{ id: key(), version: 3, title: 'Planning', minutes: 60, start: 1800000600000,
+    guests: [], calendar: 'local', sources: ['one'], call: 'interrupted' }]
+  const extra = { currentCall: () => undefined, storage: {
+    read: async () => structuredClone(saved),
+    write: async value => { saved = structuredClone(value) }
+  } }
+  const first = await setup(t, extra)
+  // Legacy consent with no associated account cannot follow a new sign-in.
+  assert.equal((await first.snapshot()).proactive, false)
+  await first.change({ op: 'proactive', enabled: true })
+  const event = (await first.snapshot()).events[0]
+  assert.equal(event.version, 4)
+  assert.ok(event.past && event.endedAt)
+  first.ai.provider.stream = async (_input, options) => {
+    options.onDelta('{"title":"Review the dependencies","reason":"Check pricing first","sources":[1,2]}')
+  }
+  await first.host.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  await first.host.dispose()
+  assert.equal(saved.observation.insight.title, 'Review the dependencies')
+  const next = await setup(t, extra)
+  await next.host.tick()
+  next.advance(11 * 60000)
+  await next.host.tick()
+  assert.ok((await next.snapshot()).insights.some(i => i.title === saved.observation.insight.title))
+  assert.equal(next.requests.length, 0)
+  next.sessions[0].state = 'waiting'
+  await next.host.tick()
+  assert.equal(next.requests.length, 1)
+})
+
+test('cancelling an automatic reply aborts just its model request and preserves a simultaneous private question', async t => {
+  const { host, ai } = await setup(t)
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  client.startLive('live1')
+  const spoken = Promise.withResolvers(), written = Promise.withResolvers(), finish = Promise.withResolvers()
+  ai.provider.stream = async (input, options) => {
+    if (input.lane === 'quick') {
+      spoken.resolve(options.signal)
+      await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+      throw new Error('cancelled')
+    }
+    written.resolve(options.signal)
+    await finish.promise
+    options.onDelta('The release is awaiting a check.')
+  }
+  const automatic = client.privateReply('utterance')
+  const question = client.ask('What is the release status in this meeting?')
+  const [replySignal, typedSignal] = await Promise.all([spoken.promise, written.promise])
+  client.cancelPrivateReply()
+  assert.equal(await automatic, undefined)
+  assert.equal(replySignal.aborted, true)
+  assert.equal(typedSignal.aborted, false)
+  assert.ok(client.get().pending)
+  finish.resolve()
+  assert.match((await question).text, /awaiting a check/)
+  assert.equal(client.get().messages.length, 2)
+  assert.equal(client.get().error, undefined)
+  assert.deepEqual(host.store.data.chats, {})
+})
+
+test('all matching sessions beyond a short update are directly accessible with no additional model or worker requests', async t => {
+  const { host, sessions, requests, changes, reads } = await setup(t)
+  for (let i = 0; i < 36; i++) sessions.push(workspaceSession('session' + i, 'Plan ' + i, 'Codex'))
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  const message = await client.ask('Get updates from Codex')
+  assert.equal(message.progress.total, 37)
+  assert.equal(message.progress.rows.length, 24)
+  client.showMatches(message)
+  assert.equal(client.page.page, 'pick')
+  assert.equal(client.page.ids.length, 37)
+  assert.ok(client.page.ids.includes('session35'))
+  assert.ok(!client.page.ids.includes('two'))
+  assert.equal(reads.length, 24)
+  assert.equal(requests.length + changes.length, 0)
+})
+
+test('a second AI login gets an independent conversation, preparation, totals and suggestion consent', async t => {
+  const { ask, query, prepare, requests, ai, snapshot, change, grant } = await setup(t)
+  await grant()
+  await change({ op: 'proactive', enabled: true })
+  const event = (await prepare()).id
+  await ask({ text: 'Summarize Acme launch plans' })
+  await ask({ text: 'Review the private forecast', event, mode: 'meeting' })
+  assert.equal((await snapshot()).connection.tokens.requests, 2)
+  ai.identity = 'personal'
+  const personal = await snapshot('phone')
+  assert.equal(personal.connection.tokens.requests, 0)
+  assert.equal(personal.proactive, false)
+  assert.deepEqual(await query({ op: 'history', mode: 'agents' }, 'phone'), [])
+  assert.deepEqual(await query({ op: 'history', mode: 'meeting', event }), [])
+  await ask({ text: 'Plan a weekend trip' })
+  assert.deepEqual(requests.at(-1).history, [])
+  ai.identity = 'one'
+  assert.equal((await snapshot()).connection.tokens.requests, 2)
+  assert.equal((await snapshot()).proactive, true)
+  const before = await query({ op: 'history', mode: 'agents' })
+  assert.equal(before.length, 2)
+  assert.match(before[0].text, /Acme/)
+  assert.doesNotMatch(JSON.stringify(before), /weekend/)
+})
+
+test('preferences are scoped to person and mode, can be corrected, paused and forgotten without erasing chat', async t => {
+  const { change, ask, grant, snapshot, requests, ai, query } = await setup(t)
+  await grant()
+  const text = 'Start with the final decision.'
+  await change({ op: 'preference', area: 'meeting', text })
+  const saved = (await snapshot('phone')).memory.notes[0]
+  assert.equal(saved.text, text)
+  await ask({ text: 'What needs a response now?' })
+  assert.ok(!JSON.stringify(requests.at(-1)).includes(text))
+  await ask({ text: 'Which decisions should I present?', mode: 'meeting' })
+  assert.ok(JSON.stringify(requests.at(-1)).includes(text))
+  const revised = 'Use three bullet points.'
+  await change({ op: 'preference', ...saved, text: revised }, 'phone')
+  await assert.rejects(change({ op: 'preference', ...saved }), /changed/)
+  await change({ op: 'learn', enabled: false })
+  await ask({ text: 'What else?', mode: 'meeting' })
+  assert.ok(!JSON.stringify(requests.at(-1)).includes(revised))
+  await change({ op: 'learn', enabled: true })
+  await ask({ text: 'What else?', mode: 'meeting' })
+  assert.ok(JSON.stringify(requests.at(-1)).includes(revised))
+  ai.identity = 'personal'
+  assert.equal((await snapshot()).memory.notes.length, 0)
+  ai.identity = 'one'
+  await change({ op: 'forget', id: saved.id, version: 2 })
+  assert.equal((await snapshot()).memory.notes.length, 0)
+  assert.ok((await query({ op: 'history' })).length > 0)
+  await assert.rejects(change({ op: 'preference', area: 'meeting', text: 'My password is not public.' }), /private details|credentials/)
+})
+
+test('Geni derives a reviewable skill from repeated user requests only and loses it after clear', async t => {
+  const { host, snapshot, ask, change, advance } = await setup(t)
+  const text = 'Give me a short review of pending decisions today.'
+  const draft = async () => (await snapshot()).memory.habits.find(h => h.action?.kind === 'skill')
+  for (let i = 0; i < 3; i++) await ask({ text })
+  assert.equal(await draft(), undefined)
+  advance(86_400_000)
+  await ask({ text })
+  const recommendation = await draft()
+  assert.equal(recommendation.action.instructions, text)
+  assert.deepEqual((await snapshot()).skills, [])
+  assert.ok(!JSON.stringify(host.store.data.learning).includes(text))
+  await change({ op: 'mute-habit', id: recommendation.id, muted: true })
+  assert.equal(await draft(), undefined)
+  await change({ op: 'mute-habit', id: recommendation.id, muted: false })
+  assert.ok(await draft())
+  await change({ op: 'clear', mode: 'agents' })
+  assert.equal(await draft(), undefined)
+  await ask({ text })
+  assert.equal(await draft(), undefined)
+})
+
+test('meeting suggestions need two distinct matching events, one correction retires them and no actual sources are linked', async t => {
+  const { prepare, snapshot, change, grant, ask, ai, host } = await setup(t)
+  await grant()
+  const first = await prepare()
+  await change({ op: 'sources', id: first.id, version: 1, ids: ['one'] })
+  await change({ op: 'sources', id: first.id, version: 2, ids: ['one'] })
+  const second = await prepare()
+  assert.equal((await snapshot()).memory.meetings[second.id], undefined)
+  await change({ op: 'sources', id: second.id, version: 1, ids: ['one'] })
+  const third = await prepare()
+  const view = await snapshot('phone')
+  assert.deepEqual(view.memory.meetings[third.id].sources, ['one'])
+  assert.deepEqual(view.events.find(e => e.id === third.id).sources, [])
+  await change({ op: 'sources', id: third.id, version: 1, ids: ['two'] })
+  assert.equal((await snapshot()).memory.meetings[third.id], undefined)
+  await change({ op: 'reset-memory' })
+  assert.deepEqual((await snapshot()).memory.habits, [])
+  await host.meetingStarted(third.id, 'live1')
+  await assert.rejects(change({ op: 'meeting-setup', call: 'live1', replies: true }, 'phone'), /desktop/)
+  await change({ op: 'meeting-setup', call: 'live1', screen: 'screen-one', replies: true })
+  ai.identity = 'other'
+  await assert.rejects(ask({ mode: 'meeting', live: 'live1', text: 'Summarize' }), /original Geni/)
+})
+
+test('repeated setup offers choices on desktop, keeps screen references off phones and forgets stale choices', async t => {
+  let call
+  const { host, change, snapshot, advance, grant } = await setup(t, {currentCall: () => call})
+  await grant()
+  for (call of ['call1', 'call2']) {
+    await host.meetingStarted(undefined, call)
+    await change({ op: 'meeting-setup', call, screen: '123', replies: true })
+    await host.meetingEnded(call)
+  }
+  assert.deepEqual((await snapshot()).memory.meetings.quick, { screen: '123', replies: true })
+  assert.deepEqual((await snapshot('phone')).memory.meetings.quick, { replies: true })
+  call = 'call3'
+  await host.meetingStarted(undefined, call)
+  await change({op:'meeting-setup', call, screen:'123', replies:true})
+  await change({op:'meeting-setup', call, screen:'456', replies:false})
+  await change({op:'meeting-setup', call, screen:'456', replies:false})
+  const after = (await snapshot()).memory
+  assert.equal(after.habits[0].count, 3)
+  assert.equal(after.meetings.quick, undefined)
+  await host.meetingEnded(call)
+  advance(91 * 86_400_000)
+  assert.deepEqual((await snapshot()).memory.meetings, {})
+  await host.tick()
+  assert.deepEqual(Object.values(host.store.data.learning)[0].rows, [])
+})
+
+test('a skill learns useful reads after two successes but never writes, arguments or answers, and an edit starts fresh', async t => {
+  const { change, ask, snapshot, host, ai } = await setup(t)
+  const skill = { op: 'save-skill', name: 'Daily notes', key: 'daily', instructions: 'What should I do?' }
+  const {id} = await change(skill)
+  const menu = []
+  ai.provider.stream = async (input, options) => {
+    const find = name => input.tools.find(tool => tool.name === name)
+    menu.push(!!find('todo_list'))
+    if (!find('todo_list')) await find('geni_find').run({query: 'todo.list'})
+    assert.equal(await find('todo_list').run({}), '[]')
+    options.onDelta('No private decisions today')
+  }
+  const run = () => ask({ text: '/daily', skill: id })
+  await run(); await run(); await run()
+  assert.deepEqual(menu, [false, false, true])
+  const { memory } = await snapshot()
+  assert.deepEqual(memory.favoriteSkills, [id])
+  const privateState = JSON.stringify(host.store.data.learning)
+  assert.match(privateState, /todo\.list/)
+  assert.doesNotMatch(privateState, /private decisions|What should|todo\.add/)
+  await change({op:'learn',enabled:false})
+  await run()
+  assert.equal(menu.at(-1), false)
+  await change({op:'learn',enabled:true})
+  await change({...skill, id, version:1, instructions:'Help me choose.'})
+  await run()
+  assert.equal(menu.at(-1), false)
+})
+
+test('manual choices only break ties for the right project, current worker scope and reviewed candidates', async t => {
+  const {host, workspace, sessions, requests, change, snapshot, advance} = await setup(t)
+  const view = await snapshot()
+  const workers = ['a', 'z'].map(id => ({id:'local/'+id, name:id, scope:'scope-'+id, projectId:'shared',
+    login:{state:'verified', tag:id.repeat(32)}, confirmed:true, windows:[{label:'Plan',usedPercent:30}],
+    measuredAt:view.now, busy:0, online:true, auto:true, start:true, host:'Desktop'}))
+  for (const session of sessions) Object.assign(session,{projectId:'shared', runner:'z', origin:workers[1].login.tag})
+  workspace.workers = async () => workers
+  const workerFor = async (ids, candidates = workers.map(w=>w.id)) =>
+    T.geniLogic.routeCall(await snapshot(),{kind:'release', target:'auto', timing:'now', sources:ids, candidates}).choice?.worker.id
+  await host.manualStart('one')
+  await host.manualStart('one')
+  assert.equal(await workerFor(['one']), 'local/a')
+  advance(50)
+  await host.manualStart('two')
+  assert.equal(await workerFor(['one','two']), 'local/z')
+  assert.equal(requests.length, 0)
+  assert.doesNotMatch(JSON.stringify(host.store.data.learning), /Acme|Export|Pricing|Doing work/)
+  assert.equal(await workerFor(['one'], ['local/a']), 'local/a')
+  sessions[1].projectId = 'another'
+  assert.equal(await workerFor(['one','two']), 'local/a')
+  workers[1].busy++
+  assert.equal(await workerFor(['one']), 'local/a')
+  workers[1].busy--
+  workers[1].windows[0].usedPercent++
+  assert.equal(await workerFor(['one']), 'local/a')
+  workers[1].windows[0].usedPercent--
+  workers[1].scope = 'changed'
+  assert.equal(await workerFor(['one']), 'local/a')
+  workers[1].scope = 'scope-z'
+  await change({op:'learn',enabled:false})
+  assert.equal(await workerFor(['one']), 'local/a')
+})
+
+test('a familiar calendar is prefilled only for a connected schedule, with no guests or changes', async t => {
+  const {snapshot,requests} = await setup(t)
+  const view = await snapshot()
+  const usual = {minutes:45, calendar:'google'}
+  view.memory.defaultMeeting = usual
+  view.calendars = [{id:'google',connected:true,configured:true}]
+  const client = new T.GeniClient(async q => q.op === 'snapshot' ? {op:'snapshot',data:view} : {op:'history',data:[]})
+  t.after(()=>client.dispose())
+  await client.refresh()
+  client.mode('meeting')
+  client.run('/schedule Review')
+  assert.deepEqual(client.page.draft, {...T.meetingDraft(view.now,true,'Review'), ...usual})
+  client.back()
+  view.calendars[0].connected = false
+  client.run('/schedule Offline')
+  assert.equal(client.page.draft.calendar,'local')
+  assert.equal(client.page.draft.minutes,45)
+  client.back()
+  view.memory.enabled = false
+  client.run('/schedule Unlearned')
+  assert.equal(client.page.draft.minutes,30)
+  assert.equal(requests.length,0)
+})
+
+test('only direct repeated corrections adjust answer style, and a contrary instruction retires the default', async t => {
+  const { ask, requests, snapshot, host, change } = await setup(t)
+  const prompt = text => ask({text})
+  await prompt('Make it shorter')
+  await prompt('The agent said “make it shorter”')
+  assert.equal((await snapshot()).memory.style, undefined)
+  await prompt('Shorter, please.')
+  const view = await snapshot()
+  assert.deepEqual(view.memory.style.agents, ['Use brief answers.'])
+  assert.doesNotMatch(JSON.stringify(host.store.data.learning), /shorter|The agent said/i)
+  await prompt('What do I need to prioritize?')
+  assert.match(requests.at(-1).user, /Use brief answers/)
+  await ask({mode:'meeting', text:'Draft an agenda'})
+  assert.doesNotMatch(requests.at(-1).user, /Use brief answers/)
+  await prompt('Please give me more detail.')
+  assert.equal((await snapshot()).memory.style, undefined)
+  await prompt('More details')
+  const detail = await snapshot()
+  assert.deepEqual(detail.memory.style.agents, ['Give more detail in explanations.'])
+  const style = detail.memory.habits.find(h => h.title.includes('Answer length'))
+  await change({op:'mute-habit', id:style.id, muted:true})
+  assert.equal((await snapshot()).memory.style, undefined)
+})
+
+test('repeated dismissals slow paid background checks while local decisions remain immediate', async t => {
+  const { ai, requests, host, sessions, snapshot, change, advance } = await setup(t, {currentCall: () => undefined})
+  ai.provider.stream = async (input, options) => {
+    requests.push(input)
+    options.onDelta(JSON.stringify({ title:'Review the plan', reason:'A dependency needs review.', sources:[1] }))
+  }
+  await change({op:'proactive', enabled:true})
+  for (let i=0; i<3; i++) {
+    sessions[0].title = 'Plan revision ' + i
+    await host.tick()
+    await new Promise(resolve=>setImmediate(resolve))
+    const tip = (await snapshot()).insights.find(i=>i.kind==='suggestion')
+    await change({op:'dismiss',id:tip.id})
+    await change({op:'dismiss',id:tip.id})
+    advance(11 * 60000)
+  }
+  sessions[0].requests = [{kind:'question',id:'1',text:'What is the deadline?'}]
+  await host.tick()
+  const view = await snapshot()
+  assert.ok(view.memory.quietSuggestions)
+  assert.equal(view.memory.habits.find(h=>h.title==='AI suggestions').count,3)
+  assert.ok(view.insights.some(i=>i.kind==='waiting'))
+  assert.equal(requests.length,3)
+  advance(50 * 60000)
+  await host.tick()
+  assert.equal(requests.length,4)
+  await change({op:'reset-memory'})
+  assert.equal((await snapshot()).memory.quietSuggestions,undefined)
+})
+
+test('repeated reports for different named projects become one optional skill with no remembered project names', async t => {
+  const { host, snapshot, grant, ask, advance, change, requests, changes } = await setup(t)
+  const draft = async () => (await snapshot('phone')).memory.habits.find(h => h.action?.kind === 'skill')
+  await grant()
+  await ask({ text: 'List open decisions for "North"' })
+  await ask({ text: 'List open decisions for “West”.' }, 'phone')
+  assert.equal(await draft(), undefined)
+  advance(86_400_000)
+  await ask({ text: "List open decisions for 'East'" })
+  const habit = await draft()
+  assert.equal(habit.action.name, 'List open decisions')
+  assert.equal(habit.action.instructions, 'List open decisions for {input}')
+  assert.doesNotMatch(JSON.stringify([habit, host.store.data.learning]), /North|West|East/)
+  assert.equal((await snapshot()).skills.length, 0)
+  assert.equal(requests.length, 3)
+  assert.deepEqual(changes, [])
+  const { id } = await change({ op: 'save-skill', key: 'open-items', name: habit.action.name, instructions: habit.action.instructions })
+  assert.equal(await draft(), undefined)
+  await assert.rejects(ask({text: '/open-items', skill: id}), /missing detail/)
+  await ask({text: '/open-items South', skill: id})
+  assert.match(requests.at(-1).user, /List open decisions for South/)
+  assert.deepEqual(changes, [])
+})
+
+test('requests with multiple variables, private content, or changes never form an inferred template', async t => {
+  const {snapshot, ask, advance} = await setup(t)
+  for (const name of ['A1', 'B2', 'C3']) {
+    for (const text of ['List decisions for "X" and "'+name+'"', 'Check progress for "me@'+name+'"', 'Please delete the project "'+name+'"'])
+      await ask({text})
+    advance(86_400_000)
+  }
+  assert.equal((await snapshot()).memory.habits.length, 0)
+})
+
+test('feedback after two separate uses adapts that skill only, can be ignored and clears on edit', async t => {
+  const {ask, change, snapshot, grant, requests, host} = await setup(t)
+  await grant()
+  const skill = {op:'save-skill', name:'Daily priorities', key:'priorities', instructions:'Which items need my attention?'}
+  const {id} = await change(skill)
+  const {id: other} = await change({...skill, name:'Other report', key:'another', instructions:'How is today going?'})
+  const run = peer => ask({text:'/priorities', skill:id},peer)
+  const short = () => assert.match(requests.at(-1).user, /Use brief answers/)
+  const normal = () => assert.doesNotMatch(requests.at(-1).user, /Use brief answers/)
+  await run()
+  await ask({text:'Shorter please'})
+  await ask({text:'Too long'})
+  await run('phone')
+  normal()
+  await ask({text:'Keep it short'}, 'phone')
+  const view = await snapshot()
+  assert.equal(view.memory.style, undefined)
+  const habit = view.memory.habits.find(item => item.title.includes('/priorities') && item.title.includes('Answer length'))
+  assert.equal(habit.count, 2)
+  await run()
+  short()
+  await ask({text:'What is new today?'})
+  normal()
+  await ask({text:'/another', skill:other})
+  normal()
+  await ask({text:'/priorities', skill:id, mode:'meeting'})
+  normal()
+  await change({op:'mute-habit',id:habit.id,muted:true})
+  await run()
+  normal()
+  await change({op:'mute-habit',id:habit.id,muted:false})
+  await run()
+  short()
+  await ask({text:'More detail'})
+  await run()
+  normal()
+  await change({...skill, id, version: 1, instructions:'What can I delegate?'})
+  assert.equal(Object.values(host.store.data.learning).some(m => m.rows.some(r => r.skill === id)), false)
+  await run()
+  normal()
+})

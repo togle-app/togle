@@ -1,3 +1,4 @@
+import { profileAgent } from '@shared/agent-account'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { approvalConfirmation, approvalTitle, canReviewApproval, connectorTitle, type ApprovalChoice } from '@shared/remote-approval'
@@ -85,6 +86,13 @@ let listScroll = 0
 // What was asked for from outside (a notice, the to-do list) is taken once: Agents drawn again later does not go back to it.
 let focusTaken = 0
 let sessionTaken = 0
+let cardTaken = 0
+export type TaskDestination = {
+  view: 'cards' | 'session' | 'list'
+  request?: string
+  handoff?: { command: string; folder: string; held?: string }
+}
+export type TaskFocus = { key: string; seq: number; destination?: TaskDestination }
 // What the screen read last, for when it is opened again (see kept.tsx): the list of tasks, the agents, and the view tasks open in.
 const KEPT_TASKS = TASKS_LISTED
 const KEPT_STATUS = AGENTS_FOUND
@@ -550,7 +558,7 @@ function Counts({ counts }: { counts: Counted }) {
 }
 
 /** `focus`: a task to show, asked for from outside (a notice, the to-do list); a new `seq` asks again. */
-export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: string; seq: number }; resultKeys?: string[]; closeResults?: () => void }) {
+export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; resultKeys?: string[]; closeResults?: () => void }) {
   // Opened again, the screen starts from what it read last (see kept.tsx), and reads again behind it.
   const [tasks, setTasks] = useState<TaskView[]>(() => keptAnswer<TaskView[]>(KEPT_TASKS) ?? [])
   const [status, setStatus] = useState<RunnerStatus[]>(() => keptAnswer<RunnerStatus[]>(KEPT_STATUS) ?? [])
@@ -697,10 +705,27 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
 
   // Opened on a task from outside: it is the one shown.
   useEffect(() => {
-    if (!focus?.key || focus.seq === focusTaken) return
+    if (!focus || focus.seq === focusTaken) return
     focusTaken = focus.seq
+    if (focus.destination?.view === 'list') { setSelected(undefined); return }
+    if (!focus.key) return
     selectTask(focus.key)
-  }, [focus?.key, focus?.seq, selectTask])
+    if (focus.destination?.handoff) setHandedBack({ key: focus.key, ...focus.destination.handoff })
+  }, [focus, selectTask])
+
+  useEffect(() => {
+    const request = focus?.destination?.request
+    if (!request || focus.seq === cardTaken || selected !== focus.key || !listed?.pending.some(q => q.id === request)) return
+    const frame = requestAnimationFrame(() => {
+      const card = [...document.querySelectorAll<HTMLElement>('[data-task-request]')].find(el => el.dataset.taskRequest === request)
+      if (card) {
+        cardTaken = focus.seq
+        card.scrollIntoView({ block: 'nearest' })
+        card.focus({ preventScroll: true })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focus, selected, listed])
 
   /** Does something for the person, and shows what went wrong in plain words. */
   const act = useCallback(
@@ -724,11 +749,15 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
     const task = tasks.find((item) => item.key === focus.key)
     if (!task) return
     sessionTaken = focus.seq
-    if (task.mine && task.screen && task.waitingFor && !task.pending.length) {
+    if (focus.destination?.view === 'cards') {
+      if (views.of(task.key) !== 'cards') views.pick(task.key, 'cards')
+      return
+    }
+    if (task.mine && task.screen && (focus.destination?.view === 'session' || task.waitingFor && !task.pending.length)) {
       if (views.of(task.key) !== 'session') views.pick(task.key, 'session')
       if (!task.terminal) void act(() => api.openRunnerTask(task.key))
     }
-  }, [focus?.key, focus?.seq, tasks, views, act])
+  }, [focus, tasks, views, act])
 
   const installed = status.filter((s) => s.installed)
   const visibility = arrangement.visibility ?? {}
@@ -1115,6 +1144,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
         {remoteSelected ? (
           <RemotePanel
             key={selected}
+            focus={focus}
             device={remoteSelected.device}
             task={remoteSelected.task}
             now={now}
@@ -1143,7 +1173,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: { key: stri
               let failed: string | null = null
               await act(async () => {
                 try {
-                  if (!detail.task.mine && detail.task.runner === 'codex') await api.openRunnerTask(detail.task.key)
+                  if (!detail.task.mine && profileAgent(detail.task.runner) === 'codex') await api.openRunnerTask(detail.task.key)
                   await api.sendToRunnerTask(detail.task.key, text)
                 } catch (caught) { failed = errorText(caught); throw caught }
               })
@@ -1222,7 +1252,7 @@ function NoAgents() {
 }
 
 /** A session that runs in its own terminal, which Take over can move into Togle: Claude Code's only. */
-const takesOver = (task: TaskView): boolean => !task.mine && !!task.pid && task.runner === 'claude'
+const takesOver = (task: TaskView): boolean => !task.mine && !!task.pid && profileAgent(task.runner) === 'claude'
 
 interface RowProps {
   task: TaskView | RemoteTask
@@ -1323,10 +1353,16 @@ function TaskRow({ task, online = true, now, old, selected, withFolder, dragging
  */
 function HandedBack({ command, folder, held }: { command: string; folder: string; held?: string }) {
   const [copied, setCopied] = useState(false)
+  const windowsProfile = command.startsWith('& { $previous = $env:')
+  const profile = windowsProfile || command.startsWith('env -u ')
   return (
     <div className="task-banner handed-back" role="note">
       <span>
-        To open it in your terminal, run <code>{command}</code> in <code>{folder}</code>.
+        {profile ? <>
+          Copy the command and run it in {windowsProfile ? 'PowerShell' : 'your terminal'} in <code>{folder}</code>.
+          It uses this agent profile and temporarily clears provider overrides.
+          <details><summary>View command</summary><code>{command}</code></details>
+        </> : <>To open it in your terminal, run <code>{command}</code> in <code>{folder}</code>.</>}
         {held && <> What you sent and was waiting did not go in: <q className="held-back">{held}</q></>}
       </span>
       <button className="small" onClick={() => void navigator.clipboard.writeText(command).then(() => setCopied(true), () => undefined)}>
@@ -1782,7 +1818,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // Claude Code and Hermes take words while they work (Claude Code's own queue holds them and takes them in as it goes, Hermes puts them in the
   // turn at its next tool, as for words typed on their screens): they go in at once. Only something that waits on the screen holds them, since
   // they would answer it.
-  const takesWhileWorking = (task.runner === 'claude' || task.runner === 'hermes') && task.state === 'working' && !task.waitingFor && task.pending.length === 0
+  const takesWhileWorking = (profileAgent(task.runner) === 'claude' || task.runner === 'hermes') && task.state === 'working' && !task.waitingFor && task.pending.length === 0
   const holdsReply = !!task.screen && task.runner !== 'codex' && !takesWhileWorking && (task.state === 'working' || task.state === 'waiting' || !!task.waitingFor) && !task.pending.some((request) => request.kind === 'question')
   const replyHint = holdsReply ? `Reply: it goes in when ${agentOf(task)} finishes` : 'Reply, or hold ' + talkKey + ' and talk'
   // What waits to go in, and why it has not: it goes in by itself when the turn ends, unless the task stopped or it did not go in (`held`, above).
@@ -1793,7 +1829,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // What is in the agent's own queue (Claude Code's) can be taken back to change: all of it comes back to the box, as the Up arrow brings it back to
   // the prompt on its screen. What Togle holds has its own Edit and cross, a message at a time.
   // (Not while it waits on its screen for a question or a permission: the arrow would move that choice.)
-  const canTakeBack = task.mine && task.runner === 'claude' && !!task.screen && inQueue.length > 0 && task.state !== 'waiting' && !task.waitingFor && task.pending.length === 0
+  const canTakeBack = task.mine && profileAgent(task.runner) === 'claude' && !!task.screen && inQueue.length > 0 && task.state !== 'waiting' && !task.waitingFor && task.pending.length === 0
   const takeBack = async (): Promise<void> => {
     const words = await onTakeBack()
     if (!words.length) return
@@ -1994,6 +2030,9 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
         </span>
       </div>
 
+      {task.accountChanged && <div className="task-banner" role="note">
+        <span>Check the original sign-in for {task.agent || task.runner}. Togle paused message delivery to this session.</span>
+      </div>}
       {task.mine && task.signedOut && <SignedOut task={task} />}
 
       {handedBack && !task.terminal && <HandedBack command={handedBack.command} folder={handedBack.folder} held={handedBack.held} />}
@@ -2284,7 +2323,7 @@ function TaskSessionControls({ task, blocked, onYolo, terminal, onView }: {
 }) {
   const mode = task.yolo
   const local = 'runner' in task
-  const known = local ? task.runner === 'claude' || task.runner === 'codex' : task.agent === 'Claude Code' || task.agent === 'Codex'
+  const known = local ? profileAgent(task.runner) === 'claude' || profileAgent(task.runner) === 'codex' : task.agent === 'Claude Code' || task.agent === 'Codex'
   const version = mode && ('version' in mode ? mode.version : mode.token)
   const reason = version ? undefined : mode || (!local && task.mine && task.remoteTerminal !== true)
     ? 'This device needs Terminal access to change YOLO.'
@@ -2519,7 +2558,7 @@ function ReplyQueue({ replies, waiting, problem }: { replies: QueuedRemoteReply[
 }
 
 /** A shared task, its current request, and the actions the host offers. */
-function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued, confirmation, act }: { device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; confirmation?: RemoteReplyConfirmation; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
+function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu, queued, confirmation, act }: { focus?: TaskFocus; device: DeviceTasks; task: RemoteTask; now: number; connected: boolean; onBack: () => void; sessionMenu: ReactNode; queued: QueuedRemoteReply[] | null; confirmation?: RemoteReplyConfirmation; act: (remote: RemoteAct) => Promise<RemoteReplyResult | undefined> }) {
   const inFlight = useRef(false)
   const key = remoteKey(device.device, task.key)
   const [busy, setBusy] = useKeptState<RemoteControl | null>(`busy:${key}`, null)
@@ -2554,6 +2593,12 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
   const terminalGuard = task.setup ? undefined : task.agent === 'Claude Code' ? 'claude'
     : task.agent === 'Codex' || task.agent === 'Hermes' ? task.agent.toLowerCase() : undefined
   const [view, setView] = useKeptState<'chat' | 'terminal'>(`remote-view:${device.device}:${task.key}`, 'chat')
+  useEffect(() => {
+    if (focus?.key !== key || focus.seq === sessionTaken || !focus.destination) return
+    sessionTaken = focus.seq
+    if (focus.destination.view === 'cards') setView('chat')
+    if (focus.destination.view === 'session' && reachable && canUseTerminal) setView('terminal')
+  }, [focus, key, reachable, canUseTerminal, setView])
   const showTerminal = canUseTerminal && view === 'terminal'
   const openedTerminal = useRef(false)
   openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
@@ -2670,7 +2715,8 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
     if ((!canSend && !canQueue) || (!text && !files.length) || savingQueue.current) return
     const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
     const at = Date.now()
-    const action: RemoteSend = { what: 'send-message', task: task.key, id, createdAt: at, text, ...(quoted ? { quote: quoted } : {}) }
+    const action: RemoteSend = { what: 'send-message', task: task.key, id, createdAt: at, text,
+      ...(task.origin ? { ifLogin: task.origin } : {}), ...(quoted ? { quote: quoted } : {}) }
     if (!canSend) {
       savingQueue.current = true
       setQueueing(true)
@@ -2785,6 +2831,7 @@ function RemotePanel({ device, task, now, connected, onBack, sessionMenu, queued
           busy={!!busy} ready={reachable} cancel={() => setReviewToken(undefined)} />
       </form>}
       {!terminalHistory && task.terminal && <div className="task-banner" role="note"><span>This task runs in a terminal on {device.name}. It is watched from here and answered only there.</span></div>}
+      {task.accountChanged && <div className="task-banner" role="note"><span>Check the original sign-in for {task.agent} on {device.name}.</span></div>}
       {!terminalHistory && !task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
       {reachable && task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
         <div className="task-banner" role="status">

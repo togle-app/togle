@@ -271,6 +271,12 @@ function core() {
         return reply({ codexHome: 'fake', platformFamily: 'windows', platformOs: 'windows', userAgent: 'fake' })
       case 'initialized':
         return undefined
+      case 'account/read': {
+        const workspace = process.env.FAKE_PROFILE
+        if (!workspace) return fail('unknown method account/read')
+        if (process.env.CODEX_HOME !== process.env.FAKE_HOME) return fail('wrong profile directory')
+        return reply({account:{type:'chatgpt', accountId: workspace, userId:'profile-test'}})
+      }
       case 'thread/start': {
         const thread = { id: `01a1d400-0000-7000-8000-${String(nextThread++).padStart(12, '0')}`, cwd: params.cwd, status: { type: 'idle' }, updatedAt: Math.floor(Date.now() / 1000), policy: { approvalPolicy: params.approvalPolicy ?? null, sandbox: params.sandbox ?? null }, subscribers: new Set([conn]), pending: new Map(), persisted: false }
         threads.set(thread.id, thread)

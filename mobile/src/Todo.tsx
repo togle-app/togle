@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,12 +25,16 @@ function isItem(value: unknown): value is Item {
   return typeof item.id === 'string' && typeof item.title === 'string' && typeof item.done === 'boolean';
 }
 
+export type TodoActions = { add(title: string): boolean };
+
 export function Todo({
+  actions,
   userId,
   waiting,
   onOpen,
 }: {
   userId: string;
+  actions?: React.Ref<TodoActions>;
   waiting: WaitingQuestion[];
   onOpen(host: Device, task: Task): void;
 }) {
@@ -109,12 +113,20 @@ export function Todo({
     }
   }
 
-  function add() {
-    const title = draftText.current.trim();
-    if (!latest.current || !title) return;
+  function addTitle(value: string) {
+    const title = value.trim();
+    if (!latest.current || !title) return false;
     const id =
       Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     change(list => [{ id, title, done: false }, ...list]);
+    return true;
+  }
+
+  // A reviewed Geni finding uses this same list and serialized phone writer.
+  useImperativeHandle(actions, () => ({ add: addTitle }));
+
+  function add() {
+    if (!addTitle(draftText.current)) return;
     draftText.current = '';
     setDraft('');
     Keyboard.dismiss();

@@ -1,9 +1,12 @@
+import { RunnerSignins, type SessionAccounts } from './signins'
+import { isProfile, profileAgent, changedLogin } from '@shared/agent-account'
 // Every coding agent's tasks as one list for the window, and what the person can do with them. The agents' own
 // backends (codex.ts, claude.ts) know how to talk to their agent; this joins them: the tasks they keep on this computer,
 // the ones Togle runs (with what happened in each, so the window can show it), and the actions on a task by its key.
 import { promises as fs } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
+import { GENI_YOLO_MS } from '@shared/geni'
 import { chatReply } from '@shared/chat'
 import type { AgentSetupIssue } from '@shared/runner'
 import { agentQueueWords, canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
@@ -55,6 +58,7 @@ export interface FreshStore {
 
 export interface HubOptions {
   backends: Backend[]
+  accounts?: SessionAccounts
   limitsChanged?: (runner: string, windows: UsageWindow[]) => void
   /** Something the window shows has changed. Called at most about every 100 ms. */
   changed: () => void
@@ -82,6 +86,7 @@ interface Owned {
   key: string
   handle: TaskHandle
   log: LogEntry[]
+  initial?: LogEntry
   /** Commands in progress. */
   running: number
   updatedAt: number
@@ -158,9 +163,12 @@ const rank = (task: TaskView): number => (task.state === 'waiting' ? 0 : task.st
 const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updatedAt - a.updatedAt
 
 export class RunnerHub {
+  private readonly signins: RunnerSignins
   private folderReview?: { task?: TaskHandle; started?: Promise<TaskView> }
   private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, Reading<RunnerUsage>>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
+  private readonly measuredLimits = new WeakMap<Backend, number>()
+  private readonly leases = new Map<string, { id: string; version: string; timer: NodeJS.Timeout }>()
   private readonly checkingLimits = new WeakSet<Backend>()
   private readonly limitTimer?: NodeJS.Timeout
   private readonly owned = new Map<string, Owned>()
@@ -184,6 +192,16 @@ export class RunnerHub {
   private listGeneration = 0
 
   constructor(private readonly options: HubOptions) {
+    this.signins = new RunnerSignins(backend => {
+      const previous = this.limitReadings.has(backend)
+      this.limitReadings.delete(backend)
+      this.measuredLimits.delete(backend)
+      this.usageReadings.delete(backend)
+      if (previous) this.options.limitsChanged?.(backend.runner, [])
+      for (const owned of this.owned.values()) if (owned.handle.runner === backend.runner &&
+        this.signins.status(owned.key, backend).accountChanged) this.endLease(owned.key)
+      this.fresh()
+    }, options.accounts)
     this.cacheMs = options.cacheMs ?? 4_000
     if (options.limitsChanged) {
       void this.refreshLimits()
@@ -199,9 +217,34 @@ export class RunnerHub {
    */
   async status(): Promise<RunnerStatus[]> {
     const found = this.found
-    if (!found) return this.lookForAgents()
-    if (Date.now() - found.at >= (this.options.statusMs ?? 20_000)) void this.lookForAgents().catch(() => undefined)
-    return found.status
+    const rows = found?.status ?? await this.lookForAgents()
+    if (found && Date.now() - found.at >= (this.options.statusMs ?? 20_000)) void this.lookForAgents().catch(() => undefined)
+    return rows.map(row => {
+      const backend = this.options.backends.find(b => b.runner === row.runner)
+      const login = backend && this.signins.login(backend)
+      return login ? { ...row, login } : row
+    })
+  }
+
+  currentLogin(runner: string) {
+    const backend = this.options.backends.find(b => b.runner === runner)
+    return backend && this.signins.login(backend)
+  }
+
+  async readAccount(runner: string, fresh = false) {
+    return this.signins.read(this.backend(runner), fresh)
+  }
+
+  async checkSessionAccount(key: string, expected?: string): Promise<void> {
+    const owned = this.owned.get(key)
+    const backend = this.backend(owned?.handle.runner ?? key.split(':')[0])
+    const origin = this.signins.origin(key)
+    if (expected && origin && expected !== origin) throw new Error(changedLogin)
+    if (expected || origin) await this.signins.check(backend, origin ?? expected, owned?.handle.folder)
+  }
+
+  private accountStatus(key: string, runner: string) {
+    return this.signins.status(key, this.options.backends.find(b => b.runner === runner))
   }
 
   /** One look at a time. A look begun before the agents Togle works with changed does not keep what it found. */
@@ -212,7 +255,7 @@ export class RunnerHub {
       Promise.all(
         this.options.backends.map(async (backend): Promise<RunnerStatus> => {
           const detected: Detected = await backend.detect().catch(() => ({ installed: false }))
-          return { runner: backend.runner, name: this.nameOf(backend.runner), installed: detected.installed, ...(detected.version ? { version: detected.version } : {}), ...(backend.runner in KNOWN_AGENTS ? {} : { added: true }) }
+          return { runner: backend.runner, name: this.nameOf(backend.runner), installed: detected.installed, ...(detected.version ? { version: detected.version } : {}), ...(isProfile(backend.runner) ? { profile: backend.profile } : backend.runner in KNOWN_AGENTS ? {} : { added: true }) }
         })
       )
     const promise = (async (): Promise<RunnerStatus[]> => {
@@ -269,6 +312,11 @@ export class RunnerHub {
     return backend && this.limitReadings.get(backend) || []
   }
 
+  limitsAt(runner: string): number | undefined {
+    const backend = this.options.backends.find(agent => agent.runner === runner)
+    return backend && this.measuredLimits.get(backend)
+  }
+
   private async refreshLimits(): Promise<void> {
     if (this.disposed || !this.options.backends.some(agent => agent.limits)) return
     const installed = await this.lookForAgents().catch(() => [])
@@ -278,8 +326,11 @@ export class RunnerHub {
       if (!backend?.limits || this.checkingLimits.has(backend)) return
       this.checkingLimits.add(backend)
       try {
+        const identity = backend.account && await this.signins.read(backend)
         const windows = await backend.limits()
+        if (identity && this.signins.login(backend)?.tag !== identity.tag) return
         if (this.disposed || !this.options.backends.includes(backend)) return
+        if (windows.length) this.measuredLimits.set(backend, Date.now())
         if (JSON.stringify(windows) === JSON.stringify(this.limitReadings.get(backend))) return
         this.limitReadings.set(backend, windows)
         this.options.limitsChanged?.(agent.runner, windows)
@@ -288,18 +339,18 @@ export class RunnerHub {
     }))
   }
 
-  async list(view?: 'managed'): Promise<TaskView[]> {
+  async list(view?: 'managed' | 'geni'): Promise<TaskView[]> {
     if (view === 'managed') {
       const managed = [...this.owned.values()]
       // The host already knows where these sessions run. Only a missing folder needs the agent's saved listing.
       if (managed.every(task => task.handle.folder)) return managed.map(task => this.viewOfOwned(task, undefined)).sort(order)
     }
-    const tasks = this.viewsOf(await this.infos())
+    const tasks = this.viewsOf(await this.infos(), view === 'geni')
     return view === 'managed' ? tasks.filter(task => task.mine) : tasks
   }
 
   /** The tasks as the window shows them: what the agents list, with the tasks Togle runs over them. */
-  private viewsOf(infos: TaskInfo[]): TaskView[] {
+  private viewsOf(infos: TaskInfo[], passive = false): TaskView[] {
     const views = new Map<string, TaskView>()
     for (const info of infos) views.set(keyOf(info.runner, info.id), this.viewOfInfo(info))
     for (const owned of this.owned.values()) views.set(owned.key, this.viewOfOwned(owned, views.get(owned.key)))
@@ -324,7 +375,7 @@ export class RunnerHub {
         const subject = subjects.of(view.key, place)
         if (subject) view.subject = subject
       }
-      subjects.notice(sorting)
+      if (!passive) subjects.notice(sorting)
     }
     return listed.sort(order)
   }
@@ -370,6 +421,13 @@ export class RunnerHub {
     this.agentsChanged()
     this.fresh()
     if (restore) void this.restoreOf(backend)
+    if (backend.account && this.options.limitsChanged) void this.refreshLimits()
+  }
+
+  canRemoveProfile(id: string): boolean {
+    return !this.folderReview && ![...this.resuming.keys(), ...this.terminalLeases.keys()].some(key => key.startsWith(id + ':')) &&
+      [...this.owned.values()].every(({ handle, running, held }) => handle.runner !== id ||
+        handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
 
   /**
@@ -383,7 +441,7 @@ export class RunnerHub {
     const [backend] = this.options.backends.splice(at, 1)
     this.agentsChanged()
     for (const [key, owned] of [...this.owned]) {
-      if (owned.handle.runner !== runner || !(runner in KNOWN_AGENTS)) continue
+      if (owned.handle.runner !== runner || !(profileAgent(runner) in KNOWN_AGENTS)) continue
       this.owned.delete(key)
       owned.off()
       await owned.handle.close().catch(() => undefined)
@@ -397,10 +455,36 @@ export class RunnerHub {
    * picked, so the list read last serves here however old it is: the agents are not asked again (which can take seconds) for
    * a log Togle has.
    */
+  /** Synchronous snapshot at a reviewed action's last permission check. */
+  managedView(key: string): TaskView | undefined {
+    const owned = this.owned.get(key)
+    if (!owned) return
+    const info = this.cache?.infos.find(row => keyOf(row.runner, row.id) === key)
+    const view = this.viewOfOwned(owned, info && this.viewOfInfo(info))
+    return { ...view, agent: this.nameOf(view.runner), outsideProject: this.outsideProject(view.folder) }
+  }
+
+  /** A duplicate needs a single known opening instruction. A restored session,
+   * a queued follow-up or a partially observed conversation is inconclusive. */
+  workIdentity(key: string): { instruction: string; progress: boolean } | undefined {
+    const owned = this.owned.get(key)
+    if (!owned?.initial || owned.held?.length || owned.initial !== owned.log[0] ||
+        owned.log.some(row => row.kind === 'you' && row !== owned.initial)) return
+    const words = owned.initial.text.trim()
+    if (words.length < 24 || words.startsWith('/') || owned.handle.terminal && !owned.handle.screen) return
+    return { instruction: createHash('sha256').update(words).digest('hex'),
+      progress: owned.log.some(row => row.kind === 'agent' || row.kind === 'files' || row.kind === 'command' && row.status !== 'running') }
+  }
+
+  /** Snapshot only. Reading status must never send a turn or start a title/sort job. */
+  activity(key: string): readonly LogEntry[] {
+    return this.owned.get(key)?.log ?? []
+  }
+
   async detail(key: string, view?: 'report'): Promise<TaskDetail> {
     const owned = this.owned.get(key)
     if (view === 'report' && owned?.handle.folder) return { task: this.viewOfOwned(owned, undefined), log: [...owned.log] }
-    const task = this.viewsOf(this.cache?.infos ?? (await this.infos())).find((view) => view.key === key)
+    const task = this.viewsOf(this.cache?.infos ?? (await this.infos()), view === 'report').find((view) => view.key === key)
     if (!task) throw new Error('That task is gone.')
     return { task, log: [...(this.owned.get(key)?.log ?? [])] }
   }
@@ -418,9 +502,13 @@ export class RunnerHub {
     // task started here asks before every command and every edit.
     // A task asks every time unless its agent's screen follows the person's own settings; a request can only make it stricter.
     checkAccess?.()
+    const login = backend.account || request.expectedLogin !== undefined ?
+      await this.signins.check(backend, request.expectedLogin, request.folder) : undefined
+    checkAccess?.()
     const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens,
       ...(checkAccess ? { checkAccess } : {}), ...(review ? { review } : {}) })
     const owned = await this.adopt(handle, prompt)
+    this.signins.bind(owned.key, login)
     this.options.titles?.set(owned.key, title)
     this.fresh()
     const view = this.viewOfOwned(owned, undefined)
@@ -429,7 +517,7 @@ export class RunnerHub {
   }
 
   async reviewClaudeFolder(request: StartRequest, output?: Parameters<NonNullable<Backend['reviewFolder']>>[1]): Promise<string> {
-    if (request.runner !== 'claude' || !this.backend('claude').reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
+    if (profileAgent(request.runner) !== 'claude' || !this.backend(request.runner).reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
     const pending: NonNullable<RunnerHub['folderReview']> = {}
     let opened!: (key: string) => void
     let failed!: (error: unknown) => void
@@ -464,8 +552,9 @@ export class RunnerHub {
     await task?.close()
   }
 
-  async reviewRemoteClaudeFolder(folder: string, checkAccess: () => void): Promise<HostedTerminal> {
-    const backend = this.backend('claude')
+  async reviewRemoteClaudeFolder(folder: string, checkAccess: () => void, runner = 'claude'): Promise<HostedTerminal> {
+    if (profileAgent(runner) !== 'claude') throw new Error('Choose a Claude profile.')
+    const backend = this.backend(runner)
     if (!backend.reviewFolder || this.disposed) throw new Error('The folder review is unavailable.')
     const task = await backend.reviewFolder(folder, undefined, checkAccess)
     const terminal = task.terminal
@@ -509,8 +598,10 @@ export class RunnerHub {
     const info = (await this.infos()).find((task) => keyOf(task.runner, task.id) === key)
     if (!info) throw new Error('That task is gone.')
     const backend = this.backend(info.runner)
+    const login = backend.account && await this.signins.check(backend, this.signins.origin(key), info.folder)
     const handle = await backend.resume(info.id, backend.screens ? { folder: info.folder, ...(info.job ? { job: info.job } : {}), ...(flags.length ? { flags } : {}) } : { asks: true, folder: info.folder })
     const owned = await this.adopt(handle)
+    this.signins.bind(owned.key, login)
     this.fresh()
     return this.viewOfOwned(owned, this.viewOfInfo(info))
   }
@@ -525,7 +616,7 @@ export class RunnerHub {
     if (!screen) throw new Error('Only a task that is the agent’s own screen can be handed back.')
     owned.handle.setYolo?.()
     this.terminalLeases.delete(key)
-    const command = screen.line
+    const command = this.backend(owned.handle.runner).profileCommand?.(screen.line) ?? screen.line
     const folder = owned.handle.folder
     await screen.hide()
     // The screen is the person's now: what waited to go in from Chat does not go in behind them. Its words come back to them.
@@ -550,8 +641,9 @@ export class RunnerHub {
     const info = (await this.infos()).find((task) => keyOf(task.runner, task.id) === key)
     if (!info) throw new Error('That task is gone.')
     if (this.owned.has(key) || !info.pid) return this.open(key)
-    if (info.runner !== 'claude') throw new Error(`${this.nameOf(info.runner)} tasks cannot be taken over.`)
+    if (profileAgent(info.runner) !== 'claude') throw new Error(`${this.nameOf(info.runner)} tasks cannot be taken over.`)
     // Before anything is ended: a program the person is using is not ended for a screen that cannot open.
+    await this.checkSessionAccount(key)
     const problem = await this.backend(info.runner).screenProblem?.(info.id)
     if (problem) throw new Error(problem)
     const program = (await listProcesses()).find((proc) => proc.pid === info.pid)
@@ -583,8 +675,11 @@ export class RunnerHub {
     const takeOver = backend.takeOverSession
     if (!takeOver) throw new Error('This agent cannot be taken over from another device.')
     const resumed = (async () => {
+      const login = backend.account && await this.signins.check(backend, this.signins.origin(key) ?? task.origin, task.folder)
+      if (!allowed()) throw new Error('Sharing access changed.')
       const handle = await takeOver.call(backend, task, token, allowed, chatOnly)
       const owned = await this.adopt(handle)
+      this.signins.bind(owned.key, login)
       this.fresh()
       return this.viewOfOwned(owned, task)
     })()
@@ -613,8 +708,12 @@ export class RunnerHub {
     const owned = this.mine(key)
     const message = text.trim()
     if (!message) return
+    if (this.signins.origin(key)) {
+      await this.checkSessionAccount(key)
+      if (this.mine(key) !== owned) throw new Error(changedLogin)
+    }
     this.terminalLeases.delete(key)
-    const replies = owned.handle.runner === 'codex' ? codexQuestionReplies(message) : null
+    const replies = profileAgent(owned.handle.runner) === 'codex' ? codexQuestionReplies(message) : null
     const said = this.log(owned, 'you', replies ? replies.map(reply => withQuote(reply.question, reply.answer)).join('\n\n') : message)
     said.delivery = 'sent'
     this.touch(owned)
@@ -657,8 +756,19 @@ export class RunnerHub {
     this.holdMessage(owned, message)
   }
 
-  async sendFromPhone(key: string, text: string, quote?: string): Promise<PhoneDelivery> {
+  async sendFromPhone(key: string, text: string, quote?: string, expected?: string): Promise<PhoneDelivery> {
     const owned = this.mine(key)
+    if (expected) {
+      // A reviewed message to an older session can wait in the queue.
+      // Bind on the first write so it cannot follow another account later.
+      const origin = this.signins.origin(key)
+      if (origin && origin !== expected) throw new PhoneMessageNotDispatched(changedLogin)
+      if (!origin) {
+        const login = await this.signins.check(this.backend(owned.handle.runner), expected, owned.handle.folder)
+        if (this.mine(key) !== owned) throw new PhoneMessageNotDispatched(changedLogin)
+        this.signins.bind(key, login)
+      }
+    }
     if (this.terminalLeases.has(key)) throw new PhoneMessageNotDispatched('A desktop is using this terminal. Try again after it closes Terminal.')
     const words = text.trim()
     if (!words) throw new Error('Enter a message.')
@@ -792,7 +902,7 @@ export class RunnerHub {
       return
     }
     // A line that starts as a command of the agent's own is not typed on a screen: that is told before anything is stopped.
-    if (owned.handle.screen && owned.handle.runner !== 'codex') refuseCommand(message)
+    if (owned.handle.screen && profileAgent(owned.handle.runner) !== 'codex') refuseCommand(message)
     await this.stop(key)
     await this.untilStopped(owned)
     await this.send(key, message)
@@ -821,7 +931,7 @@ export class RunnerHub {
    */
   private takesNoWords(owned: Owned): boolean {
     const { handle } = owned
-    if (!handle.screen || handle.runner === 'codex') return false
+    if (!handle.screen || profileAgent(handle.runner) === 'codex') return false
     if (handle.takesWordsWhileWorking) return handle.state === 'waiting' || !!handle.waitingFor || handle.pending.length > 0
     return handle.state === 'working' || handle.state === 'waiting' || !!handle.waitingFor
   }
@@ -890,15 +1000,42 @@ export class RunnerHub {
     handle.answer(request.id, decision)
   }
 
-  setYolo(key: string, enabled: boolean, version: string, allowed: () => boolean = () => true): void {
+  private forgetLease(key: string): void {
+    const lease = this.leases.get(key)
+    if (lease) clearTimeout(lease.timer)
+    this.leases.delete(key)
+  }
+
+  /** Releasing an old grant must never revoke a newer manual choice. */
+  endLease(key: string, id?: string): void {
+    const lease = this.leases.get(key)
+    if (!lease || (id && lease.id !== id)) return
+    this.forgetLease(key)
+    const owned = this.owned.get(key)
+    if (owned && owned.handle.yolo?.version === lease.version) {
+      owned.handle.setYolo?.()
+      this.log(owned, 'note', 'Temporary YOLO mode ended.')
+    }
+    this.fresh()
+  }
+
+  setYolo(key: string, enabled: boolean, version: string, allowed: () => boolean = () => true, lease?: string): void {
     const owned = this.mine(key)
     const { handle } = owned
     const mode = handle.yolo
     if (this.disposed || !handle.setYolo || !mode || mode.version !== version || !allowed())
       throw new Error('The session’s YOLO setting changed or is unavailable. Check the session and try again.')
+    if (lease && !enabled) return this.endLease(key, lease)
     if (enabled === mode.enabled) return
-    handle.setYolo(enabled ? allowed : undefined)
-    this.log(owned, 'note', enabled ? 'YOLO mode is on.' : 'YOLO mode is off.')
+    this.forgetLease(key)
+    const until = Date.now() + GENI_YOLO_MS
+    handle.setYolo(enabled ? lease ? () => Date.now() < until && allowed() : allowed : undefined)
+    if (enabled && lease && handle.yolo?.enabled) {
+      const timer = setTimeout(() => this.endLease(key, lease), GENI_YOLO_MS)
+      timer.unref()
+      this.leases.set(key, { id: lease, version: handle.yolo.version, timer })
+    }
+    this.log(owned, 'note', enabled ? lease ? 'YOLO mode is on until the turn ends or 10 minutes pass.' : 'YOLO mode is on.' : 'YOLO mode is off.')
     this.fresh()
   }
 
@@ -911,7 +1048,7 @@ export class RunnerHub {
     const owned = this.mine(key)
     const { handle } = owned
     const request = handle.pending.find(item => item.codexInputId === inputId)
-    const choices = handle.runner === 'codex' && (!handle.terminal || handle.screen) && request ? phoneChoices(request) : undefined
+    const choices = profileAgent(handle.runner) === 'codex' && (!handle.terminal || handle.screen) && request ? phoneChoices(request) : undefined
     if (!request || !choices) throw new Error('That Codex question is no longer available.')
     if (!Number.isSafeInteger(choice) || choice < 0 || choice >= choices.length) throw new Error('Select one of the answers shown.')
     const answer = choices[choice]
@@ -946,6 +1083,18 @@ export class RunnerHub {
   }
 
   // A task that runs in a terminal of Togle's own: what it printed, and what the person types and how big it is shown.
+  /** A passive inspection does not subscribe to the terminal, acquire a
+   * lease, emit keystrokes or put its private screen in a model prompt. */
+  terminalSummary(key: string, cursor: number) {
+    const side = this.owned.get(key)?.handle.terminal
+    if (!side) return { available: false }
+    const { text, end } = side.read()
+    const from = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : 0
+    const count = Math.min(text.length, Math.max(0, end - from))
+    return { available: true, end, changed: count > 0, lines: count ? text.slice(-count).split('\n').length : 0,
+      truncated: from > end || end - from > text.length, interactiveOnly: true }
+  }
+
   terminalRead(key: string): { text: string; end: number } {
     const terminal = this.terminalOf(key)
     if (!this.terminalReaders.has(terminal)) this.terminalReaders.set(terminal, randomBytes(16).toString('base64url'))
@@ -1196,6 +1345,7 @@ export class RunnerHub {
     this.disposed = true
     await this.closeFolderReview().catch(() => undefined)
     clearInterval(this.limitTimer)
+    for (const key of this.leases.keys()) this.forgetLease(key)
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     const owned = [...this.owned.values()]
@@ -1302,6 +1452,7 @@ export class RunnerHub {
     // What the agent said while it started comes after the words it was given, though it is heard all at once below.
     if (first) {
       const message = this.log(owned, 'you', first)
+      owned.initial = message
       if (handle.runner === 'hermes') message.delivery = 'sent'
     }
     owned.off = handle.on((event) => {
@@ -1331,6 +1482,7 @@ export class RunnerHub {
     switch (event.type) {
       case 'state':
         if (event.state === 'working') owned.setup = undefined
+        else if (event.state !== 'waiting') this.endLease(owned.key)
         break
       case 'message':
         this.log(owned, 'agent', chatReply(event.text))
@@ -1363,6 +1515,7 @@ export class RunnerHub {
         break
       }
       case 'turn-ended':
+        this.endLease(owned.key)
         if (event.outcome === 'interrupted') this.log(owned, 'note', 'Stopped.')
         if (event.outcome === 'failed') owned.handle.setYolo?.()
         // A turn that ended with an error stops the task until the person replies; a turn that ended well clears it.
@@ -1380,6 +1533,7 @@ export class RunnerHub {
         for (const discard of owned.reportHistoryWaiters ?? []) discard()
         owned.reportHistoryWaiters?.clear()
         // The agent emptied the conversation, as its own terminal would empty the screen: the task goes on from nothing.
+        owned.initial = undefined
         owned.log.length = 0
         owned.running = 0
         owned.problem = undefined
@@ -1421,7 +1575,7 @@ export class RunnerHub {
     const key = keyOf(info.runner, info.id)
     const where = info.job ? 'in the background' : 'in its own window'
     const line = info.waitingFor ? `Waiting ${where}: ${info.waitingFor}` : info.state === 'working' ? `Working ${where}` : ''
-    return { ...shown, key, title: this.titleOf(key, info.title), mine: false, line, pending: [], commandsRunning: false }
+    return { ...shown, ...this.accountStatus(key, info.runner), key, title: this.titleOf(key, info.title), mine: false, line, pending: [], commandsRunning: false }
   }
 
   private viewOfOwned(owned: Owned, info: TaskView | undefined): TaskView {
@@ -1455,6 +1609,7 @@ export class RunnerHub {
                 : ''
     return {
       key: owned.key,
+      ...this.accountStatus(owned.key, handle.runner),
       runner: handle.runner,
       id: handle.id ?? '',
       ...(sessionId && sessionId !== handle.id ? { sessionId } : {}),

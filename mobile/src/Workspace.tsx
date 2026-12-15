@@ -31,6 +31,8 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
+import { GeniTab } from './geni/GeniTab';
+import { GeniMark, type Status } from './geni/Common';
 import { PairingScanner } from './PairingScanner';
 import { refreshWhileVisible } from './refresh';
 import { shareReads } from './report-reads';
@@ -43,18 +45,19 @@ import {
 } from './ReportUsage';
 import type { SentMessage } from './sent';
 import { Session, type ChangeSent } from './Session';
-import { Todo, type WaitingQuestion } from './Todo';
+import { Todo, type TodoActions, type WaitingQuestion } from './Todo';
 import {
   Block,
   Button,
   ErrorMessage,
+  Sheet,
   useGutter,
   useInsets,
   useKeyboardSpace,
   useTheme,
 } from './ui';
 
-type Tab = 'Agents' | 'To-do';
+type Tab = 'Agents' | 'To-do' | 'Ask Geni';
 type PairingAction = 'join' | 'paste';
 type Selection = { host: string; task: string; title: string; agent: string };
 const sessionKey = (host: string, task: string) => JSON.stringify([host, task]);
@@ -119,6 +122,13 @@ export function Workspace({
   const { s, colors } = useTheme();
   const insets = useInsets();
   const [tab, setTab] = useState<Tab>('Agents');
+  const [geniStatus, setGeniStatus] = useState<Status>('offline');
+  const [geniCount, setGeniCount] = useState(0);
+  const badge = useCallback((status: Status, count: number) => {
+    setGeniStatus(status);
+    setGeniCount(count);
+  }, []);
+  const todos = useRef<TodoActions>(null);
   const [phone, setPhone] = useState<PhoneState>();
   const [linkError, setLinkError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -574,7 +584,7 @@ export function Workspace({
           ? 'Approve this phone on your computer.'
           : showPaste
           ? 'On your computer, choose Copy invitation below the QR code, then paste it here.'
-          : 'On a paired device, open Togle and choose Add a device. Scan its QR code or paste the invitation here.'}
+          : 'On a paired device, open Togle and choose Add device. Scan its QR code or paste the invitation here.'}
       </Text>
       <ErrorMessage
         message={linkError || (!phone?.waitingForRecovery && phone?.problem) || ''}
@@ -685,12 +695,12 @@ export function Workspace({
             active={tab === 'Agents' && !activeSession}
             loadReport={loadReport}
             loadMoreSessions={loadMoreSessions}
+            action={phone?.canPairDevices && chatClient && !phone.needsInvitation && !accessBlocked && (
+              <PairDevices state={phone} client={chatClient} active={tab === 'Agents' && !activeSession} />
+            )}
             notice={(
               <>
                 {notice}
-                {phone?.canPairDevices && chatClient && !phone.needsInvitation && !accessBlocked && (
-                  <PairDevices state={phone} client={chatClient} />
-                )}
                 {queuedReplies.length > 0 && !activeSession && (
                   <QueuedReplies replies={queuedReplies} onRemove={cancelQueuedReply}
                     deviceName={device => devices.find(item => item.device === device)?.name} />
@@ -704,7 +714,13 @@ export function Workspace({
           />
         </Pane>
         <Pane active={tab === 'To-do'} narrow>
-          <TodoPage userId={userId} waiting={waiting} onOpen={openSession} />
+          <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession} />
+        </Pane>
+        <Pane active={tab === 'Ask Geni'} full>
+          <GeniTab key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
+            phone={connected ? chatClient ?? undefined : undefined} onStatus={badge}
+            openSession={openSession} addTodo={text => !!todos.current?.add(text)}
+            agents={() => { closeSession(); setTab('Agents'); }} todo={() => setTab('To-do')} />
         </Pane>
         {drawn && host && (
           <Pane
@@ -753,11 +769,12 @@ export function Workspace({
         ]}
       >
         <View accessibilityRole="tablist" style={styles.tabs}>
-          {(['To-do', 'Agents'] as const).map(name => (
+          {(['To-do', 'Agents', 'Ask Geni'] as const).map(name => (
             <Pressable
               key={name}
               accessibilityRole="tab"
               accessibilityLabel={name}
+              accessibilityHint={name === 'Ask Geni' ? geniStatus + (geniCount ? ', ' + geniCount + ' to review' : '') : undefined}
               accessibilityState={{ selected: tab === name }}
               android_ripple={{
                 color: colors.line,
@@ -782,11 +799,18 @@ export function Workspace({
                     ]}
                   />
                 )}
-                <Icon
-                  name={name === 'To-do' ? 'todo' : 'agents'}
-                  color={tab === name ? colors.accent : colors.muted}
-                  size={19}
-                />
+                {name === 'Ask Geni' ? <GeniMark status={geniStatus} compact animate={tab === name || devices.some(d => !!d.geni)} /> : (
+                  <Icon
+                    name={name === 'To-do' ? 'todo' : 'agents'}
+                    color={tab === name ? colors.accent : colors.muted}
+                    size={19}
+                  />
+                )}
+                {name === 'Ask Geni' && tab !== name && geniCount > 0 && (
+                  <View style={[styles.geniBadge, {backgroundColor: colors.accent, borderColor: colors.surface}]}>
+                    <Text style={[s.tiny, {color: colors.surface}]}>{geniCount > 9 ? '9+' : geniCount}</Text>
+                  </View>
+                )}
               </View>
               <Text
                 style={[
@@ -804,8 +828,8 @@ export function Workspace({
   );
 }
 
-function PairDevices({ state, client }: { state: PhoneState; client: PhoneClient }) {
-  const { s } = useTheme();
+function PairDevices({ state, client, active }: { state: PhoneState; client: PhoneClient; active: boolean }) {
+  const { s, colors } = useTheme();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const { adding, outgoingInvite: invite } = state;
@@ -824,40 +848,56 @@ function PairDevices({ state, client }: { state: PhoneState; client: PhoneClient
   if (!client.openInvite || !client.confirmAdd || !client.cancelAdd) return null;
 
   const review = adding?.stage === 'confirm' || adding?.stage === 'adding';
+  const close = () => {
+    if (adding?.stage === 'adding') return;
+    setError('');
+    client.cancelAdd!();
+  };
   return (
-    <Block>
-      {review && adding.device ? (
-        <>
-          <Text style={s.text}>{`Add ${adding.name}?`}</Text>
-          <Text style={s.text}>It will share this phone’s access to your devices.</Text>
-          <Button title={adding.stage === 'adding' ? 'Adding…' : 'Add device'} primary
-            disabled={disabled} onPress={() => { run(() => client.confirmAdd!(adding.device!)); }} />
-          <Button title="Cancel invitation" onPress={client.cancelAdd} />
-        </>
-      ) : invite ? (
-        <>
-          <Text style={s.text}>{invite.joined ? 'Checking the new device…' : 'Open Togle on the other device and paste this invitation.'}</Text>
-          {!invite.joined && (
-            <Button title="Share invitation" disabled={disabled} primary onPress={() => {
-              run(async () => {
-                if (invite.expiresAt <= Date.now()) {
-                  client.cancelAdd!();
-                  throw new Error('This invitation expired. Create a new one.');
-                }
-                await Share.share({ message: invite.code });
-              });
-            }} />
-          )}
-          <Button title="Cancel invitation" onPress={client.cancelAdd} />
-        </>
-      ) : (
-        <>
-          {adding?.stage === 'added' && <Text style={s.text} accessibilityLiveRegion="polite">{`${adding.name} was added.`}</Text>}
-          <Button title="Add a device" disabled={disabled} onPress={() => { run(client.openInvite!); }} />
-        </>
-      )}
-      <ErrorMessage message={error || adding?.message || ''} />
-    </Block>
+    <>
+      <Pressable accessibilityRole="button" accessibilityLabel="Add device" disabled={disabled}
+        accessibilityState={{disabled}} style={({pressed}) => [styles.addDevice,
+          {backgroundColor: pressed ? colors.raised : colors.tint}, disabled && styles.dim]}
+        onPress={() => { run(client.openInvite!); }}>
+        <Icon name="plus" color={colors.accent} size={17} />
+        <Text style={[s.label, {color: colors.accent}]}>Add device</Text>
+      </Pressable>
+      <Sheet open={active && !!(review || invite || adding || error)} onClose={close}>
+        <Text style={s.h2}>{adding?.stage === 'added' ? 'Device added' : 'Add device'}</Text>
+        {review && adding.device ? (
+          <>
+            <Text style={s.text}>{`Add ${adding.name}?`}</Text>
+            <Text style={s.text}>It will share this phone’s access to your devices.</Text>
+            <Button title={adding.stage === 'adding' ? 'Adding…' : 'Add device'} primary
+              disabled={disabled} onPress={() => { run(() => client.confirmAdd!(adding.device!)); }} />
+            <Button title="Cancel invitation" onPress={close} disabled={adding?.stage === 'adding'} />
+          </>
+        ) : invite ? (
+          <>
+            <Text style={s.text}>{invite.joined ? 'Checking the new device…' : 'Open Togle on the other device and paste this invitation.'}</Text>
+            {!invite.joined && (
+              <Button title="Share invitation" disabled={disabled} primary onPress={() => {
+                run(async () => {
+                  if (invite.expiresAt <= Date.now()) {
+                    client.cancelAdd!();
+                    throw new Error('This invitation expired. Create a new one.');
+                  }
+                  await Share.share({ message: invite.code });
+                });
+              }} />
+            )}
+            <Button title="Cancel invitation" onPress={close} disabled={adding?.stage === 'adding'} />
+          </>
+        ) : (
+          <>
+            {adding?.stage === 'added' && <Text style={s.text} accessibilityLiveRegion="polite">{`${adding.name} was added.`}</Text>}
+            {adding?.stage === 'joining' && <Text style={s.text}>Creating an invitation…</Text>}
+            <Button title={adding?.stage === 'joining' ? 'Cancel invitation' : 'Done'} onPress={close} />
+          </>
+        )}
+        <ErrorMessage message={error || adding?.message || ''} />
+      </Sheet>
+    </>
   );
 }
 
@@ -873,6 +913,7 @@ const PAGE_SHIFT = 30;
 function Pane({
   active,
   detail,
+  full,
   narrow,
   shift = 0,
   onGone,
@@ -880,6 +921,7 @@ function Pane({
 }: {
   active: boolean;
   detail?: boolean;
+  full?: boolean;
   /** A single list reads best as a column; the Agents page takes the width for two columns of computers. */
   narrow?: boolean;
   /** Where it is while put away, to the right (more than 0) or to the left of its place. */
@@ -976,7 +1018,7 @@ function Pane({
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
     >
-      {detail ? (
+      {detail || full ? (
         children
       ) : (
         <ListPage narrow={narrow}>{children}</ListPage>
@@ -1013,6 +1055,8 @@ function ListPage({ narrow, children }: {
 const styles = StyleSheet.create({
   page: { alignSelf: 'center', width: '100%' },
   wide: { maxWidth: 1040 },
+  addDevice: { minHeight: 44, borderRadius: 14, paddingHorizontal: 12, flexDirection: 'row', gap: 5, alignItems: 'center' },
+  dim: { opacity: 0.5 },
   tabBar: { borderTopWidth: 1 },
   tabs: {
     flexDirection: 'row',
@@ -1026,6 +1070,10 @@ const styles = StyleSheet.create({
     gap: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  geniBadge: {
+    position: 'absolute', right: -5, top: -4, minWidth: 19, minHeight: 19,
+    paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1,
   },
   tabIcon: {
     width: 49,

@@ -53,7 +53,7 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
   // Opened to fix something: at the part that does, ready to use.
   useEffect(() => {
     if (!at || at === 'devices') return
-    const target = document.getElementById(at === 'speech' ? 'settings-speech' : at === 'ai' ? 'settings-accounts' : at === 'keys' ? 'settings-keys' : 'settings-voice')
+    const target = document.getElementById(at === 'agents' ? 'settings-agents' : at === 'speech' ? 'settings-speech' : at === 'ai' || at === 'connections' ? 'settings-accounts' : at === 'keys' ? 'settings-keys' : 'settings-voice')
     target?.scrollIntoView({ block: 'start' })
     ;(target?.tabIndex === -1 ? target : target?.querySelector<HTMLElement>('h3'))?.focus({ preventScroll: true })
   }, [at])
@@ -73,7 +73,7 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
               <Meetings settings={settings} save={save} />
             </div>
             <div className="sets-part">
-              <Accounts settings={settings} save={save} />
+              <Accounts settings={settings} save={save} saveAI={onSave} reveal={at === 'connections'} />
             </div>
           </div>
           <div className="sets-col">
@@ -411,7 +411,8 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
           {editing === agent.runner && <EditAgent agent={agent} onSaved={(list) => { take(list); setEditing('') }} onCancel={() => setEditing('')} />}
           {confirming === agent.runner && (
             <div ref={openedInView} className="setting-detail" role="group" aria-label={`Remove ${agent.name} from Togle?`}>
-              <p className="hint">Togle stops showing {agent.name}’s tasks. They keep running in {agent.name}, which stays installed, and you can add it back here.</p>
+              <p className="hint">{agent.profile ? 'This hides the profile and its sessions. Its files stay on this computer.' :
+                `Togle stops showing ${agent.name}’s tasks. They keep running in ${agent.name}, which stays installed, and you can add it back here.`}</p>
               <div className="row">
                 <button className="primary small" onClick={() => void remove(agent)}>Remove</button>
                 <button className="ghost small" onClick={() => setConfirming('')}>Keep</button>
@@ -420,6 +421,9 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
           )}
         </Fragment>
       ))}
+      <Row label={false} name="Multiple sign-ins">
+        <button className="small" onClick={() => window.dispatchEvent(new Event('togle:profiles'))}>Agent profiles</button>
+      </Row>
       {/* Where tasks open: a switch of two, the same one a task has on its own line, so that the two read as one thing.
           Terminal is the agent's own screen, Chat the conversation with a card for what it asks. */}
       <Row label={false} name="Tasks open in">
@@ -586,9 +590,7 @@ function useAI(settings: Settings): { kind: 'plan'; account: SubscriptionAccount
   if (account) return { kind: 'plan', account }
   const connection = connections.find((item) => item.id === id)
   if (connection) return { kind: 'key', connection }
-  // The plan signed in without being chosen (a key chosen before was removed): it is the AI.
-  const chatgpt = accounts.find((item) => item.provider === 'chatgpt' && item.signedIn)
-  return chatgpt && settings.provider === 'chatgpt' ? { kind: 'plan', account: chatgpt } : { kind: 'none' }
+  return { kind: 'none' }
 }
 
 /** The services a key can come from: Claude's own API, and the others at their OpenAI-compatible addresses. */
@@ -609,15 +611,116 @@ export function pickKeyModel(models: ModelOption[]): string | undefined {
 /** Every job on one model of the key's service. */
 const keyProfile = (sourceId: string, model: string): AIProfile => ({ tasks: Object.fromEntries(AI_TASKS.map(({ lane }) => [lane, { sourceId, model, effort: 'low' as const }])) as AIProfile['tasks'] })
 
-function Accounts({ settings, save }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void> }) {
+function Accounts({ settings, save, saveAI, reveal }: { settings: Settings; save: SaveAI; saveAI: SaveAI; reveal: boolean }) {
   return (
     <Section id="settings-accounts" title="Accounts">
-      <AIPlan settings={settings} save={save} />
+      <AIPlan settings={settings} save={saveAI} />
+      <AIConnections settings={settings} save={saveAI} reveal={reveal} />
       <TogleAccountRow />
       <StudioApp />
       <Toggle name="Mention Togle Studio" checked={settings.microphone.suggestions} onChange={(suggestions) => void save({ microphone: { suggestions, ...(suggestions ? { dismissals: 0 } : {}) } })} />
     </Section>
   )
+}
+
+type SaveAI = (patch: SettingsPatch) => Promise<void>
+
+function AIConnections({ settings, save, reveal }: { settings: Settings; save: SaveAI; reveal: boolean }) {
+  const { accounts, read } = useAccounts()
+  const connections = useKeyConnections()
+  const [show, setShow] = useState(reveal)
+  useEffect(() => { if (reveal) setShow(true) }, [reveal])
+  const [plan, setPlan] = useOneOpen()
+  const [key, setKey] = useOneOpen()
+  const [name, setName] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [choose, setChoose] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const current = modelSourceId(settings)
+  const names = [...accounts, ...connections].map(item => item.label.toLowerCase())
+  const duplicate = names.includes(name.trim().toLowerCase())
+  const run = async (perform: () => Promise<unknown>) => {
+    setBusy(true)
+    setError('')
+    try { await perform(); setConfirm('') }
+    catch (error) { setError(errorText(error)) }
+    finally { setBusy(false) }
+  }
+  const add = () => void run(async () => {
+    const account = await api.addSubscriptionAccount(name.trim())
+    setPlan(false)
+    setName('')
+    await api.signInAccount(account.id)
+  })
+  const select = (entry: SubscriptionAccount | ApiConnection) => void run(async () => {
+    if ('provider' in entry) {
+      await save({ ai: null, provider: 'chatgpt', subscriptionAccountId: entry.id === 'chatgpt-default' ? '' : entry.id })
+    } else {
+      const model = entry.model || pickKeyModel(await api.listModels(entry.id))
+      if (!model) throw new Error('Choose a connection with a chat model.')
+      if (!entry.model && !entry.legacy) await api.setApiConnectionModel(entry.id, entry.revision, model)
+      await save({ ai: keyProfile(entry.id, model), provider: 'compat', subscriptionAccountId: '' })
+    }
+  })
+  const remove = (entry: SubscriptionAccount | ApiConnection) => void run(() => 'provider' in entry ?
+    api.removeSubscriptionAccount(entry.id) : api.removeApiConnection(entry.id))
+
+  return <div className="ai-connections">
+    <button className="link" aria-expanded={show} onClick={() => setShow(!show)}>Manage AI connections</button>
+    {show && <div className="ai-connection-list">
+      <p className="hint">Add accounts for Geni workspaces. Your Togle default stays the same until you switch it.</p>
+      {[...accounts, ...connections].map(entry => {
+        const sub = 'provider' in entry
+        const active = entry.id === current
+        const pending = sub && (entry.pending || entry.signingIn)
+        const ready = sub ? entry.signedIn : entry.hasKey || entry.kind === 'local'
+        const subtitle = sub ? (pending ? 'Finish signing in' : entry.signedIn ? entry.email || 'Signed in' : 'Signed out') :
+          entry.model || safeHost(entry.baseUrl)
+        return <div className="ai-connection" key={entry.id}>
+          <div className="ai-connection-line">
+            <span><b>{entry.label}</b>{active && ' · Default'}<small>{sub ? 'ChatGPT' : entry.kind === 'local' ? 'Local' : 'API'} · {subtitle}</small></span>
+            {!sub && entry.legacy && (active || !ready) ? null : sub && pending ? <button className="ghost small" onClick={() => void api.cancelAccountSignIn(entry.id)}>Cancel</button> :
+              <Menu className="choice" label={<Opens>Manage</Opens>} ariaLabel={'Manage ' + entry.label} align="right" items={[
+                ...(!active && ready ? [{ label: 'Use as default', disabled: busy, onSelect: () => select(entry) }] : []),
+                ...(sub ? [{ label: entry.signedIn ? 'Sign out' : 'Sign in', disabled: busy,
+                  onSelect: () => void run(() => entry.signedIn ? api.signOutAccount(entry.id) : api.signInAccount(entry.id)) }] :
+                  !entry.legacy && ready ? [{ label: 'Choose model', disabled: busy, onSelect: () => setChoose(choose === entry.id ? '' : entry.id) }] : []),
+                ...(!active && (sub ? !entry.shared && !entry.signedIn && entry.id !== 'chatgpt-default' : !entry.legacy) ?
+                  [{ label: 'Remove', disabled: busy, onSelect: () => setConfirm(entry.id) }] : [])
+              ]} />}
+          </div>
+          {sub && pending && entry.url && <button className="link" onClick={() => api.openExternal(entry.url!)}>Open sign-in in browser</button>}
+          {!sub && choose === entry.id && <KeyModel settings={settings} connection={entry} save={save} separate={!active}
+            onError={setError} />}
+          {confirm === entry.id && <div className="ai-remove">
+            <p>Remove {entry.label} from this computer? Archived workspaces using this connection will lose access.</p>
+            <button className="ghost small" disabled={busy} onClick={() => setConfirm('')}>Keep</button>
+            <button className="small" disabled={busy} onClick={() => remove(entry)}>Remove connection</button>
+          </div>}
+        </div>
+      })}
+      <div className="row">
+        <button className="ghost small" disabled={busy || !read} onClick={() => { setError(''); setPlan(true) }}>Add ChatGPT</button>
+        <button className="ghost small" disabled={busy} onClick={() => { setError(''); setKey(true) }}>Add API key</button>
+      </div>
+      {error && !plan && <p className="error" role="alert">{error}</p>}
+    </div>}
+    {plan && <FormOver className="ai-profile-form" label="Add ChatGPT" busy={busy} onClose={() => setPlan(false)} onSubmit={add}>
+      <span className="tasks-label">Add ChatGPT</span>
+      <Field name="Account name" note="Choose the matching ChatGPT account in your browser.">
+        <input aria-label="Account name" autoFocus required maxLength={60} placeholder="Work" value={name}
+          disabled={busy} onChange={e => setName(e.target.value)} />
+      </Field>
+      {duplicate && <p className="error">Choose a different name.</p>}
+      <div className="row">
+        <button className="primary" disabled={busy || duplicate || !name.trim()}>Continue to ChatGPT</button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => setPlan(false)}>Cancel</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </FormOver>}
+    {key && <KeyForm save={save} separateNames={names} onClose={() => setKey(false)} />}
+  </div>
 }
 
 function AIPlan({ settings, save }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void> }) {
@@ -626,13 +729,13 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [keyForm, setKeyForm] = useOneOpen()
-  const chatgpt = accounts.find((account) => account.id === 'chatgpt-default') ?? accounts.find((account) => account.provider === 'chatgpt')
+  const chatgpt = accounts.find(account => account.id === modelSourceId(settings)) ?? accounts.find(account => account.id === 'chatgpt-default')
   const run = async (action: () => Promise<unknown>): Promise<void> => {
     setBusy(true); setError('')
     try { await action() } catch (failure) { setError(errorText(failure)) } finally { setBusy(false) }
   }
-  // The plan becomes the AI again: no key's profile, ChatGPT's own account.
-  const usePlan = (): Promise<void> => save({ ai: null, provider: 'chatgpt', subscriptionAccountId: '' })
+  const usePlan = (): Promise<void> => save({ ai: null, provider: 'chatgpt',
+    subscriptionAccountId: chatgpt?.id === 'chatgpt-default' ? '' : chatgpt?.id || '' })
   const waiting = chatgpt && (chatgpt.signingIn || chatgpt.pending)
   return (
     <>
@@ -641,7 +744,7 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
         {ai.kind === 'plan' ? (
           <>
             <span className="control">
-              <Menu className="choice" label={<Opens>ChatGPT · signed in</Opens>} ariaLabel="Manage the AI plan" align="right" items={[
+              <Menu className="choice" label={<Opens>{ai.account.label} · signed in</Opens>} ariaLabel="Manage the AI plan" align="right" items={[
                 { label: 'Manage usage', onSelect: () => api.openExternal(MANAGE_USAGE_URL) },
                 { label: 'Sign out', disabled: busy, onSelect: () => void run(() => api.signOutAccount(ai.account.id)) }
               ]} />
@@ -664,7 +767,7 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
           </>
         ) : (
           <span className="control">
-            <button className="primary small continue-chatgpt" title="No key and no new bill. What Togle uses counts toward your plan's limit." disabled={busy || !chatgpt} onClick={() => void run(async () => { await usePlan(); await api.signInAccount(chatgpt!.id) })}>Sign in with ChatGPT</button>
+            <button className="primary small continue-chatgpt" title="No key and no new bill. What Togle uses counts toward your plan's limit." disabled={busy || !chatgpt} onClick={() => void run(async () => { await usePlan(); await api.signInAccount(chatgpt!.id) })}>Sign in with {chatgpt?.label || 'ChatGPT'}</button>
           </span>
         )}
       </div>
@@ -680,9 +783,17 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
 }
 
 /** The model a key's jobs use, from what its service lists. */
-function KeyModel({ settings, connection, save }: { settings: Settings; connection: ApiConnection; save: (patch: SettingsPatch) => Promise<void> }) {
+function KeyModel({ settings, connection, save, separate, onError }: { settings: Settings; connection: ApiConnection; save: SaveAI; separate?: boolean; onError?: (message: string) => void }) {
   const [models, setModels] = useState<ModelOption[]>([])
-  const current = settings.ai?.tasks.deep.model ?? connection.model
+  const current = separate ? connection.model : settings.ai?.tasks.deep.model ?? connection.model
+  const [error, setError] = useState('')
+  const select = async (model: string) => {
+    try {
+      setError('')
+      if (!connection.legacy) await api.setApiConnectionModel(connection.id, connection.revision, model)
+      if (!separate) await save({ ai: keyProfile(connection.id, model), provider: 'compat', subscriptionAccountId: '' })
+    } catch (error) { (onError ?? setError)(errorText(error)) }
+  }
   useEffect(() => {
     let live = true
     void api.listModels(connection.id).then((list) => { if (live) setModels(list) }, () => undefined)
@@ -690,16 +801,19 @@ function KeyModel({ settings, connection, save }: { settings: Settings; connecti
   }, [connection.id, connection.revision])
   return (
     <Row label={false} name="Model">
-      <Choice label="Model" value={current} onChange={(model) => void save({ ai: keyProfile(connection.id, model), provider: 'compat', subscriptionAccountId: '' })} options={[
+      <Choice label="Model" value={current} onChange={model => void select(model)} options={[
         ...(current && !models.some((model) => model.id === current) ? [{ value: current, label: current }] : []),
         ...models.map((model) => ({ value: model.id, label: model.label }))
       ]} />
+      {error && <p className="error" role="alert">{error}</p>}
     </Row>
   )
 }
 
 /** A key from another service, instead of a plan: saved encrypted, checked by listing its models, then used for every job. */
-function KeyForm({ save, replacing, onClose }: { save: (patch: SettingsPatch) => Promise<void>; replacing?: ApiConnection; onClose: () => void }) {
+function KeyForm({ save, replacing, separateNames, onClose }: { save: SaveAI; replacing?: ApiConnection; separateNames?: string[]; onClose: () => void }) {
+  const [name, setName] = useState('')
+  const duplicate = separateNames?.includes(name.trim().toLowerCase())
   const [service, setService] = useState<(typeof KEY_SERVICES)[number]['id']>('claude')
   const [address, setAddress] = useState('')
   const [key, setKey] = useState('')
@@ -710,11 +824,14 @@ function KeyForm({ save, replacing, onClose }: { save: (patch: SettingsPatch) =>
     setBusy(true); setError('')
     let added: ApiConnection | undefined
     try {
-      added = await api.addApiConnection({ kind: chosen.kind, label: chosen.id === 'other' ? (safeHost(address) || 'My service') : chosen.name, baseUrl: chosen.baseUrl || address.trim(), model: '', key: key.trim() })
+      const local = chosen.id === 'other' && ['localhost', '127.0.0.1', '[::1]'].includes(safeHost(address))
+      const label = separateNames ? name.trim() : chosen.id === 'other' ? safeHost(address) || 'My service' : chosen.name
+      added = await api.addApiConnection({ kind: local ? 'local' : chosen.kind, label, baseUrl: chosen.baseUrl || address.trim(), model: '', key: key.trim() })
       const model = pickKeyModel(await api.listModels(added.id))
       if (!model) throw new Error('This service lists no model Togle can use.')
-      await save({ ai: keyProfile(added.id, model), provider: 'compat', subscriptionAccountId: '' })
-      if (replacing) await api.removeApiConnection(replacing.id).catch(() => undefined)
+      await api.setApiConnectionModel(added.id, added.revision, model)
+      if (!separateNames) await save({ ai: keyProfile(added.id, model), provider: 'compat', subscriptionAccountId: '' })
+      if (replacing) await api.removeApiConnection(replacing.id, true).catch(() => undefined)
       onClose()
     } catch (failure) {
       // A key that does not work is not kept.
@@ -724,7 +841,10 @@ function KeyForm({ save, replacing, onClose }: { save: (patch: SettingsPatch) =>
   }
   return (
     <FormOver className="ai-key-form" label="Use a key" busy={busy} onClose={onClose} onSubmit={() => void submit()}>
-      <span className="tasks-label">Use a key</span>
+      <span className="tasks-label">{separateNames ? 'Add API key' : 'Use a key'}</span>
+      {separateNames && <Field name="Connection name" note={duplicate ? 'Choose a different name.' : 'Use this name when choosing an AI for Geni.'}>
+        <input aria-label="Connection name" autoFocus required maxLength={60} value={name} placeholder="Work" onChange={e => setName(e.target.value)} />
+      </Field>}
       <Field choice name="Service">
         <Choice label="Service" value={service} disabled={busy} onChange={setService} options={KEY_SERVICES.map((item) => ({ value: item.id, label: item.name }))} />
       </Field>
@@ -737,7 +857,7 @@ function KeyForm({ save, replacing, onClose }: { save: (patch: SettingsPatch) =>
         <input aria-label="Key" type="password" autoComplete="off" required={service !== 'other'} value={key} disabled={busy} onChange={(event) => setKey(event.target.value)} />
       </Field>
       <div className="row">
-        <button className="primary" disabled={busy || (service !== 'other' && !key.trim()) || (service === 'other' && !address.trim())}>{busy ? 'Checking the key…' : 'Use this key'}</button>
+        <button className="primary" disabled={busy || !!separateNames && (!name.trim() || duplicate) || (service !== 'other' && !key.trim()) || (service === 'other' && !address.trim())}>{busy ? 'Checking the key…' : separateNames ? 'Add key' : 'Use this key'}</button>
         <button type="button" className="ghost" disabled={busy} onClick={onClose}>Cancel</button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}

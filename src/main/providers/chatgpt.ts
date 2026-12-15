@@ -314,7 +314,8 @@ export class ChatGPTProvider implements LLMProvider {
     const used: Usage = { lane: input.lane, model, input: 0, cached: 0, output: 0, reasoning: 0, rounds: 0, ms: 0 }
     let turn: Turn = {}
     // The plan's route takes function tools grouped in a namespace; calls come back with their own name.
-    const toolSpecs = tools.length
+    // A discovery lookup may add schemas for the next round of this request.
+    const toolSpecs = () => tools.length
       ? [{ type: 'namespace', name: 'functions', description: "Togle's tools", tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false })) }]
       : []
     const text = (delta: string): void => {
@@ -331,7 +332,7 @@ export class ChatGPTProvider implements LLMProvider {
           stream: true,
           ...(tier ? { service_tier: tier } : {}),
           input: items,
-          ...(tools.length ? { tools: toolSpecs, tool_choice: round >= maxRounds ? 'none' : 'auto', parallel_tool_calls: !!input.parallelTools } : {}),
+          ...(tools.length ? { tools: toolSpecs(), tool_choice: round >= maxRounds ? 'none' : 'auto', parallel_tool_calls: !!input.parallelTools } : {}),
           ...(effort ? { reasoning: { effort } } : {}),
           store: false,
           ...(tools.length ? { include: ['reasoning.encrypted_content'] } : {}),

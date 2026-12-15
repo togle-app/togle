@@ -69,6 +69,7 @@ function task(value: unknown): value is RemoteTask {
   const { pending, setup, yolo } = value
   return [value.title, value.agent, value.folder, value.line].every(text) &&
     typeof value.mine === 'boolean' && typeof value.commandsRunning === 'boolean' &&
+    flag(value.accountChanged) && (value.origin === undefined || text(value.origin) && /^[a-f0-9]{32}$/.test(value.origin)) &&
     Array.isArray(pending) && pending.every(isRemoteRequest) && new Set(pending.map(item => item.id)).size === pending.length &&
     (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&
     (value.waitingFor === undefined || text(value.waitingFor)) && background(value.monitors) && background(value.shells) &&

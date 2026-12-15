@@ -1,0 +1,560 @@
+/** Shared interaction state for the desktop panel and native phone tab.
+ * One instance per selected host. No localStorage copy of private drafts. */
+import {
+  geniError, geniTarget, geniRequestId, geniShort, type GeniCall, type GeniCommand, type GeniEventDraft, type GeniMessage, type GeniMode, type GeniEvidence, type GeniInsight,
+  type GeniOwnerCommand, type GeniPrompt, type GeniProposal, type GeniQuery, type GeniResponse, type GeniResult,
+  type GeniSnapshot
+} from './geni'
+import { builtins, GENI_PROGRESS_LIMIT, inboxCall, inboxIntent, orderSessions, progressText, safeSkillKey, suggestedCall, updateScope } from './geni-logic'
+
+export type GeniPage =
+  | { page: 'home' | 'decisions' | 'usage' | 'sessions' | 'activity' | 'calls' | 'workers' | 'profiles' | 'spaces' | 'calendars' | 'skills' | 'settings' }
+  | { page: 'recordings'; play?: string }
+  | { page: 'report' | 'session' | 'sources' | 'worker' | 'insight'; id: string }
+  | { page: 'skill'; id?: string; name?: string; instructions?: string }
+  | { page: 'space'; id?: string }
+  | { page: 'memory'; initial?: string; edit?: string }
+  | { page: 'call-sources'; call: string; hint?: string }
+  | { page: 'event'; id?: string; draft: GeniEventDraft }
+  | { page: 'review'; proposal: GeniProposal; epoch: string }
+  | { page: 'delegate'; call: GeniCall; edit?: { id: string; version: number } }
+  | { page: 'answers'; ids: string[] }
+  | { page: 'pick'; action: 'message' | 'yolo' | 'stop' | 'review'; ids?: string[] }
+export type GeniShortcutItem = { key: string; name: string; description: string; id?: string }
+type Pending = { id: string; text: string; answer: string }
+export interface GeniUI {
+  view?: GeniSnapshot
+  mode: GeniMode
+  event?: string
+  live?: string
+  after?: string
+  additional?: string[]
+  stack: GeniPage[]
+  messages: GeniMessage[]
+  pending?: Pending
+  draft: string
+  busy: boolean
+  error?: string
+  notice?: string
+  offline?: boolean
+}
+
+type Dispatch = (query: GeniQuery) => Promise<GeniResponse>
+type LivePrompt = Pick<GeniPrompt, 'image' | 'intent' | 'turn' | 'session' | 'skill'>
+const home: GeniPage = { page: 'home' }
+
+export function shortcutItems(state: GeniUI, search = ''): GeniShortcutItem[] {
+  const items: GeniShortcutItem[] = builtins(state.mode, !!state.live, !!state.event, !!state.after)
+    .map(([key, name, description]) => ({ key, name, description }))
+  const mine = (state.view?.skills ?? []).map(s => ({ ...s, description: s.instructions }))
+  const favorites = state.view?.memory?.favoriteSkills ?? []
+  const top = favorites.map(id => mine.find(s => s.id === id)).filter(s => !!s).slice(0, 3)
+  const match = search.replace(/^\//, '').toLowerCase()
+  return [...top, ...items.slice(0, -4), ...mine.filter(s => !top.includes(s)), ...items.slice(-4)].filter(row =>
+    !match || row.key.includes(match) || row.name.toLowerCase().includes(match))
+}
+
+export function meetingDraft(now: number, scheduled: boolean, title = ''): GeniEventDraft {
+  return { title, guests: [], minutes: 30, calendar: 'local', start: scheduled ? Math.ceil((now + 600_000) / 900_000) * 900_000 : undefined }
+}
+
+export function displayState(view?: GeniSnapshot): 'online' | 'paused' | 'offline' {
+  return !view?.enabled ? 'offline' : view.paused ? 'paused' : view.connection.available ? 'online' : 'offline'
+}
+export function otherNotices(view?: GeniSnapshot): number {
+  return view?.spaces?.reduce((n, item) => n + (!item.current && item.status === 'online' ? item.count : 0), 0) || 0
+}
+export function noticeCount(view?: GeniSnapshot): number {
+  return !view || displayState(view) !== 'online' ? 0 :
+    view.insights.filter(i => i.kind !== 'meeting' && i.kind !== 'capacity' || i.priority < 6).length + Number(!!view.memory?.enabled && view.memory.habits.some(h => !h.muted && h.action))
+}
+export const agentScope = (view: GeniSnapshot) => {
+  const devices = new Set([...view.workers, ...view.sessions].filter(s => s.online).map(s => s.device))
+  const working = view.sessions.filter(s => s.online && s.state === 'working').length
+  const waiting = view.sessions.filter(s => s.online && s.state === 'waiting').length
+  return { devices: devices.size, working, waiting }
+}
+
+export class GeniClient {
+  private state: GeniUI = { mode: 'agents', stack: [home], messages: [], draft: '', busy: false }
+  private listeners = new Set<() => void>()
+  private drafts = new Map<string, string>()
+  private chats = new Map<string, GeniMessage[]>()
+  private inflight?: Promise<void>
+  private queuedRefresh?: Promise<void>
+  private forceRefresh = false
+  private disposed = false
+  private historyRead = 0
+  private loadingHistory?: number
+  private toast?: ReturnType<typeof setTimeout>
+  private request?: { thread: string; pending: Pending }
+  private liveEvent?: string
+  private suggestion?: { id: string; epoch: string }
+  constructor(private readonly dispatch: Dispatch) {}
+
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
+  get = () => this.state
+  get page(): GeniPage { return this.state.stack[this.state.stack.length - 1] }
+  private get thread(): string {
+    const s = this.state
+    return s.mode === 'agents' ? 'agents' : s.live ? 'live/' + s.live : s.after ? 'after/' + s.after : s.event || 'meeting'
+  }
+  private set(patch: Partial<GeniUI>): void {
+    if (this.disposed) return
+    this.state = { ...this.state, ...patch }
+    for (const fn of this.listeners) fn()
+  }
+  error = (error?: unknown) => this.set({ error: error ? geniError(error) : undefined, notice: undefined })
+  tell = (notice?: string) => {
+    clearTimeout(this.toast)
+    this.set({ notice, error: undefined })
+    if (notice) this.toast = setTimeout(() => this.set({ notice: undefined }), 3800)
+  }
+  setDraft = (text: string): void => {
+    this.drafts.set(this.thread, text)
+    this.set({ draft: text })
+  }
+  push = (page: GeniPage) => this.set({ stack: [...this.state.stack.slice(-11), page], error: undefined, notice: undefined })
+  replace = (page: GeniPage) => this.set({ stack: [...this.state.stack.slice(0, -1), page], error: undefined })
+  back = () => {
+    if (this.state.stack.length <= 1) {
+      if ((this.state.event || this.state.after) && !this.state.live && this.state.mode === 'meeting') this.meeting()
+      else this.home()
+    } else this.set({ stack: this.state.stack.slice(0, -1), error: undefined })
+  }
+  home = () => this.set({ stack: [home], error: undefined })
+  settings = () => {
+    const i = this.state.stack.findIndex(p => p.page === 'settings')
+    if (i < 0) this.push({ page: 'settings' })
+    else this.set({ stack: this.state.stack.slice(0, i).length ? this.state.stack.slice(0, i) : [home], error: undefined })
+  }
+
+  private setThread(patch: Partial<GeniUI>) {
+    const before = this.state
+    this.state = { ...before, ...patch, stack: [home], error: undefined, notice: undefined }
+    const thread = this.thread
+    this.set({ draft: this.drafts.get(thread) ?? '', messages: this.chats.get(thread) ?? [],
+      pending: this.request?.thread === thread ? this.request.pending : undefined })
+    void this.loadHistory()
+  }
+
+  mode = (mode: GeniMode) => this.setThread({ mode })
+  private forgetPrivate(key: string) {
+    if (key.startsWith('live/')) this.cancelPrivateReply()
+    if (this.request?.thread === key) this.stop()
+    this.chats.delete(key)
+    this.drafts.delete(key)
+  }
+  meeting = (event?: string) => {
+    if (this.state.after) this.forgetPrivate('after/' + this.state.after)
+    this.setThread({ mode: 'meeting', after: undefined, additional: this.state.live ? this.state.additional : undefined, event: this.state.live ? this.liveEvent : event })
+  }
+  meetingSources = (ids: string[]) => {
+    if (!this.state.live && !this.state.after) return
+    this.cancelPrivateReply()
+    if (this.request?.thread === this.thread) this.stop()
+    this.set({ additional: [...new Set(ids)] })
+  }
+  private selectedSources() {
+    const { view, additional } = this.state
+    return additional?.filter(id => view?.sessions.some(s => s.id === id))
+  }
+  followUp = (call: string, event?: string) => {
+    if (this.state.live) return
+    if (this.state.after && call !== this.state.after) this.forgetPrivate('after/' + this.state.after)
+    this.setThread({ mode: 'meeting', after: call, additional: this.state.after === call ? this.state.additional : undefined, event })
+  }
+  startLive = (call: string, event?: string) => {
+    if (this.state.after) this.forgetPrivate('after/' + this.state.after)
+    if (this.state.live) this.forgetPrivate('live/' + this.state.live)
+    this.liveEvent = event
+    this.setThread({ mode: 'meeting', live: call, event, after: undefined, additional: undefined })
+  }
+  endLive = (followUp = false) => {
+    const { live } = this.state
+    if (!live) return
+    this.forgetPrivate('live/' + live)
+    this.setThread({ live: undefined, event: this.liveEvent, after: followUp ? live : undefined })
+    this.liveEvent = undefined
+  }
+  forgetMeeting = (id: string) => {
+    if (this.state.after !== id) return
+    this.forgetPrivate('after/' + id)
+    this.setThread({ after: undefined, additional: undefined, event: undefined })
+  }
+  refresh = async (force = false): Promise<void> => {
+    if (this.disposed) return
+    if (this.inflight) {
+      // A write can finish while an earlier snapshot is still travelling.
+      // Its caller must wait for a read started after that write.
+      this.forceRefresh ||= force
+      return this.queuedRefresh ??= this.inflight.then(() => {
+        const next = this.forceRefresh
+        this.forceRefresh = false
+        this.queuedRefresh = undefined
+        return this.refresh(next)
+      })
+    }
+    const run = async () => {
+      try {
+        const response = await this.dispatch({ op: 'snapshot', refresh: force })
+        if (this.disposed || response.op !== 'snapshot') return
+        const view = response.data
+        const previous = this.state.view
+        const switched = !!previous && (previous.context !== view.context ||
+          previous.spaces?.find(s => s.current)?.id !== view.spaces?.find(s => s.current)?.id)
+        const reset = previous && (switched || previous.epoch !== view.epoch)
+        if (switched) this.liveEvent = undefined
+        if (reset) {
+          ++this.historyRead
+          this.chats.clear()
+          this.drafts.clear()
+          this.request = undefined
+          this.suggestion = undefined
+        }
+        this.set({ view, offline: false,
+          ...(this.state.offline ? { error: undefined } : {}),
+          ...(switched ? { event: undefined, after: undefined, notice: undefined, error: undefined } : {}),
+          ...(reset ? { messages: [], additional: undefined, pending: undefined, draft: '', stack: !switched && ['settings', 'profiles'].includes(this.page.page) ? this.state.stack : [home] } : {}) })
+        if (this.state.event && !view.events.some(e => e.id === this.state.event) && !this.state.live)
+          this.setThread({ event: undefined })
+        if (!previous || reset || view.historyVersion !== previous.historyVersion) void this.loadHistory()
+      } catch (error) {
+        if (this.disposed) return
+        const message = geniError(error)
+        this.set({ error: message, offline: true })
+      }
+    }
+    this.inflight = run().finally(() => { this.inflight = undefined })
+    return this.inflight
+  }
+
+  updates = async (ids: string[]): Promise<GeniEvidence[]> => {
+    const epoch = this.state.view?.epoch
+    if (!epoch || !ids.length || this.disposed) return []
+    const response = await this.dispatch({ op: 'updates', context: this.state.view?.context, ids })
+    return !this.disposed && epoch === this.state.view?.epoch && response.op === 'updates' ? response.data : []
+  }
+
+  /** Track only the most recent, visible Manage agents report. A changed
+   * session needs one passive read. Nothing here sends a prompt or persists
+   * edits to an answer. Older replies and meeting briefs stay as written. */
+  watchProgress = (): (() => void) => {
+    let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let reading = false
+    let lastAttempt: object | undefined
+    const plan = () => {
+      const { messages, view, mode, offline, pending } = this.state
+      const message = messages.at(-1)
+      const progress = message?.progress
+      if (!view || closed || this.disposed || this.page.page !== 'home' || pending || offline ||
+          mode !== 'agents' || !view.enabled || view.paused || !progress || message?.epoch !== view.epoch) return
+      const matches = updateScope(progress.query, view.sessions.filter(s => !progress.session || s.id === progress.session)).sort(orderSessions)
+      const sessions = matches.slice(0, GENI_PROGRESS_LIMIT)
+      if (progress.total === matches.length && sessions.length === progress.rows.length &&
+          sessions.every((s, i) => message.sources?.[i] === s.id && progress.rows[i].version === s.version)) return
+      return { view, progress, message, sessions, total: matches.length }
+    }
+    const refresh = async () => {
+      timer = undefined
+      const task = plan()
+      if (!task || reading) return
+      reading = true
+      const { progress, message, sessions, total } = task
+      lastAttempt = task.view
+      try {
+        const cached = new Map(message.sources?.map((id, index) => [id, progress.rows[index]]))
+        const ids = sessions.filter(s => cached.get(s.id)?.version !== s.version).map(s => s.id)
+        const evidence = await this.updates(ids)
+        const latest = plan()
+        if (!latest || latest.message.id !== message.id || latest.total !== total || latest.sessions.length !== sessions.length ||
+            !latest.sessions.every((s, i) => sessions[i].id === s.id && sessions[i].version === s.version)) return
+        for (const item of evidence) cached.set(item.id, { version: item.version, text: geniShort(item.text, 240) })
+        if (sessions.some(s => cached.get(s.id)?.version !== s.version)) return
+        const rows = sessions.map(s => cached.get(s.id)!)
+        const result = { ...message, text: progressText(sessions, rows, total), sources: sessions.map(s => s.id),
+          progress: { ...progress, rows, total } }
+        this.set({ messages: [...this.state.messages.slice(0, -1), result] })
+      } catch {
+        // A newer snapshot will retry. The last known report stays visible.
+      } finally {
+        reading = false
+        schedule()
+      }
+    }
+    const schedule = () => {
+      if (closed || this.disposed || reading || timer || lastAttempt === this.state.view || !plan()) return
+      timer = setTimeout(() => { void refresh() }, 350)
+    }
+    const unsubscribe = this.subscribe(schedule)
+    schedule()
+    return () => { closed = true; clearTimeout(timer); unsubscribe() }
+  }
+
+  showMatches = (message: GeniMessage) => {
+    const { progress } = message
+    const { view } = this.state
+    if (!view || !progress || this.state.mode !== 'agents') return
+    const scope = view.sessions.filter(s => !progress.session || s.id === progress.session)
+    this.push({ page: 'pick', action: 'review', ids: updateScope(progress.query, scope).map(s => s.id) })
+  }
+
+  insight = (item: GeniInsight) => {
+    const { kind, sources, proposal } = item
+    const first = sources.find(id => this.state.view?.sessions.some(s => s.id === id))
+    if (item.run) this.push({ page: 'report', id: item.run })
+    else if (item.job) this.push({ page: 'calls' })
+    else if (kind === 'capacity') this.push({ page: 'usage' })
+    else if (kind === 'meeting') this.meeting(item.event)
+    else if (kind === 'question') this.push({ page: 'answers', ids: sources })
+    else if (proposal) this.review(proposal)
+    else if (first) this.push({ page: 'session', id: first })
+    else this.push({ page: 'decisions' })
+  }
+
+  loadHistory = async () => {
+    const thread = this.thread
+    const id = ++this.historyRead
+    if (thread.startsWith('live/') || thread.startsWith('after/') || this.disposed) return
+    const { mode, event } = this.state
+    this.loadingHistory = id
+    try {
+      const result = await this.dispatch({ op: 'history', context: this.state.view?.context, event: mode === 'meeting' ? event : undefined, mode })
+      if (id !== this.historyRead || this.disposed || result.op !== 'history') return
+      this.chats.set(thread, result.data)
+      // A push can arrive before the direct reply. Never paint a second
+      // copy of the pending exchange while the first is still streaming.
+      const pending = this.request?.thread === thread && this.request.pending.id
+      if (this.thread === thread && !result.data.some(m => m.id === pending)) this.set({ messages: result.data })
+    } catch (e) { if (id === this.historyRead) this.error(e) }
+    finally { if (this.loadingHistory === id) this.loadingHistory = undefined }
+  }
+
+  change = async (change: GeniCommand | GeniOwnerCommand, epoch?: string, quiet = false): Promise<GeniResult | undefined> => {
+    const view = this.state.view
+    if (!view) return
+    const control = ['pause', 'cancel'].includes(change.op) ||
+      change.op === 'calendar' && change.action === 'cancel'
+    if (!control && this.state.busy) return
+    if (!control) this.set({ busy: true, error: undefined })
+    try {
+      const response = await this.dispatch({ op: 'change', request: { id: geniRequestId(), epoch: epoch ?? view.epoch, change } })
+      if (response.op !== 'change') throw new Error('The desktop did not confirm this change.')
+      if (this.disposed) return
+      await this.refresh()
+      if (change.op === 'clear') await this.loadHistory()
+      if (!quiet) this.tell(response.data.message)
+      return response.data
+    } catch (error) { this.error(error); void this.refresh() }
+    finally { if (!control) this.set({ busy: false }) }
+  }
+
+  stream = ({ id, text }: { id: string; text: string }) => {
+    if (this.request?.pending.id !== id) return
+    this.request.pending = { ...this.request.pending, answer: text }
+    if (this.thread === this.request.thread) this.set({ pending: this.request.pending })
+  }
+  stop = () => {
+    const id = this.request?.pending.id
+    if (id) void this.change({ op: 'cancel', id }, undefined, true)
+    this.request = undefined
+    this.set({ pending: undefined })
+  }
+
+  cancelPrivateReply = () => {
+    const active = this.suggestion
+    if (!active) return
+    this.suggestion = undefined
+    // A pause, disconnected account or ended call already aborts its turns.
+    // There is no persistent change to refresh after cancelling a draft.
+    void this.dispatch({ op: 'change', request: { id: geniRequestId(), epoch: active.epoch,
+      change: { op: 'cancel', id: active.id } } }).catch(() => {})
+  }
+
+  /** Automatic answers stay separate from the composer and never overwrite
+   * a private draft the user is editing. */
+  privateReply = async (turn: string): Promise<GeniMessage | undefined> => {
+    const { view, live, additional } = this.state
+    if (!view || !live || displayState(view) !== 'online') return
+    const prompt: GeniPrompt = { mode: 'meeting', text: 'Suggest a brief reply.', live, event: this.liveEvent,
+      intent: 'reply', additional: this.selectedSources(), turn, id: geniRequestId() }
+    this.cancelPrivateReply()
+    const request = this.suggestion = { id: prompt.id, epoch: view.epoch }
+    try {
+      const result = await this.dispatch({ op: 'ask', prompt, epoch: view.epoch })
+      if (this.suggestion === request && result.op === 'ask' && !this.disposed && this.state.live === live &&
+          this.state.additional === additional && this.state.view?.epoch === view.epoch) return result.data
+    } catch (error) {
+      if (this.suggestion === request) throw error
+    } finally {
+      if (this.suggestion === request) this.suggestion = undefined
+    }
+  }
+
+  ask = async (text: string, details: LivePrompt = {}): Promise<GeniMessage | undefined> => {
+    const { view, mode, live, after, event } = this.state
+    if (!view || !text.trim()) return
+    if (this.request) { this.error('Wait for the current answer or stop it.'); return }
+    const thread = this.thread
+    const prompt: GeniPrompt = { id: geniRequestId(), mode, text: text.trim(), ...details,
+      ...(mode === 'meeting' ? { live, after, event: live ? this.liveEvent : event,
+        additional: live || after ? this.selectedSources() : undefined,
+        context: live || after ? this.state.messages.slice(-8).map(({ role, text }) => ({ role, text: geniShort(text, 800) })) : undefined } : {}) }
+    const restore = this.state.draft.trim() === text.trim()
+    if (restore) this.setDraft('')
+    this.request = { thread, pending: { id: prompt.id, text, answer: '' } }
+    this.set({ stack: [home], pending: this.request.pending, notice: undefined, error: undefined })
+    try {
+      const response = await this.dispatch({ op: 'ask', epoch: view.epoch, prompt })
+      if (response.op !== 'ask' || this.disposed || this.request?.pending.id !== prompt.id || this.state.view?.epoch !== view.epoch) return
+      // A snapshot started before this reply can include new messages
+      // from another device but lack ours. Reconcile from the owner once.
+      const racing = this.thread === thread && this.loadingHistory === this.historyRead
+      const question: GeniMessage = { id: prompt.id, at: view.now, role: 'user', text }
+      const rows = [...(this.chats.get(thread) ?? [])]
+      if (!rows.some(m => m.id === response.data.id)) rows.push(question, response.data)
+      this.chats.set(thread, rows.slice(-60))
+      if (this.thread === thread) this.set({ messages: this.chats.get(thread)!, pending: undefined })
+      if (racing) void this.loadHistory()
+      return response.data
+    } catch (error) {
+      if (this.request?.pending.id !== prompt.id) return
+      if (restore && !this.drafts.get(thread)) {
+        if (this.thread === thread) this.setDraft(text)
+        else this.drafts.set(thread, text)
+      }
+      this.error(error)
+    } finally {
+      if (this.request?.pending.id === prompt.id) {
+        this.request = undefined
+        this.set({ pending: undefined })
+      }
+    }
+  }
+
+  messageSession = (ids: string[]) => {
+    const targets = this.state.view?.sessions.filter(s => s.online && s.send && ids.includes(s.id)) ?? []
+    if (!targets.length) { this.error('No linked agent is available for messages.'); return }
+    if (targets.length === 1) {
+      this.review({ kind: 'session', decision: { ...geniTarget(targets[0]), action: 'send', text: '' } })
+    } else this.push({ page: 'pick', action: 'message', ids })
+  }
+
+  review = (proposal: GeniProposal, epoch?: string) => {
+    if (epoch && epoch !== this.state.view?.epoch) { this.error('This suggestion expired. Request a fresh one.'); return }
+    if (proposal.kind === 'call') this.push({ page: 'delegate', call: proposal.call })
+    else if (proposal.kind === 'meeting') {
+      const { id, version, draft } = proposal
+      if (id && !this.state.view?.events.some(e => e.id === id && e.version === version)) {
+        this.error('The meeting changed. Open it to review the latest details.')
+        return
+      }
+      this.push({ page: 'event', draft, id })
+    }
+    else this.push({ page: 'review', proposal, epoch: epoch ?? this.state.view?.epoch ?? '' })
+  }
+  habit = (habit: import('./geni-memory').GeniHabit) => {
+    const action = this.state.view?.memory?.habits.find(h => h.id === habit.id)?.action
+    if (action?.kind === 'call') this.push({ page: 'delegate', call: action.call, edit: action.edit })
+    if (action?.kind === 'skill') this.push({ page: 'skill', name: action.name, instructions: action.instructions })
+  }
+  reschedule = (job: import('./geni').GeniJob) => {
+    const view = this.state.view
+    if (!view || job.finished) return
+    const when = job.due > view.now ? job.due : Math.ceil((view.now + 600_000) / 900_000) * 900_000
+    this.push({ page: 'delegate', edit: { id: job.id, version: job.version }, call: { ...job.call, when } })
+  }
+  run = (text: string, details: LivePrompt = {}): Promise<GeniMessage | undefined> | undefined => {
+    if (!text.trim().startsWith('/')) {
+      const memory = this.state.view?.memory
+      const teach = memory && !details.image && /^(?:please\s+)?remember (?:that )?(.+)$/i.exec(text.trim())
+      if (teach && !text.trim().endsWith('?')) {
+        this.setDraft('')
+        this.push({ page: 'memory', initial: teach[1] })
+        return
+      }
+      if (memory && /^(?:(?:what (?:do you (?:know|remember)|have you learned) about me)|(?:show|review) (?:my )?(?:habits|preferences))\??$/i.test(text.trim())) {
+        this.setDraft('')
+        this.push({ page: 'memory' })
+        return
+      }
+      return this.ask(text, details)
+    }
+    const view = this.state.view
+    if (!view) return
+    const [slug, ...rest] = text.trim().split(/\s+/)
+    const key = safeSkillKey(slug.slice(1))
+    const item = shortcutItems(this.state).find(row => row.key === key)
+    if (!item) { this.error('Choose a skill from the slash menu.'); return }
+    const args = rest.join(' ')
+    if (item.id) {
+      if (!args && item.description.includes('{input}')) {
+        this.setDraft('/' + key + ' ')
+        this.tell('Add a detail after /' + key + '.')
+        return
+      }
+      return this.ask(text, { ...details, skill: item.id })
+    }
+    if (this.state.draft.trim().startsWith('/')) this.setDraft('')
+    const sources = this.state.mode === 'meeting' ? view.events.find(e => e.id === this.state.event)?.sources ?? [] : []
+    const go = (page: GeniPage) => this.push(page)
+    if (key === 'inbox' || key === 'schedule-agent' && inboxIntent(args)) {
+      const call = inboxCall(view, args, key === 'schedule-agent')
+      if (typeof call === 'string') { this.setDraft(text); this.error(call) }
+      else go({ page: 'delegate', call })
+      return
+    }
+    const ask = (words: string, intent?: GeniPrompt['intent']) => this.ask([words, args].filter(Boolean).join(' '), { ...details, intent })
+    switch (key) {
+      case 'updates': return ask(args ? 'Get updates from' : 'Get updates')
+      case 'agenda': return ask('Prepare a short agenda with the decisions we need and the evidence for each.')
+      case 'risks': return ask('Which blockers and open questions should I raise in this meeting?')
+      case 'recap': return ask('Catch me up on this discussion.', 'recap')
+      case 'reply': return ask('Suggest a private reply.', 'reply')
+      case 'compare': return ask('Compare the decisions here with linked agent work and identify gaps.', 'impact')
+      case 'usage': go({ page: 'usage' }); break
+      case 'decisions': go({ page: 'decisions' }); break
+      case 'memory': go({ page: 'memory' }); break
+      case 'remember': go({ page: 'memory', initial: args }); break
+      case 'skills': go({ page: 'skills' }); break
+      case 'create': go({ page: 'skill', name: args }); break
+      case 'schedule-agent': go({ page: 'delegate', call: { ...suggestedCall(args ? 'custom' : 'release', view, sources, args), timing: 'once' } }); break
+      case 'delegate': go({ page: 'delegate', call: suggestedCall('release', view, sources) }); break
+      case 'task': go({ page: 'delegate', call: suggestedCall('custom', view, [], args) }); break
+      case 'prepare': this.meeting(); go({ page: 'event', draft: meetingDraft(view.now, false, args) }); break
+      case 'schedule': {
+        this.meeting()
+        const draft = meetingDraft(view.now, true, args)
+        const usual = view.memory?.enabled && view.memory.defaultMeeting
+        if (usual) {
+          draft.minutes = usual.minutes
+          if (view.calendars.some(c => c.connected && c.id === usual.calendar)) draft.calendar = usual.calendar
+        }
+        go({ page: 'event', draft })
+        break
+      }
+    }
+  }
+
+  private attachment?: object
+  attach(): () => void {
+    const attachment = this.attachment = {}
+    this.disposed = false
+    return () => {
+      // A React strict-mode remount can reuse the same client immediately.
+      void Promise.resolve().then(() => {
+        if (this.attachment === attachment) this.dispose()
+      })
+    }
+  }
+
+  dispose(): void {
+    this.cancelPrivateReply()
+    this.disposed = true
+    this.listeners.clear()
+    this.chats.clear()
+    this.drafts.clear()
+    clearTimeout(this.toast)
+  }
+}

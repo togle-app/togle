@@ -1,3 +1,4 @@
+import { profileAgent, type AgentLogin } from './agent-account'
 // Coding agents on this computer (Codex, Claude Code, Hermes) as the rest of Togle sees them: tasks, the state each is
 // in, and what a waiting one asks. Each agent has one backend in src/main/runners that turns its own protocol into this.
 
@@ -13,7 +14,7 @@ export type RunnerKind = string
  * agent's own screen and follow the person's own settings, as in their terminal; an agent the person added that speaks ACP is
  * shown as a conversation and asks every time; one that runs in a terminal of Togle's own asks as its own settings say.
  */
-export const asksEveryTime = (runner: RunnerKind): boolean => !(runner in KNOWN_AGENTS) && !runsInTerminal(runner)
+export const asksEveryTime = (runner: RunnerKind): boolean => !(profileAgent(runner) in KNOWN_AGENTS) && !runsInTerminal(runner)
 
 /** The agents Togle knows by name, before any is added, in the order the design lists them everywhere. */
 export const KNOWN_AGENTS: Readonly<Record<string, string>> = { claude: 'Claude Code', codex: 'Codex', hermes: 'Hermes' }
@@ -102,7 +103,7 @@ export type AgentSetupIssue = 'model-provider' | 'terminal-build'
 
 /** A failed Claude background session can be reopened through its terminal. */
 export function canOpenRemoteTaskScreen(runner: RunnerKind, state: TaskState, setup?: AgentSetupIssue): boolean {
-  return state !== 'stopped' && (state !== 'failed' || runner === 'claude' || setup === 'model-provider')
+  return state !== 'stopped' && (state !== 'failed' || profileAgent(runner) === 'claude' || setup === 'model-provider')
 }
 
 /**
@@ -165,6 +166,9 @@ export interface TaskInfo {
 
 /** The agents Togle can work with, and whether each is on this computer. */
 export interface RunnerStatus {
+  login?: AgentLogin
+  profile?: string
+  preferred?: boolean
   runner: RunnerKind
   name: string
   installed: boolean
@@ -297,6 +301,9 @@ export type SessionYolo = { enabled: boolean; version: string }
 
 /** A task as the window shows it. */
 export interface TaskView extends TaskInfo {
+  /** Separate the originating sign-in from the one currently available. */
+  origin?: string
+  accountChanged?: boolean
   /** The active native conversation when the same task continues in a different session. */
   sessionId?: string
   /** `runner:id`. */
@@ -357,6 +364,7 @@ export interface TaskView extends TaskInfo {
 
 /** Whether a handoff can reach this conversation through its chat, including by resuming a saved task. */
 export function taskHandoffProblem(task: TaskView): string | undefined {
+  if (task.accountChanged) return 'Check the original account sign-in'
   if (task.signedOut) return 'It is signed out'
   if (runsInTerminal(task.runner) || (task.terminal && !task.screen)) return 'It runs in a terminal of its own'
   if (!task.mine && task.pid) return 'It runs in your terminal'
@@ -546,6 +554,9 @@ export function slashList(text: string, offers: TaskOffers): SlashList | null {
 
 /** What the person types to start a task. */
 export interface StartRequest {
+  /** The worker sign-in observed when the user reviewed the task. */
+  expectedLogin?: string
+  rememberProfile?: true
   /** Place a new local task in an explicit group. */
   group?: string
   runner: RunnerKind
@@ -598,6 +609,11 @@ export interface GiveResult {
  * and the to-do item they are, and the agent and folder to use.
  */
 export interface TaskBoxOpen {
+  /** A reviewed local assignment can request a title and stricter asking.
+   * Neither setting can weaken the agent's own permission policy. */
+  title?: string
+  asks?: true
+  newTask?: true
   attach?: { title: string; path: string }
   prompt?: string
   todo?: TodoRef

@@ -1,3 +1,5 @@
+import { GeniLinkClient } from '../../src/shared/geni-link'
+import type { GeniQuery } from '../../src/shared/geni'
 // Reach on this device: its keys, its place among the person's devices, its connection to Studio's courier, adding a
 // device by its code, and what passes between devices. Everything between two devices is locked for the two of them;
 // the courier carries it and reads only who it is from and for.
@@ -125,6 +127,10 @@ export class Reach extends EventEmitter<{ changed: [] }> {
   private bookVersion = 0
   private savingBook: Promise<void> = Promise.resolve()
   private readonly phoneReads = new Map<string, PhoneRead>()
+  private readonly geni = new GeniLinkClient((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS),
+    device => !this.stopped && this.standing === 'member' && this.link?.state === 'member' &&
+      this.link.welcome?.connection === 'on' && this.online.has(device) && !!this.deviceSessions?.channel(device) &&
+      this.book?.trusted(device, this.now)?.role === 'computer', () => this.now, () => this.emit('changed'))
   private readonly sessionPages = new SessionPages()
   private sharing?: ReturnType<typeof setTimeout>
   private invitation?: { room: string; account: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
@@ -158,6 +164,8 @@ export class Reach extends EventEmitter<{ changed: [] }> {
         await link.request({ t: 'send', box })
       },
       ready: device => {
+        this.geni.close(device)
+        this.geni.watch(device)
         this.taskDelivery.suspend(device)
         this.taskDelivery.advertise(device, true)
         this.outbox.wake(device)
@@ -165,6 +173,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       upgradeChanged: (device, required) => {
         if (required) {
           this.taskDelivery.suspend(device)
+          this.geni.close(device)
           this.receivedReports.delete(device)
           this.clearAwaitingTaskReport(device)
           this.clearTaskRecovery(device)
@@ -234,6 +243,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.sessionPages.clear()
     this.taskDelivery.clear()
     this.clearTaskSync()
+    this.geni.close()
     this.cancelPhoneReads()
     for (const n of this.asked.keys()) this.takeActionReply(n)?.reject(new Error('Togle is closing.'))
     return savedReplies
@@ -788,6 +798,10 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     })
   }
 
+  geniState(device: string) { return this.geni.state(device) }
+  refreshGeni(device: string) { this.geni.watch(device, true) }
+  queryGeni(device: string, query: GeniQuery) { return this.geni.query(device, query) }
+
   async loadMoreSessions(device: string): Promise<void> {
     const query = this.sessionPages.query(this.remote.get(device))
     if (!query || [...this.phoneReads.values()].some(read => read.device === device && read.query.kind === 'session-page')) return
@@ -857,6 +871,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
   }
 
   private clearTaskSync(): void {
+    this.geni.close()
     this.taskRefreshes.clear()
     this.receivedReports.clear()
     for (const device of this.awaitingTaskReports.keys()) this.clearAwaitingTaskReport(device)
@@ -874,6 +889,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.clearAwaitingTaskReport(device)
     if (!this.receivedReports.has(device) || this.remote.get(device)?.at !== at) this.receivedReports.set(device, this.now)
     this.remote.set(device, report)
+    this.geni.watch(device)
     this.taskReadiness?.taskReport()
     this.outbox.wake(device, replyReceipts)
     this.checkPhoneRequests()
@@ -913,6 +929,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       if (this.book?.get(device)) void this.greet(device)
     } else {
       this.online.delete(device)
+      this.geni.close(device)
       this.deviceSessions?.disconnect(device)
       this.taskDelivery.suspend(device)
       this.receivedReports.delete(device)
@@ -1129,6 +1146,8 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     if (!pass || !identity || this.link?.state !== 'member' || this.link.welcome?.connection !== 'on') {
       throw new Error('Remote access to this device is unavailable.')
     }
+    if (note.kind.startsWith('geni-') && !this.deviceSessions?.channel(device))
+      throw new Error('This desktop has disconnected.')
     const keep = note.kind === 'book'
     const sessions = this.deviceSessions
     if (!keep && sessions && !sessions.channel(device)) {
@@ -1353,6 +1372,11 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       case 'chat-update':
       case 'chat-ended':
         this.chatFollower.receive(pass.device, note)
+        return
+      case 'geni-state':
+      case 'geni-data':
+      case 'geni-error':
+        if (protectedBySession && pass.role === 'computer') this.geni.receive(pass.device, note)
         return
       case 'phone-report': {
         const read = this.phoneReads.get(note.n)

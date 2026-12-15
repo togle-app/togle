@@ -160,6 +160,7 @@ export class Segmenter {
 interface Source {
   speaker: Speaker
   segmenter: Segmenter
+  audio: MediaStreamAudioSourceNode
   stop(): void
 }
 
@@ -223,6 +224,7 @@ function openSource(ctx: AudioContext, speaker: Speaker, stream: MediaStream, on
   return {
     speaker,
     segmenter,
+    audio: input,
     stop() {
       segmenter.flush()
       tap.port.onmessage = null
@@ -403,6 +405,7 @@ async function defaultDevices(): Promise<Record<Speaker, string>> {
 export class CallCapture {
   private paused = new Set<Speaker>()
   private sources: Source[] = []
+  private recording?: MediaStreamAudioDestinationNode
   private ctx: AudioContext | null = null
   private onSegment: SegmentHandler | null = null
   private devices: Record<Speaker, string> = { me: '', them: '' }
@@ -493,6 +496,7 @@ export class CallCapture {
     try {
       const source = openSource(this.ctx!, speaker, stream, (...args) => { if (!this.paused.has(speaker)) this.onSegment?.(...args) })
       this.sources.push(source)
+      if (this.recording) source.audio.connect(this.recording)
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => {
         if (this.sources.includes(source)) void this.reopen(speaker)
       }, { once: true })
@@ -600,6 +604,28 @@ export class CallCapture {
     }
   }
 
+  /** Mix only inputs already active in the call. Muting or disconnecting
+   * a source removes it from both notes and the recording. */
+  recordStream(): MediaStream {
+    if (!this.ctx || !this.sources.length) throw new Error('Reconnect call audio before recording.')
+    if (this.recording) throw new Error('Recording is already running.')
+    const mix = this.ctx.createMediaStreamDestination()
+    for (const source of this.sources) source.audio.connect(mix)
+    this.recording = mix
+    return mix.stream
+  }
+
+  releaseRecording(): void {
+    const mix = this.recording
+    if (!mix) return
+    this.recording = undefined
+    for (const source of this.sources) {
+      try { source.audio.disconnect(mix) } catch { /* device disconnected */ }
+    }
+    mix.stream.getTracks().forEach(track => track.stop())
+    mix.disconnect()
+  }
+
   /** The call's noise measurement, once it has stopped (and only once). */
   takeNoiseReport(): ReturnType<NoiseCheck['report']> | undefined {
     const result = this.noiseResult
@@ -608,6 +634,7 @@ export class CallCapture {
   }
 
   stop(): void {
+    this.releaseRecording()
     this.generation++
     navigator.mediaDevices.removeEventListener('devicechange', this.watchDevices)
     this.noiseTap?.stop()

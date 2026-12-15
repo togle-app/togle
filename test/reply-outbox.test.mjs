@@ -151,3 +151,29 @@ test('a host refusal and revoked access are shown without retrying and can be re
   await queue.remove(device, second.id)
   assert.deepEqual(queue.list(device, task).map(reply => reply.id), [first.id])
 })
+
+test('the reviewed sign-in survives queue storage, deduplication and delivery after restart', async t => {
+  let ready = false
+  const disk = store()
+  const received = []
+  const work = { ...first, ifLogin: 'a'.repeat(32) }
+  const open = async () => {
+    const q = new ReplyOutbox(disk, () => 2000, () => {}, () => ready ? 'ready' : 'wait',
+      async (_device, message) => { received.push(message); return 'sent' })
+    t.after(() => q.stop())
+    await q.load()
+    return q
+  }
+  const queue = await open()
+  await queue.add(device, work)
+  await assert.rejects(queue.add(device, { ...work, ifLogin: 'b'.repeat(32) }), /Compose/)
+  await assert.rejects(queue.add(device, { ...second, ifLogin: 'invalid' }), /queued/)
+  assert.equal(queue.list()[0].ifLogin, undefined)
+  queue.stop()
+  const next = await open()
+  ready = true
+  next.wake(device)
+  await setImmediate()
+  assert.deepEqual(received, [{ ...work, createdAt: 2000 }])
+  assert.deepEqual(next.list(), [])
+})

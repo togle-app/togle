@@ -1,3 +1,4 @@
+import type { GeniBadge, GeniQuery, GeniResponse } from '../../src/shared/geni';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { TasksReadyTiming } from '../../src/shared/task-readiness';
@@ -29,6 +30,7 @@ export type Device = {
   online: boolean;
   updateRequired?: boolean;
   canAct: boolean;
+  geni?: { allowed: boolean; revision: number; badge?: GeniBadge };
   phoneReports?: boolean;
   agentUsage?: boolean;
   phoneAccessViaManager?: PhoneAccessLevel;
@@ -84,6 +86,8 @@ export type PhoneClient = {
   confirmAdd?(device: string): Promise<void>;
   cancelAdd?(): void;
   refreshSessions?(scheduled?: boolean): void;
+  refreshGeni?(device: string): void;
+  queryGeni?(device: string, query: GeniQuery): Promise<GeniResponse>;
   queuesReports?(device: string): boolean;
   readReport(device: string, query: PhoneQuery, recent?: PhoneSessionReport): Promise<PhoneReport>;
   loadMoreSessions?(device: string): Promise<void>;

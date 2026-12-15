@@ -21,6 +21,14 @@ import { Updates } from './updates'
 import { prepareMacUpdate } from './update-mac'
 import { RELEASE_KEY } from './release-key'
 import type { HeldKeys } from './desktop-typing'
+import { GeniSpaces, managerAccount, type Directory } from './geni/spaces'
+import { privateGeniStorage } from './geni/store'
+import { scopedNative } from './geni/scoped-native'
+import { GeniHost, type GeniProvider } from './geni/host'
+import { GeniWorkspace, digest } from './geni/workspace'
+import { DesktopCalendars } from './geni/calendar'
+import { MeetingMediaHost } from './geni/media'
+import { nativeReader } from './geni/native'
 import { ShowWindow } from './show-window'
 import { DictationWindow } from './dictation-window'
 import { MicrophoneLink } from './microphone-link'
@@ -44,8 +52,12 @@ import { needsYou, type GiveCall, type GiveResult, type StartRequest, type TaskB
 import { CallAgentStore, agentKeysFrom, callKey, callMessage, callWaitingMessage } from './call-agents'
 import type { TodoFile } from './todo'
 import { registerTodo } from './todo-register'
+import { RunnerProfiles, type ProfileData } from './runners/profiles'
+import { loginToProfile } from './runners/profile-login'
+import { canStoreSecrets, readSecret, writeSecretSync } from './storage'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
+import { betaBuild } from './release-channel'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
 import { RemoteStartUnconfirmed } from './reach/start-receipts'
@@ -56,7 +68,7 @@ import { remoteFolderName, remoteFolderPath, remoteTaskKey, type RemoteAssignmen
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import { StoredFresh, StoredGroups, StoredRecords, StoredTitles } from './runners/titles'
 import { TaskSubjects } from './runners/subjects'
-import { MICROPHONE_PRODUCT, microphonePage } from '@shared/microphone-link'
+import { MICROPHONE_PRODUCT, microphonePage, studioRead, studioReview } from '@shared/microphone-link'
 import { readNoiseReport, shouldSuggest } from '@shared/microphone'
 import { TogleTray } from './tray'
 import { HotkeyPress, virtualKey } from './hotkey-press'
@@ -82,6 +94,8 @@ import {
   type SttStatus
 } from '@shared/types'
 import { hotkeyProblem, sameKeys } from '@shared/hotkeys'
+import { readSetting } from '@shared/geni-settings'
+import { geniSpeakers } from '@shared/geni-speakers'
 import { mergeSpeakers } from '@shared/speakers'
 import { AgentStore } from './agent-store'
 import { ChatGPTAuth } from './auth/chatgpt'
@@ -144,11 +158,12 @@ compat.onUsage = logRequest
 accounts.onUsage = logRequest
 const apiConnections = new ApiConnections(claude, compat)
 apiConnections.onUsage = logRequest
-apiConnections.onChange = () => send('connections:changed', undefined)
+apiConnections.onChange = () => { send('connections:changed', undefined); geni?.notice() }
 // How much of the ChatGPT plan's limits is used: shown in the window, and logged as it moves.
 accounts.onPlan = (id, usage) => {
   if (id === accountChoice(getSettings())) send('plan:usage', usage)
   perf.plan(usage)
+  geni?.notice()
 }
 // Speech recognition on this PC: installed from Settings when it's picked, or the development copy (npm run
 // setup:whisper). An installer made before Togle downloaded it had it beside the app, and that copy is used too. A
@@ -225,6 +240,8 @@ let runners: RunnerHub | null = null
 let taskSubjects: TaskSubjects | undefined
 /** Reach, part of Togle Studio: only in development runs with a courier set, until an outside review. */
 let reach: Reach | undefined
+let geni: GeniSpaces | undefined
+let meetingMedia: MeetingMediaHost | undefined
 // The to-do list: a plain text file in Togle's folder.
 let todo: TodoFile | null = null
 // What Togle answers to the programs that talk to it: a hook of Claude Code asking about a command.
@@ -269,7 +286,7 @@ function refreshCallStrip(): void {
   const since = currentSession?.startedAt
   if (ongoing.isListening && closed && since) {
     const state = ongoing.callState()
-    callStrip.show({ since, told: !!state.toldOthers, marks: state.marks?.length ?? 0 })
+    callStrip.show({ since, told: !!state.toldOthers, marks: state.marks?.length ?? 0, recording: meetingMedia?.clips.recording })
   } else callStrip.show(null)
 }
 /** A detected call can offer notes. The user confirms everyone agreed before transcription starts. */
@@ -328,6 +345,7 @@ const attention = new Attention()
 
 const send = (channel: string, payload: unknown): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+  if (channel === 'todo:changed' || channel === 'settings:changed' || channel === 'accounts:changed' || channel === 'runners:limits') geni?.notice()
 }
 const activeProvider = (agentId?: string): LLMProvider => {
   const profile = configuredAI(agentId)
@@ -347,6 +365,279 @@ function configuredAI(agentId?: string): AIProfile | undefined {
 }
 const pinSource = (id: string): LLMProvider => isApiSource(id) ? apiConnections.pinned(id) : accounts.pinned(id)
 function routedAI(profile: AIProfile): LLMProvider { return routedProvider(profile, pinSource) }
+
+function workspaceAI(source: string): AIProfile {
+  const settings = getSettings()
+  const agent = { ...agents.get(settings.activeAgentId), preferences: undefined, subscriptionAccountId: source }
+  const profile = effectiveAI(settings, agent, sourceProvider)
+  for (const lane of ['deep', 'quick', 'background', 'vision'] as const) {
+    const preferred = settings.ai?.tasks[lane]
+    if (preferred?.sourceId === source) profile.tasks[lane] = { ...preferred }
+    else if (isApiSource(source)) {
+      const model = apiConnections.get(source).metadata.model
+      if (model) profile.tasks[lane] = { sourceId: source, model, effort: 'low' }
+    }
+  }
+  return profile
+}
+
+function sourceAccount(id: string): string[] {
+  if (isApiSource(id)) {
+    const generation = apiConnections.generation(id)
+    return [id, apiConnections.get(id).metadata.baseUrl, ...(generation ? [generation] : [])]
+  }
+  return [id, accounts.get(id).auth.identity() || '']
+}
+function notesIdentity(source?: string): string | undefined {
+  if (!source) return
+  try {
+    if (!isApiSource(source) && !accounts.get(source).auth.status().signedIn) return
+    return digest(sourceAccount(source))
+  } catch { return }
+}
+
+function geniProvider(pinned?: string): GeniProvider {
+  const settings = getSettings()
+  const source = pinned ?? modelSourceId(settings)
+  try {
+    const profile = pinned ? workspaceAI(source) : configuredAI()
+    const provider = profile ? routedAI(profile) : pinSource(source)
+    const sources = profile ? Object.values(profile.tasks).map(task => task.sourceId) : [source]
+    const identity = digest(profile || source, ...sources.map(id => {
+      if (isApiSource(id)) {
+        const entry = apiConnections.get(id)
+        return [id, entry.metadata.revision, entry.metadata.baseUrl, entry.metadata.model, entry.provider.identity()]
+      }
+      const account = accounts.get(id)
+      return [id, account.auth.identity(), account.auth.status().signedIn]
+    }))
+    const route = (id: string): import('@shared/geni').GeniRoute => {
+      if (isApiSource(id)) {
+        const { metadata, provider: model } = apiConnections.get(id)
+        return { name: metadata.label, available: model.hasApiKey() || metadata.kind === 'local', windows: [] }
+      }
+      const account = accounts.get(id)
+      const plan = account.provider.plan.usage()
+      return { name: account.metadata.label, available: account.auth.status().signedIn,
+        windows: plan.windows.map(({ minutes, usedPercent, resetsAt }) => ({
+          label: minutes >= 1440 ? minutes / 1440 + 'd' : minutes >= 60 ? minutes / 60 + 'h' : minutes + 'm', usedPercent, resetsAt
+        })), limitedUntil: plan.limitedUntil, saving: !!plan.saving }
+    }
+    const connection: GeniProvider['connection'] = { ...route(source), tools: provider.supportsTools }
+    if (profile) for (const lane of ['quick', 'vision', 'background'] as const) {
+      const id = profile.tasks[lane].sourceId
+      if (id !== source) (connection.routes ??= {})[lane] = route(id)
+    }
+    const account = managerAccount(source, profile, sourceAccount)
+    return { account, identity, provider, connection }
+  } catch {
+    return { identity: digest(source, 'unavailable'), connection: { name: 'Choose an AI connection', windows: [], available: false, tools: false } }
+  }
+}
+
+// What calls left for the person's day: names to confirm, notes that are ready, and the to-dos in them that are theirs.
+const myMeetingTodos = (summary: string): string[] => {
+  const settings = getSettings()
+  const names = [...(settings.assist.names ?? '').split(',').map(name => name.trim()).filter(Boolean), ...(callUserName ? [callUserName] : [])]
+  return myTodoItems(summary, names)
+}
+
+async function meetingOffers(callId?: string): Promise<{ calls: CallOffer[]; items: TodoOffer[] }> {
+  const midnight = new Date().setHours(0, 0, 0, 0)
+  const calls: CallOffer[] = [], items: TodoOffer[] = []
+  const history = callId === undefined ? await callSessions.list() : [await callSessions.get(callId)]
+  for (const call of history) {
+    if (!call || call.status === 'live' || call.legacy) continue
+    const toConfirm = namesToConfirm(call.confirm, Date.now())
+    const notes = (callId !== undefined || (call.endedAt ?? call.startedAt) >= midnight) && call.minutes?.state === 'ready' && !!call.summary
+    if (!toConfirm && !notes) continue
+    calls.push({ id: call.id, title: call.title, startedAt: call.startedAt, notes, toConfirm })
+    // The list holds only the start of the notes: the to-dos are read from the whole.
+    if (notes) {
+      const whole = await callSessions.get(call.id).catch(() => null)
+      for (const text of myMeetingTodos(whole?.summary ?? call.summary)) items.push({ callId: call.id, title: call.title, startedAt: call.startedAt, text })
+    }
+  }
+  const pending = todo && items.length ? await todo.pendingOffers(items) : []
+  return { calls: calls.slice(0, 6), items: pending.slice(0, 12) }
+}
+
+async function registerGeni(hub: RunnerHub, groups: StoredGroups, list: TodoFile,
+  account: ReturnType<typeof registerTogleAccount>, profiles?: RunnerProfiles): Promise<void> {
+  const live = () => ongoing.isListening && currentSession ? {
+    call: currentCallKey, transcript: ongoing.current().transcript, sources: callAgentStore.get(currentCallKey).keys,
+    title: currentSession.meeting?.title
+  } : undefined
+  const media = meetingMedia = new MeetingMediaHost({
+    owner: () => geni!, live, show: showWindow, shortcut: () => getSettings().hotkeys.show || 'F8',
+    reset: () => send('geni:reset', null)
+  })
+  const read = nativeReader(hub, () => reach, async (operation, fields) => {
+      if (studioRead(operation)) return microphoneLink.inspect(operation)
+      const settings = getSettings()
+      switch (operation) {
+        case 'assignment.read': {
+          const task = taskBox.current
+          return { open: taskBox.isOpen, runner: task?.runner, group: task?.group, hasFolder: !!task?.folder,
+            hasFile: !!task?.attach, hasInstructions: !!task?.prompt, hasTodo: !!task?.todo, linkedCall: !!task?.remoteCall }
+        }
+        case 'groups.list': {
+          const current = groups.get()
+          return current.made.map(({ id, name }) => ({ group: 'made:' + id, name,
+            subjects: current.folded.filter(item => item.group === 'made:' + id).map(item => item.subject) }))
+        }
+        case 'meeting.state': return { live: ongoing.isListening, callId: ongoing.isListening ? currentCallKey : undefined, startedAt: currentSession?.startedAt, marks: ongoing.current().marks.length }
+        case 'meeting.context':
+        case 'meeting.transcript': return live()?.transcript.slice(-12).map(row => ({ turn: row.id, speaker: row.speaker, text: row.text.slice(0, 300) }))
+        case 'meeting.screens': return media.screens(false)
+        case 'meeting.lastShared': {
+          const key = callKey(fields.callId)
+          if (key !== currentCallKey || !ongoing.isListening) return
+          const linked = callAgentStore.get(key)
+          const id = String(fields.id)
+          return { linked: linked.keys.includes(id), sharedAt: linked.sent[id] ?? null }
+        }
+        case 'call.offers': return meetingOffers(fields.callId ? callKey(fields.callId) : undefined)
+        case 'meeting.notice': return { enabled: settings.meetings.notice, detected: desktopMeetings.app, following: !!desktopMeetings.capture }
+        case 'meeting.access': return { microphone: systemPreferences.getMediaAccessStatus('microphone'),
+          screen: process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') : 'unknown',
+          accessibility: process.platform === 'darwin' ? systemPreferences.isTrustedAccessibilityClient(false) : undefined,
+          monitoring: !!media.selected }
+        case 'call.recordings': return media.clips.list(fields.callId ? String(fields.callId) : undefined)
+        case 'calls.list': return (await listCallSessions()).filter(row => row.status !== 'live').slice(0, 20).map(({ id, title, startedAt }) => ({ id, title, startedAt }))
+        case 'calls.search': return (await callSessions.search(String(fields.query).slice(0, 200)))
+          .filter(row => !ongoing.isListening || row.id !== currentCallKey).slice(0, 8)
+        case 'call.read': {
+          const saved = await getCallSession(String(fields.callId))
+          return saved && saved.status !== 'live' ? { title: saved.title, summary: saved.summary, notes: saved.notes.slice(0, 2600) } : undefined
+        }
+        case 'agent.models': return (await (fields.source ? pinSource(String(fields.source)) : activeProvider()).listModels()).slice(0, 30)
+        case 'account.status':
+        case 'account.beta':
+        case 'account.waitlist': {
+          if (!account) return { available: false }
+          await account.load()
+          const user = account.who()?.user
+          if (operation === 'account.status') return { available: true, signedIn: !!user, betaBuild }
+          if (!user) return { signedIn: false }
+          if (operation === 'account.waitlist') return { joined: await account.waitlist(user, 'status') }
+          if (!betaBuild) return { betaBuild: false }
+          const plan = await account.plan(user)
+          return plan && { betaBuild, access: plan.reachBeta === true }
+        }
+        case 'voice.status': return voices.status().state
+        case 'voice.list': return (await voiceMemory.list()).map(({ id, name }) => ({ identity: id, name }))
+        case 'speaker.list': {
+          if (fields.current && fields.callId === currentCallKey && ongoing.isListening) return geniSpeakers(ongoing.current())
+          const record = await getCallSession(String(fields.callId))
+          if (record && record.status !== 'live') return geniSpeakers(record)
+          return
+        }
+        case 'ai.accounts': return (await accounts.list()).map(({ id, label, signedIn }) => ({ id, label, signedIn }))
+        case 'ai.connections': return apiConnections.list().map(({ id, label, kind, model }) => ({ id, label, kind, model }))
+        case 'microphone.status':
+        case 'mic.status': return microphoneLink.status()
+        case 'speech.local': return speech.state()
+        case 'speech.status': return sttStatus()
+        case 'dictation.vocabulary':
+        case 'dictation.history': {
+          const id = String(fields.account)
+          accounts.get(id)
+          if (operation === 'dictation.vocabulary') {
+            const { words, snippets } = await dictationVocabulary.get(id)
+            return { words, snippets: snippets.map(({ id, phrase }) => ({ id, phrase })) }
+          }
+          const { enabled, entries } = await dictationHistory.get(id)
+          return { enabled, entries: entries.slice(0, 15).map(({ id, startedAt, finishedAt, outcome }) => ({ id, startedAt, finishedAt, outcome })) }
+        }
+        case 'shortcut.offer': return keysNotice.shown ?? { available: false }
+        case 'dictation.status': return { phase: dictation.status().phase }
+        case 'app.version': {
+          const { current, channel, version, phase, checkedAt } = updates.status()
+          return { current, channel, version, phase, checkedAt }
+        }
+        case 'window.state': return { maximized: win?.isMaximized(), visible: win?.isVisible() }
+        case 'shortcuts.list': return hotkeyStatus
+        case 'settings.read': return readSetting(settings, String(fields.field))
+      }
+    })
+  const changed = () => { send('geni:changed', null); reach?.notifyGeni() }
+  const currentCall = () => ongoing.isListening ? currentCallKey : undefined
+  const manager: GeniSpaces = geni = await GeniSpaces.connect({
+    read: () => {
+      if (!profiles) throw new Error('Agent profiles are unavailable.')
+      return readSecret<Directory>('geni-spaces.bin', true)
+    },
+    write: data => writeSecretSync('geni-spaces.bin', data),
+    provider: geniProvider, currentCall, changed,
+    defaultSource: () => modelSourceId(getSettings()),
+    sources: () => [
+      ...accounts.known().map(a => ({ id: a.id, name: a.label, available: a.signedIn })),
+      ...apiConnections.list().map(a => ({ id: a.id, name: a.label, available: !!a.hasKey || a.kind === 'local' }))
+    ],
+    create: space => {
+      const workspace = new GeniWorkspace(hub, () => reach, () => groups.get())
+      const host = new GeniHost({
+        isolated: !!space.get(), focused: space.focused,
+        profiles,
+        signin: profile => loginToProfile(profile, () => {
+          void hub.readAccount(profile.id, true).catch(() => {}).finally(() => manager.notice())
+        }),
+        workspace, todo: list, ai: space.ai, calendar: new DesktopCalendars({ namespace: space.namespace }),
+        storage: space.namespace ? privateGeniStorage(space.namespace) : undefined,
+        phones: () => reach?.geniPhones() ?? [],
+        currentCall: () => space.focused() ? currentCall() : undefined,
+        linkedSessions: id => callAgentStore.get(id).keys,
+        live: (prompt, passive) => media.context(prompt, passive),
+        savedMeeting: async id => {
+          const record = await getCallSession(id)
+          if ((!record || record.status === 'live') && currentSession?.id === id && currentSession.status !== 'live' && !ongoing.isListening)
+            return { call: id, title: currentSession.meeting?.title, transcript: ongoing.current().transcript, sources: callAgentStore.get(id).keys }
+          if (!record) throw new Error('This call is no longer available.')
+          if (record.status === 'live') throw new Error('End this meeting before reviewing it.')
+          return { call: id, title: record.title, notes: record.summary || record.notes, transcript: record.transcript,
+            sources: callAgentStore.get(id).keys }
+        },
+        stream: (id, text) => { if (space.focused()) send('geni:text', { id, text }) },
+        reset: () => { if (space.focused()) media.reset() },
+        changed,
+        badgeChanged: changed,
+        desktop: async command => {
+          if (command.op === 'assignment') {
+            if (command.action === 'close') {
+              if (!taskBox.isOpen) return 'New task is already closed.'
+              taskBox.hide()
+              return 'Closed New task.'
+            }
+            // Never resubmit the assignment or replace a draft. Claude's folder
+            // review is interactive and belongs to the existing task window.
+            if (taskBox.isOpen) taskBox.window?.focus()
+            else taskBox.show()
+            return 'Opened New task.'
+          }
+          const target = reach?.remoteTasks().find(d => d.device === command.device)
+          if (!reach || !target?.online || !target.start?.createFolders || target.start.workspace !== command.workspace)
+            throw new Error('The shared folder or its permissions changed. Review it in New task.')
+          await reach.createRemoteFolder(target.device, target.start.token, command.parent, command.name)
+          return 'Created ' + command.name + ' on ' + target.name + '.'
+        },
+        readNative: scopedNative(read, space.owns, currentCall, space.get()?.source)
+      })
+      return { host, workspace }
+    }
+  })
+  const owner = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== win?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error('Open Ask Geni in the main Togle window.')
+  }
+  ipcMain.handle('geni:query', (event, query: unknown) => { owner(event); return manager.query(query) })
+  ipcMain.handle('geni:media', (event, request) => { owner(event); return media.request(request) })
+  screen.on('display-removed', (_event, display) => media.disconnected(display.id))
+  reach?.registerGeni(manager)
+  reach?.on('changed', () => { reach?.notifyGeni(false); manager.notice() })
+  powerMonitor.on('resume', () => void manager.tick().catch(() => {}))
+}
+
 function validateProfile(profile: AIProfile): void { for (const task of Object.values(validateAIProfile(profile).tasks)) sourceProvider(task.sourceId) }
 let dictationAgentId: string | undefined
 function voiceSettings() {
@@ -692,6 +983,7 @@ async function requestQuit(confirmed = false, updating = false, stillIdle?: () =
   }
   quitting = true; closeConfirmed = true
   showWindow.cancel(); dictation.dispose(); voices.stop()
+  await Promise.all([geni?.dispose(), meetingMedia?.end()]).catch(() => {})
   // What Togle turned on for the call goes off with it; Togle Studio itself keeps running.
   await Promise.race([microphoneLink.endCall(), new Promise(resolve => setTimeout(resolve, 1500))])
   microphoneLink.stop()
@@ -713,7 +1005,9 @@ function dictationEscape(): void {
     if (!globalShortcut.isRegistered('Escape')) tryKeys('Escape', cancelVoice)
   } else globalShortcut.unregister('Escape')
 }
-const currentCall = (): CurrentCall => ({ ...ongoing.current(), session: currentSession, key: currentCallKey, restoredFrom })
+const currentCall = (): CurrentCall => ({ ...ongoing.current(), session: currentSession, key: currentCallKey, restoredFrom,
+  source: desktopMeetings.id && desktopMeetings.app ?
+    { id: desktopMeetings.id, app: desktopMeetings.app, following: !!desktopMeetings.capture } : undefined })
 function meetingProvider(record: CallSession, chosen?: string): LLMProvider {
   let profile = record.ai
   if (chosen && chosen !== profile?.tasks.background.sourceId) {
@@ -724,9 +1018,10 @@ function meetingProvider(record: CallSession, chosen?: string): LLMProvider {
   } else if (!chosen && !profile && !record.accountId) {
     profile = configuredAI(record.agentId)
   }
-  return meetingBackgroundProvider({ ai: profile, accountId: record.accountId }, chosen, pinSource, () => activeProvider(record.agentId))
+  return meetingBackgroundProvider({ ai: profile, accountId: record.accountId, notesIdentity: record.notesIdentity },
+    chosen, pinSource, () => activeProvider(record.agentId), notesIdentity)
 }
-const meetingNotes = new MeetingNotes(callSessions, meetingProvider)
+const meetingNotes = new MeetingNotes(callSessions, meetingProvider, notesIdentity)
 const callTitles = new CallTitles(callSessions, meetingProvider)
 const titleQueue = new Set<string>()
 let titleTimer: ReturnType<typeof setTimeout> | undefined, namingCall = false
@@ -784,8 +1079,8 @@ async function storedCallSession(id: string): Promise<CallSession> {
 const automaticReviews = new Map<string, ReturnType<typeof setTimeout>>()
 /**
  * After a call: the voices worth asking about, each with a guess and what says so, and a short clip of each to play.
- * The clips are the only sound Togle keeps of a call. They are encrypted, and deleted when the names are confirmed or
- * skipped, or by the next day.
+ * These speaker clips are separate from explicitly recorded meeting audio. They are encrypted,
+ * and deleted when the names are confirmed or skipped, or by the next day.
  */
 async function prepareConfirm(id: string | undefined): Promise<void> {
   // Taken either way, so the call's sound is not held in memory after it.
@@ -1024,7 +1319,15 @@ function createWindow(): void {
  * Otherwise closing would ask about a call that isn't running.
  */
 function pageStopped(): void {
-  if (ongoing.isListening) ongoing.setListening(false)
+  if (ongoing.isListening) {
+    ongoing.setListening(false)
+    if (currentSession?.status === 'live') {
+      currentSession = { ...currentSession, status: 'interrupted', endedAt: Date.now() }
+      callFile.changed()
+      void geni?.meetingEnded(currentCallKey).catch(() => {})
+    }
+    void meetingMedia?.end().catch(() => {})
+  }
 }
 
 function setupMediaAccess(): void {
@@ -1033,12 +1336,12 @@ function setupMediaAccess(): void {
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission))
   // getDisplayMedia() in the renderer is answered without a picker, and only for the call's sound: WASAPI loopback
   // gives us everything the PC plays, the other side of the call (its video track is unused). Asked without sound,
-  // it is refused: Togle takes no pictures of the screen during a call.
+  // it is refused. Meeting screen context uses a separate explicit selection.
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
     let streams: Electron.Streams | null = null
     try {
       if (request.audioRequested) {
-        const [source] = await desktopCapturer.getSources({ types: ['screen'] })
+        const [source] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
         if (source) streams = { video: source, audio: 'loopback' }
       }
     } catch (error) {
@@ -1074,6 +1377,11 @@ function finishShow(): void {
   dictation.stop()
 }
 function showShortcut(keys: string): void {
+  if (ongoing.isListening && meetingMedia && !dictation.active && !showing) {
+    if (meetingMedia.drawing) showWindow.finish()
+    else { openWindow(); send('geni:picture', null) }
+    return
+  }
   let target: Promise<DictationTarget> | undefined
   showPress.run(keys, () => {
     if (showing) { finishShow(); return }
@@ -1287,7 +1595,13 @@ function registerIpc(): void {
   ipcMain.handle('microphone:status', () => microphoneLinkOn() ? microphoneLink.refresh() : microphoneLink.status())
   ipcMain.handle('microphone:prepare-call', () => microphoneLinkOn() ? microphoneLink.prepareCall(getSettings().microphone) : microphoneLink.status())
   ipcMain.handle('microphone:turn-on', () => microphoneLink.turnOn('user'))
-  ipcMain.handle('microphone:show', (_e, page?: string) => microphoneLink.show(page === 'calibrate' ? 'calibrate' : 'settings'))
+  ipcMain.handle('microphone:show', (event, page?: unknown) => {
+    if (event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame) {
+      const review = studioReview(page)
+      if (review) return microphoneLink.show(review)
+    }
+    return microphoneLink.show(page === 'calibrate' ? 'calibrate' : 'settings')
+  })
   ipcMain.handle('microphone:page', async (_e, from: string) => {
     const place = (['after-call', 'settings', 'call-strip', 'microphone-check'] as const).find(item => item === from) ?? 'settings'
     // Opening the page is interest, not a "Not now": those count from zero again.
@@ -1352,12 +1666,24 @@ function registerIpc(): void {
     return saved
   })
 
+  const unusedConnection = (id: string, automatic = false) => {
+    const settings = getSettings()
+    const used = modelSourceId(settings) === id || settings.dictation.accountId === id || currentSession?.accountId === id ||
+      [settings.ai, currentSession?.ai, ...agents.list().map(agent => agent.preferences?.ai)].some(profile =>
+        profile && Object.values(profile.tasks).some(task => task.sourceId === id)) ||
+      agents.list().some(agent => agent.subscriptionAccountId === id || agent.preferences?.dictation?.accountId === id)
+    if (used) throw new Error('This connection is used by AI settings or the current call. Choose another connection there first.')
+    if (geni?.usesConnection(id, automatic)) throw new Error('A Geni workspace uses this connection. Archive the workspace before removing it.')
+  }
   ipcMain.handle('accounts:list', () => accounts.list())
+  ipcMain.handle('accounts:add', (_event, label: string) => accounts.add('chatgpt', label))
+  ipcMain.handle('accounts:remove', (_event, id: string) => accounts.remove(id, () => unusedConnection(id)))
   ipcMain.handle('connections:list', () => apiConnections.list())
   ipcMain.handle('connections:add', (_e, input) => apiConnections.add(input))
-  ipcMain.handle('connections:remove', (_e, id: string) => {
-    const used = [getSettings().ai, currentSession?.ai, ...agents.list().map(agent => agent.preferences?.ai)].some(profile => profile && Object.values(profile.tasks).some(task => task.sourceId === id))
-    if (used) throw new Error('This connection is used by AI settings or the current call. Choose another connection there first.')
+  ipcMain.handle('connections:model', (_event, id: string, revision: number, model: string) =>
+    apiConnections.setModel(id, revision, model))
+  ipcMain.handle('connections:remove', (_e, id: string, automatic?: boolean) => {
+    unusedConnection(id, automatic === true)
     return apiConnections.remove(id)
   })
   ipcMain.handle('accounts:sign-in', (_e, id: string, device?: boolean) => accounts.signIn(id, device === true))
@@ -1427,9 +1753,12 @@ function registerIpc(): void {
     if (event.sender !== win?.webContents || process.platform !== 'darwin') return false
     return systemPreferences.isTrustedAccessibilityClient(prompt === true)
   })
-  ipcMain.handle('meeting:follow', async (event, request?: string | false) => {
+  ipcMain.handle('meeting:follow', async (event, request?: string | false, activeCall?: string) => {
     if (event.sender !== win?.webContents || request !== undefined && request !== false && typeof request !== 'string') throw new Error('Choose a meeting in Togle.')
+    if (activeCall !== undefined && (activeCall !== currentCallKey || !ongoing.isListening || request === undefined))
+      throw new Error('Review the current meeting source again.')
     const current = desktopMeetings.follow(request)
+    if (activeCall !== undefined) pauseMeetingSpeech?.(!current || current.mic !== 'open' || current.ended)
     if (current || request !== undefined || !desktopMeetingReader) return current
     await desktopMeetingReader.afterScan()
     desktopMeetings.cancelPending()
@@ -1488,7 +1817,7 @@ function registerIpc(): void {
     void onSegment(speaker, pcm, startedAt, segmentId, kind)
   })
 
-  ipcMain.handle('session:listening', async (_e, value: boolean) => {
+  ipcMain.handle('session:listening', async (_e, value: boolean, event?: string) => {
     if (typeof value !== 'boolean') throw new Error('Say whether to write the call down.')
     if (value && desktopMeetings.capture?.ended) throw new Error('This call has ended.')
     if (value) { meetingNotes.pauseAutomatic(); callTitles.pause() }
@@ -1499,16 +1828,26 @@ function registerIpc(): void {
       const agent = agents.get(getSettings().activeAgentId)
       if (currentSession && currentSession.agentId !== agent.id) throw new Error('Start a new call before choosing a different agent.')
       if (!callRouted) {
-        const profile = currentSession?.ai || configuredAI(agent.id)
+        const profile = currentSession?.ai || (geni?.source ? workspaceAI(geni.source) : configuredAI(agent.id))
         callAccountId = currentSession?.accountId ?? (profile ? !isApiSource(profile.tasks.deep.sourceId) ? profile.tasks.deep.sourceId : undefined : accountChoice(getSettings(), agent.subscriptionAccountId))
         callUserName = callAccountId ? accounts.identity(callAccountId).name : undefined
         callAI = profile
         callRouted = true
       }
-      currentSession = { ...currentSession, id: currentCallKey, agentId: agent.id, agentName: agent.name, accountId: callAccountId, ai: currentSession?.ai || callAI, speechSettings: currentSession?.speechSettings || structuredClone(speechSettings(agent.id)), speechLanguage: currentSession?.speechLanguage || speechSettings(agent.id).language, startedAt: currentSession?.startedAt ?? Date.now(), endedAt: undefined, status: 'live' }
+      currentSession = { ...currentSession,
+        geniContext: currentSession ? currentSession.geniContext : geni?.meetingContext,
+        notesIdentity: currentSession ? currentSession.notesIdentity : notesIdentity(callAI?.tasks.background.sourceId ?? callAccountId),
+        meeting: currentSession?.meeting ?? geni?.meetingIdentity(event), id: currentCallKey, agentId: agent.id, agentName: agent.name, accountId: callAccountId, ai: currentSession?.ai || callAI, speechSettings: currentSession?.speechSettings || structuredClone(speechSettings(agent.id)), speechLanguage: currentSession?.speechLanguage || speechSettings(agent.id).language, startedAt: currentSession?.startedAt ?? Date.now(), endedAt: undefined, status: 'live' }
     } else if (currentSession) currentSession = { ...currentSession, status: 'ended', endedAt: Date.now() }
-    if (!value) void microphoneLink.endCall()
+    if (!value) {
+      void microphoneLink.endCall()
+      await meetingMedia?.end().catch(() => {})
+    }
     ongoing.setListening(value)
+    if (currentSession && geni) {
+      const binding = value ? geni.meetingStarted(currentSession.meeting?.id, currentCallKey, currentSession.geniContext || '') : geni.meetingEnded(currentCallKey)
+      await binding.catch(() => console.warn('[Geni] Could not update the meeting link.'))
+    }
     if (!value) {
       desktopMeetings.release()
       const next = nextDetectedCall
@@ -1534,6 +1873,7 @@ function registerIpc(): void {
     callAudioPaused = false
     audioEpoch.me++; audioEpoch.them++
     routedFinals.me = routedFinals.them = Promise.resolve()
+    if (currentSession && geni && !(await getCallSession(currentCallKey))) await geni.forgetCall(currentCallKey)
     currentSession = undefined
     restoredFrom = undefined
     // A call the user cleared mustn't come back: the saved call is deleted too.
@@ -1548,7 +1888,26 @@ function registerIpc(): void {
     if (notify) send('call:reset', currentCall())
     return currentCall()
   }
-  ipcMain.handle('session:clear', () => clearCurrentCall())
+  ipcMain.handle('session:clear', async (event, activeCall?: string) => {
+    if (activeCall === undefined) {
+      if (ongoing.isListening) throw new Error('End the current meeting before starting another.')
+      return clearCurrentCall()
+    }
+    if (event.sender !== win?.webContents || !ongoing.isListening || activeCall !== currentCallKey)
+      throw new Error('This meeting ended. Open the current transcript again.')
+    // Keep the session, recording, linked agents, input gates and consent.
+    // Results from speech requests that preceded this cut must not repopulate it.
+    onSegment.reset()
+    audioEpoch.me++; audioEpoch.them++
+    routedFinals.me = routedFinals.them = Promise.resolve()
+    const toldOthers = ongoing.current().toldOthers
+    ongoing.clear()
+    ongoing.restore({ transcript: [], marks: [], toldOthers })
+    send('call:reset', currentCall())
+    callFile.changed()
+    await callFile.flush()
+    return currentCall()
+  })
   ipcMain.handle('call:current', currentCall)
   ipcMain.handle('voices:people', () => voiceMemory.list())
   ipcMain.handle('voices:forget', async (_e, identity: string) => {
@@ -1646,7 +2005,9 @@ function registerIpc(): void {
     if (action === 'mark') ongoing.mark()
     else if (action === 'told') ongoing.setToldOthers(true)
     else if (action === 'copy') clipboard.writeText(tellOthersLine())
-    else send('hotkey', 'stop-call')
+    else if (action === 'stop-recording') {
+      if (meetingMedia?.clips.recording) send('hotkey', 'stop-recording')
+    } else send('hotkey', 'stop-call')
     refreshCallStrip()
   })
   ipcMain.on('callnotice:answer', (event, choice: unknown) => {
@@ -1667,34 +2028,15 @@ function registerIpc(): void {
     openWindow()
     send('hotkey', 'keys-settings')
   })
-  ipcMain.handle('call:mark', () => ongoing.mark())
+  ipcMain.handle('call:mark', (event, selection?: {call: string; turn: string; enabled: boolean}) => {
+    if (selection === undefined) return ongoing.mark()
+    if (event.sender !== win?.webContents || selection?.call !== currentCallKey || typeof selection.turn !== 'string' || typeof selection.enabled !== 'boolean')
+      throw new Error('Choose this moment in the active meeting.')
+    return ongoing.markTurn(selection.turn, selection.enabled)
+  })
 
   ipcMain.handle('calls:list', listCallSessions)
-  // What calls left for the person's day: names to confirm, notes that are ready, and the to-dos in them that are theirs.
-  const myMeetingTodos = (summary: string): string[] => {
-    const settings = getSettings()
-    const names = [...(settings.assist.names ?? '').split(',').map(name => name.trim()).filter(Boolean), ...(callUserName ? [callUserName] : [])]
-    return myTodoItems(summary, names)
-  }
-  ipcMain.handle('meetings:offers', async (_event, callId?: string): Promise<{ calls: CallOffer[]; items: TodoOffer[] }> => {
-    const midnight = new Date().setHours(0, 0, 0, 0)
-    const calls: CallOffer[] = [], items: TodoOffer[] = []
-    const history = callId === undefined ? await callSessions.list() : [await callSessions.get(callId)]
-    for (const call of history) {
-      if (!call || call.status === 'live' || call.legacy) continue
-      const toConfirm = namesToConfirm(call.confirm, Date.now())
-      const notes = (callId !== undefined || (call.endedAt ?? call.startedAt) >= midnight) && call.minutes?.state === 'ready' && !!call.summary
-      if (!toConfirm && !notes) continue
-      calls.push({ id: call.id, title: call.title, startedAt: call.startedAt, notes, toConfirm })
-      // The list holds only the start of the notes: the to-dos are read from the whole.
-      if (notes) {
-        const whole = await callSessions.get(call.id).catch(() => null)
-        for (const text of myMeetingTodos(whole?.summary ?? call.summary)) items.push({ callId: call.id, title: call.title, startedAt: call.startedAt, text })
-      }
-    }
-    const pending = todo && items.length ? await todo.pendingOffers(items) : []
-    return { calls: calls.slice(0, 6), items: pending.slice(0, 12) }
-  })
+  ipcMain.handle('meetings:offers', (_event, callId?: string) => meetingOffers(callId))
   ipcMain.handle('meetings:review-todo', async (_event, callId: string, text: string, action: unknown) => {
     const call = await callSessions.get(callId)
     if (!todo || !call || (action !== 'add' && action !== 'dismiss') || !myMeetingTodos(call.summary).includes(text)) throw new Error('The meeting notes changed. Review the current suggestions.')
@@ -1705,7 +2047,12 @@ function registerIpc(): void {
   ipcMain.handle('calls:search', (_e, query: unknown) => callSessions.search(typeof query === 'string' ? query.slice(0, 200) : ''))
   // Agents on a call: the tasks connected to it, before it starts, while it goes on, and after.
   ipcMain.handle('calls:agents', (_e, call: unknown) => callAgentStore.get(callKey(call)))
-  ipcMain.handle('calls:set-agents', (_e, call: unknown, keys: unknown) => callAgentStore.set(callKey(call), keys))
+  ipcMain.handle('calls:set-agents', async (_e, call: unknown, keys: unknown) => {
+    const id = callKey(call)
+    const updated = await callAgentStore.set(id, keys)
+    send('calls:agents-changed', { id, agents: updated })
+    return updated
+  })
   // A call given to agents: written as a plain text file as it stands now (only the person can read it: it holds what other
   // people said), and each running task is told where it is in one line, with the person's own words and never what was said.
   // A new task, when asked for, starts with the same line and asks before it runs anything.
@@ -1759,7 +2106,10 @@ function registerIpc(): void {
     const ok = results.filter(result => result.ok).map(result => result.key)
     if (ok.length) {
       const connected = callAgentStore.get(call).keys
-      if (given.connect) await callAgentStore.set(call, [...connected, ...ok.filter(key => !connected.includes(key))])
+      if (given.connect) {
+        const agents = await callAgentStore.set(call, [...connected, ...ok.filter(key => !connected.includes(key))])
+        send('calls:agents-changed', { id: call, agents })
+      }
       if (hasWords) await callAgentStore.sentTo(call, ok)
     }
     return results
@@ -1790,6 +2140,8 @@ function registerIpc(): void {
     callTitles.cancel(id); titleQueue.delete(id)
     if (id === currentCallKey) await clearCurrentCall(true)
     await callSessions.remove(id)
+    await geni?.forgetCall(id)
+    await meetingMedia?.clips.remove({ call: id })
     await confirmSound.remove(id)
     await fs.rm(path.join(app.getPath('userData'), SHARED_CALLS, record.id + '.md'), { force: true }).catch(() => undefined)
     await callAgentStore.forget(record.id).catch(() => undefined)
@@ -1994,7 +2346,8 @@ function registerIpc(): void {
     if (request.kind === 'existing' && typeof request.task === 'string') {
       const chosen = host.tasks.find(item => item.key === request.task && item.canSend)
       if (!chosen) throw new Error('This agent is no longer accepting messages.')
-      const action = { what: 'send-message' as const, task: chosen.key, id: request.id, text: message }
+      const action = { what: 'send-message' as const, task: chosen.key, id: request.id, text: message,
+        ...(chosen.origin ? { ifLogin: chosen.origin } : {}) }
       if (files?.length) await reach.sendFiles(host.device, action, files)
       else await reach.act(host.device, action)
       task = chosen.key
@@ -2002,12 +2355,16 @@ function registerIpc(): void {
       const offer = host.start
       if (!offer || offer.token !== request.token || !offer.agents.some(agent => agent.runner === request.runner))
         throw new Error('The host’s shared project or Terminal access changed. Choose the device again.')
+      const expected = offer.agents.find(agent => agent.runner === request.runner)?.login?.tag
+      if (request.expectedLogin !== undefined && expected !== request.expectedLogin)
+        throw new Error('The agent sign-in changed. Choose the intended profile again.')
       if (request.group !== undefined && !host.groups?.some(group => group.id === request.group && !!group.startIn))
         throw new Error('That group is unavailable on the host.')
       if (request.folder !== undefined && (offer.browseFolders !== true || !remoteFolderPath(request.folder)))
         throw new Error('Choose a folder shared by the host.')
       try {
         task = await reach.startRemoteTask(host.device, { what: 'start-task', runner: request.runner, id: request.id, token: request.token, text: message,
+          ...(expected ? { expectedLogin: expected } : {}),
           ...(request.group ? { group: request.group } : {}), ...(request.folder !== undefined ? { folder: request.folder } : {}) }, files)
       } catch (error) {
         if (offer.startReceipts === true && error instanceof RemoteStartUnconfirmed) return { startPending: true }
@@ -2024,6 +2381,9 @@ function taskBoxOpening(value: unknown): TaskBoxOpen {
   const text = (key: string, longest: number): string | undefined => typeof given[key] === 'string' && given[key] ? (given[key] as string).slice(0, longest) : undefined
   const todo = given.todo as Record<string, unknown> | undefined
   return {
+    ...(text('title', 160) ? { title: text('title', 160) } : {}),
+    ...(given.asks === true ? { asks: true as const } : {}),
+    ...(given.newTask === true ? { newTask: true as const } : {}),
     ...(text('prompt', 20_000) ? { prompt: text('prompt', 20_000) } : {}),
     ...(todo && typeof todo.line === 'number' && Number.isInteger(todo.line) && todo.line >= 0 && typeof todo.text === 'string' ? { todo: { line: todo.line, text: todo.text } } : {}),
     ...(text('runner', 100) ? { runner: text('runner', 100) } : {}),
@@ -2197,7 +2557,16 @@ if (process.argv.includes('--togle-hook')) {
     })
     todo = todoFile
     void todo.watch()
+    let profiles: RunnerProfiles | undefined
+    try {
+      if (canStoreSecrets()) profiles = new RunnerProfiles(app.getPath('userData'),
+        await readSecret<ProfileData>('agent-profiles.bin', true),
+        data => writeSecretSync('agent-profiles.bin', data), () => { void geni?.storageFailed() })
+    } catch {
+      console.warn('[Geni] Could not open encrypted agent profiles. Manual controls remain available.')
+    }
     runners = registerRunners({
+      profiles,
       backends: standIns,
       pilotInputTool: !app.isPackaged && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
       // What Claude Code's tasks need to go on while Togle is closed: its address, each task's settings and the list of tasks.
@@ -2222,7 +2591,7 @@ if (process.argv.includes('--togle-hook')) {
         }
       },
       subjects: taskSubjects,
-      changed: () => { refreshNotices(); reach?.tasksChanged() },
+      changed: () => { refreshNotices(); reach?.tasksChanged(); geni?.notice() },
       pickFolder: async () => {
         const chosen = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] }) : await dialog.showOpenDialog({ properties: ['openDirectory'] })
         return chosen.canceled ? null : (chosen.filePaths[0] ?? null)
@@ -2241,6 +2610,7 @@ if (process.argv.includes('--togle-hook')) {
       started: (task, request, remote, reviewed) => {
         if (request.group) runnerGroups.change({ kind: 'place', task: task.key, group: request.group })
         void putOnTodo(task, request)
+        if (!remote) geni?.manualStart(task.key, task.runner)
         // The task box opens a reviewed task after it has cleared the sent draft.
         if (!remote && !reviewed && task.terminal) showTask(task.key)
       }
@@ -2281,16 +2651,18 @@ if (process.argv.includes('--togle-hook')) {
         },
         list: view => hubForReach.list(view),
         status: () => hubForReach.status(),
+        checkSessionAccount: (key, expected) => hubForReach.checkSessionAccount(key, expected),
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
-        reviewFolder: (folder, checkAccess) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess),
+        reviewFolder: (folder, checkAccess, runner) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess, runner),
         terminal: (key, folder, size) => hubForReach.acquireRemoteTerminal(key, folder, size),
         answer: (key, request, decision) => hubForReach.answer(key, request, decision),
         decideApproval: (key, request, decision, matches) => hubForReach.decideApproval(key, request, decision, matches),
-        setYolo: (key, enabled, version, allowed) => hubForReach.setYolo(key, enabled, version, allowed),
+        workIdentity: key => hubForReach.workIdentity(key),
+        setYolo: (key, enabled, version, allowed, lease) => hubForReach.setYolo(key, enabled, version, allowed, lease),
         replyChoice: (key, inputId, choice) => hubForReach.replyChoice(key, inputId, choice),
         stop: (key) => hubForReach.stop(key),
         endCommands: (key) => hubForReach.endCommands(key),
-        phoneMessage: (key, text, quote) => hubForReach.sendFromPhone(key, text, quote),
+        phoneMessage: (key, text, quote, expected) => hubForReach.sendFromPhone(key, text, quote, expected),
         phoneQueue: (key, revision, action, index) => hubForReach.changePhoneQueue(key, revision, action, index),
         terminalHandoff: {
           offer: (task, chatOnly) => hubForReach.handoffOffer(task, chatOnly),
@@ -2303,6 +2675,7 @@ if (process.argv.includes('--togle-hook')) {
           model: (key, sessionId) => hubForReach.model(key, sessionId),
           usage: (runner, sessionId, view) => hubForReach.usage(runner, sessionId, view),
           limits: (runner) => hubForReach.limits(runner),
+          limitsAt: (runner) => hubForReach.limitsAt(runner),
           queue: (key) => hubForReach.phoneQueue(key)
         }
       },
@@ -2313,6 +2686,7 @@ if (process.argv.includes('--togle-hook')) {
     }, togleAccount)
     powerMonitor.on('resume', () => { if (!quitting) reach?.resumeConnection() })
     reach?.on('changed', refreshNotices)
+    await registerGeni(hubForReach, runnerGroups, todoFile, togleAccount, profiles)
     // The `togle` command reaches the running Togle on its local channel (togle run claude, togle tasks).
     startChannel({ dataFolder: app.getPath('userData'), hub: runners, openBox: opening => taskBox.show(opening) }).then(
       server => { if (quitting) void server.close(); else localChannel = server },

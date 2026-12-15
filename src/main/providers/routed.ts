@@ -9,9 +9,15 @@ const taskInput = (input: CompletionInput, task: TaskModel): CompletionInput =>
   ({ ...input, model: task.model, effort: input.effort ?? task.effort, fast: !!task.fast, fixedModel: true })
 
 /** Meeting notes and titles only use the background job. Other jobs can reference retired accounts. */
-export function meetingBackgroundProvider(record: Pick<CallSessionInfo, 'ai' | 'accountId'>, chosen: string | undefined, pin: (id: string) => LLMProvider, fallback: () => LLMProvider): LLMProvider {
+export function meetingBackgroundProvider(record: Pick<CallSessionInfo, 'ai' | 'accountId' | 'notesIdentity'>,
+  chosen: string | undefined, pin: (id: string) => LLMProvider, fallback: () => LLMProvider,
+  identity?: (id: string) => string | undefined): LLMProvider {
   const task = record.ai?.tasks.background
   const source = chosen ?? task?.sourceId ?? record.accountId
+  // A key or subscription can change in the same connection slot. Do
+  // not route automatic notes or titles to the replacement account.
+  if (!chosen && record.notesIdentity && (!source || identity?.(source) !== record.notesIdentity))
+    throw new Error(NOTES_ACCOUNT_UNAVAILABLE)
   if (!source) return fallback()
   let provider: LLMProvider
   try { provider = pin(source) } catch (error) {
@@ -31,7 +37,9 @@ export function routedProvider(profile: AIProfile, resolve: (sourceId: string) =
   const target = (lane: Lane): LLMProvider => sources.get(selected.tasks[lane].sourceId)!
   const inputFor = (input: CompletionInput): CompletionInput => taskInput(input, selected.tasks[input.lane])
   const deep = target('deep')
-  return { id: deep.id, supportsTools: deep.supportsTools, plan: target('quick').plan,
+  const supportsToolsFor = (lane: Lane) =>
+    target(lane).supportsToolsFor?.(lane, selected.tasks[lane].model) ?? target(lane).supportsTools
+  return { id: deep.id, get supportsTools() { return supportsToolsFor('deep') }, supportsToolsFor, plan: target('quick').plan,
     planFor: lane => target(lane).plan,
     task: lane => ({ ...selected.tasks[lane], provider: target(lane).id }),
     listModels: () => deep.listModels(),

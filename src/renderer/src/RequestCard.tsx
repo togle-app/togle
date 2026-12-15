@@ -47,7 +47,7 @@ export function RequestCard({ request, onAllow, onAlways, onRefuse, onReply }: {
   }
   const edit = request.kind === 'edit'
   return (
-    <section className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={edit ? 'The agent wants to change files' : 'The agent wants to run a command'}>
+    <section tabIndex={-1} data-task-request={request.id} className={`task-request ${request.danger ? 'danger' : ''}`} aria-label={edit ? 'The agent wants to change files' : 'The agent wants to run a command'}>
       <h3>
         {edit ? 'Wants to change' : 'Wants to run'}
         {request.danger && <span className="task-danger" title={request.danger}>Dangerous</span>}

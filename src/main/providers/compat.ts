@@ -96,6 +96,9 @@ export class CompatProvider implements LLMProvider {
     const config = structuredClone(this.config())
     const provider = new CompatProvider(() => config, this.keyFile)
     provider.apiKey = this.apiKey; provider.onUsage = this.onUsage
+    // Preserve endpoint + model capability discoveries across pinned requests.
+    provider.toolsRefusedBy = this.toolsRefusedBy
+    provider.answerRefusedBy = this.answerRefusedBy
     return provider
   }
   /** The server (by its address) that turned down being asked for each request's tokens. */
@@ -112,9 +115,11 @@ export class CompatProvider implements LLMProvider {
    * Lookups (knowledge, code) and Train go through the server's function calling, until this server and model turn
    * tools down: then answers come from what the prompt holds, and Train, which can't do without, says so.
    */
-  get supportsTools(): boolean {
+  get supportsTools(): boolean { return this.supportsToolsFor('deep') }
+
+  supportsToolsFor(_lane: CompletionInput['lane'], override?: string): boolean {
     const { baseUrl, model } = this.config()
-    return !this.toolsRefusedBy.has(`${baseUrl} ${model}`)
+    return !this.toolsRefusedBy.has(`${baseUrl} ${override || model}`)
   }
 
   async load(): Promise<void> {
@@ -127,6 +132,8 @@ export class CompatProvider implements LLMProvider {
 
   async setApiKey(key: string): Promise<void> {
     this.keyRevision++
+    this.toolsRefusedBy = new Set()
+    this.answerRefusedBy = new Set()
     this.apiKey = key.trim() || null
     await writeSecret(this.keyFile, this.apiKey)
   }
@@ -161,7 +168,7 @@ export class CompatProvider implements LLMProvider {
     if (!model) throw new Error('Pick a model first, in Settings.')
     const where = `${baseUrl} ${model}`
     // Said as Train says it when a model has no tools at all: one message, whichever finds out first.
-    const refused = (): Error => new Error("This model can't change your agent, so I can't learn from what you tell me. Pick another in Settings → AI: your ChatGPT plan or a Claude API key both work.")
+    const refused = (): Error => new Error(input.toolsUnavailable || "This model can't change your agent, so I can't learn from what you tell me. Pick another in Settings → AI: your ChatGPT plan or a Claude API key both work.")
     if (input.toolsRequired && this.toolsRefusedBy.has(where)) throw refused()
     let tools = this.toolsRefusedBy.has(where) ? [] : (input.tools ?? [])
     const maxRounds = input.maxToolRounds ?? 2

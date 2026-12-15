@@ -27,7 +27,7 @@ The window's `audio/capture.ts` cuts the microphone and the computer's sound (th
 
 The call is saved as it goes (`call-file.ts`), encrypted, so a crash or a restart doesn't lose it. Once saved, it is in Meetings (`call-sessions.ts`, encrypted, one file per call). After the call:
 
-- **Who spoke?** (`shared/confirm-names.ts`) asks about the voices it isn't sure of, with a short clip of each. The clips are the only sound Togle keeps of a call (`confirm-sound.ts`, encrypted), and they are deleted once the names are answered or skipped, or the next day at the latest.
+- **Who spoke?** (`shared/confirm-names.ts`) asks about the voices it isn't sure of, with a short clip of each. These short clips use `confirm-sound.ts` and are encrypted. They are deleted once the names are answered or skipped, or the next day at the latest.
 - **Notes**: `meeting-notes.ts` sends the transcript, the marks and the person's own notes to their AI and keeps the notes it writes; `call-titles.ts` names the call the same way. Nothing goes to an AI during the call.
 - **Agents on a call** (`call-agents.ts`): which agent tasks are connected to which call is a plain file of task keys and times (`call-agents.json`), kept under the call's key, which exists before the call starts. **Send what was said** and **Give to an agent** write the call as a plain text file in `shared-calls` (as it stands then, each time) and tell each selected task where it is in one fixed line (`callMessage`). A finished call can also go to a saved conversation using the same handoff as a to-do. A new task starts with the same line and asks before it runs anything (`asks`, for Claude Code and Codex). It goes with the call, or after 14 days.
 
@@ -37,7 +37,21 @@ The call is saved as it goes (`call-file.ts`), encrypted, so a crash or a restar
 
 The `togle` command reaches the running Togle through `channel/`: a local named pipe (a socket file elsewhere) where both ends prove they hold a secret kept in Togle's data folder. `runners/claude-sessions.ts` lists Claude Code's own sessions for the Agents list, from the start and end of each session file; keys and passwords are taken out of their titles.
 
-Togle sends nothing to an AI for the agents: each agent uses its own sign-in, which Togle never reads.
+Each agent keeps its own sign-in. Togle can use the configured AI for grouping and for [Geni](geni.md).
+
+## Geni
+
+The desktop owns the manager, its permissions and schedules. The renderer opens one panel with two modes. The mobile tab connects to one explicitly authorized desktop over Reach. Both clients use `shared/geni-client.ts`. The phone protocol excludes live and post-call context, media, calendar authorization and permission grants.
+
+`main/geni/workspace.ts` reads runner state and shared desktop reports. `brain.ts` answers progress requests directly from evidence. For model requests, `tools.ts` selects operations from `shared/geni-operations.ts`. Changes become proposals. A separate user action binds the intended target, revision and current permissions. `jobs.ts` checks the approved destination, sources, schedule and allowance before starting a worker. The desktop records a dispatch before delivery to avoid replaying a possibly successful request on restart.
+
+`main/geni/spaces.ts` binds each manager to the desktop’s AI sign-in or named API connection. The default manager follows AI settings, including the account assigned to each model task. A named workspace pins one source for all tasks. Switching changes the selected client while other authorized workspaces continue to run. A phone selects its own workspace and sees counts only for workspaces that allow it. Changing a context invalidates drafts, pending replies and cached history. The registry and profile list stay on the desktop.
+
+`main/runners/profiles.ts` gives each additional Claude Code or Codex profile a separate configuration folder and runner ID. `signins.ts` binds known session origins to an account reference. Workers use allowlisted public status fields to compare sign-ins. They recheck the active sign-in at dispatch. The local queue, remote reply outbox and receipts preserve reviewed account constraints across deferral. Verified matches share a capacity group, while weaker signals need an explicit usage link. Agent and workspace display names carry no authority.
+
+`main/geni/learning.ts` keeps bounded observations inside the workspace’s encrypted store. It learns from deliberate choices and completed checks, ranks relevant workers and reads, and suggests meeting defaults, skill drafts or schedule changes. `shared/geni-memory.ts` selects up to five applicable preference hints. Togle uses the normal review and dispatch path for approved suggestions. A disabled learning switch stops recording and applying choices. Learned patterns expire after 90 days. See [What Geni learns](geni.md#what-geni-learns) for the thresholds and deletion controls.
+
+During a meeting, `main/geni/media.ts` handles display selection and screenshot previews in the main desktop window. F8 uses the meeting capture flow. A separate consent starts `audio/meeting-recording.ts`, which mixes active inputs and streams audio to `main/geni/clips.ts`. Explicit recordings are independent of speaker confirmation. The minimized strip can end a clip while notes continue.
 
 ## To-do
 
@@ -45,7 +59,9 @@ Togle sends nothing to an AI for the agents: each agent uses its own sign-in, wh
 
 ## Settings and accounts
 
-`settings.ts` keeps the settings in `settings.json` and checks every value as it loads. Sign in with ChatGPT (`auth/chatgpt.ts`) supplies an AI plan; a key from Claude (Anthropic's own API, `providers/claude.ts`), Gemini, Grok, Kimi or another OpenAI-compatible service can be used instead (`auth/api-connections.ts`, each key encrypted). Togle has no Claude sign-in: Claude Code keeps its own, which Togle never touches. `agent-store.ts` keeps what a call belongs to: one agent, with the words calls are heard with.
+`settings.ts` validates `settings.json` on load. `auth/accounts.ts` manages separate ChatGPT profiles, each with its own local sign-in, provider and usage. `auth/api-connections.ts` stores named API and local model connections and encrypts keys separately. A model change preserves the connection identity. An API key replacement gets a new random generation. The desktop prevents automatic removal of a connection still needed by a workspace. Adding a connection leaves the default unchanged.
+
+Claude Code and Codex manage their own sign-ins. Togle can open their sign-in flows in separate configuration directories. `agent-store.ts` keeps each meeting agent and its transcription vocabulary.
 
 The optional Togle account in Settings → Accounts is the same account as Studio. Togle asks the shared account service to email a code and stores the resulting session on this computer. A signed-in user can join or leave the Togle Pro waitlist explicitly. Local tools work signed out. Pairing devices is a separate, development-only action.
 
@@ -57,6 +73,11 @@ In Togle's data folder (`%APPDATA%\togle` on Windows):
 | --- | --- | --- |
 | Calls | `call-history/` | encrypted, one file each |
 | The call going on | `call.bin` | encrypted, picked up again for 3 days |
+| Additional agent profiles, folder choices and session account references | `agent-profiles.bin` | encrypted |
+| Workspace names, manager bindings, membership and selected workspaces | `geni-spaces.bin` | encrypted |
+| Geni settings, chats, learning, schedules, grants and reports | `geni.bin` or `geni-<namespace>.bin` | encrypted |
+| Calendar connections | `geni-calendar-*.bin` | encrypted |
+| Explicit meeting recordings | `meeting-clips.bin` and `meeting-clips/` | encrypted index and authenticated audio chunks |
 | Clips for Who spoke? | `confirm-sound/` | encrypted, a day at most |
 | Calls given to an agent | `shared-calls/` | plain text, 14 days at most |
 | Remembered voices | `voices/people.bin` | encrypted, only when turned on |
@@ -80,7 +101,8 @@ Speech recognition, the models Togle downloads, is kept apart from the data (`%L
 - With dictation cleanup on: the dictated words, to the same AI.
 - From Agents, while sorting by subject is on (it is until turned off in Settings → Agents): the names of the tasks, the start of what was asked first in each (one line, with text that looks like a key or a password left out) and the names of their folders, to the same AI, to put tasks about the same thing under one heading (`subjects.ts`). Togle keeps the headings, not what was asked.
 - Speech: heard on this computer, always. The sound of a call or of dictation is sent nowhere.
-- Nothing during a call, and nothing from To-do.
+- Geni can include preferences, session summaries, to-do items, relevant tool results and selected conversation excerpts in model requests. Optional background suggestions use changed work signals.
+- Meeting help can include the private brief, transcript excerpts, notes, linked sessions, a reviewed screenshot or a snapshot of the selected display. A suggested reply remains a draft. Geni does not send recorded audio to a model.
 
 ## Tests
 

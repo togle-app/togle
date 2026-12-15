@@ -19,6 +19,7 @@ export interface PhoneReportSources {
   model(key: string, sessionId: string): Promise<ModelInfo | null>
   usage(runner: string, sessionId?: string, view?: 'chat'): Promise<RunnerUsage>
   limits(runner: string): UsageWindow[]
+  limitsAt?(runner: string): number | undefined
   queue?(key: string): PhoneQueue | undefined
 }
 
@@ -96,7 +97,8 @@ async function usage(source: PhoneReportSources, runner: string, accountUsage: b
   const measured = visible.kind === 'providers' ? {
     ...visible, sources: visible.sources.slice(0, 20).map(source => ({ ...source, provider: text(source.provider, 80) || 'Provider' }))
   } : visible
-  return { readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop ? { measured } : {}) }
+  const limitsAt = desktop && accountUsage && !sessionId && limits.length ? source.limitsAt?.(runner) : undefined
+  return { ...(limitsAt ? { limitsAt } : {}), readings: readings(visible).map(line => text(line, 180)).filter(Boolean), limits, ...(desktop ? { measured } : {}) }
 }
 
 function compactChatUsage(usage: PhoneUsage, session: string, requested?: string | true): ChatUsage {

@@ -1,8 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
 import { claudeFormat, claudeHome } from './session-formats/claude'
 import { formatPattern } from './session-formats/reader'
 
+// Keep nested history, image and model reads inside the same account even
+// when several profiles request the same conversation ID concurrently.
+export const claudeProfile = new AsyncLocalStorage<string>()
+export const transcriptKey = (id: string) => JSON.stringify([claudeProfile.getStore(), claudeHome(), id])
 const storage = claudeFormat.storage
 const extension = storage.extension.toLowerCase()
 const homeName = formatPattern(storage.otherHomes)
@@ -32,6 +37,8 @@ export async function claudeTranscriptFiles(home: string): Promise<string[]> {
 
 /** The active Claude account first, followed by sibling accounts that keep transcripts. */
 export async function claudeHomes(inUse = claudeHome()): Promise<string[]> {
+  const scoped = claudeProfile.getStore()
+  if (scoped) return [scoped]
   const root = path.dirname(inUse)
   const neighbours = (await fs.readdir(root).catch(() => []))
     .filter(name => homeName.test(name))
@@ -61,19 +68,20 @@ async function transcriptAt(file: string, allowEmpty: boolean): Promise<Transcri
 
 /** Share a session's path across readers while checking that the file is still usable. */
 export async function findClaudeTranscript(id: string, { allowEmpty = false } = {}): Promise<Transcript | undefined> {
-  const home = claudeHome()
-  const cached = transcriptPaths.get(id)
+  const home = claudeProfile.getStore() ?? claudeHome()
+  const key = transcriptKey(id)
+  const cached = transcriptPaths.get(key)
   if (cached?.home === home) {
     const located = await transcriptAt(cached.file, allowEmpty)
     if (located) return located
-    if (transcriptPaths.get(id) === cached) transcriptPaths.delete(id)
+    if (transcriptPaths.get(key) === cached) transcriptPaths.delete(key)
   }
   for (const dir of await claudeHomes(home)) {
     for (const file of await claudeTranscriptFiles(dir)) {
       if (claudeTranscriptId(file) !== id) continue
       const located = await transcriptAt(file, allowEmpty)
       if (!located) continue
-      transcriptPaths.set(id, { home, file })
+      transcriptPaths.set(key, { home, file })
       return located
     }
   }

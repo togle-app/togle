@@ -171,6 +171,9 @@ export interface CallSessionInfo {
   status: 'live' | 'ended' | 'interrupted'
   /** The subscription pinned when the call started. Older calls may not have one. */
   accountId?: string
+  /** Private routing identifiers. Never add transcript data to either. */
+  geniContext?: string
+  notesIdentity?: string
   /** Speech may use a different subscription from the agent's answer model. */
   speechLanguage?: string
   ai?: AIProfile
@@ -237,6 +240,7 @@ export interface CallMinutes {
   revision: string
   /** Account or connection explicitly chosen to update these notes after the original became unavailable. */
   sourceId?: string
+  sourceIdentity?: string
   sourceKey?: string
   edited?: boolean
   generatedAt?: number
@@ -264,6 +268,7 @@ export type CallSessionSummary = Omit<CallSession, 'transcript' | 'suggestions' 
 
 /** The call so far, for a window that opens (or reopens) on it. */
 export interface CurrentCall {
+  source?: { id: string; app: import('./call-apps').CallApp; following: boolean }
   session?: CallSessionInfo
   /** The call's key: its record in Meetings once it is saved. */
   key: string
@@ -533,7 +538,7 @@ export interface SttStatus {
 export type AssistKind = 'suggest' | 'ask' | 'summary'
 
 /** 'start-call-unseen': the call shortcut while Togle's window is hidden or minimized (no picker it couldn't show). */
-export type HotkeyAction = 'toggle-listening' | 'start-call-unseen' | 'stop-call' | 'toggle-recording' | 'snapshot' | 'ask' | 'copy' | 'dictation-settings' | 'speech-settings' | 'keys-settings'
+export type HotkeyAction = 'toggle-listening' | 'start-call-unseen' | 'stop-call' | 'stop-recording' | 'toggle-recording' | 'snapshot' | 'ask' | 'copy' | 'dictation-settings' | 'speech-settings' | 'keys-settings'
 
 /** One of Togle's keys was pressed in a code editor that uses it too: the key ("F9") and the editor ("VS Code"). */
 export interface KeysOffer {

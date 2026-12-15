@@ -268,3 +268,19 @@ test("a server that takes the request and never answers is given up on, said so;
   stop.abort()
   await assert.rejects(stopped, (err) => err.message !== "The AI didn't answer in time. Try again.")
 })
+
+test('pinned model capabilities are shared only with the same endpoint and model', async () => {
+  const config = { baseUrl: 'http://localhost:9931/v1', model: 'general' }
+  const provider = new CompatProvider(() => config)
+  const sent = server([() => new Response(JSON.stringify({ error: { message: 'tools are not supported for this model' } }), { status: 400 })])
+  const run = () => provider.pinned().stream({ system: 'S', user: 'Schedule', lane: 'deep', model: 'no-tools',
+    tools: [lookup], toolsRequired: true, toolsUnavailable: 'Choose another model for Geni' },
+    { signal: AbortSignal.timeout(1000), onDelta() {} })
+  await assert.rejects(run(), /Choose another model for Geni/)
+  assert.equal(provider.supportsTools, true)
+  assert.equal(provider.pinned().supportsToolsFor('deep', 'no-tools'), false)
+  await assert.rejects(run(), /Choose another model for Geni/)
+  assert.equal(sent.length, 1)
+  config.baseUrl = 'http://localhost:9932/v1'
+  assert.equal(provider.pinned().supportsToolsFor('deep', 'no-tools'), true)
+})

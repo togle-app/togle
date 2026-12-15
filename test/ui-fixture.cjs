@@ -64,10 +64,28 @@ module.exports = function install(fixture) {
     return onWaitlist
   }
   api.subscriptionAccounts = async () => clone(subscriptions)
+  api.addSubscriptionAccount = async label => {
+    const account = { id: 'extra-' + ++sequence, label, provider: 'chatgpt', signedIn: false }
+    subscriptions.push(account)
+    emit('onAccountsChanged')
+    return clone(account)
+  }
+  api.removeSubscriptionAccount = async id => {
+    const index = subscriptions.findIndex(item => item.id === id)
+    if (index >= 0) subscriptions.splice(index, 1)
+    emit('onAccountsChanged')
+  }
   api.signInAccount = async id => { record('signInAccount', [id]); const profile = subscriptions.find(item => item.id === id); profile.signedIn = true; profile.email ||= 'connected@example.test'; emit('onAccountsChanged') }
   api.signOutAccount = async id => { record('signOutAccount', [id]); const profile = subscriptions.find(item => item.id === id); profile.signedIn = false; emit('onAccountsChanged') }
   api.apiConnections = async () => clone(apiConnections)
   api.addApiConnection = async input => { record('addApiConnection', [input]); const connection = { id: 'connection:fixture-' + ++sequence, kind: input.kind, label: input.label, baseUrl: input.baseUrl, model: input.model, hasKey: !!input.key, revision: 1 }; apiConnections.push(connection); emit('onApiConnectionsChanged'); return clone(connection) }
+  api.setApiConnectionModel = async (id, revision, model) => {
+    const connection = apiConnections.find(item => item.id === id && item.revision === revision)
+    connection.model = model
+    ++connection.revision
+    emit('onApiConnectionsChanged')
+    return clone(connection)
+  }
   api.removeApiConnection = async id => { record('removeApiConnection', [id]); apiConnections.splice(apiConnections.findIndex(connection => connection.id === id), 1); emit('onApiConnectionsChanged') }
   api.dictationStatus = async () => ({ phase: 'idle' })
   // Togle Studio, the separate app: not installed, unless the scenario has it (installed, running, off; or signed
@@ -289,7 +307,7 @@ module.exports = function install(fixture) {
   // Agents on a call, in memory: the tasks connected to each call, and what giving a call to agents answered.
   const callAgentLists = new Map()
   api.callAgents = async call => { record('callAgents', [call]); return clone(callAgentLists.get(call) ?? { keys: [], sent: {} }) }
-  api.setCallAgents = async (call, keys) => { record('setCallAgents', [call, keys]); const next = { keys: [...new Set(keys)], sent: {} }; callAgentLists.set(call, next); return clone(next) }
+  api.setCallAgents = async (call, keys) => { record('setCallAgents', [call, keys]); const next = { keys: [...new Set(keys)], sent: {} }; callAgentLists.set(call, next); emit('onCallAgents', { id: call, agents: next }); return clone(next) }
   api.giveCall = async request => {
     record('giveCall', [request])
     const results = request.tasks.map(key => (fixture.giveFails?.[key] ? { key, ok: false, problem: fixture.giveFails[key] } : { key, ok: true }))
@@ -331,6 +349,7 @@ module.exports = function install(fixture) {
     record('setListening', meetingId ? [active, meetingId] : [active]); if (active && rejectStart) { rejectStart = false; throw new Error('Call service could not start') }
     if (active) { currentInfo = { id: currentKey, agentId: fixture.settings.activeAgentId, agentName: needAgent(fixture.settings.activeAgentId).name, startedAt: currentInfo?.startedAt ?? Date.now(), status: 'live', meeting: currentInfo?.meeting }; capture() }
     else if (currentInfo) { currentInfo = { ...currentInfo, status: 'ended', endedAt: Date.now() }; capture() }
+    if (fixture.scenario === 'geni' && currentInfo) await require('electron').ipcRenderer.invoke('test:geni-call', active, meetingId, current(), fixture.settings.assist.rememberCalls !== false)
     return clone(currentInfo || null)
   }
   api.installLocalSpeech = async models => { record('installLocalSpeech', models); local = { ...local, installed: models }; emit('onLocalSpeech', clone(local)); emit('onSttStatus', { state: 'ready' }); return clone(local) }
@@ -340,7 +359,7 @@ module.exports = function install(fixture) {
   const ago = seconds => Date.now() - seconds * 1000
   // (`terminals` is further down: Take over writes into it when it is called, long after both exist.)
   const task = (key, props) => ({ key, runner: key.split(':')[0], id: key.split(':')[1], folder: 'C:\\work\\site', state: 'idle', updatedAt: Date.now(), mine: false, line: '', pending: [], commandsRunning: false, log: [], ...props })
-  const runnerTasks = fixture.scenario === 'first-minute-found' ? [task('codex:first', { title: 'Review the pull request' })] : fixture.scenario !== 'tasks' ? [] : [
+  const runnerTasks = fixture.scenario === 'first-minute-found' ? [task('codex:first', { title: 'Review the pull request' })] : !['tasks', 'geni'].includes(fixture.scenario) ? [] : [
     task('codex:t1', { title: 'Add the status column', folder: 'C:\\work\\api-server', state: 'waiting', updatedAt: Date.now() - 60000, mine: true, line: 'Wants to run npm run migrate',
       pending: [{ id: 'r1', kind: 'command', command: 'npm run migrate', raw: 'npm run migrate', folder: 'C:\\work\\api-server', offersAlways: true, always: 'Always allow commands that start with npm run' }],
       log: [{ id: 1, at: ago(180), kind: 'you', text: 'Add a status column to the orders table.' }, { id: 2, at: ago(172), kind: 'agent', text: 'I will add the column and a migration.' }, { id: 3, at: ago(160), kind: 'command', text: 'git status', status: 'finished' }, { id: 4, at: ago(140), kind: 'files', text: 'Changed 2 files: src/db/orders.ts, migrations/004.sql', paths: ['src/db/orders.ts', 'migrations/004.sql'] }] }),
@@ -403,7 +422,7 @@ module.exports = function install(fixture) {
   // Agents Togle finds by itself that were taken off its lists (Remove): listed as removed, so that they can be added back.
   const removedKnown = new Set()
   // (`fixture.agentsFound`: a scenario that has none by default, given them: a call with an agent to start for it.)
-  const knownAgents = () => (['tasks', 'confirm-names'].includes(fixture.scenario) || fixture.agentsFound ? [{ runner: 'claude', name: 'Claude Code', installed: true, version: '2.1.322' }, { runner: 'codex', name: 'Codex', installed: true, version: '0.166.0' }, { runner: 'hermes', name: 'Hermes', installed: !!fixture.hermesMeters }] : []).map(agent => removedKnown.has(agent.runner) ? { runner: agent.runner, name: agent.name, installed: false, removed: true } : agent)
+  const knownAgents = () => (['tasks', 'geni', 'confirm-names'].includes(fixture.scenario) || fixture.agentsFound ? [{ runner: 'claude', name: 'Claude Code', installed: true, version: '2.1.322' }, { runner: 'codex', name: 'Codex', installed: true, version: '0.166.0' }, { runner: 'hermes', name: 'Hermes', installed: !!fixture.hermesMeters }] : []).map(agent => removedKnown.has(agent.runner) ? { runner: agent.runner, name: agent.name, installed: false, removed: true } : agent)
   api.runnerStatus = async () => [...knownAgents(), ...clone(addedAgents)]
   api.attachmentPath = file => webUtils.getPathForFile(file)
   api.showChatFile = async href => { record('showChatFile', [href]); return !href.endsWith('/missing.log') }
@@ -1211,6 +1230,19 @@ module.exports = function install(fixture) {
         try { Promise.resolve(answer(...args)).then(resolve, reject) } catch (error) { reject(error) }
       }, slow[name] ?? 0))
     }
+  }
+  if (fixture.scenario === 'geni') {
+    const { ipcRenderer } = require('electron')
+    api.geni = async query => {
+      record('geni', [query])
+      return ipcRenderer.invoke('test:geni', query, current())
+    }
+    api.meetingMedia = async request => {
+      record('meetingMedia', [{ ...request, data: request.data?.byteLength }])
+      return ipcRenderer.invoke('test:geni-media', request)
+    }
+    ipcRenderer.on('test:geni-refresh', () => emit('onGeniChanged'))
+    ipcRenderer.on('test:geni-stream', (_, value) => emit('onGeniText', value))
   }
   contextBridge.exposeInMainWorld('togle', api)
   // A noisy call's measurement, as the capture's noise check reports it when the call ends (the audio here is silent).

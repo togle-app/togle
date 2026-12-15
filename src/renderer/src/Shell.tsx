@@ -1,3 +1,6 @@
+import { GeniButton, GeniPanel } from './geni/Geni'
+import { GeniContext, useDesktopGeni, type StartOptions } from './geni/desktop'
+import { MeetingDialogs } from './geni/Live'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { SettingsPatch } from '@shared/api'
 import type { AuthStatus, Settings as SettingsData, SttStatus } from '@shared/types'
@@ -17,7 +20,7 @@ import { onOpenTaskFrom } from './open-task'
 import { SettingsPage } from './SettingsPage'
 import { withPatch } from './settings-patch'
 import { keepAnswer, TASKS_LISTED } from './kept'
-import { Tasks } from './Tasks'
+import { Tasks, type TaskDestination, type TaskFocus } from './Tasks'
 import { Todo } from './Todo'
 import { useCall } from './useCall'
 import { MeetingConsent } from './TellOthers'
@@ -64,10 +67,10 @@ export function Shell() {
   const [view, setView] = useState<View>(placeBefore)
   // In Meetings: the call being written down, or the list (with a call opened from elsewhere).
   const [live, setLive] = useState(false)
-  const [consent, setConsent] = useState<{ meeting?: string | false }>()
+  const [consent, setConsent] = useState<{ meeting?: string | false; event?: string }>()
   const [meetingFocus, setMeetingFocus] = useState<{ id: string; seq: number }>()
   const [meetingId, setMeetingId] = useState<string>()
-  const [taskFocus, setTaskFocus] = useState<{ key: string; seq: number }>({ key: '', seq: 0 })
+  const [taskFocus, setTaskFocus] = useState<TaskFocus>({ key: '', seq: 0 })
   const [resultKeys, setResultKeys] = useState<string[]>([])
   const [settingsAt, setSettingsAt] = useState<SettingsPart>()
   const [confirmClose, setConfirmClose] = useState<CloseWarning | null>(null)
@@ -131,22 +134,26 @@ export function Shell() {
     }
   }, [take])
   const openMeeting = useCallback((id: string) => { setLive(false); setMeetingFocus((previous) => ({ id, seq: (previous?.seq ?? 0) + 1 })); setView('meetings') }, [])
-  const openTask = useCallback((key: string) => { setResultKeys([]); setTaskFocus((previous) => ({ key, seq: previous.seq + 1 })); setView('agents') }, [])
+  const openTask = useCallback((key: string, destination?: TaskDestination) => { setResultKeys([]); setTaskFocus((previous) => ({ key, seq: previous.seq + 1, destination })); setView('agents') }, [])
   const showLive = useCallback(() => { setLive(true); setView('meetings') }, [])
   const showMeetingList = useCallback(() => { setMeetingId(undefined); setLive(false); setView('meetings') }, [])
 
   // Writing a call down needs speech recognition on this computer; without it, Settings shows how to get it.
-  const writeDown = useCallback((meeting?: string | false) => {
+  const writeDown = useCallback((meeting?: string | false, event?: string) => {
     if (call.listening) { showLive(); return }
     if (call.starting) return
     if (stt.state === 'missing') { openSettings('speech'); return }
-    setConsent({ meeting })
+    setConsent({ meeting, event })
   }, [call.listening, call.starting, stt.state, showLive])
-  const startNotes = () => {
+  const manager = useDesktopGeni(call, {
+    openTask, openCall: openMeeting, openTodo: () => setView('todo'), meetingList: showMeetingList, showLive,
+    start: event => writeDown(undefined, event), inMeetings: view === 'meetings', viewingLive: view === 'meetings' && live
+  })
+  const startNotes = (options: StartOptions) => {
     if (!consent) return
     setConsent(undefined)
     showLive()
-    void call.start(consent.meeting)
+    void call.start(consent.meeting, options.event, () => manager.plan(options))
   }
 
   useEffect(() => {
@@ -191,7 +198,8 @@ export function Shell() {
     if (action === 'toggle-listening') void (call.listening ? call.stop() : writeDown())
     if (action === 'start-call-unseen' && !call.listening) void writeDown(false)
     if (action === 'stop-call' && call.listening) void call.stop()
-  }), [call.listening, call.stop, writeDown])
+    if (action === 'stop-recording' && call.listening) void call.endClip()
+  }), [call.listening, call.stop, call.endClip, writeDown])
   useEffect(() => api.onDetectedMeeting(writeDown), [writeDown])
   useEffect(() => api.onMeetingDeparted(id => setConsent(current => current?.meeting === id ? undefined : current)), [])
   // A call that ends opens on its notes, and on who spoke when names wait.
@@ -232,16 +240,19 @@ export function Shell() {
   const nav = navPx(kept)
   const iconsOnly = nav <= NAV_ICONS
   return (
+    <GeniContext.Provider value={manager}>
     <div className={`app shell ${call.listening ? 'in-call' : ''}`}>
       <header className="titlebar">
         {/* Its mark and its name, quiet. A call going on shows on Meetings in the rail. */}
         <div className="title">
           <span className="brand"><BrandMark /><span className="brand-name">Togle</span></span>
         </div>
+        <GeniButton />
         <WindowButtons closeTitle="Close to tray · Togle keeps running" closeLabel="Close to tray" onClose={() => api.close()} />
       </header>
 
-      {consent && <MeetingConsent onClose={() => setConsent(undefined)} onStart={startNotes} />}
+      <MeetingDialogs />
+      {consent && <MeetingConsent event={consent.event} onClose={() => setConsent(undefined)} onStart={startNotes} />}
 
       {/* Once, after the first sign-in with ChatGPT: what Togle uses counts toward the plan, and where to see it. */}
       {settings && auth.signedIn && !settings.chatgpt.planIntroSeen && (
@@ -258,7 +269,7 @@ export function Shell() {
         </div>
       )}
 
-      <div className={`shell-layout${iconsOnly ? ' nav-icons' : ''}`} style={{ '--nav-width': `${nav}px` } as CSSProperties}>
+      <div className={`shell-layout${manager.open ? ' has-geni' : ''}${iconsOnly ? ' nav-icons' : ''}`} style={{ '--nav-width': `${nav}px` } as CSSProperties}>
         <nav className="shell-nav workspace-nav" aria-label="Places">
           {PLACES.map((place) => (
             <button key={place.id} aria-label={place.label} title={place.title} aria-current={view === place.id ? 'page' : undefined} onClick={() => { if (place.id === 'meetings' && view === 'meetings') { showMeetingList(); return } if (place.id === 'meetings') setLive(call.listening); setView(place.id) }}>
@@ -309,12 +320,15 @@ export function Shell() {
           {view === 'todo' && settings?.firstMinute?.done && <Todo onOpenTask={openTask} onOpenCall={openMeeting} />}
           {view === 'agents' && <Tasks focus={taskFocus} resultKeys={resultKeys} closeResults={() => setResultKeys([])} />}
           {view === 'meetings' && settings && (live && call.listening
-            ? <LiveCall title={call.title} since={call.since} transcript={call.transcript} flags={call.flags} inputs={call.inputs} levels={call.levels} speaking={call.speaking} onToggleMic={call.manualMic ? call.toggleMic : undefined} callKey={call.callKey}
+            ? <LiveCall title={call.title || manager.view?.events.find(e => e.call === call.callKey)?.title || ''} since={call.since} transcript={call.transcript} flags={call.flags} inputs={call.inputs} levels={call.levels} speaking={call.speaking} onToggleMic={call.manualMic ? call.toggleMic : undefined} callKey={call.callKey}
                 onBack={showMeetingList} onMark={() => void api.markCall().catch(() => undefined)} onStop={() => void call.stop()} onReconnect={() => void call.reconnect()} />
-            : <div className="settings meetings-page"><MeetingsPage agents={[]} callKey={call.callKey} liveId={call.listening ? call.callKey : undefined} onOpenLive={showLive} onWriteDown={() => void writeDown()} focus={meetingFocus} openId={meetingId} setOpenId={setMeetingId} noise={call.noise && !call.listening ? { callId: call.callKey, finding: call.noise } : undefined} microphone={microphone} /></div>)}
+            : <div className="settings meetings-page"><MeetingsPage agents={[]} callKey={call.callKey}
+                temporary={call.temporary && { ...call.temporary, transcript: call.transcript, marks: call.flags.marks }} liveId={call.listening ? call.callKey : undefined} onOpenLive={showLive} onWriteDown={() => void writeDown()} focus={meetingFocus} openId={meetingId} setOpenId={setMeetingId} noise={call.noise && !call.listening ? { callId: call.callKey, finding: call.noise } : undefined} microphone={microphone} /></div>)}
           {view === 'settings' && settings && <SettingsPage settings={settings} stt={stt} at={settingsAt} onSave={changeSettings} />}
         </main>
+        <GeniPanel />
       </div>
     </div>
+    </GeniContext.Provider>
   )
 }

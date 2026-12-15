@@ -39,7 +39,9 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
         const online = state.link === 'member' && device.online && !device.updateRequired
         const canAct = online && state.connection === 'on' && mayAnswer(report)
         const phoneReports = online && state.connection === 'on' && report?.phoneReports === true
+        const geni = online && state.connection === 'on' && device.role === 'computer' ? phone.geniState?.(device.device) : undefined
         return { ...device, online, canAct, phoneReports,
+          ...(geni ? { geni } : {}),
           ...(phoneReports && typeof report?.agentUsage === 'boolean' ? { agentUsage: report.agentUsage } : {}),
           ...(phoneReports && report?.phoneAccessViaManager ? { phoneAccessViaManager: report.phoneAccessViaManager,
             ...(state.manager ? { phoneManager: state.manager } : {}) } : {}),
@@ -75,6 +77,12 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
       if (!closed) await phone.confirmAdd(device)
     },
     cancelAdd() { if (!closed) phone.cancelAdd() },
+    refreshGeni(device) { if (!closed) phone.refreshGeni(device) },
+    async queryGeni(device, query) {
+      await ready
+      if (closed) throw new Error('The device connection is closed.')
+      return phone.queryGeni(device, query)
+    },
     queuesReports(device) { return !closed && phone.queuesPhoneReports(device) },
     async readReport(device, query, recent) {
       await ready
@@ -96,7 +104,8 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
     async queueReply(device, task, message) {
       await ready
       if (closed) throw new Error('The device connection is closed.')
-      await phone.queueReply(device, { ...message, task })
+      const origin = phone.remoteTasks().find(peer => peer.device === device)?.tasks.find(t => t.key === task)?.origin
+      await phone.queueReply(device, { ...(origin ? { ifLogin: origin } : {}), ...message, task })
     },
     async cancelQueuedReply(device, id) {
       await ready
@@ -106,8 +115,10 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
     async chat(device, key, action) {
       await ready
       const state = phone.state()
-      const host = phone.remoteTasks().find(entry => entry.device === device && entry.online && entry.phoneReports === true)
-      const task = host?.tasks.find(item => item.key === key)
+      const report = phone.remoteTasks().find(entry => entry.device === device)
+      const host = report?.online && report.phoneReports === true ? report : undefined
+      const task = report?.tasks.find(item => item.key === key)
+      if (action.what === 'send-message' && task?.origin) action = { ifLogin: task.origin, ...action }
       if (closed || state.standing !== 'member' || state.link !== 'member' || state.connection !== 'on' ||
           host?.canAct !== true || !canUsePhoneChat(task, action)) {
         if (!closed && action.what === 'send-message' && phone.canQueueReply(device, key)) {

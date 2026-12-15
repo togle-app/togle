@@ -1,3 +1,4 @@
+import { profileAgent, isProfile } from '@shared/agent-account'
 import { KNOWN_AGENTS, type TaskView } from '@shared/runner'
 import { agentMarkOf, type AgentDrawing } from './agent-marks'
 
@@ -20,7 +21,7 @@ function Drawing({ mark }: { mark: AgentDrawing }) {
 
 /** Compact rows show the logo with an accessible name and tooltip. A custom agent with no logo keeps its name visible. */
 export function AgentMark({ runner, name, quiet = false }: { runner?: string; name: string; quiet?: boolean }) {
-  const mark = agentMarkOf(runner, name)
+  const mark = agentMarkOf(runner ? profileAgent(runner) : runner, name)
   if (!mark) {
     return (
       <span className="agent-mark">
@@ -33,7 +34,7 @@ export function AgentMark({ runner, name, quiet = false }: { runner?: string; na
   return (
     <span className={quiet ? 'agent-mark quiet' : 'agent-mark'} data-agent={mark.id} title={quiet ? name : undefined}>
       <Drawing mark={mark} />
-      {quiet ? <span className="sr-only">{name}</span> : name}
+      {quiet ? <><span className="sr-only">{name}</span>{runner && isProfile(runner) && <span className="cut" aria-hidden="true">{name.split(' · ').slice(1).join(' · ')}</span>}</> : name}
     </span>
   )
 }
@@ -50,6 +51,6 @@ export function AgentLead({ runner, name, rest }: { runner?: string; name: strin
 
 /** The square an agent has in a list of agents (Settings, the first minute): its mark, or its first letter. Its name is beside it. */
 export function AgentAvatar({ runner, name }: { runner: string; name: string }) {
-  const mark = agentMarkOf(runner, name)
+  const mark = agentMarkOf(runner ? profileAgent(runner) : runner, name)
   return <span className="av" aria-hidden="true" data-agent={mark?.id}>{mark ? <Drawing mark={mark} /> : letterOf(name)}</span>
 }

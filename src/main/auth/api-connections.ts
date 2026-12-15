@@ -7,7 +7,7 @@ import { ClaudeProvider } from '../providers/claude'
 import { CompatProvider } from '../providers/compat'
 import type { LLMProvider, Usage } from '../providers/types'
 
-type Metadata = Omit<ApiConnection, 'hasKey' | 'legacy'>
+type Metadata = Omit<ApiConnection, 'hasKey' | 'legacy'> & { generation?: string }
 type Entry = { metadata: Metadata; provider: ClaudeProvider | CompatProvider }
 const FILE = 'connections/index.json'
 const isLocal = (value: string): boolean => { try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname) } catch { return false } }
@@ -46,7 +46,8 @@ export class ApiConnections {
     for (const data of stored.slice(0, 30)) {
       if (!data || !/^connection:[a-f0-9-]{36}$/.test(data.id)) continue
       try {
-        const input = inputOf(data), metadata = { id: data.id, kind: input.kind, label: input.label, baseUrl: input.baseUrl, model: input.model, revision: Number.isSafeInteger(data.revision) ? data.revision : 1 }
+        const input = inputOf(data), metadata = { id: data.id, kind: input.kind, label: input.label, baseUrl: input.baseUrl, model: input.model, revision: Number.isSafeInteger(data.revision) ? data.revision : 1,
+          generation: typeof data.generation === 'string' && /^[a-f0-9-]{36}$/.test(data.generation) ? data.generation : undefined }
         const entry = this.make(metadata); await entry.provider.load(); this.entries.set(metadata.id, entry)
       } catch { /* A malformed entry cannot change another connection or its credentials. */ }
     }
@@ -57,12 +58,15 @@ export class ApiConnections {
     throw new Error('This AI connection is unavailable. Choose another in Settings → Accounts.')
   }
   get(id: string): Entry { return this.entries.get(id) || this.legacy(id) }
+  /** A connection ID names a slot. Replacing its key starts a separate
+   * account, even after restart. Never derive an identifier from the key. */
+  generation(id: string): string | undefined { return this.get(id).metadata.generation }
   list(): ApiConnection[] {
     const entries = [...this.entries.values()]
     if (this.legacyClaude.hasApiKey() || getSettings().ai && Object.values(getSettings().ai!.tasks).some(task => task.sourceId === 'api:claude') || modelSourceId(getSettings()) === 'api:claude') entries.unshift(this.legacy('api:claude'))
     const compat = getSettings().compat
     if (this.legacyCompat.hasApiKey() || isLocal(compat.baseUrl) || compat.model || modelSourceId(getSettings()) === 'api:compat' || getSettings().ai && Object.values(getSettings().ai!.tasks).some(task => task.sourceId === 'api:compat')) entries.unshift(this.legacy('api:compat'))
-    return entries.map(({ metadata, provider }) => ({ ...metadata, hasKey: provider.hasApiKey(), ...(metadata.id.startsWith('api:') ? { legacy: true } : {}) }))
+    return entries.map(({ metadata: { generation: _generation, ...metadata }, provider }) => ({ ...metadata, hasKey: provider.hasApiKey(), ...(metadata.id.startsWith('api:') ? { legacy: true } : {}) }))
   }
   add(input: ApiConnectionInput): Promise<ApiConnection> {
     return this.serialize(async () => {
@@ -77,13 +81,35 @@ export class ApiConnections {
       return this.list().find(item => item.id === id)!
     })
   }
+  setModel(id: string, revision: number, model: string): Promise<ApiConnection> {
+    return this.serialize(async () => {
+      const before = this.entries.get(id)
+      if (!before || before.metadata.revision !== revision) throw new Error('The connection changed. Pick the model again.')
+      if (typeof model !== 'string' || !model.trim() || model.length > 200 || /[\x00-\x1f\x7f]/.test(model))
+        throw new Error('Choose a model.')
+      if (model.trim() !== before.metadata.model) {
+        const metadata = { ...before.metadata, model: model.trim(), revision: revision + 1 }
+        const next = new Map(this.entries)
+        const entry = this.make(metadata)
+        await entry.provider.load()
+        next.set(id, entry)
+        await this.persist(next)
+        this.entries = next
+        this.onChange()
+      }
+      return this.list().find(item => item.id === id)!
+    })
+  }
   update(id: string, input: ApiConnectionInput): Promise<ApiConnection> {
     return this.serialize(async () => {
       const before = this.get(id)
       if (id.startsWith('api:')) throw new Error('Add a named connection to change a legacy endpoint.')
       const { key, ...fields } = inputOf(input)
       if (before.provider.hasApiKey() && key === undefined && (before.metadata.kind !== fields.kind || new URL(before.metadata.baseUrl).origin !== new URL(fields.baseUrl).origin)) throw new Error('Enter a new API key, or explicitly clear it, when changing the server or connection type.')
-      const entry = this.make({ id, ...fields, revision: before.metadata.revision + 1 }); await entry.provider.load()
+      const replacesKey = key !== undefined && (!!key || before.provider.hasApiKey())
+      const generation = replacesKey ? randomUUID() : before.metadata.generation
+      const entry = this.make({ id, ...fields, generation, revision: before.metadata.revision + 1 })
+      await entry.provider.load()
       const next = new Map(this.entries); next.set(id, entry)
       // Persist metadata before changing the key; a failed metadata write keeps the old connection usable.
       await this.persist(next)
@@ -105,7 +131,8 @@ export class ApiConnections {
       const current = this.get(id)
       if (current.metadata.revision !== snapshot.revision || current.metadata.baseUrl !== snapshot.baseUrl || current.provider.identity() !== keyIdentity) throw new Error('The AI connection changed. Start a new call or request with the intended connection.')
     }
-    return { id: provider.id, supportsTools: provider.supportsTools,
+    return { id: provider.id, get supportsTools() { return provider.supportsTools },
+      supportsToolsFor: (lane, model) => provider instanceof CompatProvider ? provider.supportsToolsFor(lane, model) : provider.supportsTools,
       listModels: async () => { check(); const models = await provider.listModels(); check(); return models },
       stream: async (input, options) => { check(); await provider.stream(input, options); check() }
     }

@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import type { SessionAccounts } from '../runners/signins'
 import { constants, type Stats } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -104,9 +105,11 @@ export async function hostTaskGroups(store: ReachStore) {
 }
 
 /** The same task title and session record interfaces used by the desktop, backed by the server profile. */
-export async function hostTaskRecords(store: ReachStore): Promise<{ titles: TitleStore; records: RecordStore; flush(): Promise<void> }> {
-  const data = await store.read<{ titles: [string, string][]; records: TaskRecord[] }>('runner-records')
+export async function hostTaskRecords(store: ReachStore): Promise<{ titles: TitleStore; records: RecordStore; accounts: SessionAccounts; flush(): Promise<void> }> {
+  const data = await store.read<{ titles: [string, string][]; records: TaskRecord[]; origins?: [string, string][] }>('runner-records')
   const titles = new Map(data?.titles)
+  const keyOf = (key: string) => createHash('sha256').update(key).digest('hex')
+  const origins = new Map(data?.origins)
   let records = data?.records ?? []
   let save: NodeJS.Timeout | undefined
   let dirty = false
@@ -115,7 +118,7 @@ export async function hostTaskRecords(store: ReachStore): Promise<{ titles: Titl
     save = undefined
     if (!dirty) return
     dirty = false
-    try { await store.write('runner-records', { titles: [...titles], records }) }
+    try { await store.write('runner-records', { titles: [...titles], records, ...(origins.size ? { origins: [...origins] } : {}) }) }
     catch (error) { dirty = true; throw error }
   }
   function schedule(): void {
@@ -126,6 +129,15 @@ export async function hostTaskRecords(store: ReachStore): Promise<{ titles: Titl
   }
   return {
     flush,
+    accounts: {
+      get: key => origins.get(keyOf(key)),
+      remember(key, tag) {
+        const id = keyOf(key)
+        if (origins.has(id)) return
+        origins.set(id, tag)
+        schedule()
+      }
+    },
     titles: {
       get: (key) => titles.get(key),
       set(key, title) {

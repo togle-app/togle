@@ -1,3 +1,4 @@
+import type { GeniNote } from './geni-link'
 import type { ChatFollowNote } from './chat-follow'
 import type { RelayPass } from './cloudflare-client'
 import type { PhoneQuery, WirePhoneReport } from './phone-report'
@@ -48,6 +49,7 @@ export type DeviceNote<Book, Action, Result extends object> =
   | MailNote
   | TaskListRequest
   | ChatFollowNote
+  | GeniNote
   | PairingApprovalNote
   | { kind: 'host-update'; status: HostUpdateStatus; at: number }
   | { kind: 'act'; act: Action; n: string; at: number }

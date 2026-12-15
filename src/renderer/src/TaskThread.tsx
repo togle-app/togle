@@ -1,3 +1,4 @@
+import { profileAgent } from '@shared/agent-account'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState, TaskView } from '@shared/runner'
 import { commandsWithApproval, WAITING_FOR_APPROVAL } from '@shared/runner'
@@ -102,7 +103,7 @@ export function useHistory(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 
       )
     }
     again()
-    const timer = working ? setInterval(again, task.runner === 'claude' ? READ_AGAIN_FILE_MS : READ_AGAIN_MS) : undefined
+    const timer = working ? setInterval(again, profileAgent(task.runner) === 'claude' ? READ_AGAIN_FILE_MS : READ_AGAIN_MS) : undefined
     return () => {
       live = false
       if (timer) clearInterval(timer)
@@ -147,7 +148,7 @@ const modelBefore = new Map<string, ModelInfo | null>()
  */
 export function useModel(task: Pick<TaskView, 'key' | 'state' | 'updatedAt' | 'runner' | 'mine'>): ModelInfo | null {
   const [info, setInfo] = useState<ModelInfo | null>(() => modelBefore.get(task.key) ?? null)
-  const follows = task.state === 'working' || task.state === 'waiting' || (task.runner === 'claude' && task.mine)
+  const follows = task.state === 'working' || task.state === 'waiting' || (profileAgent(task.runner) === 'claude' && task.mine)
   useEffect(() => {
     let live = true
     const again = (): void => {
