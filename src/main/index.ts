@@ -54,6 +54,7 @@ import { CallAgentStore, agentKeysFrom, callKey, callMessage, callWaitingMessage
 import type { TodoFile } from './todo'
 import { registerTodo } from './todo-register'
 import { RunnerProfiles, type ProfileData } from './runners/profiles'
+import { connectTeamService } from './runners/team-connector'
 import { loginToProfile } from './runners/profile-login'
 import { canStoreSecrets, readSecret, writeSecretSync } from './storage'
 import { registerRunners } from './runners/register'
@@ -575,6 +576,7 @@ async function registerGeni(hub: RunnerHub, groups: StoredGroups, list: TodoFile
     create: space => {
       const workspace = new GeniWorkspace(hub, () => reach, () => groups.get())
       const host = new GeniHost({
+        connectTeamService,
         isolated: !!space.get(), focused: space.focused,
         profiles,
         signin: profile => loginToProfile(profile, () => {

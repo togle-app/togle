@@ -1,3 +1,4 @@
+import { isTeamRole } from '@shared/geni-team'
 import { validAssistantName } from '@shared/geni-presence'
 import { SPACE_MEMBERS } from '@shared/geni-space'
 import { remoteFolderName, remoteFolderPath } from '@shared/reach'
@@ -53,6 +54,8 @@ function checkTodo(c: GeniTodo): void {
 }
 
 export function checkCall(call: GeniCall): void {
+  if (call?.team !== undefined) requireThat(object(call.team) && id(call.team.id) && isTeamRole(call.team.role) &&
+    call.kind === 'inbox' && call.target !== 'auto' && !call.event && !call.instructions && call.timing !== 'once')
   requireThat(object(call) && ['release', 'inbox', 'custom'].includes(call.kind) && word(call.target) &&
     ['now', 'once', 'weekdays'].includes(call.timing) && ids(call.sources) && optional(call.event, id) &&
     optional(call.folder, value => word(value, 4096)), 'Choose a task and an agent.')
@@ -90,6 +93,7 @@ export function checkEvent(d: GeniEventDraft): void {
 function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
   requireThat(object(c))
   switch (c.op) {
+    case 'team-run': return requireThat(id(c.id))
     case 'todo-checks': {
       requireThat(Number.isSafeInteger(c.version) && c.version >= 0 && ['hourly', 'daily', 'off'].includes(c.frequency))
       const batch = c.batch
@@ -122,6 +126,7 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
       'Use a short preference with no credentials.')
       return
     case 'reschedule':
+      requireThat(!c.call?.team, 'Schedule team reviews from My team.')
       requireThat(id(c.id) && version(c.version))
       checkCall(c.call)
       return requireThat(c.call.timing !== 'now', 'Choose a future time.')
@@ -140,7 +145,9 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
       return
     }
     case 'todo': return checkTodo(c.change)
-    case 'call': return checkCall(c.call)
+    case 'call':
+      requireThat(!c.call?.team, 'Start a team review from My team.')
+      return checkCall(c.call)
     case 'schedule': return requireThat(id(c.id) && version(c.version) && ['pause', 'resume', 'remove'].includes(c.action))
     case 'save-skill':
       requireThat(c.id === undefined || id(c.id) && version(c.version))
@@ -159,6 +166,13 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
   }
   requireThat(owner, 'Change these settings at the selected desktop.')
   switch (c.op) {
+    case 'team-save':
+      return requireThat(isTeamRole(c.role) && word(c.worker) && id(c.scope) && optional(c.previous, id) &&
+        (c.billing === 'subscription' || c.billing === 'api') && bool(c.auto) &&
+        (c.connector === 'existing' || c.connector === 'managed' && c.auto) &&
+        optional(c.folder, v => word(v, 4096)), 'Review the team role, profile and connection.')
+    case 'team-remove': return requireThat(id(c.id))
+    case 'team-schedule': return requireThat(id(c.id) && timestamp(c.when))
     case 'space-save': {
       requireThat(optional(c.id, id) && id(c.revision) && word(c.name, 40) && word(c.source, 140) &&
         Array.isArray(c.members) && c.members.length <= SPACE_MEMBERS &&

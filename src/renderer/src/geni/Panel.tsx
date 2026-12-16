@@ -1,3 +1,4 @@
+import { Team } from './Team'
 import { Spaces, SpaceForm } from './Spaces'
 import { Memory } from './Memory'
 import { GoalEditor } from './Goal'
@@ -238,6 +239,7 @@ function Page({ page }: { page: GeniPage }) {
         <Conversation />
       </>
     case 'spaces': return <Spaces />
+    case 'team': return view.team && status === 'online' ? <Team role={page.role} initialProfile={page.profile} /> : <Offline />
     case 'models': return <Models />
     case 'checks': return view.checks ? <Checks initial={page.frequency} /> : missing
     case 'goal': return status === 'online' ? <GoalEditor initial={page.initial} /> : <Offline />

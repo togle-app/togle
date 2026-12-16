@@ -97,6 +97,174 @@ test('only the foreground device follows an explicit view request once, using an
   assert.equal(navigation.length, 2)
 })
 
+async function teamFixture(t, extra) {
+  const state = await setup(t, { currentCall: () => undefined, ...extra })
+  const { workspace, sessions, snapshot } = state
+  const worker = { id:'local/codex', device:'local', name:'Codex', runner:'codex', host:'Desktop', folder:'C:\\work',
+    scope:key(), confirmed:true, busy:0, windows:[{label:'Day',usedPercent:12}], login:{state:'verified',tag:key()},
+    online:true, start:true, auto:false, mailbox:false, measuredAt:(await snapshot()).now }
+  const starts = []
+  workspace.workers = async () => [{...worker}]
+  workspace.bindWorker = async policy => policy
+  workspace.start = async (target, title, text, id, check) => {
+    check()
+    starts.push({ target, title, text })
+    const session = { ...workspaceSession('review-' + id, title, 'Codex'), state:'idle', line:'Private raw content' }
+    sessions.push(session)
+    return session.id
+  }
+  workspace.evidence = async () => ({kind:'agent', text:'[{"title":"ABC-91","next":"Request review"}]'})
+  const save = {op:'team-save', role:'jira', worker:worker.id, scope:worker.scope, auto:true, billing:'subscription', connector:'existing'}
+  return { ...state, worker, starts, save }
+}
+
+test('Geni team skills open locally and guide the user without sending a prompt or starting a job', async t => {
+  const {host, requests, starts} = await teamFixture(t)
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  for (const [words, role] of [
+    ['Set up my team', undefined], ['Help me set up an email management agent', 'email'],
+    ['connect isolated agent profile', 'profile'], ['Set up my Jira ticket management agent', 'jira'],
+    ['Set up Slack and Jira agents', undefined], ['Review my pull requests', 'github'],
+    ['/team', undefined], ['/connect-profile','profile'], ...T.geniTeam.teamRoles.map(role => ['/' + role + '-agent',role])
+  ]) {
+    await client.run(words)
+    assert.equal(client.page.page, 'team', words)
+    assert.equal(client.page.role, role, words)
+    client.back()
+  }
+  assert.equal(requests.length + starts.length, 0)
+  assert.equal(T.geniTeam.teamIntent('Open my Jira agent session'), undefined)
+})
+
+test('a team role belongs to one account and exact profile, including phone runs and weekday reviews', async t => {
+  const {worker, starts, save, ai, grant, host, change, snapshot} = await teamFixture(t)
+  await grant()
+  await assert.rejects(change(save, 'phone'), /desktop/)
+  await assert.rejects(change({...save, connector:'managed'}), /separate local/)
+  await assert.rejects(change({...save, role:'other'}))
+  const {id} = await change(save)
+  const view = await snapshot('phone')
+  assert.equal(T.isGeniResponse({op:'snapshot', data:view}), true)
+  const [member] = view.team
+  assert.equal(member.id, id)
+  assert.equal(T.isGeniResponse({op:'snapshot',data:{...view, team:[{...member,role:'unknown'}]}}), false)
+  const call = T.geniTeam.teamCall(member)
+  await assert.rejects(change({op:'call',call}), /My team/)
+  await assert.rejects(change({op:'team-remove',id},'phone'), /desktop/)
+  const schedule = {op:'team-schedule',id,when:view.now + 3600000}
+  await assert.rejects(change(schedule), /first check/)
+  const run = {op:'team-run',id}
+  const result = await change(run, 'phone')
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].target.id, worker.id)
+  assert.match(starts[0].text, /Jira issues/)
+  assert.match(starts[0].text, /Read only/)
+  assert.doesNotMatch(starts[0].text, /Export|Pricing/)
+  await host.tick()
+  const report = (await snapshot()).runs.find(r => r.id === result.id)
+  assert.equal(report.teamId, id)
+  assert.equal(report.reviewedService, true)
+  assert.match(report.result, /ABC-91/)
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /Private raw content/)
+  await assert.rejects(change(schedule,'phone'), /desktop/)
+  await change(schedule)
+  await assert.rejects(change({...schedule,when:schedule.when + 60000}), /already/)
+  const [scheduled] = (await snapshot()).schedules
+  const remove = {op:'schedule', id:scheduled.id, version:scheduled.version, action:'remove'}
+  await assert.rejects(change(remove, 'phone'), /desktop/)
+  ai.identity = 'different subscription'
+  assert.deepEqual((await snapshot()).team, [])
+  assert.deepEqual((await snapshot()).schedules, [])
+  assert.deepEqual((await snapshot()).runs, [])
+  assert.doesNotMatch(JSON.stringify(await snapshot()), /ABC-91/)
+  await assert.rejects(change(remove), /desktop/)
+  await assert.rejects(change(run), /profile/)
+  ai.identity = 'one'
+  worker.scope = key()
+  await assert.rejects(change(run), /profile/)
+  assert.equal(starts.length, 1)
+  await change({op:'team-remove', id})
+  assert.equal((await snapshot()).schedules.length, 0)
+  await assert.rejects(change(run), /profile/)
+})
+
+test('API team checks require individual requests and never treat an access error as a successful report', async t => {
+  const {worker, workspace, change, snapshot, save, host, starts} = await teamFixture(t)
+  worker.login = {state:'unknown'}
+  worker.confirmed = false
+  worker.windows = []
+  await assert.rejects(change(save), /subscription/)
+  const {id} = await change({...save, role:'slack', billing:'api'})
+  const [agent] = (await snapshot()).team
+  assert.equal(starts.length, 0)
+  await assert.rejects(host.jobs.submit(T.geniTeam.teamCall(agent, (await snapshot()).now + 3600000), () => {}), /separate review/)
+  workspace.evidence = async () => ({kind:'agent',text:'Access denied. Confidential CLI logs'})
+  await change({op:'team-run', id})
+  await host.tick()
+  const [report] = (await snapshot()).runs
+  assert.match(report.result, /sign-in/)
+  assert.equal(report.reviewedService, undefined)
+  assert.doesNotMatch(JSON.stringify(report), /Confidential/)
+  assert.equal(T.readResult(report, {kind:'agent',text:'[]'}).reviewedService,true)
+  assert.equal(starts.length,1)
+  await change({op:'team-run',id})
+  assert.equal(starts.length,2, 'a failed access check can be retried immediately after signing in')
+})
+
+test('automatic team setup scopes new folders and connector registration to the approved isolated profile', async t => {
+  const profile = {id:'codex-p-' + '1'.repeat(20), name:'Support', agent:'codex',directory:'Test profile'}
+  const added = []
+  const {workspace, change, worker, save, snapshot, starts} = await teamFixture(t, {
+    profiles:{list:[profile]}, connectTeamService: async (selected,role,check) => {
+      check()
+      added.push([selected.id,role])
+    }
+  })
+  const scope = key()
+  Object.assign(worker, {runner:profile.id, id:'local/' + profile.id, folder:undefined, start:false})
+  workspace.workers = async (_,policies) => {
+    const bound = policies.find(p => p.id === worker.id)
+    return [bound ? {...worker, ...bound, login:worker.login, scope, start:true} : worker]
+  }
+  const request = {...save, worker:worker.id, connector:'managed', billing:'api'}
+  await assert.rejects(change({...request,auto:false}), /Review/)
+  await assert.rejects(change({...request,scope:key()}), /profile/)
+  assert.deepEqual(added, [])
+  const {id} = await change(request)
+  const v = await snapshot()
+  assert.deepEqual(added, [[profile.id,'jira']])
+  assert.equal(v.team[0].scope,scope)
+  assert.equal(v.workers[0].teamOnly,true)
+  assert.match(v.workers[0].folder, /team-work/)
+  assert.deepEqual(T.geniLogic.eligibleWorkers(v.workers, 'custom'),[])
+  assert.equal(starts.length,0)
+  await assert.rejects(change({...request,scope}), /team changed/)
+  const replacement = await change({...request,scope,previous:id,connector:'existing'})
+  assert.notEqual(replacement.id,id)
+  await assert.rejects(change({op:'team-run',id}), /profile/)
+  await change({op:'team-run',id:replacement.id})
+  assert.equal(starts[0].target.runner, profile.id)
+})
+
+test('automatic connector registration is confined to supported isolated profiles and known endpoints', () => {
+  const profile = {id:'codex-p-' + '1'.repeat(20), agent:'codex'}
+  const args = T.connectorArgs(profile, 'jira')
+  assert.deepEqual(args.add, ['mcp','add','togle-jira','--url','https://mcp.atlassian.com/v2/mcp'])
+  const claude = {id:'claude-p-' + '2'.repeat(20), agent:'claude'}
+  assert.deepEqual(T.connectorArgs(claude, 'slack').add, ['mcp','add','--scope','user','--transport','http','togle-slack','https://mcp.slack.com/mcp'])
+  assert.throws(() => T.connectorArgs({...profile, id:'codex'}, 'jira'))
+  assert.throws(() => T.connectorArgs({...profile, agent:'claude'}, 'jira'))
+  assert.throws(() => T.connectorArgs(profile, 'constructor'))
+  assert.equal(T.missingConnector({code:1,stderr:"Error: No MCP server named 'togle-jira' found."}, args.name),true)
+  assert.equal(T.missingConnector({code:1,stderr:'Cannot access settings'},args.name),false)
+  const command = T.teamCommand({...profile,directory:'Work profile'}, 'jira', false, false)
+  assert.match(command, /CODEX_HOME='Work profile' codex mcp login togle-jira$/)
+  assert.match(T.teamCommand({...claude,directory:"Work's folder"},'slack',true,true), /'Work''s folder'.*claude mcp add/)
+  assert.equal(T.missingConnector({code:1,stderr:"Error: No MCP server named 'another' found."},args.name),false)
+})
+
 async function todoFixture(t) {
   const rows = ['Check the release build','Draft the changelog','Do this manually'].map((text,line) => ({text,line,done:false}))
   const starts = []

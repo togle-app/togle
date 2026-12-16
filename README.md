@@ -44,6 +44,8 @@ The window has three places, **To-do**, **Agents** and **Meetings**, and **Setti
 
 Open [**Ask Geni**](docs/geni.md) in the title bar to coordinate agents across devices or prepare for a meeting. **Get updates** reads shared progress without sending a message. Review decisions, compare agent usage and schedule work from the same panel. The phone’s **Ask Geni** tab connects to a desktop and workspace you authorize.
 
+Ask Geni to [**set up my team**](docs/geni.md#set-up-my-team) or type `/team`. Choose email, Jira, Slack or GitHub. Geni guides you through choosing a CLI profile, connecting the service and reviewing the first result.
+
 Use [**Geni workspaces**](docs/geni.md#keep-work-and-personal-accounts-separate) to separate work and personal accounts. You can give Claude Code or Codex a second profile on one computer. Type `/memory` to see [**what Geni learns**](docs/geni.md#what-geni-learns), correct a preference or pause learning. Repeated checks can become a draft skill or schedule for you to review.
 
 **First launch.** Open a task Togle found on this computer, choose **New task**, or go to To-do. On first dictation, Togle offers local speech setup if needed. You can connect your AI provider when you want generated meeting notes.

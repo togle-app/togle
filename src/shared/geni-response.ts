@@ -1,3 +1,4 @@
+import { isTeamRole } from './geni-team'
 import { stageLabels, validAssistantName, workLabels } from './geni-presence'
 import { isAgentLogin } from './agent-account'
 import { isPlace } from './geni-navigation'
@@ -16,6 +17,7 @@ const fields = (r: Row, names: string) => names.split(' ').every(k => str(r[k]))
 const opt = (r: Row, names: string) => names.split(' ').every(k => r[k] === undefined || str(r[k]))
 const list = (v: unknown, check: (v: Row) => boolean) => Array.isArray(v) && v.every(item => row(item) && check(item))
 const call = (v: unknown) => row(v) && fields(v, 'kind timing target') && strings(v.sources) &&
+  (v.team === undefined || row(v.team) && str(v.team.id) && isTeamRole(v.team.role)) &&
   opt(v, 'instructions event folder') && (v.candidates === undefined || strings(v.candidates))
 const draft = (v: unknown) => row(v) && fields(v, 'title calendar') && strings(v.guests) && num(v.minutes) &&
   (v.start === undefined || num(v.start))
@@ -65,6 +67,9 @@ function snapshot(data: Row): boolean {
   try { new Intl.DateTimeFormat('en', { timeZone: String(data.zone) }) } catch { return false }
   if (data.assistant !== undefined && !validAssistantName(data.assistant)) return false
   const goal = data.goal
+  if (data.team !== undefined && !list(data.team, item => fields(item, 'id worker scope') && isTeamRole(item.role) &&
+      bool(item.auto) && (item.billing === 'subscription' || item.billing === 'api') &&
+      (item.connector === 'existing' || item.connector === 'managed'))) return false
   const checks = data.checks
   if (checks !== undefined && (!row(checks) || !num(checks.version) || !['hourly', 'daily', 'off'].includes(String(checks.frequency)) ||
       !Array.isArray(checks.queued) || !checks.queued.every(num) || !opt(checks, 'worker note') ||
@@ -87,10 +92,12 @@ function snapshot(data: Row): boolean {
     bool(s.online) && num(s.at) && list(s.requests, q => fields(q, 'id kind text') && opt(q, 'folder danger') &&
       (q.choices === undefined || strings(q.choices)))) &&
     list(data.workers, w => fields(w, 'id host device runner name') && opt(w, 'account folder project scope root profile pool usageId') && (w.login === undefined || isAgentLogin(w.login)) &&
+      (w.teamOnly === undefined || bool(w.teamOnly)) &&
       num(w.busy) && isUsage({ readings: [], limits: w.windows, measured: w.usage })) &&
     list(data.schedules, j => str(j.id) && num(j.due) && num(j.version) && call(j.call) && (j.editable === undefined || bool(j.editable)) &&
       (j.last === undefined || row(j.last) && fields(j.last, 'status detail') && num(j.last.at))) &&
-    list(data.runs, r => fields(r, 'id title agent host status') && num(r.at) && opt(r, 'session result') && strings(r.sources) &&
+    list(data.runs, r => fields(r, 'id title agent host status') && num(r.at) && opt(r, 'session result teamId') && strings(r.sources) &&
+      (r.reviewedService === undefined || bool(r.reviewedService)) &&
       (r.findings === undefined || list(r.findings, f => fields(f, 'title next') && opt(f, 'sender source related due draft')))) &&
     list(data.insights, i => fields(i, 'id title detail kind') && strings(i.sources) &&
       (i.proposal === undefined || row(i.proposal) && proposal(i.proposal))) &&

@@ -226,14 +226,14 @@ function Calls() {
           <Text style={s.text}>{job.paused ? 'Paused' : job.finished ? 'Finished' : job.call.timing === 'once' ? 'Once' : 'Weekdays'} · {geniDate(job.due, view.zone)}</Text>
           {job.last && <Text style={s.meta}>{job.last.status} · {geniDate(job.last.at, view.zone)} · {job.last.detail}</Text>}
           {job.last?.run && <Item title="View report" onPress={() => client.push({page: 'report', id: job.last!.run!})} />}
-          <View style={g.wrap}>
+          {job.call.team ? <Tip>Manage this team review on {view.host}.</Tip> : <View style={g.wrap}>
             {!job.finished && job.editable !== false && <Chip label="Edit schedule" onPress={() => client.reschedule(job)} disabled={state.busy} />}
             {!job.finished && <Chip label={job.paused ? 'Resume schedule' : 'Pause schedule'} disabled={state.busy}
               onPress={() => { change(job.paused ? 'resume' : 'pause'); }} />}
             <Chip label={remove === job.id ? 'Confirm removal' : 'Remove'} danger disabled={state.busy}
               onPress={() => { if (remove === job.id) change('remove'); else askRemove(job.id); }} />
             {remove === job.id && <Chip label="Cancel" onPress={() => askRemove(undefined)} />}
-          </View>
+          </View>}
         </Card>;
       })}
       <Text style={s.section}>Previous calls</Text>

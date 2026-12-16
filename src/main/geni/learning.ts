@@ -78,7 +78,7 @@ function matches(call: GeniCall, row: Extract<Pattern, { kind: 'call' }>) {
 /** A deliberate schedule change has more weight than a previous habit.
  * Require fresh evidence before offering to change or recreate it. */
 export function scheduleReviewed(data: GeniData, account: string | undefined, call: GeniCall, now: number) {
-  if (!account) return
+  if (!account || call.team) return
   for (const row of data.learning?.[account]?.rows ?? []) {
     if (row.kind === 'call' && matches(call, row)) row.reviewedAt = now
   }

@@ -37,6 +37,26 @@ Geni can read context and propose actions. Changes require your review or an app
 
 **Pause** affects both modes and phones using this workspace. It stops Geni's suggestions and screen monitoring, ends its timed grants and skips scheduled work due during the pause. Agents, ordinary controls, meeting notes and any recording continue. Switch between **Manage agents** and **Meeting help** to read saved chats, including earlier preparation chats. You can copy text while paused. Live and post-call questions remain private to the desktop and stay out of this history. Resume to see recent changes. Choose a display again to resume monitoring. Closing the panel or switching phone tabs leaves the desktop running.
 
+## Set up my team
+
+In **Ask Geni → Manage agents**, choose **Set up my team**, type `/team` or say “Help me set up a Jira agent.” Geni opens the guide locally. You can set up one role now and add more later.
+
+| Skill | What it helps you do |
+| --- | --- |
+| `/connect-profile` | Create an isolated Claude Code or Codex sign-in, or choose an existing separate CLI configuration folder. |
+| `/email-agent` | Review important mail and draft replies privately. Use an existing mail connection or connect [Gmail](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server). |
+| `/jira-agent` | Find blocked issues, due dates and next steps in [Jira](https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/). |
+| `/slack-agent` | Review unresolved [Slack](https://docs.slack.dev/ai/slack-mcp-server/connect-to-harnesses/) mentions and draft responses. |
+| `/github-agent` | Prioritize [GitHub](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server) review requests and failed checks. |
+
+1. **Choose a role and profile.** Use an installed chat agent or add a separate account. In a named workspace, include the new profile in **Edit agents**. Geni keeps the role on that worker. If its folder or reported identity changes, review the setup again. For CLIs that cannot identify the account, use a separate installation or profile.
+2. **Choose Auto setup or Guide me.** Auto can prepare a working folder and add a service’s MCP connector to an isolated Claude Code or Codex profile on this desktop. Guide me lets you pick the folder and connect the service yourself. Other chat CLIs can use their existing connections. Select **Subscription** or **API + MCP** to match how the CLI is already billed. This choice does not switch the CLI’s credentials. Keep keys and passwords out of chat.
+3. **Review and save.** Geni shows which profile, folder and service it will use. Authorize the service with its provider. If you need to finish in a terminal, the guide can copy a command for that isolated profile. Your organization may need to approve the connector.
+4. **Run the first check.** Review the result before relying on the connection. Geni asks the agent to read and draft only. The CLI and service control its actual permissions. Grant only the access you intend. A structured report, including an empty list, is the agent’s account of what it found.
+5. **Choose what happens next.** Reuse this profile for another role or pick a different one. Auto setup with a confirmed subscription can offer a weekday review at 9 AM on the host after a successful report. Scheduling requires a current allowance above the reserve. API checks are billed per use and require a separate request each time. Geni never selects a different worker for a team check.
+
+An authorized phone can open **My team**, request a check and read its report. Sign-in, connection changes and team schedules stay on the desktop. Removing or replacing a role cancels its schedule. Its existing sessions, CLI profile, folder and provider authorizations remain in place. Revoke provider access separately when needed.
+
 ## Work through To-do
 
 Geni checks the current desktop list hourly while Togle is running. These checks use no model tokens. The card highlights the next decision, result to verify or unassigned item. To change the interval, say “Check my to-dos daily”, type `/checks` or open **Activity → To-do checks**. Choose **Hourly**, **Daily** or **Off** and save. Daily checks use the desktop’s local time. A live meeting defers checks. Pause suspends them.

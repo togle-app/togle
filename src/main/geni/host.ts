@@ -1,5 +1,7 @@
 import { forgetSkillPatterns, dismissedSuggestion, hasExpiredMemory, pruneMemory, preferredReads, memoryView, changeMemory, learnRequest, learnSetup, learnFocus } from './learning'
 import { phoneReview } from './tools'
+import { teamCall, teamWorker } from '@shared/geni-team'
+import { removeRole, saveRole, type SetupConnector } from './team'
 import { chatModels, chatSelection } from './chat-model'
 import { TodoChecks } from './todo-checks'
 import { nextCheck } from '@shared/geni-todos'
@@ -33,6 +35,7 @@ export type GeniProvider = {
   chat?(): LLMProvider
 }
 export type GeniHostOptions = {
+  connectTeamService?: SetupConnector
   focused?(phone?: string): boolean
   isolated?: boolean
   profiles?: import('../runners/profiles').RunnerProfiles
@@ -279,7 +282,7 @@ export class GeniHost {
     const sessions = shared.map(s => {
       const run = inboxes.get(s.id)
       if (!run && !pending.has(geniWorkerId(s.device, s.runner)) && (!archived.size || !archived.has(digest(s.id)))) return s
-      const summary = run?.status === 'done' && !run.stale ? run.result : undefined
+      const summary = run?.status === 'done' && !run.stale && (!run.teamId || run.account === this.account) ? run.result : undefined
       return { ...s, title: run?.title ?? GENI_CALL_KINDS.inbox, inbox: true as const, line: summary || s.status,
         requests: s.requests.map(q => ({ id: q.id, kind: q.kind, text: 'Review this request in the work agent’s session.' })) }
     })
@@ -302,6 +305,7 @@ export class GeniHost {
     const sources = goal ? goal.members.filter(member => sessions.some(s => s.id === member.id && eligibleForGoal(s) &&
       membership(s, workers) === member.identity)).map(member => member.id) : []
     const view: GeniSnapshot = {
+      team: canRead ? data.teams?.[this.account] ?? [] : undefined,
       goal: goal ? { id: goal.id, title: goal.title, sources, missing: goal.members.length - sources.length } : null,
       historyVersion: digest(this.account, Object.entries(data.chats).filter(([key]) => key.startsWith(this.account + '/')).map(([key, chat]) => [key, chat.at(-1)?.id])),
       context: this.context, revision: this.revision, now, zone: localZone, epoch, enabled, paused: !!data.pausedAt,
@@ -310,8 +314,10 @@ export class GeniHost {
       connection, sessions, workers, events, calendars: this.planner.info(), todos, skills: data.skills,
       checks: canRead ? this.checks.present(this.account, todos) : undefined,
       activity: data.activity, insights: [], reused: data.reused,
-      schedules: data.jobs.map(({ owner, ...job }) => phone && phone !== owner ? { ...job, editable: false } : job),
-      runs: data.runs.map(({ completeTitle: _completeTitle, account: _account, scope: _scope, input: _input, key: _key, owner: _owner, workerVersion: _version, hasReply: _reply, ended: _ended, ...run }) =>
+      schedules: data.jobs.filter(j => !j.call.team || data.teams?.[this.account]?.some(m => m.id === j.call.team?.id))
+        .map(({ owner, ...job }) => phone && phone !== owner ? { ...job, editable: false } : job),
+      runs: data.runs.filter(r => !r.teamId || r.account === this.account)
+        .map(({ completeTitle: _completeTitle, account: _account, scope: _scope, input: _input, key: _key, owner: _owner, workerVersion: _version, hasReply: _reply, ended: _ended, ...run }) =>
         run.kind !== 'inbox' || !run.findings ? run : { ...run,
           findings: run.findings.map(item => ({ ...item, related: relatedWork(item, sessions) })) }),
       ...(!phone ? { profiles: this.options.profiles?.list, phones: this.options.phones().map(p => ({ id: p.id, name: p.name, eligible: p.eligible, allowed: data.phones.includes(phoneGrant(p)) })) } : {}),
@@ -788,6 +794,32 @@ export class GeniHost {
     const now = this.now()
     const assistant = this.store.data.assistantNames?.[this.account]
     switch (c.op) {
+      case 'team-save': {
+        active()
+        const view = await this.snapshot()
+        active()
+        const result = await saveRole(c, view, this.account, this.store, this.workspace, this.options.connectTeamService, active)
+        this.invalidate()
+        return result
+      }
+      case 'team-remove': {
+        active()
+        const result = await removeRole(this.store, this.account, c.id, now, active)
+        this.invalidate()
+        return result
+      }
+      case 'team-schedule':
+      case 'team-run': {
+        acting()
+        const view = await this.snapshot(phone)
+        acting()
+        const member = view.team?.find(m => m.id === c.id)
+        requireThat(member && teamWorker(view, member), 'Review the profile and working folder in My team.')
+        const when = c.op === 'team-schedule' ? c.when : undefined
+        if (when) requireThat(view.runs.some(run => run.teamId === member.id && run.status === 'done' && run.reviewedService && !run.stale),
+          'Run a first check and review the result before scheduling.')
+        return this.jobs.submit(teamCall(member, when), acting, phone)
+      }
       case 'todo-checks': {
         active()
         const view = await this.snapshot(phone)
@@ -1061,7 +1093,12 @@ export class GeniHost {
       }
       case 'reschedule': return this.jobs.submit(c.call, acting, phone, { id: c.id, version: c.version })
       case 'call': return this.jobs.submit(c.call, acting, phone)
-      case 'schedule': return this.jobs.change(c.id, c.version, c.action, c.action === 'resume' ? acting : accepted)
+      case 'schedule': {
+        const team = this.store.data.jobs.find(j => j.id === c.id)?.call.team
+        if (team) requireThat(!phone && this.store.data.teams?.[this.account]?.some(m => m.id === team.id),
+          'Manage this review on the desktop that set it up.')
+        return this.jobs.change(c.id, c.version, c.action, c.action === 'resume' ? acting : accepted)
+      }
       case 'sources': {
         const sessions = await this.workspace.sessions(this.store.data.policies)
         requireThat(c.ids.every(id => sessions.some(s => s.id === id)), 'A selected session is no longer shared.')

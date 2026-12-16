@@ -59,6 +59,7 @@ export function Preferences() {
       onClick={() => client.push({ page: 'spaces' })} />}
     <Section title="Personalize">
       {v.memory && <Row icon="sparkle" title={'What ' + assistantName(v) + ' remembers'} note={v.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'} onClick={() => client.push({ page: 'memory' })} />}
+      {v.team && <Row icon="agents" title="My team" note="Connect profiles and set up service agents" onClick={() => client.push({ page: 'team' })} />}
       <Row icon="slash" title="Skills" note="Create shortcuts for repeat requests" onClick={() => client.push({ page: 'skills' })} />
       <Row icon="usage" title="Usage & reserve" note={'Keep ' + v.reserve + '% available'} onClick={() => client.push({ page: 'usage' })} />
       {!v.profiles && <Row icon="agents" title="Worker access" note="Projects, accounts and work inbox" disabled={!active} onClick={() => client.push({ page: 'workers' })} />}
@@ -102,6 +103,9 @@ export function Skills() {
   return <>
     <Heading action={<button className="primary" onClick={() => client.push({ page: 'skill' })}><Icon name="plus" />New skill</button>}>Skills</Heading>
     <p className="g-sub">Type / in Ask Geni to see skills for the current conversation.</p>
+    {view?.team && <Section title="Team setup">{teamShortcuts.map(([key, name]) =>
+      <Row key={key} icon="agents" title={name} note={'/' + key} onClick={() => client.push({ page: 'team', role: teamPage(key) })} />
+    )}</Section>}
     {!view!.skills.length && <p className="g-note">Save a request you use often, like “Summarize what’s blocking the release and who needs an answer.”</p>}
     {view!.skills.map(s => <Row key={s.id} title={s.name} note={'/' + s.key} icon="slash"
       onClick={() => client.push({ page: 'skill', id: s.id })} />)}
@@ -140,3 +144,4 @@ export function SkillForm({ skill, initial, draft }: { skill?: GeniSkill; initia
     </div>
   </>
 }
+import { teamPage, teamShortcuts } from '@shared/geni-team'

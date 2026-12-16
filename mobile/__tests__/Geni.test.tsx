@@ -152,6 +152,24 @@ async function workspace(second = false) {
   return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
 
+test('Geni guides team setup on the host and requests an approved role by id from the phone', async () => {
+  const {press, views, change, writes, dispose, labels} = await workspace();
+  try {
+    views.work.team = [{id:'approved', role:'jira', worker:'local/codex', scope:'scope1',
+      auto:true, billing:'api', connector:'existing'}];
+    await press('Ask Geni');
+    await change('Ask Geni a question', 'Set up a Slack agent');
+    await press('Send to Geni');
+    expect(labels().join(' ')).toContain('On Work laptop, type /slack-agent');
+    await press('My team');
+    await press('Jira agent');
+    expect(labels().join(' ')).toContain('billed per use');
+    expect(writes()).toHaveLength(0);
+    await press('Run Jira check');
+    expect(writes()).toEqual([{op:'team-run', id:'approved'}]);
+  } finally { await dispose(); }
+});
+
 test('choose a model and schedule selected desktop to-dos directly from chat', async () => {
   const { press, views, change, writes, dispose } = await workspace();
   try {

@@ -99,6 +99,7 @@ export function AgentHome() {
       </>}
     </Card>}
     {more > 0 && <Button link title={'View all decisions · ' + view.insights.length} onPress={() => client.show('decisions')} />}
+    {!conversation && view.team && <Button link title={view.team.length ? 'My team' : 'Set up my team'} onPress={() => client.push({page:'team'})} />}
     {!conversation && !!view.sessions.length && <View style={g.row}><Text style={[s.meta, s.grow]}>{status}</Text>
       <Button title="Get updates" link onPress={() => client.show('updates')} /></View>}
     {!!changed?.length && <View style={g.row}>

@@ -215,6 +215,10 @@ button.g-icon:hover:not(:disabled), button.g-action:hover:not(:disabled) { color
 button.g-icon[aria-pressed="true"] { color: var(--togle); background: var(--togle-soft); }
 .g-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .g-actions:empty { display: none; }
+.g-team-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.g-panel .g-team-options button { white-space: normal; min-height: 35px; }
+.g-panel .g-team-options button[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+.g-team-guide p { margin: 0; }
 .g-quick button { flex: 1 0 auto; padding: 4px 7px; font-size: 12px; font-weight: 600; }
 .g-quick { margin-top: -5px; }
 .g-summary { flex-wrap: wrap; gap: 2px 6px; }
@@ -370,6 +374,7 @@ button.g-icon[aria-pressed="true"] { color: var(--togle); background: var(--togl
 .g-row .g-grow > b { display: block; font-weight: 530; }
 .g-row svg { color: var(--muted); flex-shrink: 0; }
 .g-row small { margin-top: 2px; font-size: 11.5px; }
+.g-row.g-team-role small { white-space: normal; overflow-wrap: anywhere; }
 .g-toggle small, .g-session-row small { white-space: normal; }
 .g-panel button.g-row:hover:not(:disabled), .g-dialog button.g-row:hover:not(:disabled) { background: var(--raised); }
 .g-checkbox {

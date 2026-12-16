@@ -1,7 +1,8 @@
+import { teamInstructions, teamShortcuts } from './geni-team'
 import { assistantName } from './geni-presence'
 import { profileAgent, unknownLogin, changedLogin } from './agent-account'
 import {
-  GENI_CALL_KINDS, GENI_SOURCE_LIMIT, GENI_WEEKDAYS, geniJobTitle, geniShort, geniTarget, geniTaskName, geniWorkerName,
+  GENI_SOURCE_LIMIT, GENI_WEEKDAYS, geniJobTitle, geniShort, geniTarget, geniTaskName, geniWorkerName,
   type GeniCall, type GeniEvent, type GeniEvidence, type GeniFinding, type GeniInsight, type GeniJob, type GeniJobKind, type GeniMessage, type GeniMode,
   type GeniRun, type GeniSession, type GeniSnapshot, type GeniWorker
 } from './geni'
@@ -115,7 +116,7 @@ export const inboxIntent = (text: string): boolean =>
   /\b(?:inbox|mailbox|(?:company|work|urgent|unread|my|check|read|triage|process) (?:e-?mails?|mail))\b/i.test(text)
 
 export function eligibleWorkers(workers: GeniWorker[], kind: GeniJobKind): GeniWorker[] {
-  return workers.filter(w => w.start && (kind === 'inbox' ? w.mailbox : !w.mailbox))
+  return workers.filter(w => w.start && !w.teamOnly && (kind === 'inbox' ? w.mailbox : !w.mailbox))
 }
 
 export function automaticWorkers(workers: GeniWorker[]): string[] {
@@ -123,7 +124,8 @@ export function automaticWorkers(workers: GeniWorker[]): string[] {
 }
 
 export function routeCall(view: CapacityView, call: GeniCall, scheduling = call.timing !== 'now'): { choice?: GeniCapacity; reason?: string; conditional?: boolean; familiar?: boolean } {
-  const allowed = new Set(eligibleWorkers(view.workers, call.kind).map(w => w.id))
+  const allowed = new Set((call.team ? view.workers.filter(w => w.start && w.id === call.target &&
+    w.scope === call.scopes?.[w.id] && (!w.mailbox || call.team?.role === 'email')) : eligibleWorkers(view.workers, call.kind)).map(w => w.id))
   const auto = call.target === 'auto'
   const pool = capacities(view).filter(row => allowed.has(row.worker.id))
   const afterReset = (row: GeniCapacity) => scheduling && !!row.retryAt && !!call.when && call.when >= row.retryAt
@@ -141,7 +143,7 @@ export function routeCall(view: CapacityView, call: GeniCall, scheduling = call.
     call.kind === 'inbox' ? 'Choose a company inbox worker in Geni settings on the desktop.' : 'Choose an available agent.'
   else if (choice.worker.accountChanged) reason = changedLogin
   else if (choice.worker.login && (!choice.worker.login.tag || !choice.worker.confirmed) &&
-    (call.timing !== 'now' || call.kind === 'inbox' || auto)) reason = choice.worker.login.tag ?
+    (call.timing !== 'now' || call.kind === 'inbox' && !call.team || auto)) reason = choice.worker.login.tag ?
     'Confirm this profile in Worker access before scheduling.' : unknownLogin
   else if (!choice.worker.online) reason = choice.worker.host + ' is offline.'
   else if (afterReset(choice)) return { choice, conditional: true }
@@ -151,6 +153,7 @@ export function routeCall(view: CapacityView, call: GeniCall, scheduling = call.
 }
 
 export function callInstructions(call: GeniCall, sources: GeniSession[]): string {
+  if (call.team) return teamInstructions(call.team.role)
   if (call.kind === 'custom') return (call.instructions || '').trim()
   if (call.kind === 'inbox') return [
     'Using only the company mailbox already connected to you, identify up to five unresolved decisions or requests for me. Prioritize imminent deadlines.',
@@ -403,6 +406,7 @@ export function recommendations(view: Pick<GeniSnapshot, 'sessions' | 'runs' | '
 }
 
 export const GENI_SKILLS = [
+  ...teamShortcuts,
   ['updates', 'Get updates', 'Read progress without messaging agents'],
   ['checks', 'To-do checks', 'Check hourly or daily and work through selected items'],
   ['models', 'Chat model', 'Choose the model Geni uses for chat and planning'],
@@ -432,6 +436,7 @@ export function builtins(mode: GeniMode, live = false, prep = false, after = fal
     live ? ['reply', 'recap', 'compare', 'updates', 'decisions'] :
     after ? ['recap', 'compare', 'updates', 'decisions'] :
     prep ? ['agenda', 'risks', 'schedule', 'updates', 'decisions'] : ['prepare', 'schedule', 'updates', 'usage']
+  if (mode === 'agents') keys.splice(1, 0, ...teamShortcuts.map(([key]) => key))
   return [...keys, 'memory', 'remember', 'skills', 'create'].map(key => GENI_SKILLS.find(item => item[0] === key)!)
 }
 export function safeSkillKey(value: string): string {
@@ -703,5 +708,5 @@ export function callPreview(v: GeniSnapshot, draft: GeniCall) {
 }
 
 export function suggestedTitle(call: GeniCall): string {
-  return call.kind === 'custom' ? geniJobTitle(call) : GENI_CALL_KINDS[call.kind]
+  return geniJobTitle(call)
 }

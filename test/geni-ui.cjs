@@ -30,6 +30,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     auto: i < 2, mailbox: i === 2, busy: i === 0 ? 0 : 1, measuredAt: Date.now(), scope: key(), project: 'Website'
   }))
   const workspace = {
+    bindWorker: async policy => policy,
     host: () => 'Studio PC', sessions: async () => sessions, workers: async () => workers,
     reset() {}, releaseExpired() {}, refreshUsage: async () => {}, refreshLogins: async () => {},
     evidence: async s => ({ id: s.id, version: s.version, text: s.line, kind: 'agent', at: s.at }),
@@ -172,6 +173,34 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     workers[0].confirmed = true
     todos.push({line:0,text:'Check the release build',done:false},{line:1,text:'Update the changelog',done:false})
     host.notice()
+    await text('2 open to-dos')
+    await ask('/team')
+    await text('Team skills')
+    await checkLayout('team')
+    await chooseRow('Jira agent')
+    await text('Choose a CLI profile')
+    await checkLayout('team-profile')
+    await chooseRow('Codex')
+    await text('Jira access')
+    await checkLayout('team-connection')
+    await click('Review setup')
+    await text('Save Jira agent')
+    await checkLayout('team-review')
+    await click('Save Jira agent')
+    await text('Run Jira check')
+    await checkLayout('team-ready')
+    await chooseRow('Set up Email next')
+    await text('Email access')
+    await click('API + MCP')
+    await text('Each check can incur charges')
+    await click('Back')
+    await text('Run Jira check')
+    await click('Remove role')
+    await click('Remove role and its schedule')
+    await text('Choose a CLI profile')
+    await click('Back')
+    await text('Team skills')
+    await click('Back')
     await text('2 open to-dos')
     await ask('Check my to-dos daily')
     await text('Give work to an agent')

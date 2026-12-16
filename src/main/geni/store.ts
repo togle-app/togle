@@ -28,6 +28,7 @@ export interface GeniData {
   phones: string[]
   todoKeys?: string[]
   checks?: Record<string, TodoPlan>
+  teams?: Record<string, import('@shared/geni-team').TeamAgent[]>
   policies: WorkerPolicy[]
   dismissed: string[]
   activity: GeniActivity[]

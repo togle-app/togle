@@ -1,3 +1,4 @@
+import { teamSkills, type TeamAgent, type TeamSave } from './geni-team'
 import type { AgentProfile, ProfileAgent } from './agent-account'
 import type { AgentLogin } from './agent-account'
 /** Public, serializable Geni contract. No provider credentials, device capabilities
@@ -76,6 +77,7 @@ export type GeniTodo = { action: 'add'; text: string } |
   { action: 'link'; ref: TodoRef; task: string | null }
 
 export interface GeniWorker {
+  teamOnly?: boolean
   login?: AgentLogin
   profile?: string
   /** A label is for display. Identical labels do not establish identity. */
@@ -108,6 +110,7 @@ export interface GeniWorker {
   projectId?: string
 }
 export interface WorkerPolicy {
+  teamOnly?: boolean
   manager?: string
   login?: string
   pool?: string
@@ -121,6 +124,7 @@ export interface WorkerPolicy {
 }
 export type GeniJobKind = 'release' | 'inbox' | 'custom'
 export type GeniCall = {
+  team?: Pick<TeamAgent, 'id' | 'role'>
   kind: GeniJobKind
   /** A fixed worker, or a choice from the exact reviewed set for a release check. */
   target: string
@@ -148,6 +152,8 @@ export type GeniJob = {
 }
 export type GeniFinding = { title: string; next: string; due?: string; sender?: string; source?: string; related?: string; draft?: string; urgent?: boolean }
 export interface GeniRun {
+  teamId?: string
+  reviewedService?: boolean
   id: string
   kind: GeniJobKind
   title: string
@@ -263,6 +269,7 @@ export interface GeniChecks {
   worker?: string
 }
 export interface GeniSnapshot {
+  team?: TeamAgent[]
   checks?: GeniChecks
   /** Older hosts omit this. A host with no active goal returns null. */
   goal?: GeniGoal | null
@@ -353,6 +360,7 @@ export interface GeniPrompt {
   turn?: string
 }
 export type GeniCommand =
+  | { op: 'team-run'; id: string }
   | { op: 'todo-checks'; version: number; frequency: CheckFrequency; batch?: { worker: string; scope: string; items: TodoRef[] } }
   | { op: 'model'; model: string | null; previous: string | null }
   | { op: 'goal'; previous?: string; title?: string; sources: GeniTarget[] }
@@ -384,6 +392,9 @@ export type GeniDesktopCommand =
   | { op: 'create-folder'; device: string; workspace: string; parent: string; name: string }
 
 export type GeniOwnerCommand =
+  | TeamSave
+  | { op: 'team-remove'; id: string }
+  | { op: 'team-schedule'; id: string; when: number }
   | GeniDesktopCommand
   | import('./geni-space').SpaceChange
   | { op: 'meeting-setup'; call: string; replies: boolean; screen?: string }
@@ -432,6 +443,7 @@ export const geniWorkerId = (device: string, runner: string): string => device +
 export const geniTaskName = (s: GeniSession): string => s.agent + ' · ' + s.host
 export const geniWorkerName = (w: GeniWorker): string => w.name + ' · ' + w.host
 export const geniJobTitle = (call: GeniCall): string =>
+  call.team ? teamSkills[call.team.role].name + ' review' :
   call.kind === 'custom' ? call.instructions?.trim().split('\n')[0].slice(0, 100) || GENI_CALL_KINDS.custom : GENI_CALL_KINDS[call.kind]
 export const geniError = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 600)

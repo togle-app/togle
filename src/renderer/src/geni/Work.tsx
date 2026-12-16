@@ -311,7 +311,7 @@ export function AgentCalls() {
           {!job.finished && <small>Next · {geniDate(job.due, v.zone)}</small>}
           {job.last && <small>Last · {geniDate(job.last.at, v.zone)} · {job.last.status} · {job.last.detail}</small>}
           <div className="g-actions">
-            {!job.finished && <button disabled={state.busy} onClick={() => client.reschedule(job)}>Edit</button>}
+            {!job.finished && <button disabled={state.busy} onClick={() => client.reschedule(job)}>{job.call.team ? 'View agent' : 'Edit'}</button>}
             {last && <button className="link" onClick={() => client.push({ page: 'report', id: last.id })}>Latest call</button>}
             {!job.finished && <button disabled={state.busy} onClick={() => change(job.paused ? 'resume' : 'pause')}>{job.paused ? 'Resume' : 'Pause'}</button>}
             {confirm === job.id ? <><button onClick={() => setConfirm('')}>Keep</button>

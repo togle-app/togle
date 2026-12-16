@@ -5,6 +5,7 @@ import {
   type GeniOwnerCommand, type GeniPrompt, type GeniProposal, type GeniQuery, type GeniResponse, type GeniResult,
   type GeniSnapshot
 } from './geni'
+import { teamIntent, teamShortcuts, teamPage, type TeamPage } from './geni-team'
 import { assistantName } from './geni-presence'
 import { nextAccountName } from './agent-account'
 import { isPlace, wantsScreen, type GeniPlace } from './geni-navigation'
@@ -12,6 +13,7 @@ import type { ProfileAgent } from './agent-account'
 import { builtins, GENI_PROGRESS_LIMIT, inboxCall, inboxIntent, orderSessions, progressText, reportSessions, safeSkillKey, suggestedCall, updateScope } from './geni-logic'
 
 export type GeniPage =
+  | { page: 'team'; role?: TeamPage; profile?: string }
   | { page: 'checks'; frequency?: 'hourly' | 'daily' | 'off' }
   | { page: 'models' }
   | { page: 'goal'; initial?: string }
@@ -53,6 +55,8 @@ const home: GeniPage = { page: 'home' }
 
 export function shortcutItems(state: GeniUI, search = ''): GeniShortcutItem[] {
   const items: GeniShortcutItem[] = builtins(state.mode, !!state.live, !!state.event, !!state.after)
+    .filter(([key]) => !teamShortcuts.some(([slug]) => slug === key) ||
+      state.view?.team !== undefined && !state.view.skills.some(skill => skill.key === key))
     .filter(([key]) => key !== 'checks' || !!state.view?.checks)
     .filter(([key]) => key !== 'models' || state.view?.connection.chatModel !== undefined)
     .filter(([key]) => key !== 'goal' || state.view?.goal !== undefined)
@@ -250,6 +254,7 @@ export class GeniClient {
         // Saving the first working folder refreshes worker permissions. Keep the
         // current checklist on this account and revalidate every selection there.
         const keepPage = !switched && (['settings', 'profiles'].includes(this.page.page) ||
+          this.page.page === 'team' && !!view.team && view.enabled && !view.paused ||
           this.page.page === 'checks' && view.checks && !view.paused && view.enabled)
         this.set({ view, offline: false,
           ...(this.state.offline ? { error: undefined } : {}),
@@ -514,10 +519,11 @@ export class GeniClient {
     const result = await this.change({ op: 'profile-add', name: name?.trim() || nextAccountName(view.profiles, agent), agent, directory },
       view.epoch, !directory)
     if (!result?.id || this.disposed || this.state.offline || this.state.view?.context !== view.context) return
-    if (directory) { await this.refresh(true); return }
+    if (directory) { await this.refresh(true); return result.id }
     // Open the provider's own login only for the new, isolated profile.
     if (this.state.view?.profiles?.some(p => p.id === result.id && p.agent === agent))
       await this.change({ op: 'profile-signin', id: result.id })
+    return result.id
   }
 
   planGoal = (id: string) => {
@@ -568,12 +574,25 @@ export class GeniClient {
   reschedule = (job: import('./geni').GeniJob) => {
     const view = this.state.view
     if (!view || job.finished) return
+    if (job.call.team) {
+      this.push({ page: 'team', role: job.call.team.role })
+      return
+    }
     const when = job.due > view.now ? job.due : Math.ceil((view.now + 600_000) / 900_000) * 900_000
     this.push({ page: 'delegate', edit: { id: job.id, version: job.version }, call: { ...job.call, when } })
   }
   run = (text: string, details: LivePrompt = {}): Promise<GeniMessage | undefined> | undefined => {
     if (this.state.view?.paused || this.state.offline) return
     if (!text.trim().startsWith('/')) {
+      const team = this.state.view?.team
+      const setup = team && this.state.mode === 'agents' && !details.image && !details.session &&
+        !details.skill && !details.intent && teamIntent(text)
+      if (setup && (setup.role !== 'email' || team?.some(m => m.role === 'email') ||
+        /agent|connect|set ?up|configure/i.test(text))) {
+        if (this.state.draft.trim() === text.trim()) this.setDraft('')
+        this.push(setup)
+        return
+      }
       if (this.state.mode === 'agents' && this.state.view?.checks && !details.intent && !details.skill && !details.session) {
         const request = text.trim().toLowerCase().replace(/^(?:please |can you )+/, '').replace(/[.!?]+$/, '')
         if (/^(check|review|finish|complete|work (?:through|on)|manage|stop checking) (my |the |our )?(to[ -]?dos?|tasks?)( list)?( (every hour|hourly|daily|every day|each day))?$/.test(request)) {
@@ -623,6 +642,10 @@ export class GeniClient {
     if (this.state.draft.trim().startsWith('/')) this.setDraft('')
     const sources = this.state.mode === 'meeting' ? view.events.find(e => e.id === this.state.event)?.sources ?? [] : []
     const go = (page: GeniPage) => this.push(page)
+    if (teamShortcuts.some(([slug]) => slug === key)) {
+      go({ page: 'team', role: teamPage(key) })
+      return
+    }
     if (key === 'inbox' || key === 'schedule-agent' && inboxIntent(args)) {
       const call = inboxCall(view, args, key === 'schedule-agent')
       if (typeof call === 'string') { this.setDraft(text); this.error(call) }

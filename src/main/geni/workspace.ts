@@ -290,8 +290,8 @@ export class GeniWorkspace {
         (s.state === 'working' || s.state === 'waiting')).length
       const usageId = login.state === 'verified' ? login.tag : digest('account', base.id, login.tag)
       const scope = digest(base.id, agentIdentity, root, folder, w?.project, w?.account, w?.auto, w?.mailbox,
-        login.state, login.tag, w?.login, w?.pool)
-      workers.push({ ...base, login, usageId, scope, folder, root, busy, confirmed, accountChanged,
+        login.state, login.tag, w?.login, w?.pool, ...(w?.teamOnly ? ['team-only'] : []))
+      workers.push({ ...base, login, usageId, scope, folder, root, busy, confirmed, accountChanged, teamOnly: w?.teamOnly,
         start: base.start && !accountChanged && login.state !== 'signed-out',
         account: accountChanged ? undefined : w?.account, pool: linked && confirmed ? w?.pool : undefined,
         auto: linked && confirmed && !!w?.auto, mailbox: linked && confirmed && !!w?.mailbox, project: linked ? w?.project : undefined,

@@ -93,6 +93,8 @@ export function AgentHome() {
           <button onClick={() => client.show('agents')}>Open Agents</button></div>
       </>}
       {more > 0 && <button className="link" onClick={() => client.show('decisions')}>View all decisions · {v.insights.length}</button>}
+      {v.team && !conversation && <button className="link" onClick={() => client.push({ page: 'team' })}>
+        {v.team.length ? 'My team · ' + v.team.length : 'Set up my team'}</button>}
     </section>
     {!conversation && !!v.sessions.length && <div className="g-line">
       <small>{status}</small><button className="link" onClick={() => client.show('updates')}>Get updates</button>

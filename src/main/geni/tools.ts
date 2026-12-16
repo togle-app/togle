@@ -356,7 +356,7 @@ function stage(name: GeniOperation, f: GeniFields, ctx: ToolContext): GeniPropos
   if (name === 'session.start') {
     const worker = findWorker(view, f)
     requireThat(!ctx.phone || worker.start, 'Choose a folder in Geni settings before delegating.')
-    if (worker.start && !worker.mailbox && !f.asks && !f.group && !f.fileRef && !f.callId && !f.todo && !f.title && (!f.project || worker.folder === f.project || f.project === 'default'))
+    if (worker.start && !worker.mailbox && !worker.teamOnly && !f.asks && !f.group && !f.fileRef && !f.callId && !f.todo && !f.title && (!f.project || worker.folder === f.project || f.project === 'default'))
       return { kind: 'call', call: { kind: 'custom', target: worker.id, folder: worker.folder, timing: 'now', instructions: text, sources: [] } }
   }
   if (name === 'session.start' && ctx.phone) throw new Error('Open the assignment on its desktop.')
@@ -383,7 +383,7 @@ function stage(name: GeniOperation, f: GeniFields, ctx: ToolContext): GeniPropos
     const call = suggestedCall(kind, view, [...new Set(sources)].slice(0, 12), text)
     if (f.host || f.runner) {
       const worker = findWorker(view, f)
-      requireThat(worker.start && (kind === 'inbox') === !!worker.mailbox)
+      requireThat(worker.start && !worker.teamOnly && (kind === 'inbox') === !!worker.mailbox)
       call.target = worker.id
       call.folder = worker.folder
       delete call.candidates

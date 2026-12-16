@@ -19,7 +19,7 @@ export function assignable(item: TodoItem) {
 
 export function todoWorkers(view: Pick<GeniSnapshot, 'workers' | 'reserve' | 'now' | 'connection'>) {
   return capacities(view).filter(({ worker: w, limited }) => w.online && w.start && w.folder && w.scope &&
-    !w.mailbox && !w.accountChanged && !limited && !w.busy)
+    !w.mailbox && !w.teamOnly && !w.accountChanged && !limited && !w.busy)
     .map(row => ({ ...row, automatic: row.automatic && !!row.worker.login?.tag && !!row.worker.confirmed }))
     .sort((a, b) => Number(b.automatic) - Number(a.automatic))
 }
