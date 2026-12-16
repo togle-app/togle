@@ -135,8 +135,11 @@ enum {
 size_t togle_terminal_key(
     TogleTerminal *terminal, const char *key, uint32_t held, uint8_t *out, size_t capacity);
 
-/** False for text that a shell may run when it is pasted: several lines, or control characters. */
-bool togle_terminal_paste_is_safe(const char *text, size_t length);
+/**
+ * False for text that may run when it is pasted: several lines. A program that takes a paste as one piece, as coding
+ * agents and most shells do, runs none of it.
+ */
+bool togle_terminal_paste_is_safe(const TogleTerminal *terminal, const char *text, size_t length);
 size_t togle_terminal_paste(
     TogleTerminal *terminal, const char *text, size_t length, uint8_t *out, size_t capacity);
 

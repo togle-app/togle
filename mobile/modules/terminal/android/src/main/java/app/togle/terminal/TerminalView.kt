@@ -1,6 +1,5 @@
 package app.togle.terminal
 
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -56,6 +55,7 @@ internal class TerminalView(context: Context) : View(context) {
   var onGrid: ((cols: Int, rows: Int) -> Unit)? = null
   var onTextSize: ((step: Int) -> Unit)? = null
   var onModifiersUsed: (() -> Unit)? = null
+  var onUnsafePaste: (() -> Unit)? = null
 
   /** The grid the app asks for, taken over by [fitGrid]. No rows means as many as fit. */
   var wantedCols = INITIAL_COLS
@@ -357,29 +357,29 @@ internal class TerminalView(context: Context) : View(context) {
     GhosttyVt.nativeEncodeKey(handle, keyCode, PRESS, meta or takeModifiers(), character, null)?.let { sendBytes(it) }
   }
 
-  fun paste() {
+  /** Copied text that may run as commands. It waits for the person's yes. */
+  private var unsafePaste: ByteArray? = null
+
+  /** Pastes what was copied. When it may run as commands, the app asks the person and calls again with a yes. */
+  fun paste(confirmed: Boolean) {
     if (!typing || handle == 0L) return
-    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 } ?: return
-    val text = clip.getItemAt(0).coerceToText(context)?.toString()
-    if (text.isNullOrEmpty()) return
-    val bytes = text.toByteArray(Charsets.UTF_8)
-    if (GhosttyVt.nativeIsPasteSafe(bytes)) {
-      sendPaste(bytes)
+    val copied = if (confirmed) unsafePaste else copiedText()
+    unsafePaste = null
+    if (copied == null) return
+    if (!confirmed && !GhosttyVt.nativeIsPasteSafe(handle, copied)) {
+      unsafePaste = copied
+      onUnsafePaste?.invoke()
       return
     }
-    AlertDialog.Builder(context)
-      .setTitle("Paste several lines?")
-      .setMessage("The terminal may run each line as a command.")
-      .setPositiveButton("Paste") { _, _ -> sendPaste(bytes) }
-      .setNegativeButton(android.R.string.cancel, null)
-      .show()
-  }
-
-  private fun sendPaste(bytes: ByteArray) {
-    if (handle == 0L) return
-    val encoded = GhosttyVt.nativeEncodePaste(handle, bytes) ?: return
+    val encoded = GhosttyVt.nativeEncodePaste(handle, copied) ?: return
     if (selectionMode) clearSelection() else actionMode?.finish()
     sendBytes(encoded)
+  }
+
+  private fun copiedText(): ByteArray? {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }
+    val text = clip?.getItemAt(0)?.coerceToText(context)?.toString()
+    return if (text.isNullOrEmpty()) null else text.toByteArray(Charsets.UTF_8)
   }
 
   // ── Layout ──
@@ -901,7 +901,7 @@ internal class TerminalView(context: Context) : View(context) {
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
           when (item.itemId) {
             MENU_COPY -> copySelection()
-            MENU_PASTE -> paste()
+            MENU_PASTE -> paste(confirmed = false)
             MENU_SELECT_ALL -> selectAllContent()
             else -> return false
           }

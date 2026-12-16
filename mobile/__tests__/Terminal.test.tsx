@@ -1,5 +1,5 @@
 import React from 'react';
-import { BackHandler, Keyboard, Text } from 'react-native';
+import { Alert, BackHandler, Keyboard, Text } from 'react-native';
 import Renderer from 'react-test-renderer';
 import type { Recording } from '../src/terminal-tape';
 
@@ -194,8 +194,19 @@ test('a pinch takes the same moment at the next text size', async () => {
   expect(screen()).toBe('started at 52. Do you want to proceed? Applied.');
 });
 
-test('keys go to the terminal only while typing, and putting the keyboard away ends it', async () => {
+/** Makes a function that puts the keyboard away, as the phone does. Call it before the page opens. */
+function keyboardAway() {
   const listen = jest.spyOn(Keyboard, 'addListener');
+  return () =>
+    Renderer.act(async () =>
+      listen.mock.calls
+        .filter(([event]) => event === 'keyboardDidHide')
+        .forEach(([, heard]) => heard({} as never)),
+    );
+}
+
+test('keys go to the terminal only while typing, and putting the keyboard away ends it', async () => {
+  const putAway = keyboardAway();
   await open();
   await press('Type in the terminal');
   expect(view().typing).toBe(true);
@@ -209,21 +220,42 @@ test('keys go to the terminal only while typing, and putting the keyboard away e
   await press('/');
   expect(handle.type).toHaveBeenLastCalledWith('/');
   await press('Paste');
-  expect(handle.paste).toHaveBeenCalledTimes(1);
+  expect(handle.paste).toHaveBeenLastCalledWith(false);
 
   await press('Control');
   expect(view().modifiers).toEqual(['ctrl']);
   await Renderer.act(async () => view().onModifiersUsed());
   expect(view().modifiers).toEqual([]);
 
-  const away = listen.mock.calls.filter(
-    ([event]) => event === 'keyboardDidHide',
-  );
-  await Renderer.act(async () =>
-    away.forEach(([, heard]) => heard({} as never)),
-  );
+  await putAway();
   expect(view().typing).toBe(false);
   expect(button('Type in the terminal')).toBeTruthy();
+});
+
+test('several lines are pasted only after a yes, and the question does not end typing', async () => {
+  const putAway = keyboardAway();
+  const ask = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const answer = (text: string) =>
+    Renderer.act(async () =>
+      ask.mock.lastCall![2]!.find(choice => choice.text === text)!.onPress!(),
+    );
+  await open();
+  await press('Type in the terminal');
+  const { paste } = mockHandles[0];
+
+  await Renderer.act(async () => view().onUnsafePaste());
+  await putAway();
+  expect(view().typing).toBe(true);
+  await answer('Cancel');
+  expect(paste).not.toHaveBeenCalled();
+
+  await Renderer.act(async () => view().onUnsafePaste());
+  await putAway();
+  await answer('Paste');
+  expect(paste).toHaveBeenLastCalledWith(true);
+  expect(view().typing).toBe(true);
+  await putAway();
+  expect(view().typing).toBe(false);
 });
 
 test('typed keys answer the question, then show in the agent’s own text box', async () => {

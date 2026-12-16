@@ -33,7 +33,6 @@ void append_utf16(uint32_t code, std::vector<uint16_t> &out) {
   out.push_back(static_cast<uint16_t>(0xDC00 + (code & 0x3FF)));
 }
 
-
 struct NamedKey {
   const char *name;
   GhosttyKey key;
@@ -96,6 +95,13 @@ bool cell_at(const TogleTerminal *terminal, uint16_t col, uint16_t row, GhosttyG
   point.value.coordinate.x = col;
   point.value.coordinate.y = row;
   return ghostty_terminal_grid_ref(terminal->engine, point, out) == GHOSTTY_SUCCESS;
+}
+
+/** Whether the program asked for marks around a paste, so that it can tell one from typed keys. */
+bool takes_paste_whole(const TogleTerminal *terminal) {
+  GhosttyTerminalModeConfig bracketed{GHOSTTY_MODE_BRACKETED_PASTE, false};
+  ghostty_terminal_get(terminal->engine, GHOSTTY_TERMINAL_DATA_MODE, &bracketed);
+  return bracketed.value;
 }
 
 bool take_selection(TogleTerminal *terminal, const GhosttySelection *selection) {
@@ -365,16 +371,17 @@ size_t togle_terminal_key(TogleTerminal *terminal, const char *name, uint32_t he
   return length;
 }
 
-bool togle_terminal_paste_is_safe(const char *text, size_t length) { return ghostty_paste_is_safe(text, length); }
+bool togle_terminal_paste_is_safe(const TogleTerminal *terminal, const char *text, size_t length) {
+  return takes_paste_whole(terminal) || ghostty_paste_is_safe(text, length);
+}
 
 size_t togle_terminal_paste(
     TogleTerminal *terminal, const char *text, size_t length, uint8_t *out, size_t capacity) {
-  GhosttyTerminalModeConfig bracketed{GHOSTTY_MODE_BRACKETED_PASTE, false};
-  ghostty_terminal_get(terminal->engine, GHOSTTY_TERMINAL_DATA_MODE, &bracketed);
   // The engine cleans the text in place.
   std::string copy(text, length);
   size_t written = 0;
-  ghostty_paste_encode(copy.data(), copy.size(), bracketed.value, out, out == nullptr ? 0 : capacity, &written);
+  ghostty_paste_encode(
+      copy.data(), copy.size(), takes_paste_whole(terminal), out, out == nullptr ? 0 : capacity, &written);
   return written;
 }
 

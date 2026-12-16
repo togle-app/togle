@@ -98,8 +98,8 @@ internal object GhosttyVt {
   /** Active selection as UTF-8 (plain, unwrapped, trimmed), or null if none. */
   external fun nativeSelectionText(handle: Long): ByteArray?
 
-  /** Conservative check: newlines / bracketed-paste escapes are unsafe. */
-  external fun nativeIsPasteSafe(data: ByteArray): Boolean
+  /** False for several lines, unless the program has asked for marks around a paste (mode 2004). */
+  external fun nativeIsPasteSafe(handle: Long, data: ByteArray): Boolean
 
   /** Encode clipboard bytes for the PTY (control-byte strip + mode-2004 wrap). */
   external fun nativeEncodePaste(handle: Long, data: ByteArray): ByteArray?

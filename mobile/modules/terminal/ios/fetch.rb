@@ -6,6 +6,8 @@ require 'fileutils'
 module TogleTerminalEngine
   # The folder has the version in its name, so another version is fetched anew.
   FOLDER = 'engine/1.1.0'.freeze
+  # The engine's two iPhone parts: for phones and for the simulator.
+  PHONES = "#{FOLDER}/phones/ghostty-vt.xcframework".freeze
   ROOT = File.expand_path('..', __dir__)
   FILES = {
     # Ghostty's own release of its terminal engine for Apple devices, 17 MB.
@@ -40,7 +42,18 @@ module TogleTerminalEngine
 
       raise "Could not unpack #{name}" unless system('unzip', '-q', '-o', file, '-d', folder)
     end
+    keep_phones(folder) unless File.exist?(File.join(ROOT, PHONES))
     FOLDER
+  end
+
+  # CocoaPods refuses a package whose parts name their library differently. The Mac's part does, and no app needs it.
+  def self.keep_phones(folder)
+    parts = %w[ios-arm64 ios-arm64-simulator].flat_map do |part|
+      from = File.join(folder, 'ghostty-vt.xcframework', part)
+      ['-library', File.join(from, 'libghostty-vt-fat.a'), '-headers', File.join(from, 'Headers')]
+    end
+    made = system('xcodebuild', '-create-xcframework', *parts, '-output', File.join(ROOT, PHONES))
+    raise "Could not take the iPhone parts out of Ghostty's package" unless made
   end
 end
 

@@ -4,6 +4,8 @@
 set -euo pipefail
 device="$1"
 out="$(mkdir -p "$2" && cd "$2" && pwd)"
+# An app that crashes leaves a report on the Mac.
+trap 'cp "$HOME/Library/Logs/DiagnosticReports/"Togle* "$out" 2>/dev/null || true' EXIT
 cd "$(dirname "$0")/phone"
 xcodegen generate --quiet
 TEST_RUNNER_PICTURES="$out" xcodebuild test -project TerminalCheck.xcodeproj -scheme TerminalCheck \

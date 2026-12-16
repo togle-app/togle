@@ -19,7 +19,7 @@ public final class TerminalModule: Module {
     }
 
     View(TerminalHost.self) {
-      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed")
+      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
 
       Prop("cols") { (view: TerminalHost, cols: Int) in
         view.terminal?.wantedCols = cols
@@ -51,8 +51,8 @@ public final class TerminalModule: Module {
       AsyncFunction("press") { (view: TerminalHost, key: String, held: [String]) -> Void in
         view.terminal?.press(key, held: heldKeys(held))
       }.runOnQueue(.main)
-      AsyncFunction("paste") { (view: TerminalHost) -> Void in
-        view.terminal?.pasteText()
+      AsyncFunction("paste") { (view: TerminalHost, confirmed: Bool) -> Void in
+        view.terminal?.pasteText(confirmed: confirmed)
       }.runOnQueue(.main)
     }
   }
@@ -83,6 +83,7 @@ final class TerminalHost: ExpoView {
   let onGrid = EventDispatcher()
   let onTextSize = EventDispatcher()
   let onModifiersUsed = EventDispatcher()
+  let onUnsafePaste = EventDispatcher()
 
   private(set) var terminal: TerminalView?
 
@@ -100,6 +101,7 @@ final class TerminalHost: ExpoView {
     view.onGrid = { [weak self] cols, rows in self?.onGrid(["cols": cols, "rows": rows]) }
     view.onTextSize = { [weak self] step in self?.onTextSize(["step": step]) }
     view.onModifiersUsed = { [weak self] in self?.onModifiersUsed() }
+    view.onUnsafePaste = { [weak self] in self?.onUnsafePaste() }
     addSubview(view)
     terminal = view
   }

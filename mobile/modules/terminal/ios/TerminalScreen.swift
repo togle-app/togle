@@ -83,7 +83,7 @@ final class TerminalScreen {
   }
 
   func isSafeToPaste(_ text: String) -> Bool {
-    text.withCString { togle_terminal_paste_is_safe($0, text.utf8.count) }
+    text.withCString { togle_terminal_paste_is_safe(engine, $0, text.utf8.count) }
   }
 
   func paste(_ text: String) -> Data {
@@ -180,6 +180,20 @@ final class TerminalScreen {
       let lastWritten = lines.lastIndex(where: { $0.used }) ?? -1
       usedRows = max(lastWritten, Int(frame.cursor_row)) + 1
     }
+  }
+
+  /// What the rows that show say, for someone who listens to the screen.
+  var words: String {
+    lines.map { line in
+      var row = ""
+      for item in line.cells where !has(item, TOGLE_CELL_TAIL) {
+        let start = Int(item.text_start)
+        let text = line.text[start..<start + Int(item.text_length)]
+        row += text.isEmpty ? " " : String(decoding: text, as: UTF16.self)
+      }
+      while row.last == " " { row.removeLast() }
+      return row
+    }.joined(separator: "\n")
   }
 
   private func take(_ row: TogleTerminalRow) {
@@ -304,12 +318,13 @@ final class TerminalScreen {
       if has(item, TOGLE_CELL_UNDERLINE) || has(item, TOGLE_CELL_STRIKETHROUGH) {
         flush(&run, in: context, y: y)
         context.setFillColor(color(ink))
-        let thick: CGFloat = 1
+        // Whole pixels, so that the pieces under neighbouring letters make one line.
+        let rule = CGRect(x: snap(x), y: 0, width: snap(x + room) - snap(x), height: 1)
         if has(item, TOGLE_CELL_UNDERLINE) {
-          context.fill(CGRect(x: x, y: y + cell.height - thick, width: room, height: thick))
+          context.fill(rule.offsetBy(dx: 0, dy: y + cell.height - rule.height))
         }
         if has(item, TOGLE_CELL_STRIKETHROUGH) {
-          context.fill(CGRect(x: x, y: snap(y + cell.height / 2), width: room, height: thick))
+          context.fill(rule.offsetBy(dx: 0, dy: snap(y + cell.height / 2)))
         }
       }
     }
@@ -339,6 +354,8 @@ final class TerminalScreen {
   private func stand(in context: CGContext, at origin: CGPoint) {
     context.translateBy(x: origin.x, y: origin.y)
     context.scaleBy(x: 1, y: -1)
+    // A symbol leaves the text position at its end, and restoring the context does not take that back.
+    context.textPosition = .zero
   }
 
   private func glyph(for character: UniChar, style: Int) -> CGGlyph? {
@@ -378,7 +395,6 @@ final class TerminalScreen {
       context.scaleBy(x: shrink, y: shrink)
       stand(in: context, at: CGPoint(x: 0, y: ascent - place.height / 2))
     }
-    context.textPosition = .zero
     CTLineDraw(line, context)
     context.restoreGState()
   }

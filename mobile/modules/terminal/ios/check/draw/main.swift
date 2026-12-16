@@ -24,14 +24,19 @@ func symbols(at path: String) -> CTFont? {
   return CTFontCreateWithGraphicsFont(font, 12, nil, nil)
 }
 
-/// Draws the last page, and then the first one when there is a history.
-func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String) {
+func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?) -> TerminalScreen {
   guard let screen = TerminalScreen(symbols: symbols, makeFont: font) else { fail("no terminal") }
   screen.setColors(foreground: "#e6e8ee", background: "#0f1217", cursor: "#e6e8ee", selection: "#3b4a6b")
   guard screen.fit(width: width, height: 640, cols: cols, rows: rows, scale: scale) else { fail("no grid") }
   screen.write(text)
   screen.read()
   if screen.cols != cols || screen.rows != rows { fail("the grid is \(screen.cols) by \(screen.rows)") }
+  return screen
+}
+
+/// Draws the last page, and then the first one when there is a history.
+func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String) {
+  let screen = terminal(text, cols: cols, rows: rows, symbols: symbols)
   save(screen, to: path + ".png")
   if screen.totalRows > screen.rows {
     screen.scroll(to: 0)
@@ -43,7 +48,7 @@ func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: Strin
   }
 }
 
-func save(_ screen: TerminalScreen, to path: String) {
+func picture(of screen: TerminalScreen) -> CGContext {
   let size = CGSize(width: width, height: CGFloat(screen.rows) * screen.cell.height)
   guard
     let context = CGContext(
@@ -55,12 +60,36 @@ func save(_ screen: TerminalScreen, to path: String) {
   context.scaleBy(x: scale, y: -scale)
   screen.draw(in: context, size: size, top: 0)
   screen.drawCursor(.outline, in: context, top: 0)
+  return context
+}
+
+func save(_ screen: TerminalScreen, to path: String) {
   let file = URL(fileURLWithPath: path) as CFURL
-  guard let image = context.makeImage(),
+  guard let image = picture(of: screen).makeImage(),
     let out = CGImageDestinationCreateWithURL(file, UTType.png.identifier as CFString, 1, nil)
   else { fail("no file") }
   CGImageDestinationAddImage(out, image, nil)
   if !CGImageDestinationFinalize(out) { fail("could not write \(path)") }
+}
+
+/// Every letter stands in its own cell, whatever was drawn before it.
+func checkPlaces(symbols: CTFont?) {
+  let plain = pixels("   ok\r\n   ok", from: 3, symbols: symbols)
+  for before in ["●  ", "…  ", "’  ", "\u{F09B}  ", "文 ", "🙂 "]
+  where pixels("\(before)ok\r\n   ok", from: 3, symbols: symbols) != plain {
+    fail("\(before)moves the letters after it")
+  }
+}
+
+/// The pixels of a small terminal, from a column on.
+func pixels(_ text: String, from col: Int, symbols: CTFont?) -> [UInt8] {
+  let screen = terminal(text, cols: 20, rows: 2, symbols: symbols)
+  let context = picture(of: screen)
+  let left = Int((CGFloat(col) * screen.cell.width * scale).rounded(.up))
+  let bytes = UnsafeRawBufferPointer(start: context.data, count: context.bytesPerRow * context.height)
+  return (0..<context.height).flatMap { row in
+    bytes[(row * context.bytesPerRow + left * 4)..<(row * context.bytesPerRow + context.width * 4)]
+  }
 }
 
 func printed(_ frames: Any?) -> String {
@@ -71,6 +100,7 @@ let arguments = CommandLine.arguments
 guard arguments.count == 4 else { fail("draw <folder of recordings> <symbol font> <folder for pictures>") }
 let icons = symbols(at: arguments[2])
 if icons == nil { fail("no symbol font") }
+checkPlaces(symbols: icons)
 for name in try FileManager.default.contentsOfDirectory(atPath: arguments[1]).sorted() where name.hasSuffix(".json") {
   let data = try Data(contentsOf: URL(fileURLWithPath: arguments[1] + "/" + name))
   guard let recording = try JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -17,7 +17,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   s.source_files = 'ios/*.swift', 'core/*.{h,cpp}'
   s.public_header_files = 'core/terminal_core.h'
-  s.vendored_frameworks = "#{engine}/ghostty-vt.xcframework"
+  s.vendored_frameworks = TogleTerminalEngine::PHONES
   s.libraries = 'c++'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

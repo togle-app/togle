@@ -723,10 +723,16 @@ Java_app_togle_terminal_GhosttyVt_nativeSelectionText(
 
 JNIEXPORT jboolean JNICALL
 Java_app_togle_terminal_GhosttyVt_nativeIsPasteSafe(
-    JNIEnv* env, jobject, jbyteArray data) {
+    JNIEnv* env, jobject, jlong handle, jbyteArray data) {
   if (data == nullptr) return JNI_TRUE;
   const jsize len = env->GetArrayLength(data);
   if (len == 0) return JNI_TRUE;
+  auto* session = fromHandle(handle);
+  bool bracketed = false;
+  if (session != nullptr) {
+    ghostty_terminal_mode_get(session->term, GHOSTTY_MODE_BRACKETED_PASTE, &bracketed);
+  }
+  if (bracketed) return JNI_TRUE;
   jbyte* bytes = env->GetByteArrayElements(data, nullptr);
   const bool safe = ghostty_paste_is_safe(reinterpret_cast<const char*>(bytes),
                                           static_cast<size_t>(len));

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   Keyboard,
   Pressable,
@@ -149,6 +150,8 @@ function Page({
   // Sideways there is room beside the terminal for the card, and none under it.
   const sideways = width > height;
 
+  // The question about a paste takes the keyboard away for a moment. Typing goes on after it.
+  const asking = useRef(false);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -157,9 +160,9 @@ function Page({
       return true;
     });
     // Putting the keyboard away ends typing.
-    const away = Keyboard.addListener('keyboardDidHide', () =>
-      setTyping(false),
-    );
+    const away = Keyboard.addListener('keyboardDidHide', () => {
+      if (!asking.current) setTyping(false);
+    });
     return () => {
       back.remove();
       away.remove();
@@ -170,6 +173,21 @@ function Page({
     if (!typing) setHeld([]);
   }, [typing]);
 
+  function askToPaste() {
+    const answer = (paste: boolean) => () => {
+      asking.current = false;
+      if (paste) terminal.current?.paste(true);
+    };
+    asking.current = true;
+    Alert.alert(
+      'Paste several lines?',
+      'The terminal may run each line as a command.',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: answer(false) },
+        { text: 'Paste', onPress: answer(true) },
+      ],
+    );
+  }
   const choose = (run: () => void) => () => {
     setMenu(false);
     run();
@@ -227,6 +245,7 @@ function Page({
               typing={typing}
               held={held}
               onHeldUsed={() => setHeld([])}
+              onUnsafePaste={askToPaste}
               onTextSize={onTextSize}
             />
           ) : null}
@@ -291,7 +310,7 @@ function Page({
           }
           onKey={(key, withKeys) => terminal.current?.press(key, withKeys)}
           onText={text => terminal.current?.type(text)}
-          onPaste={() => terminal.current?.paste()}
+          onPaste={() => terminal.current?.paste(false)}
           onDone={() => setTyping(false)}
         />
       ) : (
@@ -382,6 +401,7 @@ function Screen({
   typing,
   held,
   onHeldUsed,
+  onUnsafePaste,
   onTextSize,
 }: {
   feed: TerminalFeed;
@@ -390,6 +410,7 @@ function Screen({
   typing: boolean;
   held: HeldKey[];
   onHeldUsed(): void;
+  onUnsafePaste(): void;
   onTextSize(step: 1 | -1): void;
 }) {
   const leave = useRef<() => void>(undefined);
@@ -411,6 +432,7 @@ function Screen({
       }}
       onInput={({ nativeEvent }) => feed.input(nativeEvent.text)}
       onModifiersUsed={onHeldUsed}
+      onUnsafePaste={onUnsafePaste}
       onTextSize={({ nativeEvent }) =>
         onTextSize(nativeEvent.step > 0 ? 1 : -1)
       }

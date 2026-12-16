@@ -4,11 +4,12 @@ import UIKit
 ///
 /// It scrolls like any list on an iPhone: its height is the history and the grid together, and only the rows that show
 /// are drawn. Opening the keyboard makes it shorter and leaves the grid as it is, so the program need not draw anew.
-final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEditMenuInteractionDelegate {
+final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
   var onInput: ((Data) -> Void)?
   var onGrid: ((_ cols: Int, _ rows: Int) -> Void)?
   var onTextSize: ((_ step: Int) -> Void)?
   var onModifiersUsed: (() -> Void)?
+  var onUnsafePaste: (() -> Void)?
 
   /// The grid the app asks for. No rows means as many as fit.
   var wantedCols = 80
@@ -44,8 +45,11 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
   private var anchor: TerminalScreen.Place = (0, 0)
   private var lastPlace: TerminalScreen.Place = (0, 0)
   private var grip: Grip?
-  private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+  private let editMenu = UIEditMenuInteraction(delegate: nil)
   private lazy var gripPan = UIPanGestureRecognizer(target: self, action: #selector(gripMoved))
+
+  /// Copied text that may run as commands. It waits for the person's yes.
+  private var unsafePaste: String?
 
   private var blink: Timer?
   private var cursorOn = true
@@ -58,6 +62,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     alwaysBounceVertical = true
     indicatorStyle = .white
     canvas.paint = { [weak self] context, size in self?.paint(in: context, size: size) }
+    canvas.words = { [weak self] in self?.terminal.words }
     addSubview(canvas)
 
     toEnd.setImage(UIImage(systemName: "chevron.down"), for: .normal)
@@ -186,12 +191,23 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
   /// Draws what shows. It stays in place while the page moves under it.
   private final class Canvas: UIView {
     var paint: ((CGContext, CGSize) -> Void)?
+    var words: (() -> String?)?
 
     override init(frame: CGRect) {
       super.init(frame: frame)
       isOpaque = true
       isUserInteractionEnabled = false
       contentMode = .redraw
+      isAccessibilityElement = true
+      accessibilityIdentifier = "terminal"
+      accessibilityLabel = "Terminal"
+      accessibilityTraits = .staticText
+    }
+
+    /// VoiceOver reads what shows.
+    override var accessibilityValue: String? {
+      get { words?() }
+      set {}
     }
 
     @available(*, unavailable)
@@ -336,27 +352,26 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
   }
 
-  func editMenuInteraction(
-    _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
-    suggestedActions: [UIMenuElement]
-  ) -> UIMenu? {
-    var actions: [UIMenuElement] = []
-    if selecting {
-      actions.append(UIAction(title: "Copy") { [weak self] _ in self?.copySelection() })
+  // iOS makes the menu of these and names them. On a connected keyboard they are Cmd+C, Cmd+V and Cmd+A.
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    switch action {
+    case #selector(copy(_:)): return selecting
+    case #selector(paste(_:)): return typing && UIPasteboard.general.hasStrings
+    case #selector(selectAll(_:)): return true
+    default: return false
     }
-    if typing {
-      actions.append(UIAction(title: "Paste") { [weak self] _ in self?.pasteText() })
-    }
-    actions.append(UIAction(title: "Select All") { [weak self] _ in self?.selectEverything() })
-    return UIMenu(children: actions)
   }
 
-  private func copySelection() {
+  override func copy(_ sender: Any?) {
     UIPasteboard.general.string = terminal.selectedText
     clearSelection()
   }
 
-  private func selectEverything() {
+  override func paste(_ sender: Any?) {
+    pasteText(confirmed: false)
+  }
+
+  override func selectAll(_ sender: Any?) {
     selecting = terminal.selectAll()
     setNeedsLayout()
     showMenu(at: CGPoint(x: bounds.midX, y: bounds.midY))
@@ -458,23 +473,18 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     send(terminal.key(key, held: held | takeModifiers()))
   }
 
-  func pasteText() {
-    guard typing, let text = UIPasteboard.general.string, !text.isEmpty else { return }
-    if terminal.isSafeToPaste(text) {
-      send(terminal.paste(text))
-      return
+  /// Pastes what was copied. When it may run as commands, the app asks the person and calls again with a yes.
+  func pasteText(confirmed: Bool) {
+    guard typing else { return }
+    let copied = confirmed ? unsafePaste : UIPasteboard.general.string
+    unsafePaste = nil
+    guard let copied, !copied.isEmpty else { return }
+    if confirmed || terminal.isSafeToPaste(copied) {
+      send(terminal.paste(copied))
+    } else {
+      unsafePaste = copied
+      onUnsafePaste?()
     }
-    let question = UIAlertController(
-      title: "Paste several lines?", message: "The terminal may run each line as a command.", preferredStyle: .alert)
-    question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-    question.addAction(
-      UIAlertAction(title: "Paste", style: .default) { [weak self] _ in
-        guard let self else { return }
-        self.send(self.terminal.paste(text))
-      })
-    var top = window?.rootViewController
-    while let above = top?.presentedViewController { top = above }
-    top?.present(question, animated: true)
   }
 
   private func takeModifiers() -> UInt32 {

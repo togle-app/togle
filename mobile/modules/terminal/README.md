@@ -13,6 +13,7 @@ The iPhone's half is being tried and is left out of iPhone builds. To build with
 - A pinch asks the app for larger or smaller text.
 - Box lines, blocks and the player symbols are drawn as shapes, to the edges of their cells. A symbol wider than its cell is made to fit.
 - The engine's answers to a program's questions are dropped, because the terminal on the computer answers them.
+- Several lines are pasted only after a question, because a shell may run each one. A program that takes a paste as one piece, as coding agents do, gets it at once.
 
 ## Android
 
@@ -23,13 +24,13 @@ The iPhone's half is being tried and is left out of iPhone builds. To build with
 ## iPhone
 
 - `core/` is the layer over libghostty-vt 1.1.0: plain C++ with a C interface, and nothing of the iPhone in it. Android can move to it when there is an Android build of that version.
-- `ios/TerminalScreen.swift` draws, `ios/TerminalView.swift` takes touch and keys, and `ios/TerminalModule.swift` offers the view to the app.
+- `ios/TerminalScreen.swift` draws, `ios/TerminalView.swift` takes touch and keys, and `ios/TerminalModule.swift` offers the view to the app. VoiceOver reads the rows that show.
 - `ios/fetch.rb` fetches Ghostty's own release of the engine and the symbol font, 20 MB together, and checks their digests. `pod install` runs it.
 
 Two checks need a Mac:
 
-- `ios/check/draw.sh <folder>` draws the recorded terminals into pictures. It needs neither the app nor a phone.
-- `ios/check/phone.sh <simulator> <folder>` uses the terminal in the installed app: it answers a question, scrolls, pinches, selects, copies and types.
+- `ios/check/draw.sh <folder>` compiles the view, draws the recorded terminals into pictures and compares where letters stand. It needs neither the app nor a phone.
+- `ios/check/phone.sh <simulator> <folder>` uses the terminal in the installed app: it answers a question, scrolls, pinches, types, copies and pastes, and compares what the terminal says.
 
 ## Recorded terminals
 

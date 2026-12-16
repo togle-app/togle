@@ -24,7 +24,8 @@ export type TerminalHandle = {
   type(text: string): Promise<void>;
   /** A named key, or one character for a chord such as Ctrl+C. */
   press(key: TerminalKey | string, held: HeldKey[]): Promise<void>;
-  paste(): Promise<void>;
+  /** Pastes what was copied. Several lines wait for a yes: the view raises onUnsafePaste, then takes paste(true). */
+  paste(confirmed: boolean): Promise<void>;
 };
 
 type TerminalViewProps = {
@@ -53,6 +54,8 @@ type TerminalViewProps = {
   onTextSize(event: { nativeEvent: { step: number } }): void;
   /** The held keys went out with a key. */
   onModifiersUsed(): void;
+  /** What was copied has several lines, and the program in this terminal may run each one. */
+  onUnsafePaste(): void;
 };
 
 /** The terminal itself, drawn by modules/terminal. Only for phones where `recordedTerminals` says there is one. */

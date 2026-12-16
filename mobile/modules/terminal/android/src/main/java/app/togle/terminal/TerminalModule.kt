@@ -32,7 +32,7 @@ class TerminalModule : Module() {
     }
 
     View(TerminalHost::class) {
-      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed")
+      Events("onInput", "onGrid", "onTextSize", "onModifiersUsed", "onUnsafePaste")
 
       Prop("cols") { view: TerminalHost, cols: Int -> view.terminal.wantedCols = cols }
       Prop("rows") { view: TerminalHost, rows: Int? -> view.terminal.wantedRows = rows }
@@ -50,7 +50,7 @@ class TerminalModule : Module() {
         val keyCode = if (character != null) TerminalView.keyCodeOf(character) else KEYS[key]
         if (keyCode != null) view.terminal.press(keyCode, metaOf(held), character?.code ?: 0)
       }
-      AsyncFunction("paste") { view: TerminalHost -> view.terminal.paste() }
+      AsyncFunction("paste") { view: TerminalHost, confirmed: Boolean -> view.terminal.paste(confirmed) }
 
       OnViewDestroys { view: TerminalHost -> view.terminal.destroy() }
     }
@@ -99,6 +99,7 @@ class TerminalHost(context: Context, appContext: AppContext) : ExpoView(context,
   private val onGrid by EventDispatcher<Map<String, Int>>()
   private val onTextSize by EventDispatcher<Map<String, Int>>()
   private val onModifiersUsed by EventDispatcher()
+  private val onUnsafePaste by EventDispatcher()
 
   internal val terminal = TerminalView(context).also { view ->
     view.onInput = { bytes ->
@@ -108,6 +109,7 @@ class TerminalHost(context: Context, appContext: AppContext) : ExpoView(context,
     view.onGrid = { cols, rows -> onGrid(mapOf("cols" to cols, "rows" to rows)) }
     view.onTextSize = { step -> onTextSize(mapOf("step" to step)) }
     view.onModifiersUsed = { onModifiersUsed(emptyMap()) }
+    view.onUnsafePaste = { onUnsafePaste(emptyMap()) }
   }
 
   init {
