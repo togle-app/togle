@@ -47,6 +47,10 @@ type TerminalViewProps = {
     background: string;
     cursor: string;
     selection: string;
+    /** The first of the 256 colours a program can name. */
+    palette?: readonly string[];
+    /** The least contrast each letter keeps with its background, as WCAG counts it. */
+    contrast?: number;
   };
   /** The view is laid out and takes output. Comes again when the grid changes. */
   onGrid(event: { nativeEvent: { cols: number; rows: number } }): void;

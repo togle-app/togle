@@ -24,9 +24,19 @@ func symbols(at path: String) -> CTFont? {
   return CTFontCreateWithGraphicsFont(font, 12, nil, nil)
 }
 
-func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?) -> TerminalScreen {
+// The light terminal's colours (src/shared/terminal-colors.ts).
+let lightNamed = ["#161a24", "#b92d2d", "#08735c", "#8a5604", "#2f43c9", "#a02ca0", "#0a7083", "#586076",
+  "#5f6781", "#c03333", "#0a7a62", "#8f5a05", "#4350cf", "#b03db0", "#087489", "#0b0e15"]
+
+func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?, light: Bool = false) -> TerminalScreen {
   guard let screen = TerminalScreen(symbols: symbols, makeFont: font) else { fail("no terminal") }
-  screen.setColors(foreground: "#e6e8ee", background: "#0f1217", cursor: "#e6e8ee", selection: "#3b4a6b")
+  if light {
+    screen.setColors(foreground: "#161a24", background: "#eef0f5", cursor: "#161a24", selection: "#c5ccf8")
+    screen.setPalette(lightNamed)
+    screen.setContrast(4.5)
+  } else {
+    screen.setColors(foreground: "#e6e8ee", background: "#0f1217", cursor: "#e6e8ee", selection: "#3b4a6b")
+  }
   guard screen.fit(width: width, height: 640, cols: cols, rows: rows, scale: scale) else { fail("no grid") }
   screen.write(text)
   screen.read()
@@ -35,8 +45,8 @@ func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?) -> Termina
 }
 
 /// Draws the last page, and then the first one when there is a history.
-func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String) {
-  let screen = terminal(text, cols: cols, rows: rows, symbols: symbols)
+func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String, light: Bool = false) {
+  let screen = terminal(text, cols: cols, rows: rows, symbols: symbols, light: light)
   save(screen, to: path + ".png")
   checkEnd(of: screen)
   if screen.totalRows > screen.rows {
@@ -103,6 +113,28 @@ func checkShow(symbols: CTFont?) {
   if pixels(of: screen) != pixels("new\r\nscreen", symbols: symbols) { fail("a new screen shows something of the old one") }
 }
 
+/// On a light screen a pale colour that a program picks itself is made readable, and the named colours are the light ones.
+func checkLight(symbols: CTFont?) {
+  // The same line twice, so that the middle of a cell is the same whichever way up the picture's rows are kept.
+  let line = "\u{1B}[38;2;240;240;240m██\u{1B}[0m\u{1B}[31m██\u{1B}[0m"
+  let screen = terminal(line + "\r\n" + line, cols: 20, rows: 2, symbols: symbols, light: true)
+  let context = picture(of: screen)
+  let bytes = UnsafeRawBufferPointer(start: context.data, count: context.bytesPerRow * context.height)
+  func color(at col: Int) -> (Double, Double, Double) {
+    let x = Int((CGFloat(col) + 0.5) * screen.cell.width * scale), y = Int(0.5 * screen.cell.height * scale)
+    let at = y * context.bytesPerRow + x * 4
+    return (Double(bytes[at]), Double(bytes[at + 1]), Double(bytes[at + 2]))
+  }
+  func luminance(_ rgb: (Double, Double, Double)) -> Double {
+    let linear = { (c: Double) in c / 255 <= 0.04045 ? c / 255 / 12.92 : pow((c / 255 + 0.055) / 1.055, 2.4) }
+    return 0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2)
+  }
+  let page = luminance((238, 240, 245)), pale = luminance(color(at: 0))
+  if (page + 0.05) / (pale + 0.05) < 4.4 { fail("a pale colour stays pale on a light screen") }
+  let red = color(at: 2)
+  if abs(red.0 - 185) > 3 || abs(red.1 - 45) > 3 || abs(red.2 - 45) > 3 { fail("red is not the light terminal's red: \(red)") }
+}
+
 func pixels(_ text: String, from col: Int = 0, symbols: CTFont?) -> [UInt8] {
   pixels(of: terminal(text, cols: 20, rows: 2, symbols: symbols), from: col)
 }
@@ -127,6 +159,7 @@ let icons = symbols(at: arguments[2])
 if icons == nil { fail("no symbol font") }
 checkPlaces(symbols: icons)
 checkShow(symbols: icons)
+checkLight(symbols: icons)
 // What Node's deflateRawSync makes of a short screen, as a computer sends one.
 let packed = "k442zC1KTUyptJOONshVeDRnssKzae1P105X0B0FRIcAAA=="
 if TerminalScreen.unpack(packed) != "\u{1B}[1mready>\u{1B}[0m ✓ 文字 " + String(repeating: "-", count: 300) { fail("a compressed screen") }
@@ -140,6 +173,7 @@ for name in try FileManager.default.contentsOfDirectory(atPath: arguments[1]).so
   let path = arguments[3] + "/" + name.replacingOccurrences(of: ".json", with: "")
   let answers = recording["answers"] as? [String: Any]
   draw(printed(recording["play"]), cols: cols, rows: rows, symbols: icons, to: path)
+  draw(printed(recording["play"]), cols: cols, rows: rows, symbols: icons, to: path + "-light", light: true)
   for (answer, frames) in answers ?? [:] {
     draw(printed(recording["play"]) + printed(frames), cols: cols, rows: rows, symbols: icons, to: "\(path)-\(answer)")
   }
@@ -158,4 +192,5 @@ let sample = [
   "\u{E0B0} \u{E0A0} \u{F121} \u{F09B}  é ñ ü  🙂 🚀  a\u{0301}  한국어",
 ].joined(separator: "\r\n")
 draw(sample, cols: 40, rows: 10, symbols: icons, to: arguments[3] + "/characters")
+draw(sample, cols: 40, rows: 10, symbols: icons, to: arguments[3] + "/characters-light", light: true)
 print("all drawn")

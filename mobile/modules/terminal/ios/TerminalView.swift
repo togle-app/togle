@@ -63,17 +63,12 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     delegate = self
     contentInsetAdjustmentBehavior = .never
     alwaysBounceVertical = true
-    // The page is dark whatever the phone's theme, and so are the menu and the keyboard over it.
-    overrideUserInterfaceStyle = .dark
-    indicatorStyle = .white
     canvas.paint = { [weak self] context, size in self?.paint(in: context, size: size) }
     canvas.words = { [weak self] in self?.terminal.words }
     addSubview(canvas)
 
     toEnd.setImage(UIImage(systemName: "chevron.down"), for: .normal)
     toEnd.accessibilityLabel = "Go to the end"
-    toEnd.tintColor = UIColor(red: 0.91, green: 0.93, blue: 0.96, alpha: 1)
-    toEnd.backgroundColor = UIColor(red: 0.12, green: 0.14, blue: 0.19, alpha: 0.9)
     toEnd.layer.cornerRadius = 20
     toEnd.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
     toEnd.isHidden = true
@@ -93,9 +88,30 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     fatalError("A terminal is made in code.")
   }
 
-  func setColors(foreground: String?, background: String?, cursor: String?, selection: String?) {
+  func setColors(
+    foreground: String?, background: String?, cursor: String?, selection: String?, palette: [String]?, contrast: Double
+  ) {
     terminal.setColors(foreground: foreground, background: background, cursor: cursor, selection: selection)
+    terminal.setPalette(palette)
+    terminal.setContrast(contrast)
+    // The menu, the keyboard, the scroll bar, the button to the end and the handles look like the page.
+    let dark = TerminalView.isDark(background)
+    overrideUserInterfaceStyle = dark ? .dark : .light
+    indicatorStyle = dark ? .white : .black
+    keyboardAppearance = dark ? .dark : .light
+    toEnd.tintColor = dark ? UIColor(red: 0.91, green: 0.93, blue: 0.96, alpha: 1) : UIColor(red: 0.09, green: 0.1, blue: 0.14, alpha: 1)
+    toEnd.backgroundColor = dark ? UIColor(red: 0.12, green: 0.14, blue: 0.19, alpha: 0.9) : UIColor(white: 1, alpha: 0.92)
+    grips = dark ? UIColor(red: 0.6, green: 0.65, blue: 1, alpha: 1) : UIColor(red: 0.26, green: 0.31, blue: 0.81, alpha: 1)
     setNeedsLayout()
+  }
+
+  /// Whether a colour such as "#0f1217" is dark. One that can't be read counts as dark, as the page starts.
+  private static func isDark(_ color: String?) -> Bool {
+    guard let color, let value = UInt32(color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) else {
+      return true
+    }
+    let red = Double((value >> 16) & 0xFF), green = Double((value >> 8) & 0xFF), blue = Double(value & 0xFF)
+    return 0.299 * red + 0.587 * green + 0.114 * blue < 128
   }
 
   // MARK: - Output
@@ -240,7 +256,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     terminal.draw(in: context, size: size, top: rowsTop)
     let cursor: TerminalScreen.Cursor = !typing ? .outline : cursorOn ? .full : .none
     terminal.drawCursor(cursor, in: context, top: rowsTop)
-    context.setFillColor(UIColor(red: 0.6, green: 0.65, blue: 1, alpha: 1).cgColor)
+    context.setFillColor(grips.cgColor)
     for (stem, knob) in [handle(.start), handle(.end)].compactMap({ $0 }) {
       context.fill(stem)
       context.fillEllipse(in: CGRect(x: knob.x - 6, y: knob.y - 6, width: 12, height: 12))
@@ -447,6 +463,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
   var smartDashesType: UITextSmartDashesType = .no
   var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
   var keyboardAppearance: UIKeyboardAppearance = .dark
+  /// The colour of a selection's handles.
+  private var grips = UIColor(red: 0.6, green: 0.65, blue: 1, alpha: 1)
 
   /// Keys of a keyboard that is connected to the phone. Its letters come through insertText.
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

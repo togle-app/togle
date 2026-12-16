@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css'
 import { caughtOnEnter, CLEAR_LINE, isLeftArrow, leftLeaves, LEFT_NOTE, noteFor, promptIsEmpty, TypedLine } from '@shared/screen-guard'
 import { TERMINAL_DISCONNECTED, TERMINAL_INPUT, TERMINAL_INPUT_WINDOW, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import type { DeviceTasks } from '@shared/reach'
+import { DARK_TERMINAL, LIGHT_TERMINAL } from '@shared/terminal-colors'
 import { showClipboardContent } from '@shared/pasted-pictures'
 import { externalUrl } from '@shared/links'
 import { Icon } from './Icon'
@@ -41,37 +42,26 @@ const isDim = (term: Terminal, row: number, column: number): boolean => {
  * the sixteen named colors) follows the theme the moment it changes. What it draws in colors of its own (Claude Code's, in its dark theme) does not,
  * so on a light screen the terminal keeps every letter readable: a color too close to the background is moved away from it (`minimumContrastRatio`).
  */
-const DARK: ITheme = { background: '#0f1217', foreground: '#e6e8ee', cursor: '#e6e8ee', selectionBackground: '#3b4a6b' }
+const DARK: ITheme = {
+  background: DARK_TERMINAL.background, foreground: DARK_TERMINAL.foreground, cursor: DARK_TERMINAL.cursor, selectionBackground: DARK_TERMINAL.selection
+}
+const NAMED = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'] as const
 const LIGHT: ITheme = {
-  background: '#eef0f5',
-  foreground: '#161a24',
-  cursor: '#161a24',
-  cursorAccent: '#eef0f5',
-  selectionBackground: '#c5ccf8',
+  background: LIGHT_TERMINAL.background,
+  foreground: LIGHT_TERMINAL.foreground,
+  cursor: LIGHT_TERMINAL.cursor,
+  cursorAccent: LIGHT_TERMINAL.background,
+  selectionBackground: LIGHT_TERMINAL.selection,
   selectionInactiveBackground: '#d9dcf5',
   scrollbarSliderBackground: 'rgba(22, 26, 36, 0.22)',
   scrollbarSliderHoverBackground: 'rgba(22, 26, 36, 0.36)',
   scrollbarSliderActiveBackground: 'rgba(22, 26, 36, 0.5)',
-  // The sixteen named colors on a light screen: every one has 4.5:1 or more on its background (the usual ones are for a dark screen).
-  black: '#161a24',
-  red: '#b92d2d',
-  green: '#08735c',
-  yellow: '#8a5604',
-  blue: '#2f43c9',
-  magenta: '#a02ca0',
-  cyan: '#0a7083',
-  white: '#586076',
-  brightBlack: '#5f6781',
-  brightRed: '#c03333',
-  brightGreen: '#0a7a62',
-  brightYellow: '#8f5a05',
-  brightBlue: '#4350cf',
-  brightMagenta: '#b03db0',
-  brightCyan: '#087489',
-  brightWhite: '#0b0e15'
+  // The sixteen named colors of a light screen, the same as on phones (src/shared/terminal-colors.ts).
+  ...Object.fromEntries(NAMED.map((name, index) => [name, LIGHT_TERMINAL.named?.[index]]))
 }
 /** The least contrast a letter keeps with its background on a light screen (WCAG's 4.5:1 for text); a dark screen is left as the agent drew it. */
-const LIGHT_CONTRAST = 4.5
+const LIGHT_CONTRAST = LIGHT_TERMINAL.contrast
 const LIGHT_WINDOW = '(prefers-color-scheme: light)'
 
 // The terminals shown here before: what they printed then had its questions to the terminal answered.

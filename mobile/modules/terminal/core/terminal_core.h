@@ -29,6 +29,10 @@ void togle_terminal_resize(
 void togle_terminal_set_colors(
     TogleTerminal *terminal, const char *foreground, const char *background, const char *cursor,
     const char *selection);
+/** The first `count` of the 256 colours a program can name, in the same syntax. None goes back to the engine's own. */
+void togle_terminal_set_palette(TogleTerminal *terminal, const char *const *colors, size_t count);
+/** The least contrast each letter keeps with its background, as WCAG counts it. 1 leaves every colour as it is drawn. */
+void togle_terminal_set_contrast(TogleTerminal *terminal, double ratio);
 
 // ── Drawing ──
 

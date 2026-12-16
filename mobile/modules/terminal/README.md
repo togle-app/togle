@@ -9,6 +9,7 @@ Both phones have the same functions under the name `TogleTerminal`. The app asks
 - The app sets the grid's columns and rows. The text is sized to fit the width, and opening the keyboard does not change the grid.
 - Keys reach the terminal only while `typing` is on. Until then the view only shows.
 - A pinch asks the app for larger or smaller text.
+- The app gives the colours: light or dark as the phone is, the same as the computer's terminal. On a light screen a letter in a colour too close to its background is darkened until it can be read (`core/readable.h`), because programs pick their own colours for a dark screen.
 - `write` adds what a program printed. `show` puts a whole screen in place of what is there: a full reset, then the view's own colours for text, background and cursor, because a reset alone keeps the ones a program set. A computer sends a large screen compressed, and the view unpacks it.
 - A drag to the side belongs to the page around the view, so that a terminal wider than the phone can slide.
 - Box lines, blocks and the player symbols are drawn as shapes, to the edges of their cells. A symbol wider than its cell is made to fit.
@@ -23,7 +24,7 @@ Both phones have the same functions under the name `TogleTerminal`. The app asks
 
 ## iPhone
 
-- `core/` is the layer over libghostty-vt 1.1.0: plain C++ with a C interface, and nothing of the iPhone in it. Android can move to it when there is an Android build of that version.
+- `core/` is the layer over libghostty-vt 1.1.0: plain C++ with a C interface, and nothing of the iPhone in it. Android can move to it when there is an Android build of that version. Android already uses its rule that keeps letters readable.
 - `ios/TerminalScreen.swift` draws, `ios/TerminalView.swift` takes touch and keys, and `ios/TerminalModule.swift` offers the view to the app. VoiceOver reads the rows that show.
 - `ios/fetch.rb` fetches Ghostty's own release of the engine and the symbol font, 20 MB together, and checks their digests. `pod install` runs it. The engine has no part for a simulator on an Intel Mac.
 

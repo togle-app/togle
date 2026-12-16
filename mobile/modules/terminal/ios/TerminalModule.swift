@@ -36,7 +36,7 @@ public final class TerminalModule: Module {
       Prop("theme") { (view: TerminalHost, theme: TerminalTheme) in
         view.terminal?.setColors(
           foreground: theme.foreground, background: theme.background, cursor: theme.cursor,
-          selection: theme.selection)
+          selection: theme.selection, palette: theme.palette, contrast: theme.contrast ?? 1)
       }
       OnViewDidUpdateProps { (view: TerminalHost) in
         view.terminal?.setNeedsLayout()
@@ -81,6 +81,10 @@ struct TerminalTheme: Record {
   @Field var background: String?
   @Field var cursor: String?
   @Field var selection: String?
+  /// The first of the 256 colours a program can name.
+  @Field var palette: [String]?
+  /// The least contrast each letter keeps with its background.
+  @Field var contrast: Double?
 }
 
 /// The view the app places on its page.

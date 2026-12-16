@@ -281,11 +281,38 @@ internal class TerminalView(context: Context) : View(context) {
     Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply { this.typeface = typeface }
 
   /** Colours in Ghostty's own syntax, such as "#0f1217". They go to the terminal itself, so a program that asks is told the truth. */
-  fun setTheme(foreground: String?, background: String?, cursor: String?, selection: String?) {
+  fun setTheme(
+    foreground: String?, background: String?, cursor: String?, selection: String?, palette: List<String>?, contrast: Float
+  ) {
     if (handle == 0L) return
     selectionBg = selection?.let { GhosttyVt.nativeParseColor(it) }?.takeIf { it != 0 }
-    GhosttyVt.nativeSetTheme(handle, foreground, background, cursor, null)
+    minimumContrast = contrast
+    readableColors.clear()
+    // The handles and the button to the end look like the page.
+    val dark = background?.let { GhosttyVt.nativeParseColor(it) }?.takeIf { it != 0 }?.let { brightness(it) < 128 } ?: true
+    handleColor = if (dark) HANDLE_COLOR else HANDLE_COLOR_LIGHT
+    jumpChipBackground = if (dark) JUMP_CHIP_BACKGROUND else JUMP_CHIP_BACKGROUND_LIGHT
+    jumpChipArrowColor = if (dark) JUMP_CHIP_ARROW_COLOR else JUMP_CHIP_ARROW_COLOR_LIGHT
+    GhosttyVt.nativeSetTheme(handle, foreground, background, cursor, palette?.let { list -> Array<String?>(list.size) { list[it] } })
     scheduleFrame()
+  }
+
+  // The least contrast a letter keeps with its background, and the colors already worked out for it.
+  private var minimumContrast = 1f
+  private val readableColors = HashMap<Long, Int>()
+  private var handleColor = HANDLE_COLOR
+  private var jumpChipBackground = JUMP_CHIP_BACKGROUND
+  private var jumpChipArrowColor = JUMP_CHIP_ARROW_COLOR
+
+  private fun brightness(color: Int) =
+    0.299 * ((color shr 16) and 0xFF) + 0.587 * ((color shr 8) and 0xFF) + 0.114 * (color and 0xFF)
+
+  private fun readable(foreground: Int, background: Int): Int {
+    if (minimumContrast <= 1f) return foreground
+    val pair = (foreground.toLong() shl 32) or (background.toLong() and 0xFFFFFFFFL)
+    // A program that paints with many colors of its own does not make the list grow without end.
+    if (readableColors.size >= 4096 && pair !in readableColors) readableColors.clear()
+    return readableColors.getOrPut(pair) { GhosttyVt.nativeReadable(foreground, background, minimumContrast) }
   }
 
   // ── Output and input ──
@@ -598,7 +625,7 @@ internal class TerminalView(context: Context) : View(context) {
         }
       }
       if (textLen > 0 && rowChars[textOff] != ' ' || effBg != defaultBg) used = true
-      cellFg[col] = effFg
+      cellFg[col] = readable(effFg, effBg)
       cellBg[col] = effBg
       cellTextOff[col] = textOff
       cellTextLen[col] = textLen
@@ -747,7 +774,7 @@ internal class TerminalView(context: Context) : View(context) {
     val (cx, cy) = jumpChipCenter()
     val radius = JUMP_CHIP_RADIUS_DP * density
     jumpChipPaint.style = Paint.Style.FILL
-    jumpChipPaint.color = JUMP_CHIP_BACKGROUND
+    jumpChipPaint.color = jumpChipBackground
     canvas.drawCircle(cx, cy, radius, jumpChipPaint)
     // Downward chevron.
     val span = radius * 0.45f
@@ -757,7 +784,7 @@ internal class TerminalView(context: Context) : View(context) {
     jumpChipArrow.lineTo(cx + span, cy - span * 0.5f)
     jumpChipPaint.style = Paint.Style.STROKE
     jumpChipPaint.strokeWidth = 2 * density
-    jumpChipPaint.color = JUMP_CHIP_ARROW_COLOR
+    jumpChipPaint.color = jumpChipArrowColor
     canvas.drawPath(jumpChipArrow, jumpChipPaint)
   }
 
@@ -985,7 +1012,7 @@ internal class TerminalView(context: Context) : View(context) {
     if (!selectionMode) return
     val bounds = selectionBounds() ?: return
     val (top, topCol, bottom, bottomCol) = bounds
-    handlePaint.color = HANDLE_COLOR
+    handlePaint.color = handleColor
     drawSelectionHandle(canvas, topCol * cellWidth, ((top + 1) * cellHeight).toFloat())
     drawSelectionHandle(
       canvas, (bottomCol + 1 + selEndExtraCols(bottom)) * cellWidth, ((bottom + 1) * cellHeight).toFloat()
@@ -1188,6 +1215,7 @@ internal class TerminalView(context: Context) : View(context) {
     private const val HANDLE_RADIUS_DP = 8f
     private const val HANDLE_HIT_SLOP_DP = 24f
     private const val HANDLE_COLOR = 0xFF98A5FF.toInt()
+    private const val HANDLE_COLOR_LIGHT = 0xFF4350CF.toInt()
 
     private const val MENU_COPY = 1
     private const val MENU_PASTE = 2
@@ -1199,6 +1227,8 @@ internal class TerminalView(context: Context) : View(context) {
     private const val JUMP_CHIP_RADIUS_DP = 18f
     private const val JUMP_CHIP_BACKGROUND = 0xE61E2330.toInt()
     private const val JUMP_CHIP_ARROW_COLOR = 0xFFE9ECF5.toInt()
+    private const val JUMP_CHIP_BACKGROUND_LIGHT = 0xEBFFFFFF.toInt()
+    private const val JUMP_CHIP_ARROW_COLOR_LIGHT = 0xFF161A24.toInt()
 
     // The layout of a snapshot, see ghostty_jni.cpp.
     private const val HEADER_BYTES = 52

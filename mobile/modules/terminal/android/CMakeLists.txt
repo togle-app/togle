@@ -11,8 +11,10 @@ set_target_properties(ghostty-vt PROPERTIES
 
 add_library(togleterminal SHARED src/main/cpp/ghostty_jni.cpp)
 
+# core/ holds what both phones share, such as the rule that keeps letters readable.
 target_include_directories(togleterminal PRIVATE
-  ${ENGINE}/include)
+  ${ENGINE}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../core)
 # Static linking: keep GHOSTTY_API a no-op (see ghostty/vt/types.h).
 target_compile_definitions(togleterminal PRIVATE GHOSTTY_STATIC)
 target_compile_options(togleterminal PRIVATE -Wall -fvisibility=hidden)

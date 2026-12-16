@@ -36,6 +36,8 @@
 
 #include <ghostty/vt.h>
 
+#include "readable.h"
+
 namespace {
 
 constexpr const char* kLogTag = "TogleTerminal";
@@ -350,6 +352,12 @@ Java_app_togle_terminal_GhosttyVt_nativeSetTheme(
 
 // Parses a color in ghostty config syntax to ARGB, or 0 when invalid (real
 // colors always carry 0xFF alpha, so 0 is never a valid result).
+JNIEXPORT jint JNICALL
+Java_app_togle_terminal_GhosttyVt_nativeReadable(
+    JNIEnv*, jobject, jint foreground, jint background, jfloat ratio) {
+  return static_cast<jint>(togle::readable(static_cast<uint32_t>(foreground), static_cast<uint32_t>(background), ratio));
+}
+
 JNIEXPORT jint JNICALL
 Java_app_togle_terminal_GhosttyVt_nativeParseColor(
     JNIEnv* env, jobject, jstring color) {

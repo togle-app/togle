@@ -2,9 +2,12 @@
 
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <ghostty/vt.h>
+
+#include "readable.h"
 
 static_assert(GHOSTTY_VT_VERSION_MAJOR == 1, "This layer is written for libghostty-vt 1.x.");
 
@@ -81,6 +84,9 @@ struct TogleTerminal {
   // A selection, a new size or new colours touch rows that the engine does not report as changed.
   bool everything = true;
   uint32_t selection_color = 0;
+  // The least contrast a letter keeps with its background, and the colours already worked out for it.
+  double contrast = 1;
+  std::unordered_map<uint64_t, uint32_t> readable;
   std::vector<TogleTerminalCell> row_cells;
   std::vector<uint16_t> row_text;
 };
@@ -159,6 +165,17 @@ bool read_row(TogleTerminal *terminal, const GhosttyRenderStateColors &colors, T
         cell.background = terminal->selection_color;
       } else {
         std::swap(cell.foreground, cell.background);
+      }
+    }
+    if (terminal->contrast > 1) {
+      const uint64_t pair = (uint64_t{cell.foreground} << 32) | cell.background;
+      const auto known = terminal->readable.find(pair);
+      if (known != terminal->readable.end()) {
+        cell.foreground = known->second;
+      } else {
+        // A program that paints with many colours of its own does not make the list grow without end.
+        if (terminal->readable.size() >= 4096) terminal->readable.clear();
+        cell.foreground = terminal->readable[pair] = togle::readable(cell.foreground, cell.background, terminal->contrast);
       }
     }
 
@@ -241,6 +258,24 @@ void togle_terminal_set_colors(
   set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, background);
   set(GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, cursor);
   terminal->selection_color = parse_color(selection, &color) ? argb(color) : 0;
+  terminal->everything = true;
+}
+
+void togle_terminal_set_palette(TogleTerminal *terminal, const char *const *colors, size_t count) {
+  if (colors == nullptr || count == 0) {
+    ghostty_terminal_set(terminal->engine, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, nullptr);
+  } else {
+    GhosttyColorRgb table[256];
+    ghostty_color_palette_default(table);
+    for (size_t i = 0; i < count && i < 256; i++) parse_color(colors[i], &table[i]);
+    ghostty_terminal_set(terminal->engine, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, table);
+  }
+  terminal->everything = true;
+}
+
+void togle_terminal_set_contrast(TogleTerminal *terminal, double ratio) {
+  terminal->contrast = ratio;
+  terminal->readable.clear();
   terminal->everything = true;
 }
 

@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import type { TerminalSize } from '../../src/shared/remote-terminal';
+import { DARK_TERMINAL, LIGHT_TERMINAL } from '../../src/shared/terminal-colors';
 import { AgentMark, Icon } from './icons';
 import { Appear, Spin } from './motion';
 import {
@@ -54,14 +55,6 @@ export type TerminalFeed = {
   input?(text: string): void;
 };
 
-// The colours of the desktop's terminal in its dark theme.
-const SCREEN = {
-  background: '#0f1217',
-  foreground: '#e6e8ee',
-  cursor: '#e6e8ee',
-  selection: '#3b4a6b',
-};
-
 // The first ones show without a scroll: an agent's menus take the arrows, and its modes Shift+Tab.
 const KEYS: {
   name: string;
@@ -94,7 +87,7 @@ const ARROWS = ['←', '↑', '↓', '→'];
 const WIDEST_CELL = 11;
 
 /**
- * A terminal over the whole screen, dark whatever the phone's theme. The pill at the bottom moves between the agent's
+ * A terminal over the whole screen, light or dark as the phone is. The pill at the bottom moves between the agent's
  * terminals, with its Chat first. The page opens watching: keys go to the terminal only after Type.
  */
 export function TerminalPage(props: {
@@ -119,7 +112,7 @@ export function TerminalPage(props: {
   notice?: { text: string; action?: { title: string; run(): void } };
 }) {
   return (
-    <Palette always="dark">
+    <Palette>
       <Page {...props} />
     </Palette>
   );
@@ -140,7 +133,7 @@ function Page({
   across,
   notice,
 }: React.ComponentProps<typeof TerminalPage>) {
-  const { s, colors } = useTheme();
+  const { s, colors, isDark } = useTheme();
   const insets = useInsets();
   const keyboard = useKeyboardSpace();
   const terminal = useRef<TerminalHandle>(null);
@@ -190,7 +183,7 @@ function Page({
         { text: 'Cancel', style: 'cancel', onPress: answer(false) },
         { text: 'Paste', onPress: answer(true) },
       ],
-      { userInterfaceStyle: 'dark' },
+      { userInterfaceStyle: isDark ? 'dark' : 'light' },
     );
   }
   const choose = (run: () => void) => () => {
@@ -218,6 +211,7 @@ function Page({
         StyleSheet.absoluteFill,
         styles.page,
         {
+          backgroundColor: (isDark ? DARK_TERMINAL : LIGHT_TERMINAL).background,
           paddingTop: insets.top,
           paddingBottom: keyboard.space || insets.bottom,
           paddingLeft: insets.left,
@@ -225,7 +219,7 @@ function Page({
         },
       ]}
     >
-      <StatusBar barStyle="light-content" />
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       <View style={styles.header}>
         <Corner icon="left" label="Close the terminal" onPress={onClose} />
         {tab.agent ? <AgentMark agent={tab.agent} size={30} /> : null}
@@ -430,7 +424,7 @@ function Screen({
       rows={feed.rows}
       typing={typing}
       modifiers={held}
-      theme={SCREEN}
+      theme={useScreenColors()}
       onGrid={({ nativeEvent: { cols, rows } }) => {
         if (terminal.current)
           leave.current ??= feed.watch(terminal.current, { cols, rows });
@@ -443,6 +437,13 @@ function Screen({
       }
     />
   );
+}
+
+/** The terminal's colours in the phone's theme: those of the computer's terminal in the same theme. */
+function useScreenColors() {
+  const { isDark } = useTheme();
+  const { named, contrast, ...colors } = isDark ? DARK_TERMINAL : LIGHT_TERMINAL;
+  return { ...colors, palette: named, contrast };
 }
 
 /** Keys a phone's keyboard lacks, over the keyboard. Ctrl and Alt stay down until the next key. */
@@ -638,7 +639,7 @@ function Corner({
 }
 
 const styles = StyleSheet.create({
-  page: { backgroundColor: SCREEN.background, elevation: 24 },
+  page: { elevation: 24 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

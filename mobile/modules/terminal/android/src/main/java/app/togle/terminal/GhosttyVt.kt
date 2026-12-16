@@ -47,6 +47,9 @@ internal object GhosttyVt {
     palette: Array<String?>?
   )
 
+  /** The letter's color, made readable on its background (core/readable.h). Colors are ARGB. */
+  external fun nativeReadable(foreground: Int, background: Int, ratio: Float): Int
+
   /** Parse a ghostty-syntax color to ARGB, or 0 when invalid. */
   external fun nativeParseColor(color: String): Int
 

@@ -40,7 +40,9 @@ class TerminalModule : Module() {
       Prop("typing") { view: TerminalHost, typing: Boolean -> view.terminal.typing = typing }
       Prop("modifiers") { view: TerminalHost, held: List<String> -> view.terminal.modifiers = metaOf(held) }
       Prop("theme") { view: TerminalHost, theme: TerminalTheme ->
-        view.terminal.setTheme(theme.foreground, theme.background, theme.cursor, theme.selection)
+        view.terminal.setTheme(
+          theme.foreground, theme.background, theme.cursor, theme.selection, theme.palette, theme.contrast?.toFloat() ?: 1f
+        )
       }
       OnViewDidUpdateProps { view: TerminalHost -> view.terminal.fitGrid() }
 
@@ -113,6 +115,10 @@ class TerminalTheme : Record {
   @Field val background: String? = null
   @Field val cursor: String? = null
   @Field val selection: String? = null
+  /** The first of the 256 colors a program can name. */
+  @Field val palette: List<String>? = null
+  /** The least contrast each letter keeps with its background. */
+  @Field val contrast: Double? = null
 }
 
 /** The view the app places on its page. */

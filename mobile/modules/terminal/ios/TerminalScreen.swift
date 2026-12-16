@@ -94,6 +94,20 @@ final class TerminalScreen {
     }
   }
 
+  /// The first of the 256 colours a program can name, in the same syntax. None goes back to the engine's own.
+  func setPalette(_ colors: [String]?) {
+    guard let colors, !colors.isEmpty else { return togle_terminal_set_palette(engine, nil, 0) }
+    let copies = colors.map { strdup($0) }
+    defer { copies.forEach { free($0) } }
+    let names = copies.map { UnsafePointer<CChar>($0) }
+    names.withUnsafeBufferPointer { togle_terminal_set_palette(engine, $0.baseAddress, $0.count) }
+  }
+
+  /// The least contrast each letter keeps with its background, as WCAG counts it. 1 leaves every colour as it is drawn.
+  func setContrast(_ ratio: Double) {
+    togle_terminal_set_contrast(engine, ratio)
+  }
+
   /// The bytes a named key sends, or one character with Ctrl or Alt held.
   func key(_ name: String, held: UInt32) -> Data {
     collect { out, capacity in

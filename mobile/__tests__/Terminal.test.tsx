@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, BackHandler, Keyboard, Text } from 'react-native';
 import Renderer from 'react-test-renderer';
 import type { Recording } from '../src/terminal-tape';
+import { LIGHT_TERMINAL } from '../../src/shared/terminal-colors';
 
 const mockRecording = (cols: number): Recording => ({
   cols,
@@ -57,6 +58,12 @@ jest.mock('expo', () => ({
       return <View {...props} testID="terminal" />;
     });
   },
+}));
+// The phone's Light or Dark setting.
+const mockScheme = jest.fn((): 'light' | 'dark' => 'light');
+jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
+  __esModule: true,
+  default: () => mockScheme(),
 }));
 jest.mock('../src/account', () => ({ account: undefined }));
 jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
@@ -124,6 +131,31 @@ const pass = (ms: number) =>
   Renderer.act(async () => jest.advanceTimersByTime(ms));
 const typed = (text: string) =>
   Renderer.act(async () => view().onInput({ nativeEvent: { text, data: '' } }));
+
+test('the terminal is light or dark as the phone is, in the colours of the computer’s terminal', async () => {
+  await open();
+  expect(view().theme).toEqual({
+    background: '#eef0f5',
+    foreground: '#161a24',
+    cursor: '#161a24',
+    selection: '#c5ccf8',
+    palette: LIGHT_TERMINAL.named,
+    contrast: 4.5,
+  });
+  // Switched while the terminal shows: the same terminal takes the other colours.
+  mockScheme.mockReturnValue('dark');
+  await Renderer.act(async () => tree!.update(<TerminalTrial onClose={onClose} />));
+  expect(view().theme).toEqual({
+    background: '#0f1217',
+    foreground: '#e6e8ee',
+    cursor: '#e6e8ee',
+    selection: '#3b4a6b',
+    palette: undefined,
+    contrast: 1,
+  });
+  expect(mockHandles).toHaveLength(1);
+  mockScheme.mockReturnValue('light');
+});
 
 test('an agent opens at a readable width, only to watch, and asks in a card over its terminal', async () => {
   await open();
