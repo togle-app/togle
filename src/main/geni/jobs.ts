@@ -7,7 +7,8 @@ import { recordActivity, type GeniData, type GeniStore, type RunRecord, type Sch
 import { asData, digest, newId, type Check, type GeniWorkspace } from './workspace'
 import { checkCall, requireThat } from './validation'
 
-type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events' | 'assistant'>
+type Snapshot = Pick<GeniSnapshot, 'sessions' | 'workers' | 'reserve' | 'now' | 'connection' | 'events' | 'assistant'> &
+  Partial<Pick<GeniSnapshot, 'todos'>>
 export type JobHost = {
   store: GeniStore
   workspace: Pick<GeniWorkspace, 'start' | 'checkStart' | 'evidence' | 'refreshUsage'>
@@ -145,10 +146,11 @@ export class GeniJobs {
     })
   }
 
-  async submit(call: GeniCall, check: Check, owner?: string, edit?: { id: string; version: number }): Promise<GeniResult> {
+  async submit(call: GeniCall, check: Check, owner?: string, edit?: { id: string; version: number },
+    verifyTodo?: (view: Snapshot) => void): Promise<GeniResult> {
     checkCall(call)
     requireThat(!edit || call.timing !== 'now', 'Choose a future time.')
-    if (call.timing === 'now') return this.dispatch(call, check, owner)
+    if (call.timing === 'now') return this.dispatch(call, check, owner, undefined, verifyTodo)
     await this.host.workspace.refreshUsage()
     const view = await this.host.view()
     const { route } = reviewed(call, view, false)
@@ -230,13 +232,15 @@ export class GeniJobs {
     }
   }
 
-  private async dispatch(call: GeniCall, check: Check, owner?: string, scheduled?: Schedule): Promise<GeniResult> {
+  private async dispatch(call: GeniCall, check: Check, owner?: string, scheduled?: Schedule,
+    verifyTodo?: (view: Snapshot) => void): Promise<GeniResult> {
     const { store, workspace } = this.host
     check()
     await workspace.refreshUsage(true)
     const view = await this.host.view()
     check()
     const { sources } = reviewed(call, view, !!scheduled)
+    verifyTodo?.(view)
     const key = taskKey(call)
     const input = inputId(sources)
     const id = newId()
@@ -284,12 +288,13 @@ export class GeniJobs {
       // Disk and permission checks can take time. Compare against the exact
       // source versions and the current account budget just before dispatch.
       const latest = await this.host.view()
+      verifyTodo?.(latest)
       const current = reviewed(call, withPending(latest, store.data.runs, id), !!scheduled)
       requireThat(inputId(current.sources) === input, 'A source changed while preparing the call.')
       requireThat(!current.route.reason && current.route.choice?.worker.id === worker.id, current.route.reason || 'The recommended agent changed. Review the call again.')
       guard()
       attempted = true
-      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard, view.assistant)
+      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard, view.assistant, !!verifyTodo)
     } catch (error) {
       const unknown = error instanceof RemoteStartUnconfirmed
       const detail = unknown ? 'Waiting for the host to confirm delivery. Check the worker before retrying.' : privateError(error)
@@ -380,7 +385,8 @@ export class GeniJobs {
     // A saved native history can lag the status event by a few seconds.
     if (evidence.kind !== 'agent' && now - Math.max(session.at, run.at) < 30_000) return
     const result = readResult(run, evidence)
-    await update({ ...result, stale, status: 'done', ended: now, workerVersion: session.version })
+    await update({ ...result, stale, status: 'done', ended: now, workerVersion: session.version,
+      hasReply: evidence.kind === 'agent' && !!evidence.text.trim() })
     this.lastLookup.delete(run.id)
   }
 

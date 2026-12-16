@@ -426,7 +426,7 @@ function geniProvider(pinned?: string): GeniProvider {
     }
     const connection = geniRoutes(settings, source, profile, route, provider.supportsTools)
     const account = managerAccount(source, profile, sourceAccount)
-    return { account, identity, provider, connection }
+    return { account, identity, provider, connection, chat: () => pinSource(profile?.tasks.deep.sourceId ?? source) }
   } catch {
     return { identity: digest(source, 'unavailable'), connection: { name: 'Choose an AI connection', windows: [], available: false, tools: false } }
   }
@@ -2564,6 +2564,7 @@ if (process.argv.includes('--togle-hook')) {
     }
     runners = registerRunners({
       profiles,
+      loginProfile: loginToProfile,
       backends: standIns,
       pilotInputTool: !app.isPackaged && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
       // What Claude Code's tasks need to go on while Togle is closed: its address, each task's settings and the list of tasks.
@@ -2606,7 +2607,7 @@ if (process.argv.includes('--togle-hook')) {
       // A task in a terminal of Togle's own is seen and answered only there: Togle opens on it.
       started: (task, request, remote, reviewed) => {
         if (request.group) runnerGroups.change({ kind: 'place', task: task.key, group: request.group })
-        void putOnTodo(task, request)
+        if (!request.linkTodoAfterStart) void putOnTodo(task, request)
         if (!remote) geni?.manualStart(task.key, task.runner)
         // The task box opens a reviewed task after it has cleared the sent draft.
         if (!remote && !reviewed && task.terminal) showTask(task.key)

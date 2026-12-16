@@ -26,7 +26,7 @@ export function Spaces() {
         {selected && !setup.locked && <button disabled={locked} onClick={() => client.push({ page: 'space', id: selected.id })}>Edit agents</button>}
       </div>
       <Section title="On this computer">
-        <Row icon="monitor" disabled={!!setup.locked} title="Agent profiles" note="Add another Claude or Codex sign-in" onClick={() => client.push({ page: 'profiles' })} />
+        <Row icon="monitor" disabled={!!setup.locked} title="Agent accounts" note="See sign-ins across devices" onClick={() => client.push({ page: 'profiles' })} />
         {selected && <Row icon="wrench" title="Worker access" note="Set projects, limits and inbox access"
           disabled={!!setup.locked || !view?.enabled} onClick={() => client.push({ page: 'workers' })} />}
       </Section>
@@ -75,7 +75,7 @@ export function SpaceForm({ id }: { id?: string }) {
         const mismatch = w.mismatch || member && member.login !== w.login
         return <div key={w.id} className="g-box">
           <Toggle title={w.name} detail={[w.host, assigned ? 'In ' + assigned : mismatch ? 'Sign-in changed' :
-            w.login ? 'Sign-in ' + w.login.slice(0, 6) : w.status === 'signed-out' ? 'Signed out' : 'Unverified account'].join(' · ')}
+            w.status === 'verified' ? 'Verified sign-in' : w.login ? 'Sign-in detected' : w.status === 'signed-out' ? 'Signed out' : 'Unverified account'].join(' · ')}
             checked={!!member} disabled={!!assigned || !member && (!!mismatch || w.status === 'signed-out')} onChange={on => setMembers(on ?
               [...members, { id: w.id, login: w.login }] : members.filter(item => item.id !== w.id))} />
           {member && !mismatch && w.login && <Toggle title="Include older sessions"

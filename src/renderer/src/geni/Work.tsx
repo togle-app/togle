@@ -1,6 +1,7 @@
 import { assistantName } from '@shared/geni-presence'
 import { Routine } from './Memory'
 import { loginLabel, type ProfileAgent } from '@shared/agent-account'
+import { accountGroups } from '@shared/geni-accounts'
 import { useState } from 'react'
 import { GENI_LOCAL, GENI_RESERVES, geniDate, geniJobTitle, geniWorkerName,
   type GeniCall, type GeniFinding, type GeniJobKind, type GeniRun, type GeniWorker } from '@shared/geni'
@@ -71,61 +72,80 @@ export function Usage() {
   </>
 }
 
+function AddAccount() {
+  const { state, client } = useGeni()
+  const [name, setName] = useState('')
+  const add = async (agent: ProfileAgent, existing = false) => {
+    try {
+      const directory = existing ? await window.togle.pickRunnerFolder() : undefined
+      if (existing && !directory) return
+      await client.addAccount(agent, name, directory || undefined)
+      setName('')
+    } catch (e) { client.error(e) }
+  }
+  return <Section title="Add another account">
+    <p className="g-sub">Sign in with the agent. Your existing sign-in stays in place.</p>
+    <div className="g-actions">
+      <button disabled={state.busy} onClick={() => void add('claude')}><Icon name="plus" />Claude Code</button>
+      <button disabled={state.busy} onClick={() => void add('codex')}><Icon name="plus" />Codex</button>
+    </div>
+    <details className="g-detail">
+      <summary>Nickname or existing folder</summary>
+      <label>Nickname (optional)<input placeholder="Work or Personal" value={name} maxLength={50} onChange={e => setName(e.target.value)} /></label>
+      <p>Already using a separate configuration folder?</p>
+      <div className="g-actions">
+        <button disabled={state.busy} onClick={() => void add('claude', true)}>Use Claude folder</button>
+        <button disabled={state.busy} onClick={() => void add('codex', true)}>Use Codex folder</button>
+      </div>
+    </details>
+    <small>Additional Codex accounts use Chat. Finish active turns before quitting Togle.</small>
+  </Section>
+}
+
 export function Profiles() {
   const { view, client, state } = useGeni()
-  const [name, setName] = useState('')
-  const [agent, setAgent] = useState<ProfileAgent>('claude')
-  const [directory, setDirectory] = useState('')
   const [remove, setRemove] = useState('')
-  const profiles = view?.profiles ?? []
-  const add = async () => {
-    const result = await client.change({ op: 'profile-add', name: name.trim(), agent, directory: directory || undefined })
-    if (result) { setName(''); setDirectory(''); void client.refresh(true) }
-  }
+  const v = view!
+  const current = v.spaces?.find(space => space.current)
+  const groups = accountGroups(v)
   return <>
-    <Heading>Agent profiles</Heading>
-    <p className="g-sub">Use work and personal sign-ins side by side. You can still pick your usual agent when you start a task.</p>
-    {profiles.map(p => {
-      const worker = view?.workers.find(w => w.device === GENI_LOCAL && w.runner === p.id)
-      const choice = view?.setup?.choices.find(w => w.id === GENI_LOCAL + '/' + p.id)
-      const current = view?.spaces?.find(space => space.current)
-      const owner = choice?.assigned || (choice?.selected && current?.name)
-      const tag = choice?.login ?? worker?.login?.tag
-      const status = choice?.status ? { state: choice.status } : worker?.login
-      return <div key={p.id} className="g-box">
-        <b>{p.agent === 'claude' ? 'Claude Code' : 'Codex'} · {p.name}</b>
-        <p>{[owner ? 'In ' + owner : current && 'Unassigned', choice?.mismatch ? 'Sign-in changed' : loginLabel(status),
-          tag?.slice(0, 6)].filter(Boolean).join(' · ')}</p>
-        <details className="g-detail"><summary>Configuration folder</summary><p className="g-path">{p.directory}</p></details>
-        {remove !== p.id ? <div className="g-actions">
-          {worker?.login?.tag && <button onClick={() => client.push({ page: 'worker', id: worker.id })}>Worker access</button>}
-          {current && !state.live && (!owner || choice?.mismatch) && <button onClick={() =>
-            client.push({ page: 'space', id: current.id })}>Edit agents</button>}
-          <button disabled={state.busy} onClick={() => void client.change({ op: 'profile-signin', id: p.id })}>Sign in</button>
-          <button className="ghost" disabled={state.busy} onClick={() => setRemove(p.id)}>Remove</button>
-        </div> : <>
-          <p>Hide this profile and its sessions in Togle? {owner && 'Jobs in ' + owner + ' will lose access. '}The agent’s files will stay on this computer.</p>
-          <div className="g-actions"><button onClick={() => setRemove('')}>Keep</button>
-            <button disabled={state.busy} onClick={() => void client.change({ op: 'profile-remove', id: p.id })}>Remove profile</button>
-          </div></>}
-      </div>
-    })}
-    {profiles.length > 0 && <button className="link" onClick={() => void client.refresh(true)}>Refresh sign-ins</button>}
-    <Section title="Add a profile">
-      <div className="g-actions">{(['claude','codex'] as const).map(id =>
-        <button key={id} aria-pressed={id === agent} className={id === agent ? 'primary' : ''} onClick={() => {
-          setAgent(id); setDirectory('')
-        }}>{id === 'claude' ? 'Claude Code' : 'Codex'}</button>)}</div>
-      {agent === 'codex' && <small>Additional Codex profiles use Chat. Finish active turns before quitting Togle.</small>}
-      <label>Profile name<input placeholder="Work" value={name} maxLength={50} onChange={e => setName(e.target.value)} /></label>
-      {directory ? <><p className="g-path">{directory}</p>
-        <button className="link" onClick={() => setDirectory('')}>Use a new folder instead</button></> :
-        <><small>Togle creates a separate configuration folder. Already have one?</small>
-          <button className="link" onClick={() => void window.togle.pickRunnerFolder().then(dir => {
-            if (dir) setDirectory(dir)
-          }, client.error)}>Choose existing {agent === 'claude' ? 'Claude' : 'Codex'} folder</button></>}
-      <button className="primary" disabled={!name.trim() || state.busy} onClick={() => void add()}>Add profile</button>
+    <Heading>Agent accounts</Heading>
+    <p className="g-sub">Togle finds sign-ins on connected devices. Only verified matches are grouped automatically.</p>
+    <AddAccount />
+    <Section title="Detected accounts" detail={<button className="link" disabled={state.busy} onClick={() => void client.refresh(true)}>Refresh</button>}>
+      {!groups.length && <p className="g-sub">No agent sign-ins found yet.</p>}
+      {groups.map(group => <div className="g-box" key={group[0].row.id}>
+        {group.length > 1 && <b>Same sign-in · {group.length} profiles</b>}
+        {group.map(({ row, name, profile, worker, owner, changed, status }) => <div key={row.id} className="g-account">
+          <div className="g-line"><b>{name}</b><small>{row.host}</small></div>
+          <small>{[owner ? 'In ' + owner : current && 'Unassigned', status].filter(Boolean).join(' · ')}</small>
+          <div className="g-actions">
+            {profile && !row.login && <button className="link" disabled={state.busy} onClick={() =>
+              void client.change({ op: 'profile-signin', id: profile.id })}>Sign in</button>}
+            {current && !state.live && (!owner || changed && row.selected) && <button className="link" onClick={() =>
+              client.push({ page: 'space', id: current.id })}>Choose workspace access</button>}
+            {worker && <button className="link" onClick={() => client.push({ page: 'worker', id: worker.id })}>
+              {changed ? 'Review sign-in' : 'Permissions'}</button>}
+          </div>
+          {profile && <details className="g-detail"><summary>Manage sign-in</summary>
+            <p className="g-path">{profile.directory}</p>
+            {remove !== profile.id ? <div className="g-actions">
+              {row.login && <button disabled={state.busy} onClick={() => void client.change({ op: 'profile-signin', id: profile.id })}>Sign in again</button>}
+              <button className="ghost" disabled={state.busy} onClick={() => setRemove(profile.id)}>Remove</button>
+            </div> : <>
+              <p>Hide this sign-in and its sessions? {owner && 'Jobs in ' + owner + ' will lose access. '}Files stay on this computer.</p>
+              <div className="g-actions"><button onClick={() => setRemove('')}>Keep</button>
+                <button disabled={state.busy} onClick={() => void client.change({ op: 'profile-remove', id: profile.id })}>Remove profile</button>
+              </div>
+            </>}
+          </details>}
+        </div>)}
+      </div>)}
     </Section>
+    {v.setup && <Row icon="server" title="Geni workspaces" note={current?.name || 'Keep work and personal data separate'}
+      onClick={() => client.push({ page: 'spaces' })} />}
+    <Row icon="wrench" title="Advanced permissions" note="Folders, automatic selection and inbox access"
+      disabled={!v.enabled || v.paused} onClick={() => client.push({ page: 'workers' })} />
   </>
 }
 
@@ -172,9 +192,10 @@ export function WorkerForm({ worker: w }: { worker: GeniWorker }) {
       </div> : !w.start && <button className="link" onClick={() => settings('devices')}>Open Devices</button>}
     </Section>
     <Section title="Sign-in and usage">
-      <p className="g-line"><b>{loginLabel(w.login)}</b>{login && <small>Reference {login.slice(0, 6)}</small>}</p>
+      <p className="g-line"><b>{loginLabel(w.login)}</b></p>
       {(changed || w.accountChanged) && <p className="g-note">{changed ? 'The sign-in changed. Reopen this profile.' :
         'The previous account is unavailable. Check the new sign-in before saving.'}</p>}
+      <details className="g-detail"><summary>Nickname and shared limits</summary>
       <label>Account name<input value={account} onChange={e => setAccount(e.target.value)} maxLength={60} placeholder="Work Claude" /></label>
       {login ? <>
         <label>Shares usage with<select value={pool} onChange={e => setPool(e.target.value)}>
@@ -185,9 +206,12 @@ export function WorkerForm({ worker: w }: { worker: GeniWorker }) {
         </select></label>
         <small>Only link profiles billed to the same plan. Names never combine limits.</small>
       </> : <small>Sign in on this computer or update the agent. Scheduling and automatic checks need an identifiable sign-in.</small>}
+      </details>
     </Section>
+    <details className="g-detail"><summary>Match a project across devices</summary>
     <label>Shared project label<input value={project} onChange={e => setProject(e.target.value)} maxLength={80} disabled={disabled} placeholder="Optional" /></label>
     <small>Match this label across devices only if both folders contain the same project.</small>
+    </details>
     <Toggle title="Allow automatic selection" detail="Include this worker when I delegate a release check." checked={auto && !disabled && !!login}
       disabled={disabled || mailbox || !login} onChange={setAuto} />
     <Toggle title="Company inbox" detail="Reserve this worker for inbox reviews. It must already have access to your work mailbox."

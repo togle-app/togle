@@ -221,12 +221,19 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     return () => onName('Geni');
   }, [onName, name]);
   const [pausing, pause] = useState(false);
-  const working = !!now?.active.length;
-  const activity = home && view?.enabled && now && <Pressable accessibilityRole="button" accessibilityLabel="Activity"
-    accessibilityHint={now.status} onPress={() => client.push({page: 'activity'})}
-    style={[styles.now, !working && styles.activity, {borderColor: colors.line}]}>
-    <Text style={[s.label, {color:colors.muted}]}>Activity</Text>
-    <Text style={[s.meta, s.grow, styles.status]} accessibilityLiveRegion="polite" numberOfLines={2}>{now.status}</Text>
+  const working = status === 'online' && (!!now?.active.length || !!state.pending);
+  const activity = (home || working && page.page !== 'activity') && view?.enabled && now &&
+    <Pressable accessibilityRole="button" accessibilityLabel="Activity"
+    accessibilityHint={now.headline + '. ' + now.caption} onPress={() => client.push({page: 'activity'})}
+    style={[styles.now, {borderColor: colors.line}]}>
+    {working ? <ActivityIndicator color={colors.accent} size="small" /> : status === 'paused'
+      ? <Icon name="geniPause" color={colors.accent} size={16} />
+      : <View style={[styles.dot, {backgroundColor: status === 'online' ? colors.good : colors.muted}]} />}
+    <View style={g.leading} accessibilityLiveRegion="polite">
+      <Text style={s.label} numberOfLines={1}>{state.pending && !now.active.length ? 'Waiting for a response…' : now.headline}</Text>
+      <Text style={s.meta} numberOfLines={2}>{state.pending && !now.active.length ? now.context : now.caption}</Text>
+    </View>
+    <Text style={s.meta}>Activity</Text>
     <Icon name="right" size={12} color={colors.muted} />
   </Pressable>;
 
@@ -264,13 +271,13 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   const sentHere = useRef(false);
   useEffect(() => {
     if (state.pending) sentHere.current = true;
-    if (!active || !home || !sentHere.current) return;
+    if (!active || !home || (!sentHere.current && !(view?.paused && last))) return;
     const timer = setTimeout(() => {
       scroll.current?.scrollToEnd({animated: false});
       if (!state.pending) sentHere.current = false;
     }, 60);
     return () => clearTimeout(timer);
-  }, [active, home, last, state.pending]);
+  }, [active, home, last, state.pending, view?.paused]);
 
   function open(row: GeniSession) {
     const source = devices.find(d => d.device === (row.device === GENI_LOCAL ? device : row.device));
@@ -283,6 +290,19 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     seek({row, source: source.device, page});
     client.tell('Looking for this session…');
   }
+  useEffect(() => {
+    if (!active) return;
+    return client.connectNavigation((place, id) => {
+      if (place === 'agents') agents();
+      if (place === 'todo') todo();
+      if (place === 'meetings') client.mode('meeting');
+      if (place === 'accounts') client.push({page:'workers'});
+      if (place === 'session') {
+        const row = view?.sessions.find(item => item.id === id);
+        if (row) open(row);
+      }
+    });
+  });
   const origin = seeking && devices.find(d => d.device === seeking.source);
   const requested = useRef<{search: typeof seeking; count: number} | undefined>(undefined);
   useEffect(() => {
@@ -340,16 +360,18 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
                 <Icon name="down" color={colors.muted} size={12} />
               </Pressable> :
               <Text style={[s.h2, styles.headline]} accessibilityRole="header" numberOfLines={1}>Ask {name}{current ? ' · ' + current.name : ''}</Text>}
-            <Pressable style={styles.name} accessibilityRole="button" accessibilityLabel={'Choose desktop, ' + host.name} accessibilityHint={now?.model} onPress={choose}>
-              <View style={styles.context}>
-                <View style={styles.name}>
-                  <View style={[styles.dot, {backgroundColor: status === 'offline' ? colors.muted : colors.good}]} />
+            <View style={styles.context}>
+                <Pressable style={styles.name} accessibilityRole="button" accessibilityLabel={'Choose desktop, ' + host.name} onPress={choose}>
+                  <View style={[styles.dot, {backgroundColor: status === 'online' ? colors.good : colors.muted}]} />
                   <Text style={[s.small, styles.short]} numberOfLines={1}>{host.name}</Text>
                   <Icon name="down" color={colors.muted} size={12} />
-                </View>
-                {now && <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>}
-              </View>
-            </Pressable>
+                </Pressable>
+                {now && (status === 'online' && view?.connection.chatModel !== undefined ?
+                  <Pressable style={styles.name} accessibilityRole="button" accessibilityLabel="Choose chat model" hitSlop={6} onPress={() => client.show('models')}>
+                    <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>
+                    <Icon name="down" color={colors.muted} size={12} />
+                  </Pressable> : <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>)}
+            </View>
           </View>
           {!!view?.enabled && !state.offline && <Pressable accessibilityRole="button" accessibilityLabel={(view?.paused ? 'Resume ' : 'Pause ') + name}
             style={[styles.pause, view.paused && {backgroundColor:colors.tint}]} onPress={togglePause} disabled={pausing}>
@@ -358,8 +380,8 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
           </Pressable>}
           <Glyph icon="wrench" label="Geni settings" active={settings} disabled={!view} onPress={client.settings} />
         </View>
-        {working && activity}
-        {status === 'online' && <SwitchBar value={mode} options={[['agents', 'Manage agents', 'geniList'], ['meeting', 'Meeting help', 'geniWave']]} onSelect={client.mode} />}
+        {status !== 'offline' && <SwitchBar value={mode} options={[['agents', 'Manage agents', 'geniList'], ['meeting', 'Meeting help', 'geniWave']]} onSelect={client.mode} />}
+        {activity}
       </View>
       {!!(error || notice) && (
         <Pressable onPress={() => client.tell()} accessibilityRole="button" accessibilityHint="Dismiss">
@@ -380,16 +402,15 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
               </Pressable>}
               {home ? (
                 status === 'paused' ? (
-                  <View style={styles.paused}>
-                    <View style={[styles.pauseMark, {backgroundColor:colors.tint}]}>
-                      <Icon name="geniPause" color={colors.accent} size={25} />
-                    </View>
-                    <Text style={[s.h2, styles.center]}>{name} is paused</Text>
-                    <Text style={[s.secondary, styles.center]}>Your agents keep working. {name} won’t send messages or act on updates until you resume.</Text>
-                    {view.schedules.some(job => !job.finished && !job.paused) &&
-                      <Text style={[s.secondary, styles.center]}>Scheduled calls are skipped while paused. They won’t run late.</Text>}
-                    <Text style={[s.secondary, styles.center]}>Both modes are paused on {host.name}. Desktop notes and recording can continue.</Text>
-                  </View>
+                  <>
+                    {mode === 'agents' && view.goal && <Text style={s.secondary}>Goal on hold · {view.goal.title}</Text>}
+                    <View style={g.row}><Text style={[s.title, s.grow]}>Chat history</Text><Text style={s.meta}>Read only</Text></View>
+                    {mode === 'meeting' && (event
+                      ? <Text style={s.title}>{view.events.find(e => e.id === event)?.title}</Text>
+                      : view.events.filter(e => e.hasChat).map(e => <Item key={e.id} icon="calendar" title={e.title} onPress={() => client.meeting(e.id)} />))}
+                    {!state.messages.length && <Text style={s.secondary}>No saved messages in this conversation.</Text>}
+                    <Chat />
+                  </>
                 ) : status === 'offline' ? (
                   <View style={[styles.setup, {backgroundColor:colors.bg}]}>
                     <GeniMark status="offline" />
@@ -401,7 +422,6 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
                   <>
                     {mode === 'agents' ? <AgentHome /> : <MeetingHome />}
                     <Chat />
-                    {mode === 'agents' && !working && activity}
                   </>
                 )
               ) : (
@@ -427,17 +447,12 @@ const styles = StyleSheet.create({
   page: { paddingTop: 12, paddingBottom: 16, gap: 11 },
   home: { paddingTop: 1 },
   setup: { alignItems: 'flex-start', gap: 10, padding: 18, borderRadius: 12 },
-  paused: { alignItems: 'center', gap: 10, paddingTop: '9%', paddingHorizontal: '5%' },
-  pauseMark: { width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
-  center: { textAlign: 'center', maxWidth: 280 },
   headline: { fontSize: 24, lineHeight: 29 },
   context: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1, alignItems: 'center', columnGap: 7, rowGap: 1 },
   model: { maxWidth: '100%' },
   head: { gap: 14, paddingTop: 14, paddingBottom: 6 },
   dot: { height: 7, width: 7, borderRadius: 4, marginRight: 2 },
-  now: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 42 },
-  activity: { borderTopWidth: 1, marginTop: 6, paddingTop: 7 },
-  status: { textAlign: 'right' },
+  now: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 46, marginTop: -4, paddingBottom: 9, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, alignSelf: 'flex-start' },
   pause: { minHeight: 40, minWidth: 44, borderRadius: 10, justifyContent: 'center', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8 },
   title: { flexDirection: 'row', gap: 5, alignItems: 'center' },

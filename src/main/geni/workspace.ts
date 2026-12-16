@@ -353,7 +353,8 @@ export class GeniWorkspace {
     return { ...policy, folder, root: digest(localFolder(folder)) }
   }
 
-  async start(worker: GeniWorker, title: string, text: string, id: string, check: Check, assistant?: string): Promise<string> {
+  async start(worker: GeniWorker, title: string, text: string, id: string, check: Check, assistant?: string,
+    linkTodoAfterStart = false): Promise<string> {
     if (!this.mayUse(worker.id, worker.login?.tag)) return stale()
     if (worker.accountChanged) throw new Error(changedLogin)
     if ((worker.mailbox || worker.auto) && (!worker.login?.tag || !worker.confirmed)) throw new Error(unknownLogin)
@@ -363,7 +364,8 @@ export class GeniWorkspace {
       const folder = await realpath(worker.folder)
       if (digest(localFolder(folder)) !== worker.root) return stale()
       check()
-      const task = await this.hub.start({ runner: worker.runner, folder, title, prompt, asks: true, expectedLogin: worker.login?.tag }, check)
+      const task = await this.hub.start({ runner: worker.runner, folder, title, prompt, asks: true,
+        expectedLogin: worker.login?.tag, linkTodoAfterStart: linkTodoAfterStart || undefined }, check)
       return task.key
     }
     const network = this.network()

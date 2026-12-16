@@ -62,7 +62,7 @@ export function SessionPicker({ view, value, onChange, sessions = view.sessions,
   const [filter, setFilter] = useState(search)
   const [max, setMax] = useState(24)
   const sorted = sessions.filter(s => matchesSession(s, filter))
-  const available = value.filter(id => view.sessions.some(s => s.id === id))
+  const available = value.filter(id => sessions.some(s => s.id === id))
   const groups = new Map<string, GeniSession[]>()
   for (const s of sorted) {
     const key = s.device + '/' + s.runner

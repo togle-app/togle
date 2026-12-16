@@ -193,7 +193,7 @@ export interface TogleApi {
   /** The ways to sign in to an agent that would not start a task until the person does, as it offered them (none when it did not ask). */
   agentSignInChoices(runner: string): Promise<SignInChoice[]>
   /** Signs in to an agent one of those ways: the agent does it itself, in its own page, and this answers when the person is done there. */
-  signInAgent(runner: string, method: string): Promise<void>
+  signInAgent(runner: string, method: string | { profile: 'add' | 'resume' }): Promise<void | string>
   /**
    * Changes the command of an agent that was added, and nothing else (its name and how it runs stay). Its tasks that run stop.
    * Answers with every agent as it is now.

@@ -49,7 +49,7 @@ function Settings() {
           onPress={() => client.push({page: 'memory'})} />}
         <Item title="My skills" divider icon="slash" detail="Save and edit shortcuts" onPress={() => client.push({page: 'skills'})} />
         <Item title="Usage & reserve" icon="usage" divider detail={'Keep ' + view.reserve + '% available'} onPress={() => client.push({page: 'usage'})} />
-        <Item title="Workers" icon="agents" divider detail="Projects, accounts and work inbox" disabled={view.paused}
+        <Item title="Agent accounts" icon="agents" divider detail="Sign-ins across linked devices" disabled={view.paused}
           onPress={() => client.push({page: 'workers'})} />
         <Item title="Calendars" icon="calendar" divider detail="Google and Outlook" onPress={() => client.push({page: 'calendars'})} />
       </Card>

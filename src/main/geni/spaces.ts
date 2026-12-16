@@ -353,7 +353,7 @@ export class GeniSpaces {
       const v = result.data
       if (runtime.locked() && runtime.host.available) {
         Object.assign(v, { enabled: true, paused: false, pausedAt: undefined, catchUp: undefined, reused: 0, historyVersion: undefined, activity: [], insights: [], workers: [], sessions: [], schedules: [],
-          calendars: [], todos: [], events: [], skills: [], runs: [], memory: undefined, phones: [], note: offlineMessage })
+          calendars: [], todos: [], events: [], skills: [], runs: [], goal: undefined, checks: undefined, memory: undefined, phones: [], note: offlineMessage })
       }
       await this.decorate(runtime, v, phone)
     }

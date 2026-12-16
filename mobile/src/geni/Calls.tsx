@@ -1,5 +1,6 @@
 import { assistantName } from '../../../src/shared/geni-presence';
 import { Routine } from './Memory';
+import { accountGroups } from '../../../src/shared/geni-accounts';
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
@@ -91,11 +92,21 @@ function Workers({ id }: {id?: string}) {
   const { view, client } = useGeni();
   const { s } = useTheme();
   const workers = view.workers.filter(row => !id || row.id === id);
+  if (!id) return <>
+    <Text style={s.h2}>Agent accounts</Text>
+    <Text style={s.secondary}>Verified sign-ins are grouped across devices. Add another account on {view.host}.</Text>
+    {!workers.length && <Text style={s.secondary}>No agents available.</Text>}
+    {accountGroups(view).map(group => <Card key={group[0].row.id}>
+      {group.length > 1 && <Text style={s.title}>Same sign-in · {group.length} profiles</Text>}
+      {group.map(({row, name, status}, i) => <Item key={row.id} divider={i > 0} title={name}
+        detail={row.host + ' · ' + status} onPress={() => client.push({page:'worker', id:row.id})} />)}
+    </Card>)}
+  </>;
   return <>
-    <Text style={s.h2}>{id ? 'Agent details' : 'Workers'}</Text>
+    <Text style={s.h2}>Agent details</Text>
     <Tip>Choose folders, shared accounts and company inbox access in Geni settings on {view.host}.</Tip>
     {!workers.length && <Text style={s.secondary}>No matching workers.</Text>}
-    {workers.map(worker => id ? <Card key={worker.id}>
+    {workers.map(worker => <Card key={worker.id}>
       <Text style={s.title}>{geniWorkerName(worker)}</Text>
       <Text style={s.secondary} selectable>{worker.folder || 'No working folder'}</Text>
       <Text style={s.secondary}>{worker.account || 'Separate account'} · {worker.mailbox ? 'Company inbox' : worker.auto ? 'Automatic selection allowed' : 'Manual selection only'}</Text>
@@ -104,7 +115,7 @@ function Workers({ id }: {id?: string}) {
       {worker.measuredAt && <Text style={s.meta}>Read {geniDate(worker.measuredAt)}</Text>}
       {worker.start && worker.online && <Button title={worker.mailbox ? 'Review inbox check' : 'Start task'} primary onPress={() =>
         client.push({page: 'delegate', call: {...suggestedCall(worker.mailbox ? 'inbox' : 'custom', view), target: id}})} />}
-    </Card> : <WorkerRow key={worker.id} worker={worker} />)}
+    </Card>)}
   </>;
 }
 

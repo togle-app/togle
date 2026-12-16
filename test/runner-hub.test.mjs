@@ -1898,6 +1898,33 @@ test('agents the person adds are checked, saved, worked with, and removed', asyn
   }
 })
 
+test('ordinary agent sign-in adds isolated accounts without routing through Geni or accepting a renderer path', async () => {
+  const handlers = new Map(), opened = []
+  const profiles = {
+    list: [{agent:'codex', name:'Account 2', id:'codex-p-' + 'a'.repeat(20)}],
+    register: () => {},
+    add: async (agent, name, path) => {
+      assert.equal(path, undefined)
+      return {agent, name, id:agent + '-p-' + 'b'.repeat(20)}
+    }
+  }
+  const hub = T.registerRunners({
+    handle: (channel, listener) => handlers.set(channel, listener),
+    send: () => {}, titles: memoryTitles(), pickFolder: async () => null, version: '9.9.9',
+    profiles, loginProfile: async profile => {opened.push(profile)},
+    backends: [new FakeBackend('claude'), new FakeBackend('codex'), new FakeBackend('other')]
+  })
+  try {
+    const signIn = handlers.get('runners:sign-in')
+    await assert.rejects(signIn('other', {profile:'add'}))
+    await assert.rejects(signIn('codex', {profile:'resume'}))
+    await signIn('claude',{profile:'add'})
+    const id = await signIn('codex',{profile:'add', directory:'ignored'})
+    assert.equal(id, opened[1].id)
+    assert.deepEqual(opened.map(row => row.name), ['Account 2','Account 3'])
+  } finally { await hub.dispose() }
+})
+
 test('an agent that wants the person signed in first: the handlers give the ways it offered and sign in the way that is picked', async () => {
   const handlers = new Map()
   class Asking extends FakeBackend {

@@ -43,6 +43,370 @@ async function setup(t, extra = {}) {
     query, snapshot, change, ask, prepare, advance: m => { now += m } }
 }
 
+test('a chat model belongs to the account and host, keeps quick routing and is selected from the provider', async t => {
+  const { ai, snapshot, change, ask, grant, query, requests } = await setup(t)
+  ai.connection.model = 'base'
+  ai.provider.listModels = async () => [{id:'fast',label:'Fast'}, {id:'fast'}, {id:'text-embedding-3'}]
+  await grant()
+  const {epoch} = await snapshot('phone')
+  const options = await query({op:'models', epoch}, 'phone')
+  assert.deepEqual(options, [{id:'fast', label:'Fast', tools:true}])
+  assert.equal(T.isGeniResponse({op:'models', data:options}), true)
+  const pick = {op:'model', model:'fast', previous:null}
+  await assert.rejects(change({...pick, model:'unknown'}))
+  await change(pick, 'phone')
+  const { connection } = await snapshot()
+  assert.equal(connection.model, 'fast')
+  assert.equal(connection.routes.quick.model, 'base')
+  await assert.rejects(change(pick), /changed/)
+  await ask({text:'Plan the next release'})
+  assert.equal(requests.at(-1).model, 'fast')
+  assert.equal(requests.at(-1).fixedModel, true)
+  ai.identity = 'other'
+  assert.equal((await snapshot()).connection.model, 'base')
+  ai.identity = 'one'
+  assert.equal((await snapshot()).connection.model, 'fast')
+  await change({op:'model', previous:'fast', model:null})
+  assert.equal((await snapshot()).connection.model, 'base')
+})
+
+test('only the foreground device follows an explicit view request once, using an unambiguous session', async t => {
+  const { host, grant, sessions, ai, requests } = await setup(t)
+  await grant()
+  const navigation = []
+  const client = new T.GeniClient(q => host.query(q, 'phone'))
+  await client.refresh()
+  client.connectNavigation((...route) => navigation.push(route))
+  await client.ask('Show my To-do list')
+  await client.ask('Open Export')
+  await client.loadHistory()
+  assert.deepEqual(navigation, [['todo'], ['session','one']])
+  sessions[1].title = 'Export'
+  await client.ask('Open Export')
+  assert.equal(navigation.length, 2)
+  assert.equal(requests.length, 0)
+  ai.provider.stream = async (input, options) => {
+    const link = input.tools.find(t => t.name === 'togle_show')
+    assert.match(await link.run({screen:'invalid'}), /available screen/)
+    await link.run({screen:'todo'})
+    options.onDelta('Check the list')
+  }
+  const answer = await client.ask('How should we prioritize this week?')
+  assert.equal(answer.place, 'todo')
+  assert.equal(T.isGeniResponse({op:'ask',data:{...answer,place:'invalid'}}), false)
+  assert.equal(navigation.length, 2)
+})
+
+async function todoFixture(t) {
+  const rows = ['Check the release build','Draft the changelog','Do this manually'].map((text,line) => ({text,line,done:false}))
+  const starts = []
+  let now = 1800000000000
+  const context = await setup(t, {now:() => now, currentCall: () => undefined,
+    todo:{list:async () => structuredClone(rows), link:async (item,task,unassigned) => {
+      assert.equal(unassigned,true)
+      assert.equal(rows[item.line].task,undefined)
+      rows[item.line].task = task
+      return rows
+    }}})
+  const { workspace, sessions } = context
+  const worker = {id:'local/codex', device:'local', name:'Codex', runner:'codex', host:'Desktop', folder:'C:\\repo',
+    scope:key(), confirmed:true, busy:0, windows:[{label:'Day',usedPercent:12}], login:{state:'verified',tag:key()},
+    online:true, start:true, auto:true, mailbox:false}
+  workspace.workers = async () => [{...worker, measuredAt:now}]
+  workspace.start = async (_,title,text,id,guard,assistant,linkTodoAfterStart) => {
+    guard()
+    assert.equal(linkTodoAfterStart, true, 'the normal start callback must not create another item')
+    starts.push(text)
+    const session = workspaceSession('linked-' + starts.length, title, 'Codex')
+    sessions.push({...session,at:now})
+    return session.id
+  }
+  const approve = {op:'todo-checks', version:0,frequency:'hourly',
+    batch:{worker:worker.id, scope:worker.scope, items:rows.slice(0,2).map(({text,line}) => ({text,line}))}}
+  return {...context, rows, starts, worker, approve, hour:async () => { now += 3600000; await context.host.tick() }}
+}
+
+test('one reviewed batch advances existing To-do items only after results, with no scheduled chat request', async t => {
+  const { hour, starts, sessions, rows, change, snapshot, approve, requests } = await todoFixture(t)
+  await change(approve)
+  assert.equal(rows[0].task,'linked-1')
+  assert.deepEqual((await snapshot()).checks.queued,[1])
+  const waiting = await snapshot()
+  assert.match(T.geniPresence.assistantStatus({...waiting, runs:[]}).headline, /1 to-do queued/)
+  await assert.rejects(change(approve))
+  await hour()
+  assert.equal(starts.length,1)
+  sessions.at(-1).state = 'idle'
+  await change({op:'pause', paused:true})
+  await hour()
+  assert.equal(starts.length,1)
+  await change({op:'pause', paused:false})
+  // Resume schedules a refresh immediately, even before the next interval.
+  await new Promise(resolve => setImmediate(resolve))
+  await hour()
+  assert.equal(starts.length,2,JSON.stringify((await snapshot()).checks))
+  assert.equal(rows[1].task,'linked-2')
+  assert.equal(rows[0].done,false)
+  await hour()
+  assert.equal(rows[2].task,undefined)
+  assert.equal(requests.length,0)
+})
+
+test('changed text, stale schedules, insufficient allowance or revoked phones cannot authorize a new start', async t => {
+  const { approve, hour, change, rows, worker, starts, grant, sessions, snapshot } = await todoFixture(t)
+  await grant()
+  await assert.rejects(change({...approve, version:9}), /changed/)
+  await assert.rejects(change({...approve, frequency:'off'}))
+  worker.windows[0].usedPercent = 99
+  await assert.rejects(change(approve))
+  worker.windows[0].usedPercent = 20
+  worker.confirmed = false
+  await assert.rejects(change(approve), /confirmed/)
+  worker.confirmed = true
+  await change(approve,'phone')
+  sessions.at(-1).state = 'idle'
+  await change({op:'allow-phone',id:'phone',allowed:false})
+  await hour()
+  assert.equal(starts.length,1)
+  const {checks} = await snapshot()
+  await change({op:'todo-checks',frequency:'daily',version:checks.version})
+  const daily = (await snapshot()).checks
+  assert.equal(daily.frequency,'daily')
+  assert.ok(daily.next > (await snapshot()).now + 22*3600000)
+  rows[1].text = 'Something else'
+  await assert.rejects(change({...approve, version:daily.version}))
+  assert.equal(starts.length,1)
+})
+
+test('a changed queued item drops the remaining authorization', async t => {
+  const { approve, hour, change, rows, starts, sessions, snapshot } = await todoFixture(t)
+  await change(approve)
+  sessions.at(-1).state = 'idle'
+  rows[1].text = 'A different task'
+  assert.deepEqual((await snapshot()).checks.queued,[], 'a replacement must never look approved')
+  await hour()
+  assert.deepEqual((await snapshot()).checks.queued,[])
+  assert.equal(starts.length,1)
+})
+
+test('an idle session without a final answer, a failed start or a new worker identity stops the queue', async t => {
+  for (const reason of ['no reply','failure','account']) {
+    const { approve, hour, change, worker, starts, sessions, snapshot, workspace } = await todoFixture(t)
+    await change(approve)
+    sessions.at(-1).state = reason === 'failure' ? 'failed' : 'idle'
+    if (reason === 'no reply') workspace.evidence = async () => ({kind:'user', text:'Original request'})
+    if (reason === 'account') worker.scope = key()
+    await hour()
+    assert.deepEqual((await snapshot()).checks.queued,[],reason)
+    assert.equal(starts.length,1,reason)
+  }
+})
+
+test('planning can distinguish linked and queued items without sending the list on every question', async t => {
+  const {approve, change, ask, ai} = await todoFixture(t)
+  await change(approve)
+  const received = []
+  ai.provider.stream = async (input, options) => {
+    received.push(input.user)
+    const find = name => input.tools.find(tool => tool.name === name)
+    if (!find('todo_list')) await find('geni_find').run({query:'todo.list'})
+    const rows = JSON.parse(await find('todo_list').run({}))
+    assert.match(rows[0].session, /^S[1-9]/)
+    assert.equal(rows[1].queued,true)
+    assert.equal(rows[2].session,undefined)
+    options.onDelta('Check the build before the next task.')
+  }
+  await ask({text:'What should I prioritize?'})
+  assert.match(received[0], /"queued":1/)
+  assert.doesNotMatch(received[0], /Do this manually/)
+})
+
+test('pause preserves account-bound agent and prep history without exposing proposals, reads or private calls', async t => {
+  const { snapshot, change, ask, prepare, grant, requests, reads, host, ai } = await setup(t)
+  await grant()
+  const { id } = await prepare()
+  ai.provider.stream = async (input, options) => {
+    requests.push(input)
+    await input.tools.find(t => t.name === 'session_send')?.run({ id: 'S1', text: 'Review the export' })
+    options.onDelta('Stored reply')
+  }
+  const reply = await ask({text:'Tell Codex to review the export'})
+  assert.equal(reply.proposals.length, 1)
+  await ask({text:'Prepare an agenda', event:id, mode:'meeting'})
+  await ask({text:'General meeting question', mode:'meeting'})
+  const totals = [requests.length, reads.length]
+  await change({op:'pause', paused:true})
+  const paused = await snapshot('phone')
+  assert.equal(paused.events[0].hasChat, true)
+  assert.equal(paused.sessions.length, 0)
+  const client = new T.GeniClient(q => host.query(q, 'phone'))
+  t.after(() => client.dispose())
+  await client.refresh()
+  await client.loadHistory()
+  assert.equal(client.get().messages[1].text, 'Stored reply')
+  assert.equal(client.get().messages[1].proposals, undefined)
+  assert.equal(await client.ask('do not send'), undefined)
+  client.mode('meeting')
+  await client.loadHistory()
+  assert.equal(client.get().messages[0].text, 'General meeting question')
+  client.meeting(id)
+  await client.loadHistory()
+  assert.equal(client.get().messages[0].text, 'Prepare an agenda')
+  assert.deepEqual([requests.length, reads.length], totals)
+  ai.identity = 'different account'
+  await client.refresh()
+  await client.loadHistory()
+  assert.equal(client.get().view.events[0].hasChat, false)
+  assert.deepEqual(client.get().messages, [])
+})
+
+test('one desktop action creates an isolated extra account and signs in with that profile only', async t => {
+  const list = [{ id:'codex-p-' + 'b'.repeat(20), name:'Account 2', agent:'codex', directory:'existing' }]
+  const launched = []
+  const { host, grant, snapshot } = await setup(t, {
+    profiles: { list, add: async (agent, name, directory) => {
+      assert.equal(directory, undefined)
+      const profile = {agent, name, id:agent + '-p-' + 'a'.repeat(20), directory:'generated'}
+      list.push(profile)
+      return profile
+    } },
+    signin: async profile => { launched.push(profile) }
+  })
+  await grant()
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  client.push({page:'profiles'})
+  await client.addAccount('codex')
+  assert.equal(client.get().error, undefined)
+  assert.equal(client.page.page, 'profiles')
+  assert.equal(list[1].name, 'Account 3')
+  assert.deepEqual(launched, [list[1]])
+  assert.equal(list[0].directory, 'existing')
+  assert.equal((await snapshot('phone')).profiles, undefined)
+})
+
+test('only verified matches from the same provider are grouped across devices', () => {
+  const tag = key()
+  const choice = (id, extras = {}) => ({id, name:'Personal', host:'Laptop', status:'verified', login:tag, ...extras})
+  const choices = [choice('local/claude'),choice('phone/claude-p-' + 'a'.repeat(20)),choice('local/codex'),
+    choice('desk/claude',{status:'observed'}),choice('pc/claude',{mismatch:true}),choice('home/claude',{login:key()})]
+  const groups = T.accountGroups({workers:[],setup:{choices}})
+  assert.deepEqual(groups.map(g => g.map(item => item.row.id)), [
+    [choices[0].id,choices[1].id], ['local/codex'], ['desk/claude'], ['pc/claude'], ['home/claude']])
+  assert.equal(groups[3][0].changed, true)
+})
+
+test('changing the goal on a phone discards an in-flight desktop plan', async t => {
+  const { sessions, ai, grant, change, ask, snapshot } = await setup(t)
+  await grant()
+  const sources = [T.geniTypes.geniTarget(sessions[0])]
+  const { id } = await change({op:'goal',title:'Launch Acme',sources})
+  ai.provider.stream = async (_input, options) => {
+    await change({op:'goal',previous:id,title:'Fix the export',sources}, 'phone')
+    options.onDelta('Obsolete plan')
+  }
+  await assert.rejects(ask({intent:'goal',goalId:id,text:'Plan next steps'}), /goal changed/)
+  assert.equal((await snapshot()).goal.title, 'Fix the export')
+})
+
+test('goals follow the reviewed sessions, constrain AI evidence and only draft for idle agents', async t => {
+  const { sessions, ai, host, grant, snapshot, requests, reads, ask, changes, change } = await setup(t)
+  await grant()
+  sessions[1].state = 'idle'
+  sessions[1].status = 'Idle'
+  sessions.push({...workspaceSession('private','Other calendar','Claude'), device:'remote', project:'Separate'})
+  const view = await snapshot()
+  assert.equal(view.goal, null)
+  await ask({text:'Other calendar'})
+  const client = new T.GeniClient(q => host.query(q, 'phone'))
+  t.after(() => client.dispose())
+  await client.refresh()
+  await client.run('/goal Launch Acme')
+  assert.equal(client.page.page, 'goal')
+  assert.deepEqual(T.geniGoals.suggestedSessions(client.page.initial, sessions), ['one','two'])
+  await client.saveGoal(undefined, 'Launch Acme', ['one','two'])
+  const {goal} = await snapshot()
+  assert.equal(goal.title, 'Launch Acme')
+  assert.deepEqual((await snapshot('phone')).goal, goal)
+  assert.equal(requests.length, 1, 'following is local')
+  assert.deepEqual(T.geniObservation(await snapshot()).sessions.map(s => s.id).sort(), ['one','two'])
+  ai.provider.stream = async (input, options) => {
+    assert.deepEqual(input.tools.map(tool => tool.name), ['session_send'])
+    assert.match(input.user, /Launch Acme/)
+    assert.doesNotMatch(input.user, /Other calendar|Separate/)
+    assert.equal(input.history, undefined)
+    const send = input.tools[0]
+    for (const id of ['one','private']) assert.doesNotMatch(await send.run({id,text:'Change this'}), /Proposed/)
+    assert.match(await send.run({id:'two',text:'Check the pricing copy'}), /Proposed/)
+    assert.doesNotMatch(await send.run({id:'two',text:'Another task'}), /Proposed/)
+    const status = T.geniPresence.assistantStatus(await snapshot())
+    assert.equal(status.headline,'Planning next steps')
+    assert.equal(status.caption, '2 sessions · Desktop')
+    options.onDelta('Let the export finish. Check pricing in parallel.')
+  }
+  const plan = await client.planGoal(goal.id)
+  assert.equal(plan.goalId, goal.id)
+  assert.deepEqual(reads.sort(), ['one','two'])
+  assert.equal(changes.length, 0)
+  assert.equal(plan.proposals.length, 1)
+  const {decision} = plan.proposals[0]
+  assert.equal(decision.goalId, goal.id)
+  assert.equal(decision.id,'two')
+  const original = sessions[1].version
+  sessions[1].version = key()
+  sessions[1].state = 'working'
+  await assert.rejects(change({op:'session',decision}), /changed|working/)
+  assert.equal(changes.length, 0)
+  sessions[1].version = original
+  sessions[1].state = 'idle'
+  await change({op:'session',decision}, 'phone')
+  assert.equal(changes.length,1)
+  await assert.rejects(change({op:'goal', previous:key(), sources:[]}), /goal changed/)
+  await change({op:'goal',previous:goal.id, sources:[]})
+  await assert.rejects(change({op:'session',decision}), /goal changed/)
+  assert.equal(await client.planGoal(goal.id), undefined)
+  assert.match(client.get().error, /goal changed/)
+  assert.equal(changes.length, 1)
+  assert.equal((await snapshot()).goal,null)
+})
+
+test('a different account, changed worker, unavailable session or paused workspace cannot inherit a goal', async t => {
+  const { snapshot, change, ask, sessions, ai, grant, requests, workspace } = await setup(t)
+  await grant()
+  const worker = {device:'local', runner:'codex', id:'local/codex', name:'Codex', host:'Desktop', auto:false, online:true,
+    windows:[], busy:1, start:true, mailbox:false, login:{state:'verified',tag:key()}}
+  workspace.workers = async () => [worker]
+  const source = T.geniTypes.geniTarget(sessions[0])
+  const save = {op:'goal',title:'Launch Acme',sources:[source]}
+  await assert.rejects(change({...save,sources:[source,source]}))
+  await assert.rejects(change({...save,sources:[{...source,version:'old'}]}))
+  await assert.rejects(change({...save,title:' '}))
+  const {id} = await change(save)
+  const phone = await snapshot('phone')
+  assert.equal(T.isGeniResponse({op:'snapshot', data:phone}), true)
+  assert.equal(T.isGeniResponse({op:'snapshot', data:{...phone,goal:{...phone.goal,sources:[{}]}}}), false)
+  assert.doesNotMatch(JSON.stringify(phone.goal), new RegExp(worker.login.tag))
+  const first = worker.login.tag
+  worker.login.tag = key()
+  assert.deepEqual((await snapshot()).goal.sources, [])
+  assert.equal((await snapshot()).goal.missing,1)
+  await assert.rejects(ask({intent:'goal',goalId:id,text:'Plan next steps'}))
+  worker.login.tag = first
+  sessions[0].online = false
+  assert.deepEqual((await snapshot()).goal.sources, [])
+  sessions[0].online = true
+  ai.identity = 'different account'
+  assert.equal((await snapshot()).goal,null)
+  ai.identity = 'one'
+  await change({op:'pause',paused:true})
+  assert.deepEqual((await snapshot()).goal.sources, [])
+  await assert.rejects(change({op:'goal',previous:id,sources:[]}),/paused/)
+  await change({op:'pause',paused:false})
+  assert.deepEqual((await snapshot()).goal.sources, ['one'])
+  assert.equal(requests.length,0)
+})
+
 test('progress and custom skills are read-only and can narrow by agent', async t => {
   const { grant, snapshot, ask, change, requests, reads, changes } = await setup(t)
   await grant()
@@ -1004,6 +1368,7 @@ test('plain updates stay local, analytical and compound requests keep every inst
   }
   const scoped = await ask({ text: 'Get updates from Codex and tell me what to do next.' })
   assert.equal(scoped.work.kind, 'analysis')
+  assert.equal(scoped.work.scope, undefined)
   assert.equal(scoped.work.stage, undefined)
   assert.deepEqual(scoped.sources, ['one'])
   assert.deepEqual(reads, ['one','two','one'])

@@ -11,7 +11,7 @@ import { agentCatalog, fetchRegistry, rememberedWhere } from './agent-catalog'
 import { ClaudeBackend } from './claude'
 import { CodexBackend } from './codex'
 import { HermesBackend } from './hermes'
-import { profileAgent, isProfile, type AgentProfile } from '@shared/agent-account'
+import { nextAccountName, profileAgent, isProfile, type AgentProfile } from '@shared/agent-account'
 import { profiled, profileOutput, profileEnv } from './profiled'
 import type { RunnerProfiles } from './profiles'
 import { claudeHome } from './session-formats/claude'
@@ -43,6 +43,7 @@ export function addedBackend(agent: AddedAgent, version: string, told?: (chunk: 
 
 export interface RunnerDeps {
   profiles?: RunnerProfiles
+  loginProfile?: (profile: AgentProfile, complete: () => void) => Promise<void>
   /** Enable Codex's input tool for threads in the private phone smoke test. */
   pilotInputTool?: boolean
   /** `ipcMain.handle`, without the event the window's message came with. */
@@ -295,6 +296,23 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:sign-in-choices', (runner) => (typeof runner === 'string' ? hub.signInChoices(runner) : []))
   handle('runners:sign-in', async (runner, method) => {
     if (typeof runner !== 'string' || !hub.has(runner)) throw new Error('Pick an agent.')
+    // Only the local account picker can request a new, isolated configuration.
+    // An agent-provided sign-in method is always just a string.
+    if (method && typeof method === 'object' && 'profile' in method) {
+      const { profiles, loginProfile } = deps
+      if (!profiles || !loginProfile) throw new Error('Account settings are unavailable on this computer.')
+      const profile = method.profile === 'add' && (runner === 'claude' || runner === 'codex')
+        ? await profiles.add(runner, nextAccountName(profiles.list, runner))
+        : method.profile === 'resume' && profiles.list.find(p => p.id === runner)
+      if (!profile) throw new Error('Choose a Claude Code or Codex account.')
+      await loginProfile(profile, () => {
+        void hub.readAccount(profile.id, true).catch(() => {}).finally(() => {
+          deps.send('runners:changed', null)
+          deps.changed?.()
+        })
+      })
+      return profile.id
+    }
     if (typeof method !== 'string' || !method) throw new Error('Pick a way to sign in.')
     await hub.signIn(runner, method)
   })

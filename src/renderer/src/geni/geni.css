@@ -101,24 +101,40 @@
 .g-identity { display: grid; align-content: center; grid-template-columns: minmax(0, 1fr); }
 .g-identity .g-host { display: inline-block; vertical-align: bottom; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
 .g-identity > *, .g-now > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-panel .g-identity button.g-model { display: inline-flex; vertical-align: bottom; gap: 3px; padding: 0; max-width: 49%; color: var(--muted); font-size: inherit; line-height: inherit; min-height: 0; }
+.g-model span { overflow: hidden; text-overflow: ellipsis; }
+.g-next { display: grid; gap: 10px; padding: 14px; border-radius: 13px; border: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere; }
+.g-next .g-focus { padding: 0; border: none; }
+.g-next > button.link { justify-self: start; }
+.g-panel label.g-todo-pick { display: flex; flex-direction: row; align-items: center; gap: 10px; padding: 7px 0; font-size: 13px; overflow-wrap: anywhere; cursor: pointer; }
+.g-panel .g-todo-pick input { flex: none; width: 16px; height: 16px; accent-color: var(--togle); }
 .g-head button.g-pause { flex: none; font-size: 12px; padding: 4px 9px; gap: 6px; display: inline-flex; align-items: center; }
 .g-panel .g-head .g-pause[data-paused="true"] { background: var(--togle-soft); color: var(--togle); border-color: transparent; }
 .g-pause svg { stroke-width: 2.6; }
 .g-status-line, .g-space-line { display: flex; align-items: center; gap: 7px; margin: -4px 18px 8px; }
-.g-scroll > .g-status-line { margin: 15px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.g-panel .g-status-line { margin: 7px 18px 0; padding: 4px 0 10px; border-bottom: 1px solid var(--line); }
 .g-panel button.g-now {
   display: flex; align-items: center; flex: 1; min-width: 0; min-height: 24px;
   background: none; border: 0; font-size: 12px; line-height: 1.4; font-weight: 500;
   justify-content: flex-start; padding: 0; color: var(--muted);
 }
-.g-now b { font-weight: 600; }
-.g-now span { margin-left: auto; }
-.g-now svg { transform: rotate(-90deg); flex: none; }
+.g-now .g-grow { text-align: left; display: grid; padding: 0 5px; }
+.g-now b { color: var(--ink); font-size: 13px; }
+.g-now .g-grow > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-now .g-grow > small { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.g-now > svg { transform: rotate(-90deg); flex: none; }
+.g-now-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-inline: 3px; }
+.g-status-line[data-busy="true"] .g-now-dot { background: var(--togle); animation: g-now-pulse 1.4s ease-in-out infinite; }
+@keyframes g-now-pulse { 50% { box-shadow: 0 0 0 4px var(--togle-soft); } }
 .g-now:hover:not(:disabled) { color: var(--togle); }
 .g-panel .g-back { padding: 0; margin-bottom: 13px; }
 .g-assistant-form { display: grid; gap: 6px; }
 .g-panel .g-assistant-form input { flex: 1; min-width: 0; }
 .g-assistant-form button { flex: none; }
+.g-account { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.g-account + .g-account { padding-top: 9px; border-top: 1px solid var(--line); }
+.g-account .g-line small { text-align: right; }
+.g-account .g-actions:empty { display: none; }
 .g-model { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 12.5px; }
 .g-model small { flex: none; }
 .g-model span { text-align: right; overflow-wrap: anywhere; }
@@ -267,15 +283,15 @@ button.g-icon[aria-pressed="true"] { color: var(--togle); background: var(--togl
 .g-welcome { border: 0; align-items: center; padding: 26px 16px; text-align: center; text-wrap: pretty; }
 .g-welcome .g-mark { width: 42px; margin-bottom: 8px; }
 .g-welcome .primary { margin-top: 5px; }
-.g-welcome.g-paused { gap: 10px; padding: 9% 5% 0; text-wrap: wrap; }
-.g-panel .g-paused h3 { font-size: 20px; letter-spacing: -.03em; }
-.g-paused p { max-width: 32ch; font-size: 13px; }
-.g-pause-mark { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%;
-  margin-bottom: 4px; background: var(--togle-soft); color: var(--togle); }
+.g-pause-mark { display: grid; flex: none; place-items: center; width: 25px; height: 25px; border-radius: 50%;
+  background: var(--togle-soft); color: var(--togle); }
 .g-pause-mark svg { stroke-width: 3; }
-.g-paused-activity .g-status-line { margin: 6px 0; }
-.g-paused-activity button.g-now { justify-content: center; flex: none; margin: 0 auto; }
-.g-paused-activity .g-now span { display: none; }
+.g-goal-start { display: flex; align-items: center; gap: 9px; }
+.g-goal { border-left: 2px solid var(--togle); padding-left: 12px; display: grid; gap: 5px; overflow-wrap: anywhere; }
+.g-goal p { font-size: 13px; color: var(--muted); }
+.g-goal .g-actions { justify-content: space-between; }
+.g-goal-save { display: grid; gap: 9px; }
+.g-goal-save .g-line button { flex: 1; }
 .g-panel button.g-more { margin-top: -8px; min-height: 25px; background: none; border: 0; color: var(--muted); font-size: 12px; font-weight: 500; }
 .g-panel button.g-more:hover { color: var(--ink); }
 .g-links { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -570,6 +586,7 @@ button.g-send:disabled { opacity: .85; cursor: default; }
   .g-panel .g-composer { margin-bottom: 8px; padding-block: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .g-status-line[data-busy="true"] .g-now-dot { animation: none; }
   .g-mark > span, .g-mark > svg { animation: none !important; }
   .g-switch::after { transition: none; }
 }

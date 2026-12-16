@@ -8,6 +8,7 @@ import type { MeetingClip } from '@shared/geni-media'
 import { capacities, fromLocalFields, localFields, suggestedCall } from '@shared/geni-logic'
 import { asData, digest, type Check, type GeniWorkspace, type ThreadPage } from './workspace'
 import { sessionIndex, sessionList, type MoreSessions } from './session-list'
+import { canDraftForGoal } from '@shared/geni-goal'
 import { externalUrl } from '@shared/links'
 import { requireThat } from './validation'
 
@@ -269,7 +270,11 @@ async function read(name: GeniOperation, fields: GeniFields, ctx: ToolContext, p
         online: w.online, canStart: w.start, auto: w.auto && automatic, workInbox: w.mailbox, busy: w.busy, left, limited, metered }))
     case 'agent.usage': return findWorker(view, fields).usage
     case 'agent.limits': return findWorker(view, fields).windows
-    case 'todo.list': return view.todos.slice(0, 60).map(({ text, line, done }) => ({ id: String(line), text, done }))
+    case 'todo.list': return view.todos.slice(0, 60).map(({ text, line, done, task }) => {
+      const linked = task && ctx.allowed.find(s => s.id === task && !s.accountChanged)
+      return { id: String(line), text, done, queued: view.checks?.queued.includes(line) || undefined,
+        session: linked ? sessionIndex(ctx, linked).id : task ? 'unavailable' : undefined }
+    })
     case 'calendars.list': return view.calendars.map(({ id, connected, syncedAt }) => ({ id, connected, syncedAt }))
     case 'events.list': return view.events.filter(e => !fields.calendar || fields.calendar === e.calendar)
       .map(({ id, title, start, minutes, prepared, calendar }) => ({ id, title, start, minutes, calendar, prepared })).slice(0, 25)
@@ -326,7 +331,10 @@ function stage(name: GeniOperation, f: GeniFields, ctx: ToolContext): GeniPropos
       case 'session.send':
       case 'session.quote':
         requireThat(s.send, 'Open this session on its host to send a message.')
-        return { kind: 'session', decision: { ...target, action: 'send', text, quote: f.message ? String(f.message) : undefined } }
+        if (ctx.prompt.intent === 'goal') requireThat(canDraftForGoal(s) && text.trim() &&
+          !ctx.proposals.some(p => p.kind === 'session' && p.decision.id === s.id))
+        return { kind: 'session', decision: { ...target, action: 'send', text, quote: f.message ? String(f.message) : undefined,
+          ...(ctx.prompt.intent === 'goal' ? { goalId: ctx.prompt.goalId } : {}) } }
       case 'session.reply':
         requireThat(request?.canAnswer)
         return { kind: 'session', decision: { ...target, action: 'reply', request: request.id, text } }

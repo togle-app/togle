@@ -57,6 +57,27 @@ test('usage accounts share the tightest window and route around stale, exhausted
   assert.match(L.routeCall(v, { ...call, target: 'other', timing: 'once' }).reason, /recent/)
 })
 
+test('linking a reviewed local to-do uses one list item and does not change normal agent starts', async () => {
+  const list = new T.TodoFile(folder + '/reviewed.md')
+  const [ref] = await list.add('Check the release build')
+  let n = 0
+  const hub = {start: async (request, check) => {
+    check()
+    const key = 'codex:' + ++n
+    if (!request.linkTodoAfterStart) await list.putTask(key, request.title, request.todo)
+    return {key}
+  }}
+  const workspace = new T.GeniWorkspace(hub, () => undefined, () => ({}))
+  const local = {...example('local/codex',Date.now()), device:'local', runner:'codex', auto:false, folder}
+  const policy = await workspace.bindWorker({id:local.id, folder, auto:false, mailbox:false}, local)
+  local.root = policy.root
+  const key = await workspace.start(local, ref.text, ref.text, 'one', () => {}, 'Geni', true)
+  await list.link(ref, key, true)
+  assert.deepEqual(await list.list(), [{...ref, task:key}])
+  await workspace.start(local, 'Run tests', 'Run tests', 'two', () => {})
+  assert.equal((await list.list()).length,2)
+})
+
 test('scheduled calls re-evaluate actual capacity, consume exactly one occurrence and skip a paused weekday', async () => {
   const { view, jobs, store, calls, call, submit } = await context()
   await submit(call({ timing: 'weekdays', when: view.now + 60_000 }))

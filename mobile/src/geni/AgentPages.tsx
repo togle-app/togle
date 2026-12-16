@@ -1,19 +1,24 @@
 import { ASSISTANT_PURPOSE, ASSISTANT_ROLE, assistantName, assistantStatus, jobRoutes, latestWorkLabel, routeLabel, workAction, workModel } from '../../../src/shared/geni-presence';
 import { Routine } from './Memory';
+import { canDraftForGoal } from '../../../src/shared/geni-goal';
+import { nextCard } from '../../../src/shared/geni-card';
+import { Checks, Models } from './ChatActions';
+import { Goal, GoalEditor } from './Goal';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   GENI_SOURCE_LIMIT, geniDate, geniTarget, geniTaskName, type GeniDecision,
   type GeniEvidence, type GeniInsight, type GeniRequestItem, type GeniSession, type GeniTodo,
 } from '../../../src/shared/geni';
-import { agentScope, type GeniPage } from '../../../src/shared/geni-client';
-import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey, recentAgentWork } from '../../../src/shared/geni-logic';
+import { type GeniPage } from '../../../src/shared/geni-client';
+import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '../../../src/shared/geni-logic';
 import { commonReview, type GeniNative } from '../../../src/shared/geni-review';
 import { AgentMark, Icon } from '../icons';
 import { Button, useTheme } from '../ui';
 import { Card, Chip, Field, Glyph, Item, Links, Tip, useGeni, g } from './Common';
 
 const styles = StyleSheet.create({
+  inset: { gap: 7 },
   section: { borderTopWidth: 1, paddingTop: 13, gap: 7 },
   reportRow: { flexDirection: 'row', gap: 10, paddingVertical: 10 },
   reportHeading: { marginTop: 6 },
@@ -23,13 +28,10 @@ const styles = StyleSheet.create({
   link: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 40 },
   links: { justifyContent: 'space-between' },
   action: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  actions: { flexDirection: 'row', alignItems: 'stretch', gap: 6 },
-  shortcut: { flexGrow: 1, flexShrink: 1, borderRadius: 11, borderWidth: 1, paddingHorizontal: 4,
-    minHeight: 44, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 4 },
   center: { flexShrink: 1, textAlign: 'center' },
 });
 
-function Insight({ item }: { item: GeniInsight }) {
+function Insight({ item, inset }: { item: GeniInsight; inset?: boolean }) {
   const { s, colors } = useTheme();
   const { client, view, state, open } = useGeni();
   const { kind, sources } = item;
@@ -37,7 +39,7 @@ function Insight({ item }: { item: GeniInsight }) {
   const session = view.sessions.find(row => row.id === sources[0]);
   const label = insightAction(item, session);
   return (
-    <View style={[styles.section, {borderColor: colors.line}]}>
+    <View style={inset ? styles.inset : [styles.section, {borderColor: colors.line}]}>
       <View style={g.row}>
         <Text style={[s.title, s.grow]}>{item.title}</Text>
         <View style={styles.dismiss}>
@@ -66,67 +68,45 @@ function Insight({ item }: { item: GeniInsight }) {
 export function AgentHome() {
   const { client, view, state, open } = useGeni();
   const { s, colors } = useTheme();
-  const { working, waiting, devices } = agentScope(view);
-  const featured = view.insights.slice(0, 3);
-  const remaining = view.insights.length - featured.length;
-  const catchUp = view.catchUp;
-  const updates = catchUp && view.sessions.filter(row => row.at > catchUp.from && row.at <= catchUp.to);
-  const scheduled = view.schedules.filter(job => !job.finished && !job.paused).length;
-  const shortcuts = [
-    ['Delegate', 'plus', () => { client.run('/delegate'); }],
-    ['Agent calls', 'clock', () => client.push({page: 'calls'})],
-    ['Usage', 'geniUsage', () => client.push({page: 'usage'})],
-  ] as const;
-  return (
-    <>
-      <View style={g.tight}>
-        <View style={g.row}>
-          <Pressable style={[styles.action, s.grow]} accessibilityRole="button" accessibilityLabel="View sessions"
-            onPress={() => client.push({page: 'sessions'})}>
-            <Text style={s.meta}>{devices}{'\u00a0'}device{devices !== 1 && 's'} · {working}{'\u00a0'}working · {waiting}{'\u00a0'}waiting</Text>
-          </Pressable>
-          <Button title="Get updates" link disabled={!!state.pending || !view.sessions.length}
-            onPress={() => client.push({page:'updates'})} />
+  const { kind, focus, priority, recent, status, more, changed } = nextCard(view);
+  const next = focus.next;
+  const conversation = !!state.messages.length || !!state.pending;
+  if (conversation && (kind === 'empty' || kind === 'recent') && !changed?.length) return null;
+  return <>
+    {kind === 'goal' ? <Goal /> : <Card>
+      {kind === 'todo' && next ? <>
+        <Text style={s.meta}>{focus.summary} · {view.host}</Text>
+        <Text style={s.title}>{next.item.text}</Text>
+        {next.session && <Text style={s.secondary}>{next.session.agent} · {next.session.host} · {next.session.status}</Text>}
+        <View style={g.wrap}>
+          {next.session && <Chip label="Open session" onPress={() => open(next.session!)} />}
+          {next.rank === 1 && <Chip label="Review completion" onPress={() => client.review({kind: 'todo', change: {
+            action: 'done', done: true, ref: {line: next.item.line, text: next.item.text}}})} />}
+          <Chip label={next.rank === 2 ? 'Work through To-do' : 'To-do checks'} onPress={() => client.show('checks')} />
         </View>
-        <View style={styles.actions}>
-          {shortcuts.map(([label, icon, action]) => <Pressable key={label} onPress={action}
-            accessibilityRole="button" accessibilityLabel={label}
-            style={({pressed}) => [styles.shortcut, {borderColor: colors.line, backgroundColor: pressed ? colors.tint : colors.surface}]}>
-            <Icon name={icon} size={14} color={colors.muted} />
-            <Text style={[s.label, styles.center]}>{label}{label === 'Agent calls' && scheduled ? ' · ' + scheduled : ''}</Text>
-          </Pressable>)}
-        </View>
-      </View>
-      {!!updates?.length && <Card tint>
-        <View style={g.row}>
-          <Text style={[s.title, s.grow]}>Changed while paused</Text>
-          <Glyph label="Dismiss catch-up" icon="close" onPress={() => { client.change({ op: 'catch-up' }, undefined, true); }} />
-        </View>
-        <Links ids={updates.map(row => row.id)} />
-      </Card>}
-      {featured.map(item => <Insight key={item.id} item={item} />)}
-      {remaining > 0 && <Button title={remaining + ' more to review'} onPress={() => client.push({page: 'decisions'})} />}
-      {!featured.length && !state.messages.length && !state.pending && !updates?.length && (view.sessions.length
-        ? recentAgentWork(view.sessions).map(({session, status, detail}) =>
-          <View key={session.id} style={[styles.section, {borderColor: colors.line}]}>
-            <Text style={s.title}>{session.title}</Text>
-            <Text style={s.meta}>{status}</Text>
-            {!!detail && <Text style={[s.text, styles.detail]}>{detail}</Text>}
-            <Pressable style={styles.link} accessibilityRole="button" accessibilityLabel={'Open ' + session.title}
-              onPress={() => open(session)}>
-              <Text style={[s.label,{color:colors.accent}]}>Open session</Text>
-              <Icon name="geniExternal" size={14} color={colors.accent} />
-            </Pressable>
-          </View>)
-        : <View style={[styles.section, {borderColor:colors.line}]}>
-          <Text style={s.title}>No shared sessions yet</Text>
-          <Text style={s.secondary}>{view.workers.some(worker => worker.online && worker.start)
-            ? 'Choose Delegate to start a task. Progress and decisions will appear here.'
-            : 'Share an agent from your desktop to see its progress and decisions here.'}</Text>
-        </View>)}
-      <Routine />
-    </>
-  );
+      </> : kind === 'insight' ? <Insight item={priority} inset /> : kind === 'recent' ? <>
+        <Text style={s.title}>{recent.session.title}</Text>
+        <Text style={s.meta}>{recent.status}</Text>
+        {!!recent.detail && <Text style={s.text}>{recent.detail}</Text>}
+        <Pressable accessibilityRole="button" accessibilityLabel={'Open ' + recent.session.title} style={styles.link} onPress={() => open(recent.session)}>
+          <Text style={s.label}>Open session</Text><Icon name="geniExternal" size={14} color={colors.accent} />
+        </Pressable>
+      </> : <>
+        <Text style={s.title}>What should we work on?</Text>
+        <Text style={s.text}>Ask me to show a session, check usage or work through to-dos on {view.host}.</Text>
+        <View style={g.wrap}><Chip label="Open Agents" onPress={() => client.show('agents')} />
+          {view.checks && <Chip label="To-do checks" onPress={() => client.show('checks')} />}</View>
+      </>}
+    </Card>}
+    {more > 0 && <Button link title={'View all decisions · ' + view.insights.length} onPress={() => client.show('decisions')} />}
+    {!conversation && !!view.sessions.length && <View style={g.row}><Text style={[s.meta, s.grow]}>{status}</Text>
+      <Button title="Get updates" link onPress={() => client.show('updates')} /></View>}
+    {!!changed?.length && <View style={g.row}>
+      <Button link title={'Changed while paused · ' + changed.length}
+        onPress={() => client.push({page:'pick', action:'review', ids:changed.map(row => row.id)})} />
+      <Glyph label="Dismiss catch-up" icon="close" onPress={() => { client.change({ op: 'catch-up' }, undefined, true); }} />
+    </View>}
+  </>;
 }
 
 function LatestUpdates() {
@@ -163,19 +143,22 @@ function LatestUpdates() {
 function Activity() {
   const { s } = useTheme();
   const { view, client, open } = useGeni();
-  const {detail, active, latest, running, waiting, next, monitor} = assistantStatus(view);
+  const {detail, headline, active, latest, running, waiting, next, monitor} = assistantStatus(view);
   return (
     <>
       <Text style={s.h2}>{assistantName(view)} · {ASSISTANT_ROLE}</Text>
       <Text style={s.text}>{ASSISTANT_PURPOSE} You decide what I send or change.</Text>
       <Card>
         <Text style={s.section}>Right now</Text>
-        {!active.length && <Text style={s.title}>{detail}</Text>}
+        {view.checks && <Item title="To-do checks" icon="clock" detail={[view.checks.frequency, view.checks.note].filter(Boolean).join(' · ')}
+          onPress={() => client.show('checks')} />}
+        {!active.length && <><Text style={s.title}>{headline}</Text><Text style={s.secondary}>{detail}</Text></>}
+        {view.goal && <Text style={s.text}>Goal · {view.goal.title}</Text>}
         {active.map((work, i) => <Text key={i} style={s.text}>{workAction(work)} · {workModel(work)}</Text>)}
         {latest && <Text style={s.secondary}>{latestWorkLabel(latest)} · {workModel(latest)} · {geniDate(latest.ended, view.zone)}</Text>}
         <Item title={monitor} icon="sparkle" onPress={client.settings}
           detail={view.presence?.lastCheck ? 'Last AI check · ' + geniDate(view.presence.lastCheck, view.zone) : 'AI suggestions are managed on ' + view.host} />
-        {[...waiting, ...running].map(r => <Item key={r.id} title={r.title} detail={r.agent + ' · ' + r.host + ' · ' + r.status}
+        {!view.paused && [...waiting, ...running].map(r => <Item key={r.id} title={r.title} detail={r.agent + ' · ' + r.host + ' · ' + r.status}
           onPress={() => client.push({ page: 'report', id: r.id })} />)}
         {next && <Item title="Next agent call" detail={geniDate(next.due, view.zone)} icon="clock" onPress={() => client.push({page: 'calls'})} />}
       </Card>
@@ -339,6 +322,7 @@ function Decision({ decision: d, epoch }: { decision: GeniDecision; epoch: strin
   if (!session) return <Tip>This session is no longer shared.</Tip>;
   const keep = d.action === 'stop' && d.keep ? view.sessions.find(row => row.id === d.keep?.id) : undefined;
   const changed = session.version !== d.version || epoch !== view.epoch ||
+    (d.action === 'send' && !!d.goalId && (view.goal?.id !== d.goalId || !view.goal.sources.includes(session.id) || !canDraftForGoal(session))) ||
     (d.action === 'stop' && !!d.keep && d.keep.version !== keep?.version);
   const request = 'request' in d ? session.requests.find(q => q.id === d.request) : undefined;
   const title = d.action === 'send' ? 'Send message' : d.action === 'stop' ? 'Stop turn' :
@@ -453,10 +437,14 @@ export function AgentPage({page}: {page: GeniPage}) {
   const { view } = useGeni();
   const { s } = useTheme();
   switch (page.page) {
+    case 'goal': return <GoalEditor initial={page.initial} />;
+    case 'models': return <Models />;
+    case 'checks': return view.checks ? <Checks initial={page.frequency} /> : null;
     case 'updates': return <LatestUpdates />;
     case 'activity': return <Activity />;
     case 'decisions': return <>
       <Text style={s.h2}>To review</Text>
+      <Routine />
       {!view.insights.length && <Tip>Nothing needs your attention.</Tip>}
       {view.insights.map(item => <Insight key={item.id} item={item} />)}
     </>;

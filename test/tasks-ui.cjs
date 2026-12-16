@@ -901,8 +901,9 @@ async function checkTaskBoxWaits(T, agent) {
   await ui.wait("document.querySelectorAll('.pick-chip')[0].textContent==='Claude Code'")
   assert.equal(await ui.evaluate("document.querySelectorAll('.pick-chip')[1].textContent"), 'Pick a folder', 'the agents are there while the folders are still being asked for')
   await ui.click('.pick-chip', 'Agent')
-  await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===2")
-  assert.deepEqual(await menuLabels(ui), ['Claude Code', 'Codex'], 'the list of agents is full before the task list has answered')
+  await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===4")
+  assert.deepEqual(await menuLabels(ui), ['Claude Code', 'Codex', '+ Add Claude Code account', '+ Add Codex account'],
+    'the list of agents is full before the task list has answered')
   await ui.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
   await ui.wait("document.querySelectorAll('.pick-chip')[1].textContent==='api-server'")
   ui.window.destroy()
@@ -1079,14 +1080,57 @@ async function checkAccountTaskActions(T, agent) {
   ui.window.destroy()
 }
 
+async function checkTaskBoxAccounts(T, agent) {
+  const ui = await open(T, agent, 600, 'taskbox', { preferred: {website:'codex'} })
+  try {
+    const enter = "document.querySelector('.taskbox textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))"
+    await ui.wait("document.querySelectorAll('.pick-chip')[1]?.textContent==='api-server'")
+    await ui.fill('.taskbox textarea', 'Run the unit tests')
+    await ui.evaluate("window.togleUITest.slow('signInAgent', 650)")
+    await pickFrom(ui, 'Agent', '+ Add Codex account')
+    await ui.evaluate(enter)
+    await ui.wait("document.querySelector('.pick-chip').textContent.includes('Account 2')")
+    assert.deepEqual((await ui.calls('signInAgent')).map(c => c.args), [['codex',{profile:'add'}]])
+    assert.equal((await ui.calls('startRunnerTask')).length, 0, 'signing in preserves the draft without sending it')
+    await ui.click('.pick-chip', 'Agent')
+    await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===5")
+    await ui.capture('pick-account')
+    await ui.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+    await ui.evaluate("window.togleUITest.slow('runnerStatus', 650)")
+    await pickFrom(ui, 'Folder', 'website')
+    const held = await ui.evaluate("document.querySelector('.taskbox-field button.primary').disabled")
+    await ui.evaluate(enter)
+    await ui.wait("document.querySelector('.pick-chip').textContent==='Codex'")
+    assert.equal((await ui.calls('startRunnerTask')).length, 0, 'Enter waits for the saved account')
+    await pickFrom(ui, 'Folder', 'api-server')
+    await ui.wait("!document.querySelector('.taskbox-field button.primary').disabled")
+    assert.deepEqual({held, agent:(await texts(ui, '.pick-chip'))[0]},
+      {held:true, agent:'Codex · Account 2'}, 'a temporary folder switch keeps the draft bound to its chosen account')
+    await ui.evaluate("window.togleUITest.failNext('runnerStatus')")
+    await pickFrom(ui, 'Folder', 'notes')
+    await ui.wait("document.querySelector('.pick-chip').textContent==='Choose account'")
+    await ui.evaluate(enter)
+    assert.equal((await ui.calls('startRunnerTask')).length, 0, 'a failed lookup must not fall back to a different folder’s account')
+    await pickFrom(ui, 'Folder', 'api-server')
+    await ui.evaluate(enter)
+    await ui.wait("window.togleUITest.calls().some(c=>c.name==='startRunnerTask')")
+    const request = (await ui.calls('startRunnerTask'))[0].args[0]
+    assert.equal(request.prompt, 'Run the unit tests')
+    assert.equal(request.runner, 'codex-p-' + 'a'.repeat(20))
+    assert.equal(request.expectedLogin, 'b'.repeat(32))
+    assert.equal(request.rememberProfile, true)
+  } finally { ui.window.destroy() }
+}
+
 async function checkTaskBox(T, agent) {
   const ui = await open(T, agent, 600, 'taskbox')
   // As the design draws it: the agent and the folder as two chips, then the words with Start beside them.
   await ui.wait("document.querySelectorAll('.pick-chip').length===2 && document.querySelectorAll('.pick-chip')[1].textContent==='api-server'")
   assert.deepEqual(await texts(ui, '.pick-chip'), ['Claude Code', 'api-server'], 'the first agent, and the folder used last')
   await ui.click('.pick-chip', 'Agent')
-  await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===2")
-  assert.deepEqual(await menuLabels(ui), ['Claude Code', 'Codex'], 'only the agents that are installed')
+  await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===4")
+  assert.deepEqual(await menuLabels(ui), ['Claude Code', 'Codex', '+ Add Claude Code account', '+ Add Codex account'],
+    'only installed agents offer accounts')
   await ui.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
   await ui.click('.pick-chip', 'Folder')
   await ui.wait("document.querySelectorAll('.menu [role^=menuitem]').length===5")
@@ -1259,6 +1303,7 @@ async function checkAgentSettings(T, agent) {
   await ui.click('.shell-settings', 'Settings')
   // The agents Togle found, as the design's Settings lists them.
   await ui.wait("document.querySelectorAll('#settings-agents .agent-row').length===3")
+  assert.equal(await ui.evaluate("document.querySelectorAll('#settings-agents button[aria-label$=\" account\"]').length"), 2)
   assert.deepEqual(await texts(ui, '#settings-agents .agent-label'), ['Claude Code', 'Codex', 'Hermes'])
   assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('#settings-agents .agent-name .av')].map(av=>av.dataset.agent+':'+(av.querySelector('svg')?'mark':av.textContent))"), ['claude:mark', 'codex:mark', 'hermes:mark'], 'each agent with the mark its maker made, not a letter')
   assert.deepEqual(await texts(ui, '#settings-agents .add-row button'), ['Add another agent'])
@@ -6048,6 +6093,7 @@ app.whenReady().then(async () => {
     await go(checkTodo)
     await go(checkNoChanges)
     await go(checkTaskBoxWaits)
+    await go(checkTaskBoxAccounts)
     await go(checkRemoteAssignment)
     await go(checkRemoteStartRecovery)
     await go(checkRemoteFolderSetup)

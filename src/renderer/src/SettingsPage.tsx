@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SettingsPatch } from '@shared/api'
+import { loginLabel } from '@shared/agent-account'
 import { AgentUsage } from './AgentUsage'
 import type { AIProfile, ApiConnection, LocalModelId, LocalSpeechState, ModelOption, Settings, SttStatus, SubscriptionAccount } from '@shared/types'
 import { runsInTerminal, type AgentCatalog, type AgentChoice, type RunnerStatus } from '@shared/runner'
@@ -372,6 +373,7 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
   const [adding, setAdding] = useOneOpen()
   // The agent whose command is being edited, by its id.
   const [editing, setEditing] = useState('')
+  const [signing, setSigning] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
@@ -387,6 +389,25 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
   }
   const remove = (agent: RunnerStatus): Promise<void> => change(agent, () => api.removeCodingAgent(agent.runner))
   const restore = (agent: RunnerStatus): Promise<void> => change(agent, () => api.restoreCodingAgent(agent.runner))
+  const signIn = async (agent: RunnerStatus): Promise<void> => {
+    setSigning(agent.runner)
+    setError('')
+    try {
+      await api.signInAgent(agent.runner, { profile: agent.profile ? 'resume' : 'add' })
+    } catch (failure) { setError(errorText(failure)) }
+    finally {
+      await api.runnerStatus().then(take, () => {})
+      setSigning('')
+    }
+  }
+  useEffect(() => {
+    if (!found?.some(agent => agent.profile && !agent.login?.tag)) return
+    let current = true
+    const refresh = () => { void api.runnerStatus().then(list => { if (current) take(list) }, () => {}) }
+    const stop = api.onRunnersChanged(refresh)
+    window.addEventListener('focus', refresh)
+    return () => { current = false; stop(); window.removeEventListener('focus', refresh) }
+  }, [found])
   return (
     <Section id="settings-agents" title="Agents">
       {found === null ? <Row label={false} name="Looking…" /> : !found.length ? <Row label={false} name="No agent found" /> : found.map((agent) => (
@@ -398,7 +419,12 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
             </span>
           }>
             {agent.installed && !agent.removed && <AgentUsage runner={agent.runner} hideUnavailable />}
-            {(agent.removed || !agent.installed || !agent.added) && <span className="setting-value">{agent.removed ? 'Removed' : agent.installed ? 'Found' : 'Not found'}</span>}
+            {(agent.removed || !agent.installed || !agent.added) && <span className="setting-value">{agent.removed ? 'Removed' : !agent.installed ? 'Not found' : agent.profile ? loginLabel(agent.login) : 'Found'}</span>}
+            {agent.installed && !agent.removed && (agent.runner === 'claude' || agent.runner === 'codex' || (agent.profile && !agent.login?.tag)) &&
+              <button className="quiet-action" disabled={!!busy || !!signing} onClick={() => void signIn(agent)}
+                aria-label={agent.profile ? `Sign in to ${agent.name}` : `Add ${agent.name} account`}>
+                {signing === agent.runner ? 'Opening…' : agent.profile ? 'Sign in' : '+ Account'}
+              </button>}
             {/* Quiet, as the design draws the row (a name and how it stands): removing an agent is rare, and is not what the screen is about. */}
             {agent.removed
               ? <button className="quiet-action" aria-label={`Add back ${agent.name}`} disabled={!!busy} onClick={() => void restore(agent)}>{busy === agent.runner ? 'Adding…' : 'Add back'}</button>
@@ -421,8 +447,8 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
           )}
         </Fragment>
       ))}
-      <Row label={false} name="Multiple sign-ins">
-        <button className="small" onClick={() => window.dispatchEvent(new Event('togle:profiles'))}>Agent profiles</button>
+      <Row label={false} name="Across devices">
+        <button className="small" onClick={() => window.dispatchEvent(new Event('togle:profiles'))}>Agent accounts</button>
       </Row>
       {/* Where tasks open: a switch of two, the same one a task has on its own line, so that the two read as one thing.
           Terminal is the agent's own screen, Chat the conversation with a card for what it asks. */}

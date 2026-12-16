@@ -278,7 +278,7 @@ export function Links({ ids }: { ids: string[] }) {
   );
 }
 
-export function SourcePicker({ value, onChange }: { value: string[]; onChange(ids: string[]): void }) {
+export function SourcePicker({ value, onChange, sessions }: { value: string[]; onChange(ids: string[]): void; sessions?: GeniSession[] }) {
   const { s } = useTheme();
   const { view, client } = useGeni();
   const [search, setSearch] = useState('');
@@ -288,7 +288,8 @@ export function SourcePicker({ value, onChange }: { value: string[]; onChange(id
     if (next.length > GENI_SOURCE_LIMIT) client.error('Choose up to ' + GENI_SOURCE_LIMIT + ' sessions.');
     else { client.error(); onChange(next); }
   };
-  for (const row of view.sessions) {
+  const available = sessions ?? view.sessions;
+  for (const row of available) {
     if (!row.online && !value.includes(row.id)) continue;
     if (!matchesSession(row, search)) continue;
     const key = JSON.stringify([row.device, row.runner]);
@@ -301,21 +302,27 @@ export function SourcePicker({ value, onChange }: { value: string[]; onChange(id
         <Text style={[s.title, s.grow]}>{value.length} of {GENI_SOURCE_LIMIT} selected</Text>
         {!!value.length && <Chip label="Clear" onPress={() => onChange([])} />}
       </View>
-      {view.sessions.length > 5 && <Field label="Search sessions" value={search} onChangeText={setSearch} placeholder="Agent, project or device" />}
+      {available.length > 5 && <Field label="Search sessions" value={search} onChangeText={setSearch} placeholder="Agent, project or device" />}
       {!groups.size && <Text style={s.secondary}>{search ? 'No matching sessions.' : 'No shared sessions are online.'}</Text>}
       {[...groups].map(([key, rows]) => {
         const ids = rows.map(row => row.id);
+        if (rows.length === 1) {
+          const row = rows[0];
+          return <Item key={key} agent={row.agent} title={row.title}
+            detail={geniTaskName(row) + ' · ' + (row.online ? row.status : 'Offline')}
+            selected={value.includes(row.id)} onPress={() => update(ids)} />;
+        }
         return (
           <Card key={key}>
-            <Item agent={rows[0].agent} title={geniTaskName(rows[0])} detail={'Select all ' + rows.length + (rows.length === 1 ? ' session' : ' sessions')}
+            <Item agent={rows[0].agent} title={geniTaskName(rows[0])} detail={'Select all ' + rows.length + ' sessions'}
               selected={ids.every(id => value.includes(id))} onPress={() => update(ids)} />
             {rows.map(row => <Item key={row.id} divider title={row.title} detail={[row.project, row.online ? row.status : 'Offline'].filter(Boolean).join(' · ')}
               selected={value.includes(row.id)} onPress={() => update([row.id])} />)}
           </Card>
         );
       })}
-      {value.some(id => !view.sessions.some(row => row.id === id)) &&
-        <Chip label="Remove unavailable sessions" onPress={() => onChange(value.filter(id => view.sessions.some(row => row.id === id)))} />}
+      {value.some(id => !available.some(row => row.id === id)) &&
+        <Chip label="Remove unavailable sessions" onPress={() => onChange(value.filter(id => available.some(row => row.id === id)))} />}
     </View>
   );
 }

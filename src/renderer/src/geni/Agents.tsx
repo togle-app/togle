@@ -1,10 +1,12 @@
 import { ASSISTANT_PURPOSE, ASSISTANT_ROLE, assistantName, jobRoutes, latestWorkLabel, routeLabel, workAction, workModel } from '@shared/geni-presence'
 import { Routine } from './Memory'
+import { Goal } from './Goal'
+import { canDraftForGoal } from '@shared/geni-goal'
+import { nextCard } from '@shared/geni-card'
 import { useEffect, useState } from 'react'
 import { geniDate, geniTarget, geniTaskName, type GeniEvidence, type GeniInsight, type GeniProposal,
   type GeniRequestItem, type GeniSession } from '@shared/geni'
-import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey, recentAgentWork } from '@shared/geni-logic'
-import { agentScope } from '@shared/geni-client'
+import { agentReport, GENI_PROGRESS_LIMIT, beforeReleaseMeeting, insightAction, matchesSession, questionKey } from '@shared/geni-logic'
 import { AgentMark } from '../AgentMark'
 import { Icon, type IconName } from '../Icon'
 import { GeniSessionRow, Heading, Links, Row, Section, SessionPicker, Time, ToolButton } from './Common'
@@ -64,49 +66,40 @@ export function Insight({ item, full = false }: { item: GeniInsight; full?: bool
 export function AgentHome() {
   const { client, view, state, openTask } = useGeni()
   const v = view!
-  const { working, waiting, devices } = agentScope(v)
-  const featured = v.insights.slice(0, 3)
-  const remaining = v.insights.length - featured.length
-  const changes = v.catchUp && v.sessions.filter(s => s.at > v.catchUp!.from && s.at <= v.catchUp!.to)
-  const active = v.schedules.filter(j => !j.finished && !j.paused).length
-  const messages = state.messages.length > 0 || state.pending
+  const { kind, focus, recent, priority, more, status, changed } = nextCard(v)
+  const next = focus.next
+  const conversation = !!state.messages.length || !!state.pending
+  if (conversation && (kind === 'empty' || kind === 'recent') && !changed?.length) return null
   return <>
-    <div className="g-line g-summary">
-      <button className="g-scope" onClick={() => client.push({ page: 'sessions' })}>
-        {devices} device{devices !== 1 && 's'} · {working} working · {waiting} waiting
-      </button>
-      <button className="link" disabled={!v.sessions.length || !!state.pending} onClick={() => client.push({ page: 'updates' })}>Get updates</button>
-    </div>
-    <div className="g-actions g-quick">
-      <button onClick={() => void client.run('/delegate')}><Icon name="plus" />Delegate</button>
-      <button onClick={() => client.push({ page: 'calls' })}><Icon name="clock" />Agent calls{active ? ' · ' + active : ''}</button>
-      <button onClick={() => client.push({ page: 'usage' })}><Icon name="geniUsage" />Usage</button>
-    </div>
-    {!!changes?.length && <div className="g-note">
-      <div className="g-line"><b>Changed while paused</b>
-        <ToolButton title="Dismiss catch-up" icon="close" onClick={() => void client.change({ op: 'catch-up' }, undefined, true)} /></div>
-      <Links ids={changes.map(s => s.id)} />
+    <section className="g-next" aria-label="Next action">
+      {kind === 'goal' ? <Goal /> : kind === 'todo' && next ? <>
+        <small>{focus.summary} · {v.host}</small>
+        <b>{next.item.text}</b>
+        {next.session && <p>{next.session.agent} · {next.session.host} · {next.session.status}</p>}
+        <div className="g-actions">
+          {next.session && <button onClick={() => openTask(next.session!.id)}>Open session</button>}
+          {next.rank === 1 && <button onClick={() => client.review({ kind: 'todo', change: {
+            action: 'done', done: true, ref: { line: next.item.line, text: next.item.text } } })}>Review completion</button>}
+          <button onClick={() => client.show('checks')}>{next.rank === 2 ? 'Work through To-do' : 'To-do checks'}</button>
+        </div>
+      </> : kind === 'insight' ? <Insight item={priority} /> : kind === 'recent' ? <>
+        <b>{recent.session.title}</b><small>{recent.status}</small>
+        {recent.detail && <p>{recent.detail}</p>}
+        <button className="link" onClick={() => openTask(recent.session.id)}>Open session <Icon name="geniExternal" size={13} /></button>
+      </> : <>
+        <b>What should we work on?</b>
+        <p>Ask me to show a session, check usage or work through your to-dos.</p>
+        <div className="g-actions"><button onClick={() => client.show('todo')}>Open To-do</button>
+          <button onClick={() => client.show('agents')}>Open Agents</button></div>
+      </>}
+      {more > 0 && <button className="link" onClick={() => client.show('decisions')}>View all decisions · {v.insights.length}</button>}
+    </section>
+    {!conversation && !!v.sessions.length && <div className="g-line">
+      <small>{status}</small><button className="link" onClick={() => client.show('updates')}>Get updates</button>
     </div>}
-    {featured.map(item => <Insight key={item.id} item={item} />)}
-    {remaining > 0 && <button className="g-more" onClick={() => client.push({ page: 'decisions' })}>
-      {remaining} more to review <Icon name="chevron" size={12} /></button>}
-    {!featured.length && !messages && !changes?.length && (v.sessions.length
-      ? recentAgentWork(v.sessions).map(({ session, status, detail }) =>
-        <article key={session.id} className="g-focus">
-          <h3>{session.title}</h3>
-          <small>{status}</small>
-          {detail && <p>{detail}</p>}
-          <div className="g-actions">
-            <button className="link" onClick={() => openTask(session.id)}>Open session <Icon name="geniExternal" size={13} /></button>
-          </div>
-        </article>)
-      : <div className="g-intro">
-        <b>No shared sessions yet</b>
-        <p>{v.workers.some(worker => worker.online && worker.start)
-          ? 'Choose Delegate to start a task. Progress and decisions will appear here.'
-          : 'Connect an agent in Agents to see its progress and decisions here.'}</p>
-      </div>)}
-    <Routine />
+    {!!changed?.length && <div className="g-line">
+      <button className="link" onClick={() => client.push({ page: 'pick', action: 'review', ids: changed.map(s => s.id) })}>Changed while paused · {changed.length}</button>
+      <ToolButton title="Dismiss catch-up" icon="close" onClick={() => void client.change({ op: 'catch-up' }, undefined, true)} /></div>}
   </>
 }
 
@@ -135,6 +128,7 @@ export function LatestUpdates() {
 export function Decisions() {
   const { client, view } = useGeni()
   return <><Heading>Decisions & suggestions</Heading>
+    <Routine />
     {!view!.insights.length && <p className="g-sub">Nothing needs your attention.</p>}
     {view!.insights.map(item => <Row key={item.id} icon={styles[item.kind][0]} title={item.title} note={item.detail}
       onClick={() => client.push({ page: 'insight', id: item.id })} />)}
@@ -147,8 +141,11 @@ export function Activity() {
   const { detail, active, latest, monitor, running, waiting, next } = now!
   return <><Heading>{assistantName(v)} · {ASSISTANT_ROLE}</Heading>
     <p>{ASSISTANT_PURPOSE} You decide what I send or change.</p>
+    {v.checks && <Row title="To-do checks" icon="clock" note={v.checks.frequency + (v.checks.note ? ' · ' + v.checks.note : '')}
+      onClick={() => client.show('checks')} />}
     <Section title="Right now">
-      {!active.length && <b>{detail}</b>}
+      {!active.length && <><b>{now!.headline}</b><p>{detail}</p></>}
+      {v.goal && <p>Goal · {v.goal.title}</p>}
       {active.map((work, i) => <div className="g-receipt" key={i}>
         <div className="g-line"><b>{workAction(work)}</b><Time at={work.at} /></div>
         <p>{workModel(work)}</p>
@@ -160,7 +157,7 @@ export function Activity() {
       <Row icon="sparkle" title={monitor} note={v.presence?.lastCheck ? 'Last AI check · ' + geniDate(v.presence.lastCheck, v.zone) :
         v.proactive ? 'AI reviews important changes when usage allows' : 'Local rules check for blockers and low allowances'}
         onClick={client.settings} />
-      {[...waiting, ...running].map(r => <Row key={r.id} icon="agents" title={r.title}
+      {!v.paused && [...waiting, ...running].map(r => <Row key={r.id} icon="agents" title={r.title}
         note={r.agent + ' · ' + r.host + ' · ' + r.status} onClick={() => client.push({ page: 'report', id: r.id })} />)}
       {next && <Row icon="clock" title="Next agent call" note={geniDate(next.due, v.zone)}
         onClick={() => client.push({ page: 'calls' })} />}
@@ -268,7 +265,8 @@ export function DecisionReview({ decision: d, epoch }: { decision: Extract<GeniP
   const evidence = useEvidence(keep && s ? [keep.id, s.id] : [], keep && s ? [keep.version, s.version] : [])
   const [text, setText] = useState('text' in d ? d.text : '')
   if (!s) return <p className="g-sub">The session is no longer shared.</p>
-  const changed = s.version !== d.version || epoch !== view!.epoch || d.action === 'stop' && d.keep && d.keep.version !== keep?.version
+  const changed = s.version !== d.version || epoch !== view!.epoch || d.action === 'stop' && d.keep && d.keep.version !== keep?.version ||
+    d.action === 'send' && !!d.goalId && (view?.goal?.id !== d.goalId || !view.goal.sources.includes(s.id) || !canDraftForGoal(s))
   const q = 'request' in d ? s.requests.find(q => q.id === d.request) : undefined
   const title = d.action === 'send' ? 'Send message' : d.action === 'stop' ? 'Stop turn' : d.action === 'yolo' ? (d.enabled ? 'Turn YOLO on' : 'Turn YOLO off') :
     d.action === 'decide' ? d.allow ? 'Allow once' : 'Refuse request' : 'Send answer'

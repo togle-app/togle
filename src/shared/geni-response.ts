@@ -1,5 +1,6 @@
 import { stageLabels, validAssistantName, workLabels } from './geni-presence'
 import { isAgentLogin } from './agent-account'
+import { isPlace } from './geni-navigation'
 import type { GeniResponse } from './geni'
 import { isUsage } from './phone-report'
 
@@ -24,7 +25,7 @@ function proposal(p: Row): boolean {
     case 'native': return str(p.operation) && row(p.fields) && Object.values(p.fields).every(v => str(v) || num(v) || bool(v))
     case 'call': return call(p.call)
     case 'meeting': return draft(p.draft) && (p.id === undefined || str(p.id) && num(p.version))
-    case 'session': return row(p.decision) && fields(p.decision, 'id version action') && opt(p.decision, 'text request quote')
+    case 'session': return row(p.decision) && fields(p.decision, 'id version action') && opt(p.decision, 'text request quote goalId')
     case 'todo': return row(p.change) && str(p.change.action) && opt(p.change, 'text') &&
       (p.change.action === 'add' ? str(p.change.text) : row(p.change.ref) && str(p.change.ref.text) && num(p.change.ref.line))
   }
@@ -32,8 +33,10 @@ function proposal(p: Row): boolean {
 }
 const work = (w: Row) => typeof w.kind === 'string' && Object.prototype.hasOwnProperty.call(workLabels, w.kind) &&
   (w.stage === undefined || typeof w.stage === 'string' && Object.prototype.hasOwnProperty.call(stageLabels, w.stage)) &&
-  num(w.at) && opt(w, 'model connection')
+  num(w.at) && opt(w, 'model connection scope') && (w.planning === undefined || bool(w.planning))
 const chat = (m: Row) => fields(m, 'id text') && (m.role === 'assistant' || m.role === 'user') && num(m.at) &&
+  (m.place === undefined || isPlace(m.place)) &&
+  opt(m, 'goalId') &&
   (m.author === undefined || validAssistantName(m.author)) && (m.work === undefined || row(m.work) && work(m.work)) &&
   (m.progress === undefined || row(m.progress) && str(m.progress.query) && opt(m.progress, 'session') && num(m.progress.total) &&
     list(m.progress.rows, r => fields(r, 'version text'))) &&
@@ -61,6 +64,12 @@ function snapshot(data: Row): boolean {
         (s.current === undefined || bool(s.current)))))) return false
   try { new Intl.DateTimeFormat('en', { timeZone: String(data.zone) }) } catch { return false }
   if (data.assistant !== undefined && !validAssistantName(data.assistant)) return false
+  const goal = data.goal
+  const checks = data.checks
+  if (checks !== undefined && (!row(checks) || !num(checks.version) || !['hourly', 'daily', 'off'].includes(String(checks.frequency)) ||
+      !Array.isArray(checks.queued) || !checks.queued.every(num) || !opt(checks, 'worker note') ||
+      checks.next !== undefined && !num(checks.next) || checks.at !== undefined && !num(checks.at))) return false
+  if (goal != null && (!row(goal) || !fields(goal, 'id title') || !strings(goal.sources) || !num(goal.missing))) return false
   const presence = data.presence
   if (presence !== undefined && (!row(presence) || !list(presence.active, work) ||
       typeof presence.suggestions !== 'string' || !['off', 'ready', 'limited', 'unavailable', 'quiet'].includes(presence.suggestions) ||
@@ -68,6 +77,7 @@ function snapshot(data: Row): boolean {
       (presence.latest !== undefined && (!row(presence.latest) || !work(presence.latest) || !num(presence.latest.ended) ||
         typeof presence.latest.outcome !== 'string' || !['completed', 'failed', 'stopped'].includes(presence.latest.outcome))))) return false
   const c = data.connection
+  if (row(c) && c.chatModel != null && !str(c.chatModel)) return false
   if (!row(c) || !str(c.name) || !opt(c, 'model') || !bool(c.available) || !bool(c.tools) || !row(c.tokens) || !num(c.tokens.input) ||
       !num(c.tokens.output) || !num(c.tokens.cached) || !num(c.tokens.requests) ||
       !isUsage({ readings: [], limits: c.windows })) return false
@@ -84,17 +94,19 @@ function snapshot(data: Row): boolean {
       (r.findings === undefined || list(r.findings, f => fields(f, 'title next') && opt(f, 'sender source related due draft')))) &&
     list(data.insights, i => fields(i, 'id title detail kind') && strings(i.sources) &&
       (i.proposal === undefined || row(i.proposal) && proposal(i.proposal))) &&
-    list(data.events, e => draft(e) && str(e.id) && num(e.version) && strings(e.sources) && e.call === undefined && e.endedAt === undefined) &&
+    list(data.events, e => draft(e) && str(e.id) && num(e.version) && strings(e.sources) && e.call === undefined && e.endedAt === undefined &&
+      (e.hasChat === undefined || bool(e.hasChat))) &&
     list(data.calendars, c => (c.id === 'google' || c.id === 'outlook') && opt(c, 'error account')) &&
     list(data.skills, s => fields(s, 'id key name instructions') && num(s.version)) &&
     list(data.activity, a => fields(a, 'id label detail') && num(a.at)) &&
-    list(data.todos, t => str(t.text) && num(t.line))
+    list(data.todos, t => str(t.text) && num(t.line) && bool(t.done) && opt(t, 'task'))
 }
 
 export function isGeniResponse(value: unknown): value is GeniResponse {
   if (!row(value)) return false
   const d = value.data
   switch (value.op) {
+    case 'models': return list(d, model => fields(model, 'id label') && bool(model.tools))
     case 'snapshot': return row(d) && snapshot(d)
     case 'history': return list(d, chat)
     case 'updates': return list(d, s => fields(s, 'id version text kind') && num(s.at))

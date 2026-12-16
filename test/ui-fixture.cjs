@@ -423,7 +423,8 @@ module.exports = function install(fixture) {
   const removedKnown = new Set()
   // (`fixture.agentsFound`: a scenario that has none by default, given them: a call with an agent to start for it.)
   const knownAgents = () => (['tasks', 'geni', 'confirm-names'].includes(fixture.scenario) || fixture.agentsFound ? [{ runner: 'claude', name: 'Claude Code', installed: true, version: '2.1.322' }, { runner: 'codex', name: 'Codex', installed: true, version: '0.166.0' }, { runner: 'hermes', name: 'Hermes', installed: !!fixture.hermesMeters }] : []).map(agent => removedKnown.has(agent.runner) ? { runner: agent.runner, name: agent.name, installed: false, removed: true } : agent)
-  api.runnerStatus = async () => [...knownAgents(), ...clone(addedAgents)]
+  api.runnerStatus = async folder => [...knownAgents(), ...clone(addedAgents)].map(agent =>
+    folder && fixture.preferred?.[folder.split(/[\\/]/).at(-1)] === agent.runner ? {...agent, preferred:true} : agent)
   api.attachmentPath = file => webUtils.getPathForFile(file)
   api.showChatFile = async href => { record('showChatFile', [href]); return !href.endsWith('/missing.log') }
   let extraTokens = 0
@@ -962,6 +963,13 @@ module.exports = function install(fixture) {
   api.agentSignInChoices = async runner => (signIn && signIn.runner === runner ? clone(signIn.choices) : [])
   api.signInAgent = async (runner, method) => {
     record('signInAgent', [runner, method])
+    if (method?.profile === 'add') {
+      const id = runner + '-p-' + 'a'.repeat(20)
+      const name = knownAgents().find(agent => agent.runner === runner).name
+      addedAgents.push({runner:id, name:name + ' · Account 2', profile:'Account 2', installed:true,
+        login:{state:'verified', tag:'b'.repeat(32)}})
+      return id
+    }
     if (!signIn || signIn.runner !== runner || !signIn.choices.some(choice => choice.id === method)) throw new Error('No such way to sign in.')
     if (signInFails) throw new Error('Sign-in was cancelled')
     signIn = null

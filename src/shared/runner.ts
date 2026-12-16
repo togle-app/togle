@@ -565,6 +565,8 @@ export interface StartRequest {
   title?: string
   /** The to-do item the task is for. Without one, the task goes on the to-do list as an item of its own. */
   todo?: TodoRef
+  /** Internal only. The caller owns the guarded link to an existing item after delivery. */
+  linkTodoAfterStart?: true
   /**
    * The task asks before every command and every change, whatever its agent's own settings say, as far as its agent lets Togle
    * make it ask (Claude Code and Codex do; Hermes keeps its own approvals). Only ever stricter: a task of an agent that

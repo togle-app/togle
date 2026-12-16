@@ -1,4 +1,4 @@
-import { profileAgent } from '@shared/agent-account'
+import { loginLabel, profileAgent } from '@shared/agent-account'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
 import { Icon } from './Icon'
@@ -82,8 +82,11 @@ export function TaskBox() {
     ? !offer || sharedTasks.length > 0 : !tasksLoaded || recipients.some(task => !taskHandoffProblem(task))))
   const selected = existing && !remote ? tasks.find(task => task.key === recipient) : undefined
   const sharedTask = existing && remote ? sharedTasks.find(task => task.key === recipient) : undefined
-  const [runner, setRunner] = useState<RunnerKind | undefined>(() => remembered().runner)
-  const manualRunner = useRef('')
+  // Keep the person's choice separate from a temporary folder preference.
+  // Switching projects and coming back must restore the original draft's account.
+  const [chosenRunner, setRunner] = useState<RunnerKind | undefined>(() => remembered().runner)
+  const [manualFolder, setManualFolder] = useState<string>()
+  const [preferred, setPreferred] = useState<{ folder: string; family: string; runner?: RunnerKind }>()
   const [folder, setFolder] = useState(() => remembered().folder ?? '')
   const localProjects = new Map(tasks.filter(task => ownGroupOf(task, api.platform).startsWith('project:')).map(task => [ownGroupOf(task, api.platform), projectFolderOf(task.folder)]))
   const localGroups = [
@@ -207,7 +210,7 @@ export function TaskBox() {
       if (next !== source.current) {
         if (source.current || shown.todo || shown.attach || shown.remoteCall) { setText(shown.prompt ?? ''); clearFiles() }
         else if (shown.prompt) setText(shown.prompt)
-        manualRunner.current = ''
+        setManualFolder(undefined)
         source.current = next
         setRecipient('')
         setDestination(shown.newTask ? 'new' : shown.todo || shown.attach || shown.remoteCall ? 'auto' : 'new')
@@ -227,7 +230,7 @@ export function TaskBox() {
       setFromGroup(!!shown.group)
       setRemoteCall(shown.remoteCall)
       if (!shown.todo && !shown.attach && !shown.remoteCall) { setDestination('new'); setRecipient('') }
-      if (shown.runner && !shown.device) { manualRunner.current = shown.folder ?? ''; setRunner(shown.runner) }
+      if (shown.runner && !shown.device) { setManualFolder(shown.folder); setRunner(shown.runner) }
       if (shown.folder) setFolder(shown.folder)
     }
     void load()
@@ -252,18 +255,37 @@ export function TaskBox() {
     return () => { shownEvent = true; taskRead.current++; stop(); stopHidden() }
   }, [load, clearFiles, resetBrowser])
 
-  const family = runner && profileAgent(runner)
+  const family = chosenRunner && profileAgent(chosenRunner)
   const hasProfiles = !!family && installed.some(item => item.profile && profileAgent(item.runner) === family)
+  const manual = manualFolder === '' || manualFolder === folder
+  const resolveAccount = !!folder && hasProfiles && !remote && !existing && !manual
+  const match = preferred?.folder === folder && preferred.family === family ? preferred : undefined
+  const runner = resolveAccount ? match?.runner : chosenRunner
+  const localAgent = installed.find(item => item.runner === runner)
+  const needsLogin = !remote && !existing && installed.some(item => item.profile && !item.login?.tag)
   useEffect(() => {
-    if (!folder || !hasProfiles || remote || existing || manualRunner.current === folder) return
-    if (manualRunner.current === '*') { manualRunner.current = folder; return }
+    if (!needsLogin) return
+    let current = true
+    const refresh = () => { void api.runnerStatus(folder).then(found => {
+      if (current) setInstalled(found.filter(agent => agent.installed))
+    }, () => {}) }
+    const stop = api.onRunnersChanged(refresh)
+    window.addEventListener('focus', refresh)
+    return () => { current = false; stop(); window.removeEventListener('focus', refresh) }
+  }, [needsLogin, folder])
+  useEffect(() => {
+    if (manualFolder === '' && folder) setManualFolder(folder)
+    if (!resolveAccount || !family) { setPreferred(undefined); return }
     let current = true
     void api.runnerStatus(folder).then(found => {
-      const chosen = found.find(item => item.installed && item.preferred && profileAgent(item.runner) === family)
-      if (current && chosen && manualRunner.current !== folder) setRunner(chosen.runner)
-    }).catch(() => {})
+      if (!current) return
+      const chosen = found.find(item => item.preferred && profileAgent(item.runner) === family)
+      setPreferred({ folder, family, runner: chosen?.runner ?? chosenRunner })
+    }, () => {
+      if (current) setPreferred({ folder, family })
+    })
     return () => { current = false }
-  }, [folder, family, hasProfiles, remote, existing])
+  }, [folder, family, chosenRunner, manualFolder, resolveAccount])
 
   // The folder last used, else the one a task was most recently in.
   useEffect(() => {
@@ -287,7 +309,8 @@ export function TaskBox() {
   const canAttach = !remote || (existing ? device?.attachments === true : device?.fileActions === true)
   const ready = remote
     ? device?.online === true && !attach && (canAttach || !attached.pictures.length) && (existing ? !!sharedTask : !!remoteAgent && !!offer && !staleFolder && (!groupId || !!remoteGroup))
-    : existing ? !!selected && !taskHandoffProblem(selected) : !!runner && !!folder
+    : existing ? !!selected && !taskHandoffProblem(selected) : !!localAgent && !!folder &&
+      !(localAgent.profile && localAgent.login?.state === 'signed-out')
   const changeDestination = (next: 'new' | 'existing'): void => {
     setDestination(next)
     resetBrowser()
@@ -301,12 +324,12 @@ export function TaskBox() {
     : prompt
   const localStart = (agent: RunnerKind, prompt: string): StartRequest => ({ runner: agent, folder, prompt: withCall(prompt),
     expectedLogin: installed.find(item => item.runner === agent)?.login?.tag,
-    ...(hasProfiles && manualRunner.current === folder ? { rememberProfile: true } : {}),
+    ...(hasProfiles && manual ? { rememberProfile: true } : {}),
     ...(suggestedTitle ? { title: suggestedTitle } : {}),
     ...(todo ? { todo } : {}), ...(attach || askBeforeChanges ? { asks: true } : {}), ...(groupId ? { group: groupId } : {}) })
   const finishSend = (todoProblem?: string, openTask?: string): void => {
     source.current = ''
-    manualRunner.current = ''
+    setManualFolder(undefined)
     setSuggestedTitle('')
     setAskBeforeChanges(false)
     setText('')
@@ -331,7 +354,7 @@ export function TaskBox() {
   const start = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault()
     const prompt = remote ? text.trim() : attachmentMessage(text.trim(), attached.pictures)
-    if (submitting.current || sentNotice || (pendingStart ? !checkToken : folderDraft || !ready || (!prompt && !attached.pictures.length))) return
+    if (busy || submitting.current || sentNotice || (pendingStart ? !checkToken : folderDraft || !ready || (!prompt && !attached.pictures.length))) return
     submitting.current = true
     const sendingFrom = source.current
     setBusy(true)
@@ -412,7 +435,7 @@ export function TaskBox() {
   }, [busy, checkToken])
 
   const reviewTrust = async (): Promise<void> => {
-    if (busy || remote || existing || !runner || family !== 'claude' || trustFolder !== folder) return
+    if (busy || !ready || remote || existing || !runner || family !== 'claude' || trustFolder !== folder) return
     const prompt = attachmentMessage(text.trim(), attached.pictures)
     if (!prompt) return
     const reviewingFrom = source.current
@@ -572,7 +595,40 @@ export function TaskBox() {
     { label: 'Choose…', onSelect: () => void choose() }
   ]
   const agents = remote ? offer?.agents ?? [] : installed
-  const pickedAgent = remote ? remoteAgent : installed.find(status => status.runner === runner)
+  const pickedAgent = remote ? remoteAgent : localAgent
+  const account = async (agent: RunnerStatus) => {
+    const origin = source.current
+    setBusy(true)
+    setError('')
+    try {
+      const id = await api.signInAgent(agent.runner, { profile: agent.profile ? 'resume' : 'add' })
+      const found = (await api.runnerStatus(folder)).filter(status => status.installed)
+      if (origin !== source.current) return
+      setInstalled(found)
+      if (id && found.some(status => status.runner === id)) {
+        setManualFolder(folder)
+        setRunner(id)
+        setSignIns(null)
+      }
+    } catch (failure) {
+      if (origin === source.current) setError(errorText(failure))
+    } finally { setBusy(false) }
+  }
+  const agentItems: MenuItem[] = agents.map(agent => ({
+    label: <AgentMark runner={agent.runner} name={agent.name} />, checked: agent.runner === pickedAgent?.runner,
+    note: agent.profile ? loginLabel(agent.login) : agents.some(other => other.profile && profileAgent(other.runner) === agent.runner) ? 'Default account' : undefined,
+    onSelect: () => {
+      if (remote) setRemoteRunner(agent.runner)
+      else { setManualFolder(folder); setRunner(agent.runner) }
+      setError('')
+    }
+  }))
+  if (!remote && loaded) {
+    const providers = installed.filter(a => a.runner === 'claude' || a.runner === 'codex')
+    if (providers.length) agentItems.push('divider', ...providers.map(agent => ({
+      label: `+ Add ${agent.name} account`, onSelect: () => void account(agent)
+    })))
+  }
   const currentRecipient = remote ? sharedTask : selected
   const recipientWhere = sharedTask ? [sharedTask.agent, sharedTask.folder]
     : selected ? [agentOf(selected), selected.folder || 'Everyday', taskHandoffProblem(selected)] : []
@@ -636,9 +692,9 @@ export function TaskBox() {
             {currentRecipient && <small title={currentRecipient.folder}>{recipientWhere.filter(Boolean).join(' · ')}</small>}
           </div> : <div className="taskbox-pick">
             <Menu className="pick-chip" ariaLabel="Agent" title="The agent that does it" disabled={busy || remote && (!device?.online || !offer)}
-              label={pickedAgent ? <AgentMark runner={pickedAgent.runner} name={pickedAgent.name} /> : 'Pick an agent'}
-              items={remote || loaded ? agents.map(agent => ({ label: <AgentMark runner={agent.runner} name={agent.name} />, checked: agent.runner === pickedAgent?.runner,
-                onSelect: () => { if (remote) setRemoteRunner(agent.runner); else { manualRunner.current = folder || '*'; setRunner(agent.runner) } setError('') } })) : [{ label: 'Looking for agents…', disabled: true, onSelect: () => undefined }]} />
+              label={pickedAgent ? <AgentMark runner={pickedAgent.runner} name={pickedAgent.name} /> :
+                resolveAccount ? match ? 'Choose account' : 'Checking account…' : 'Pick an agent'}
+              items={remote || loaded ? agentItems : [{ label: 'Looking for agents…', disabled: true, onSelect: () => undefined }]} />
             <Menu className="pick-chip" ariaLabel="Folder" title={remote ? relativeLocation(remoteFolder?.path ?? remoteGroup?.startFolder ?? '') : folder || 'The folder it works in'}
               disabled={busy || remote && (!device?.online || !offer)} onOpen={remote ? resetBrowser : undefined}
               label={<><span className="cut">{folderLabel || 'Pick a folder'}</span>{remote && <Icon name="chevron" size={12} />}</>} items={folderItems} />
@@ -733,6 +789,15 @@ export function TaskBox() {
             <div className="taskbox-signin">
               <p className="hint" role="status">Claude Code asks you to review this folder before the first task.</p>
               <button type="button" className="pick-chip" disabled={busy} onClick={() => void reviewTrust()}>Review folder</button>
+            </div>
+          )}
+          {needsLogin && pickedAgent?.profile && !pickedAgent.login?.tag && (
+            <div className="taskbox-signin">
+              <p className="hint" role="status">Finish signing in to {pickedAgent.name} before starting work.</p>
+              <button type="button" className="pick-chip" disabled={busy} onClick={() => {
+                const agent = installed.find(status => status.runner === runner)
+                if (agent) void account(agent)
+              }}>Sign in</button>
             </div>
           )}
           {!remote && !existing && signIns && signIns.runner === runner && (

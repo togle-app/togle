@@ -404,6 +404,10 @@ export function recommendations(view: Pick<GeniSnapshot, 'sessions' | 'runs' | '
 
 export const GENI_SKILLS = [
   ['updates', 'Get updates', 'Read progress without messaging agents'],
+  ['checks', 'To-do checks', 'Check hourly or daily and work through selected items'],
+  ['models', 'Chat model', 'Choose the model Geni uses for chat and planning'],
+  ['calls', 'Agent calls', 'Review scheduled work and results'],
+  ['goal', 'Set a goal', 'Coordinate selected sessions around one outcome'],
   ['decisions', 'Review decisions', 'Prioritize unresolved work across devices'],
   ['usage', 'Check usage', 'Compare accounts and reserves'],
   ['delegate', 'Delegate a check', 'Choose an agent for an investigation'],
@@ -424,7 +428,7 @@ export const GENI_SKILLS = [
 ] as const
 export type GeniShortcut = (typeof GENI_SKILLS)[number][0]
 export function builtins(mode: GeniMode, live = false, prep = false, after = false) {
-  const keys = mode === 'agents' ? ['updates', 'decisions', 'usage', 'delegate', 'inbox', 'schedule-agent', 'task', 'prepare', 'schedule'] :
+  const keys = mode === 'agents' ? ['updates', 'checks', 'usage', 'models', 'calls', 'goal', 'decisions', 'delegate', 'inbox', 'schedule-agent', 'task', 'prepare', 'schedule'] :
     live ? ['reply', 'recap', 'compare', 'updates', 'decisions'] :
     after ? ['recap', 'compare', 'updates', 'decisions'] :
     prep ? ['agenda', 'risks', 'schedule', 'updates', 'decisions'] : ['prepare', 'schedule', 'updates', 'usage']

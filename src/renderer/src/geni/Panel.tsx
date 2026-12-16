@@ -1,11 +1,14 @@
 import { Spaces, SpaceForm } from './Spaces'
 import { Memory } from './Memory'
+import { GoalEditor } from './Goal'
+import { Checks, Models } from './ChatActions'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type GeniMessage, type GeniProposal, type GeniTodo, GENI_TEXT_LIMIT } from '@shared/geni'
 import { otherNotices, shortcutItems, type GeniPage } from '@shared/geni-client'
 import { ASSISTANT_ROLE, assistantName, workModel } from '@shared/geni-presence'
 import { progressRows } from '@shared/geni-logic'
 import { proposalLabel } from '@shared/geni-review'
+import { places } from '@shared/geni-navigation'
 import { Icon } from '../Icon'
 import { Markdown } from '../Markdown'
 import { useGeni } from './desktop'
@@ -40,7 +43,8 @@ function TodoReview({ change, epoch }: { change: GeniTodo; epoch: string }) {
 function ChatRow({ row }: { row: GeniMessage }) {
   const { client, openTask, view } = useGeni()
   const mine = row.role === 'user'
-  const report = progressRows(row, view!.sessions)
+  const readOnly = !!view?.paused
+  const report = !readOnly && progressRows(row, view!.sessions)
   const [all, expand] = useState(false)
   const review = (p: GeniProposal) => {
     if (p.kind === 'open') {
@@ -65,10 +69,15 @@ function ChatRow({ row }: { row: GeniMessage }) {
         <button className="link" onClick={() => client.showMatches(row)}>View all matches</button></div>}
     </div> : <>
       {mine ? <p className="g-body">{row.text}</p> : <div className="g-body g-response"><Markdown text={row.text} /></div>}
-      {!!row.sources?.length && <Links ids={row.sources} />}
+      {!readOnly && !!row.sources?.length && <Links ids={row.sources} />}
     </>}
-    {!!row.proposals?.length && <div className="g-actions">{row.proposals.map((p, i) =>
-      <button key={i} onClick={() => review(p)}>{proposalLabel(p)}<Icon name="chevron" size={12} /></button>)}</div>}
+    {!readOnly && row.place && <button className="link" onClick={() => client.show(row.place!)}>
+      Open {places[row.place]} <Icon name="geniExternal" size={13} /></button>}
+    {!readOnly && (!row.goalId || row.goalId === view?.goal?.id) && !!row.proposals?.length &&
+      <div className="g-actions">{row.proposals.map((p, i) => {
+        const target = row.goalId && p.kind === 'session' && view?.sessions.find(s => s.id === p.decision.id)
+        return <button key={i} onClick={() => review(p)}>{target ? 'Review · ' + target.title : proposalLabel(p)}<Icon name="chevron" size={12} /></button>
+      })}</div>}
   </article>
 }
 
@@ -79,7 +88,9 @@ function Conversation() {
     {state.messages.map(m => <ChatRow key={m.id} row={m} />)}
     {state.pending && <>
       <article className="g-message mine"><p className="g-body">{state.pending.text}</p></article>
-      <article className="g-message"><div role="status" className="g-body g-response">{state.pending.answer ? <Markdown text={state.pending.answer} streaming /> : 'Waiting for a response…'}</div></article>
+      {state.pending.answer && <article className="g-message"><div role="status" className="g-body g-response">
+        <Markdown text={state.pending.answer} streaming />
+      </div></article>}
     </>}
   </div>
 }
@@ -184,16 +195,25 @@ function Offline() {
     </div>
   </div>
   const name = assistantName(view)
-  if (status === 'paused') return <div className="g-welcome g-paused">
-    <span className="g-pause-mark"><Icon name="geniPause" size={25} /></span>
-    <h3>{name} is paused</h3>
-    <p>{state.live
-      ? 'Notes continue. Replies and screen monitoring are paused. Choose a screen again after you resume.'
-      : 'Your agents keep working. ' + name + ' won’t send messages or act on updates until you resume.'}</p>
-    {view.schedules.some(job => !job.finished && !job.paused) && <p>Scheduled calls are skipped while paused. They won’t run late.</p>}
-    <p>Both modes are paused on {view.host}.</p>
-    <button className="link" onClick={() => setOpen(false)}>Continue in Togle <Icon name="arrowRight" /></button>
-  </div>
+  if (status === 'paused') {
+    const meeting = state.mode === 'meeting'
+    const current = meeting && view.events.find(e => e.id === state.event)
+    const saved = view.events.filter(e => e.hasChat)
+    return <>
+      {state.live && <p className="g-sub">Notes continue. Replies and screen monitoring are paused. Choose a screen again after you resume.</p>}
+      {!meeting && view.goal && <p className="g-sub">Goal on hold · {view.goal.title}</p>}
+      <div className="g-line"><b>Chat history</b><small>Read only</small></div>
+      {meeting && !state.live && !state.after && !!saved.length && <select aria-label="Meeting chat"
+        value={current ? current.id : ''} onChange={e => client.meeting(e.target.value || undefined)}>
+        <option value="">General meeting chat</option>
+        {saved.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
+      </select>}
+      {!state.messages.length && <p className="g-sub">{meeting && (state.live || state.after)
+        ? 'Private call messages are not saved in chat history.' : 'No saved messages in this conversation.'}</p>}
+      <Conversation />
+      <button className="link" onClick={() => setOpen(false)}>Continue in Togle <Icon name="arrowRight" /></button>
+    </>
+  }
   return <div className="g-welcome">
     <GeniMark state={status} />
     <h3>{!view.enabled ? name + ' is off' : 'Connect your AI'}</h3>
@@ -218,6 +238,9 @@ function Page({ page }: { page: GeniPage }) {
         <Conversation />
       </>
     case 'spaces': return <Spaces />
+    case 'models': return <Models />
+    case 'checks': return view.checks ? <Checks initial={page.frequency} /> : missing
+    case 'goal': return status === 'online' ? <GoalEditor initial={page.initial} /> : <Offline />
     case 'space': return view.setup ? <SpaceForm id={page.id} /> : missing
     case 'memory': return <Memory initial={page.initial} edit={page.edit} />
     case 'settings': return <Preferences />
@@ -296,7 +319,8 @@ export function Panel() {
     const box = scroller.current
     if (!box || !open) return
     if (lastThread.current !== thread || !home) { box.scrollTop = 0; following.current = true }
-    if (home && (pending || lastAnswer.current) && following.current) {
+    if (home && paused && latest && (lastThread.current !== thread || following.current)) box.scrollTop = box.scrollHeight
+    if (home && !paused && (pending || lastAnswer.current) && following.current) {
       const answer = box.querySelector('.g-thread > .g-message:last-child')
       const top = answer && answer.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop
       // Start long reports at the waiting sessions, with the question still visible.
@@ -304,15 +328,19 @@ export function Panel() {
     }
     lastThread.current = thread
     lastAnswer.current = pending?.id || ''
-  }, [thread, top, latest, pending, open, home])
+  }, [thread, top, latest, pending, open, home, paused])
   useEffect(() => { if (pending) following.current = true }, [pending?.id])
-  const activity = now && home && view?.enabled && !view.setup?.locked && !view.setup?.unreadable && <div className="g-status-line">
-      <button type="button" className="g-now" aria-label="Activity" title={now.status + ' · View activity and models'}
+  const working = display === 'online' && (!!now?.active.length || !!pending)
+  const activity = now && (home || working && top.page !== 'activity') && view?.enabled && !view.setup?.locked && !view.setup?.unreadable &&
+    <div className="g-status-line" data-busy={working}>
+      <button type="button" className="g-now" aria-label="Activity" title={now.headline + ' · ' + now.caption + ' · View activity and models'}
         onClick={() => client.push({ page: 'activity' })}>
-        <b>Activity</b><span role="status">{now.status}</span><Icon name="chevron" size={12} />
+        {paused ? <i className="g-pause-mark"><Icon name="geniPause" size={14} /></i> : <i className="g-now-dot" />}
+        <span className="g-grow" role="status"><b>{pending && !now.active.length ? 'Waiting for a response…' : now.headline}</b>
+          <small>{pending && !now.active.length ? now.context : now.caption}</small></span>
+        Activity<Icon name="chevron" size={12} />
       </button>
     </div>
-  const busy = display === 'online' && (now?.active.length || (auto && state.live))
   return <aside className="g-panel" aria-label={'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
     e.preventDefault()
@@ -324,7 +352,10 @@ export function Panel() {
       <div className="g-identity g-grow">
         <b title={name + ' · ' + ASSISTANT_ROLE}>Ask {name}</b>
         {now && view ? <small title={[...new Set([view.host, now.connection, now.model])].filter(Boolean).join(' · ')}>
-          <span className="g-host">{view.host}</span> · {now.model || now.connection}</small> :
+          <span className="g-host">{view.host}</span> · {display === 'online' && view.connection.chatModel !== undefined ?
+            <button className="link g-model" aria-label="Choose chat model" onClick={() => client.show('models')}>
+              <span>{now.model || now.connection}</span><Icon name="chevron" size={11} />
+            </button> : now.model || now.connection}</small> :
           <small>{state.offline ? 'Offline' : 'Connecting…'}</small>}
       </div>
       {view?.enabled && !view.setup?.locked && !view.setup?.unreadable &&
@@ -341,12 +372,12 @@ export function Panel() {
         {elsewhere > 0 && <b className="g-count" aria-label={elsewhere + ' to review in other workspaces'}>{elsewhere > 9 ? '9+' : elsewhere}</b>}
         <Icon name="chevron" size={12} /></button>
     </div>}
-    {!!busy && activity}
-    {display === 'online' && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
+    {display !== 'offline' && <div className="g-modes g-segments" role="group" aria-label="Geni mode">
       <button aria-pressed={state.mode === 'agents'} onClick={() => client.mode('agents')}><Icon name="geniList" size={16} />Manage agents</button>
       <button aria-pressed={state.mode === 'meeting'} onClick={() => client.mode('meeting')}><Icon name="geniWave" size={16} />Meeting help
         {!!state.live && <span className="g-dot" />}</button>
     </div>}
+    {activity}
     {open && home && display === 'online' && auto && state.live && state.mode === 'meeting' && <SuggestedReply />}
     <div className="g-scroll" ref={scroller} onScroll={e => {
       const el = e.currentTarget
@@ -359,8 +390,6 @@ export function Panel() {
         if (!shown && !['event', 'delegate', 'worker', 'skill', 'calendars'].includes(page.page)) return null
         return <div key={i + '/' + page.page + ('id' in page ? page.id ?? '' : '')} className="g-page" hidden={!shown}><Page page={page} /></div>
       })}
-      {!busy && state.mode === 'agents' && display === 'online' && activity}
-      {display === 'paused' && <div className="g-paused-activity">{activity}</div>}
     </div>
     {(state.error || state.notice) && <div className="g-flash g-line" role={state.error ? 'alert' : 'status'} data-error={!!state.error}>
       <span className="g-grow">{state.error || state.notice}</span>

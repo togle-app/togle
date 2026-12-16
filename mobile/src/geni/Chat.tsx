@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { assistantName, workModel } from '../../../src/shared/geni-presence';
 import { GENI_TEXT_LIMIT, geniShort, type GeniMessage, type GeniProposal } from '../../../src/shared/geni';
 import { shortcutItems } from '../../../src/shared/geni-client';
 import { progressRows } from '../../../src/shared/geni-logic';
 import { proposalLabel } from '../../../src/shared/geni-review';
+import { places } from '../../../src/shared/geni-navigation';
 import { ChatText } from '../ChatText';
 import { Icon } from '../icons';
 import { Button, useGutter, useTheme } from '../ui';
@@ -13,7 +14,7 @@ import { Card, Chip, Copy, Glyph, Item, Links, g, useGeni } from './Common';
 function Message({ message }: { message: GeniMessage }) {
   const { s, colors } = useTheme();
   const { client, view, open } = useGeni();
-  const report = progressRows(message, view.sessions);
+  const report = !view.paused && progressRows(message, view.sessions);
   const [all, expand] = useState(false);
   const review = (p: GeniProposal) => {
     if (p.kind !== 'open') { client.review(p, message.epoch); return; }
@@ -49,11 +50,15 @@ function Message({ message }: { message: GeniMessage }) {
         </View>}
       </> : <>
         <ChatText text={message.text} />
-        {!!message.sources?.length && <Links ids={message.sources} />}
+        {!view.paused && !!message.sources?.length && <Links ids={message.sources} />}
       </>}
-      {!!message.proposals?.length && (
+      {!view.paused && message.place && <Chip label={'Open ' + places[message.place]} onPress={() => client.show(message.place!)} />}
+      {!view.paused && (!message.goalId || message.goalId === view.goal?.id) && !!message.proposals?.length && (
         <View style={g.wrap}>
-          {message.proposals.map((p, i) => <Chip key={i} label={proposalLabel(p)} onPress={() => review(p)} />)}
+          {message.proposals.map((p, i) => {
+            const target = message.goalId && p.kind === 'session' && view.sessions.find(row => row.id === p.decision.id);
+            return <Chip key={i} label={target ? 'Review · ' + target.title : proposalLabel(p)} onPress={() => review(p)} />;
+          })}
         </View>
       )}
     </Card>
@@ -73,10 +78,6 @@ export function Chat() {
         <>
           <View style={[styles.mine, {backgroundColor: colors.tint}]}>
             <Text style={s.text}>{state.pending.text}</Text>
-          </View>
-          <View style={g.row}>
-            <ActivityIndicator color={colors.accent} />
-            <Text style={s.secondary} accessibilityLiveRegion="polite">{assistantName(state.view)} is working…</Text>
           </View>
         </>
       )}

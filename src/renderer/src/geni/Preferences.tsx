@@ -53,14 +53,15 @@ export function Preferences() {
         detail={'Use ' + routeLabel(v.connection.routes?.background ?? v.connection) + ' to suggest priorities from changes in work and usage. This uses tokens. Local alerts stay on.'}
         onChange={enabled => void client.change({ op: 'proactive', enabled })} />}
     </div>
-    {v.setup && <Row icon="server" title="Geni workspaces" note={v.spaces?.find(s => s.current)?.name || 'Separate work and personal accounts'}
+    {v.profiles && <Row icon="agents" title="Agent accounts" note="Detected sign-ins · Add another account"
+      onClick={() => client.push({ page: 'profiles' })} />}
+    {v.setup && !v.profiles && <Row icon="server" title="Geni workspaces" note="Separate work and personal accounts"
       onClick={() => client.push({ page: 'spaces' })} />}
     <Section title="Personalize">
       {v.memory && <Row icon="sparkle" title={'What ' + assistantName(v) + ' remembers'} note={v.memory.enabled ? 'Preferences and learned habits' : 'Learning paused'} onClick={() => client.push({ page: 'memory' })} />}
       <Row icon="slash" title="Skills" note="Create shortcuts for repeat requests" onClick={() => client.push({ page: 'skills' })} />
       <Row icon="usage" title="Usage & reserve" note={'Keep ' + v.reserve + '% available'} onClick={() => client.push({ page: 'usage' })} />
-      {v.profiles && <Row icon="monitor" title="Agent profiles" note="Use multiple sign-ins on this desktop" onClick={() => client.push({ page: 'profiles' })} />}
-      <Row icon="agents" title="Worker access" note="Projects, accounts and work inbox" disabled={!active} onClick={() => client.push({ page: 'workers' })} />
+      {!v.profiles && <Row icon="agents" title="Worker access" note="Projects, accounts and work inbox" disabled={!active} onClick={() => client.push({ page: 'workers' })} />}
       <Row icon="calendar" title="Calendars" onClick={() => client.push({ page: 'calendars' })} />
     </Section>
     <Section title="Phone access" detail={<button className="link" onClick={() => settings('devices')}>Devices</button>}>

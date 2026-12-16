@@ -76,6 +76,17 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     nav.openTask(key, destination)
   }, [nav.openTask])
   const settings = useCallback((at?: SettingsPart) => { setOpen(false); openSettings(at) }, [])
+  useEffect(() => {
+    if (!open) return
+    return client.connectNavigation((place, id) => {
+      if (place === 'accounts') { client.push({ page: 'profiles' }); return }
+      if (place === 'session' && id) { openTask(id); return }
+      if (window.innerWidth < 1160) setOpen(false)
+      if (place === 'agents') nav.openTask('', { view: 'list' })
+      if (place === 'todo') nav.openTodo()
+      if (place === 'meetings') nav.meetingList()
+    })
+  }, [client, open, openTask, nav])
   // Record only deliberate choices. A call ending, Geni being paused, or
   // a failed screen request must never train a new default. A correction
   // replaces the previous sample for this call. No image or audio goes here.

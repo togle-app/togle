@@ -18,9 +18,10 @@ const now = Date.parse('2026-12-15T11:00:00Z');
 function snapshot(host: string): GeniSnapshot {
   return {
     revision: 2, now, zone: 'Europe/Berlin', host, paused: false, enabled: true, proactive: false,
-    epoch: 'epoch-1', reserve: 10, reused: 1,
+    epoch: 'epoch-1', reserve: 10, reused: 1, goal: null,
     assistant: 'Geni', presence: {active: [], suggestions: 'off'},
-    connection: { name: 'Work AI', model: 'planning-test', available: true, tools: true, windows: [],
+    checks: {frequency:'hourly', version:0, queued:[]},
+    connection: { name: 'Work AI', model: 'planning-test', chatModel: null, available: true, tools: true, windows: [],
       routes: {quick: {name: 'Fast AI', model: 'reply-test', available: true, windows: []}},
       tokens: {requests: 1, input: 15, output: 66, cached: 0} },
     sessions: [{
@@ -71,9 +72,15 @@ async function workspace(second = false) {
   const query = jest.fn(async (device: string, value: GeniQuery): Promise<GeniResponse> => {
     const view = views[device];
     switch (value.op) {
+      case 'models': return {op: 'models', data: [{id:'small', label:'Fast model', tools:true}]};
       case 'snapshot': return {op: value.op, data: {...view}};
       case 'updates': return {op: value.op, data: [{id:'session', version:'v1', text:'Draft release notes are ready.', kind:'agent', at:now}]};
-      case 'history': return {op: value.op, data: []};
+      case 'history': return {op: value.op, data: !view.paused ? [] : [{
+        id:'saved', role:'assistant', at:now,
+        text: value.mode === 'agents' ? 'An earlier agent reply' : value.event ? 'An earlier brief' : 'An earlier meeting reply',
+        proposals:[{kind:'session', decision:{id:'session',version:'v1',action:'send',text:'Previously proposed'}}],
+        sources:['session'],
+      }]};
       case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
         ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
           query: value.prompt.text, total: 1, rows: [{version: 'v1', text: 'Draft release notes are ready.'}],
@@ -82,8 +89,13 @@ async function workspace(second = false) {
         const c = value.request.change;
         if (value.request.epoch !== view.epoch) throw Error('Stale action');
         switch (c.op) {
+          case 'model': view.connection.chatModel = c.model; view.connection.model = c.model || 'planning-test'; break;
+          case 'todo-checks': view.checks = {version:1, queued:[], frequency:c.frequency}; break;
           case 'assistant-name': view.assistant = c.name; break;
           case 'pause': view.paused = c.paused; view.epoch += '-p'; break;
+          case 'goal':
+            view.goal = c.title ? {id:'goal1', title:c.title, sources:c.sources.map(s => s.id), missing:0} : null;
+            return {op:'change', data:{message:'Saved', id:view.goal?.id}};
           case 'preference':
             if (view.memory) view.memory.notes = [{id: 'preference', area: c.area, text: c.text, version: 1}];
             break;
@@ -135,10 +147,35 @@ async function workspace(second = false) {
   const writes = () => query.mock.calls.map(row => row[1]).filter(q => q.op === 'change').map(q => q.request.change);
   const labels = () => tree.root.findAllByType(Text).map(n => {
     const children = n.props.children;
-    return Array.isArray(children) ? children.filter(c => typeof c === 'string').join('') : children;
+    return Array.isArray(children) ? children.flat(Infinity).filter(c => typeof c === 'string').join('') : children;
   });
   return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
+
+test('choose a model and schedule selected desktop to-dos directly from chat', async () => {
+  const { press, views, change, writes, dispose } = await workspace();
+  try {
+    const view = views.work;
+    view.insights = [];
+    view.sessions = [];
+    view.workers[0].busy = 0;
+    view.workers[0].login = {state:'verified', tag:'a'.repeat(32)};
+    view.workers[0].confirmed = true;
+    view.todos = [{line:0, text:'Check the build', done:false}, {line:1, text:'Draft the changelog', done:false}];
+    await press('Ask Geni');
+    await press('Choose chat model');
+    await press('Fast model');
+    expect(writes()).toContainEqual({op:'model', model:'small', previous:null});
+    await change('Ask Geni a question', 'Check my to-dos daily');
+    await press('Send to Geni');
+    await press('Check the build');
+    await press('Draft the changelog');
+    expect(writes()).toHaveLength(1);
+    await press('Start first and queue 1');
+    expect(writes()).toContainEqual({op:'todo-checks', version:0, frequency:'daily',
+      batch:{worker:'local/codex', scope:'scope1', items:[{line:0,text:'Check the build'}, {line:1,text:'Draft the changelog'}]}});
+  } finally { await dispose(); }
+});
 
 test('Geni owns the tab header and hosts the existing invitation flow without duplicating it', async () => {
   const { phone, emit, labels, press, field, button, query, dispose } = await workspace();
@@ -183,6 +220,49 @@ test('a quiet desktop shows the original working session without asking agents f
     expect(button('Geni settings')?.props.accessibilityState.selected).toBe(false);
     expect(button('Schedule meeting')).toBeDefined();
     expect(labels()).not.toContain('Togle app bar');
+  } finally { await dispose(); }
+});
+
+test('paused chat is read only and offers agent, general meeting and saved preparation conversations', async () => {
+  const { press, views, button, query, labels, field, writes, dispose } = await workspace();
+  try {
+    views.work.events.push({id:'event', title:'Sprint planning', minutes:30, guests:[], sources:[], calendar:'local', hasChat:true, version:1});
+    await press('Ask Geni');
+    await press('Pause Geni');
+    expect(labels().join(' ')).toContain('An earlier agent reply');
+    expect(button('Review message')).toBeUndefined();
+    expect(field('Ask Geni a question')).toBeUndefined();
+    await press('Meeting help');
+    expect(labels().join(' ')).toContain('An earlier meeting reply');
+    await press('Sprint planning');
+    expect(labels().join(' ')).toContain('An earlier brief');
+    await press('Manage agents');
+    expect(labels().join(' ')).toContain('An earlier agent reply');
+    expect(writes()).toEqual([{op:'pause',paused:true}]);
+    expect(query.mock.calls.some(([,q]) => q.op === 'ask' || q.op === 'updates')).toBe(false);
+    await press('Resume Geni');
+    expect(field('Ask Geni a question')).toBeDefined();
+  } finally { await dispose(); }
+});
+
+test('a phone suggests sessions, asks for a plan on its desktop and keeps the original decision accessible', async () => {
+  const { press, query, change, labels, button, writes, dispose } = await workspace();
+  try {
+    await press('Ask Geni');
+    expect(labels()).toContain('Watching 1 session for blockers');
+    await press('Choose skill');
+    await press('Set a goal');
+    await change('What should the agents accomplish?', 'Finish the release');
+    expect(labels().join(' ')).toContain('Suggested from the goal');
+    await press('Save & plan');
+    expect(writes()).toEqual([{op:'goal', title:'Finish the release',sources:[{id:'session', version:'v1'}]}]);
+    expect(query.mock.calls.find(([,q]) => q.op === 'ask')?.[1]).toMatchObject({prompt:{intent:'goal', goalId:'goal1'}});
+    expect(labels()).toContain('Finish the release');
+    expect(button('Review blocker')).toBeDefined();
+    await press('Edit goal');
+    await press('Clear goal');
+    expect(button('Edit goal')).toBeUndefined();
+    expect(writes().length).toBe(2);
   } finally { await dispose(); }
 });
 
@@ -297,7 +377,7 @@ test('prepares a shared brief and reviews invitations without any live meeting c
     await press('Prepare meeting');
     await change('Meeting title', 'Planning');
     await press('Choose sessions');
-    await press('Codex · Work laptop');
+    await press('Release notes');
     await press('Save sources');
     await press('Draft agenda');
     expect(writes().at(-1)).toMatchObject({op: 'sources', ids: ['session'], version: 1});
@@ -343,9 +423,10 @@ test('schedules a weekday call on the reviewed worker and moves a finding into l
   const { press, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
-    await press('Usage');
+    await press('Choose skill');
+    await press('Check usage');
     await press('Delegate a check');
-    await press('Codex · Work laptop');
+    await press('Release notes');
     await press('Weekdays');
     await press('Schedule call');
     expect(writes().at(-1)).toMatchObject({

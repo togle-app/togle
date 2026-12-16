@@ -2,37 +2,66 @@
 
 Open **Ask Geni** in the desktop title bar. Use **Manage agents** to decide what needs your attention across computers, or **Meeting help** to prepare and follow a call. Your existing To-do, Agents and Meetings screens still work independently. A count on the closed button shows new findings and waiting requests. During meetings the count stays quiet.
 
+## Talk to Geni
+
+The first card shows a decision, your current goal, a to-do or recent work. Ask “Show my usage”, “Open To-do” or “Open the Export session”. Togle can open the matching view on the device where you asked. For a shared session, include its computer name to narrow the match. If several sessions match, choose one. An answer can also carry a link. Opening history never repeats a navigation request.
+
+Select the model below **Ask Geni**, or type `/models`. Pick from the models offered by this desktop connection or choose **Automatic** to follow the connection default. The choice applies to chat and planning for this assistant account in this workspace. Owners and authorized phones see the same choice. Other agents and the configured routes for quick replies, screenshots and AI suggestions keep their settings.
+
 ## Know who's working
 
 Geni is your personal assistant. It tracks shared agents, explains what needs a decision, and helps prepare and follow meetings. Workers keep their own sign-ins and sessions. In the wrench menu, edit **Assistant name** and save it. The name belongs to this workspace and manager account. It follows that assistant to the phone. A reviewed message or delegation tells the worker who sent it on your behalf.
 
-The header shows the desktop and model. Current work appears above the mode switch while Geni is busy. When Geni is idle, **Activity** follows the recommendations in **Manage agents**. **Activity** shows what’s running, the last completed, stopped or failed request in this desktop session, delegated tasks, upcoming calls and action history. Check the **AI** section in Activity for the connection and model assigned to chat, replies and recaps, screenshots and optional AI suggestions.
+The header shows the desktop and model. The activity bar stays visible while you scroll the home conversation. It names the current step and, when available, the agent, session count and devices. Between requests it shows what Geni watches, recent work or the next scheduled call. Open **Activity** for running tasks, the last completed, stopped or failed request in this desktop session, upcoming calls and action history. Its **AI** section lists the connections and models for chat, replies and recaps, screenshots and optional AI suggestions.
 
 | What you see | What it means |
 | --- | --- |
-| AI idle · Local alerts on | Togle checks shared activity locally. No AI request is running. |
-| Watching for changes | You enabled AI suggestions. The desktop can request a check when relevant work changes and usage permits. |
+| Local checks · AI idle | Togle checks shared activity locally. No AI request is running. |
+| AI checks changes when needed | You enabled AI suggestions. The desktop can request a check when relevant work changes and usage permits. |
 | Reading agent updates | The assistant is reading existing evidence. The workers stay undisturbed. |
 | Comparing agent progress | The assistant is using your selected AI to interpret those results. |
+| Planning next steps | Geni is comparing the selected sessions against your goal and can draft messages for your review. |
 | Local · No AI call | Togle answered without a model. |
-| Paused | The header still shows the configured model. Resume when you want monitoring to continue. |
+| Geni is paused | Monitoring and scheduled calls are on hold. You can still read saved chats. |
 
 Try “Who are you?”, “What are you doing right now?” or “Which model are you using?” Togle answers these questions locally. While idle, the header shows the configured model. During a request, Togle reports the model selected by the provider adapter, which can change when conserving usage. Each new answer keeps its own model label. Private meeting activity stays on the desktop.
 
 ## Try it with two agents
 
-1. In Togle, connect your AI plan or an API model in Settings. Geni uses the models configured on this desktop. Each agent continues using its own sign-in and permissions. A text-only model can answer questions. Choose a model with tool support to propose changes.
-2. In **Manage agents**, choose **Get updates** for a report grouped by decision, problem and status. It follows changed sessions while open, preserves your draft and leaves chat history alone. Choose **View all sessions** to browse beyond the first 24. Use `/updates Claude` for a filtered reply in chat. Both read shared activity without asking workers to respond, marking a chat read or making a model request. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
+1. Connect an AI plan or API model in Settings. Each agent continues using its own sign-in and permissions. A text-only model can answer questions. Choose a model with action support to propose changes.
+2. In **Manage agents**, say “Show agent updates” or choose **Get updates** when available for a report grouped by decision, problem and status. It follows changed sessions while open, preserves your draft and leaves chat history alone. Choose **View all sessions** to browse beyond the first 24. Use `/updates Claude` for a filtered reply in chat. Both read shared activity without asking workers to respond, marking a chat read or making a model request. Search can combine words from a project, computer, agent, title or status. A finished turn by itself doesn't tell you whether a task succeeded.
 3. Ask “Get updates from Codex and tell me what to do next.” Geni can compare recent evidence from up to eight sessions with the last matching saved update, when one exists. It sends that context and your request to the selected model. Ask for a follow-up in the same message to review a proposed action. Open a source to see the original conversation in Agents. Compare suspected duplicates and keep both or review a stop. The same question from several sessions can be answered once for the recipients you choose. Permission requests stay separate.
 4. Ask “Tell the tests agent to prioritize the login regression.” Review the recipient, computer and proposed text. Sending adds the message to the original session. It may be queued if the agent is busy. **Activity** links back to the session. A changed request, session or destination can require a fresh review.
 
 Geni can read context and propose actions. Changes require your review or an approved schedule. Some actions open an existing Togle or Studio control to finish, including native permission prompts, sign-in and terminal interaction. A Geni grant of YOLO expires when the turn ends or after ten minutes. An existing manual grant remains yours to manage.
 
-**Pause** affects both modes and phones using this workspace. It stops Geni's suggestions and screen monitoring, ends its timed grants and skips scheduled work due during the pause. Agents, ordinary controls, meeting notes and any recording continue. Resume to see recent changes. Choose a display again to resume monitoring. Closing the panel or switching phone tabs leaves the desktop running.
+**Pause** affects both modes and phones using this workspace. It stops Geni's suggestions and screen monitoring, ends its timed grants and skips scheduled work due during the pause. Agents, ordinary controls, meeting notes and any recording continue. Switch between **Manage agents** and **Meeting help** to read saved chats, including earlier preparation chats. You can copy text while paused. Live and post-call questions remain private to the desktop and stay out of this history. Resume to see recent changes. Choose a display again to resume monitoring. Closing the panel or switching phone tabs leaves the desktop running.
+
+## Work through To-do
+
+Geni checks the current desktop list hourly while Togle is running. These checks use no model tokens. The card highlights the next decision, result to verify or unassigned item. To change the interval, say “Check my to-dos daily”, type `/checks` or open **Activity → To-do checks**. Choose **Hourly**, **Daily** or **Off** and save. Daily checks use the desktop’s local time. A live meeting defers checks. Pause suspends them.
+
+1. Say “Work through my to-dos”. Choose up to 12 existing items in the order you want them started. Items containing a command shortcut or an inbox request require separate handling.
+2. Review the agent, desktop, working folder and remaining allowance. If needed, choose a local project folder on the desktop. The first selected task can start right away. A queue requires a confirmed sign-in and a current subscription allowance above your reserve. Starting a task can use that agent’s plan.
+3. Choose **Start task** or **Start first and queue…**. Geni links the session to its original item. Each subsequent check can start one more approved item once the previous agent has replied and is idle. It waits for available usage. Changed items, a changed account or project, failed work and uncertain delivery require review. Unselected items and later additions stay out.
+4. Open the linked session, check the result and review completion before checking the item off. To cancel pending work, open **To-do checks** and clear the queue. Started sessions stay in Agents. On Android these checks use the selected desktop’s list. The phone’s own To-do tab remains separate.
+
+## Coordinate several agents
+
+1. In **Manage agents**, type `/goal Ship the pricing page by Friday`. You can also start with “My goal is …”. Geni suggests shared sessions by matching words in the title and project. Check the sessions and devices. You can select up to 12.
+2. **Save goal** starts local monitoring. If you already enabled **AI suggestions**, the background model checks summaries of changes in the selected sessions. Other sessions can still raise local alerts. For an immediate plan choose **Save & plan**.
+3. The goal shows the first blocker. Choose the session count for the linked list, or **Review blocker** to see the decision in context. **Plan next steps** reads recent evidence from those sessions using the desktop's chat model. It excludes previous conversation history. With a tool-capable model Geni can draft one handoff per eligible idle session, up to five proposals per reply. You review and send each one. Working agents continue without an interruption.
+4. **Edit goal** to change the outcome, adjust sessions or clear it. A workspace keeps one active goal per assistant account. A new goal invalidates previous drafts. An offline session or changed sign-in stays out of the plan. Clearing a goal leaves agents running.
+
+Geni never treats an idle agent as proof that your goal is complete. Check the results in the original sessions. If you have no shared sessions, use **Delegate** or start a task in **Agents** first.
 
 ## Keep work and personal accounts separate
 
-Start with **Ask Geni → wrench → Geni workspaces** on desktop. A workspace sets which AI helps you and which agent sessions it may see.
+You can use several Claude Code or Codex accounts without opening Geni. In **New task → Agent**, choose **+ Add Claude Code account** or **+ Add Codex account**. You can also use **Settings → Agents → + Account**. Complete the provider’s sign-in once on that computer. Select the account for a new task. After it starts successfully, Togle remembers the choice for that agent and folder. Other sessions stay with their own account.
+
+Open **Ask Geni → wrench → Agent accounts** on desktop. Togle lists the sign-ins it can see on connected devices. Verified matches from the same provider appear together. A sign-in can span several devices. Uncertain matches stay separate, even when labels look identical. You do not have to name profiles, choose folders or link usage limits to see the list.
+
+If work and personal sessions need separate visibility, choose **Geni workspaces** in Agent accounts. A workspace sets which AI helps you and which agent sessions it may see. Grouping sign-ins never gives a workspace more access.
 
 | Choice | What it controls | Example |
 | --- | --- | --- |
@@ -42,11 +71,11 @@ Start with **Ask Geni → wrench → Geni workspaces** on desktop. A workspace s
 | Shares usage with | Which workers draw from the same allowance | Two profiles that use the same subscription |
 
 1. **Connect the AI you want to use.** Under **Settings → Accounts → Manage AI connections**, choose **Add ChatGPT** or **Add API key**, then give the connection a distinct name. You can add Work without switching Personal. Use **Manage → Use as default** only to change the default for Togle. The original Geni follows Togle’s AI settings. A named workspace uses one chosen connection for chat, replies, screenshots and background suggestions. You can use the same connection in two workspaces if it is appropriate for both.
-2. **Add a second agent sign-in if needed.** On the computer running Claude Code or Codex, choose **Agent profiles**, name the profile, and sign in through the agent. Use a new configuration folder or choose the existing folder for that account. Refresh sign-ins afterward. Additional Codex profiles use Chat. Finish active turns in those profiles before quitting Togle. You can also select a profile in New task and remember the choice for that folder.
+2. **Add another sign-in if needed.** On the desktop running the agent, choose **Claude Code** or **Codex** under **Add another account**. Togle creates a separate profile and opens the agent's own sign-in. Complete the provider's prompts. Your existing sign-in stays in place. Expand **Nickname or existing folder** only to customize the label or use a configuration you already have. Additional Codex profiles use Chat. Finish active turns in those profiles before quitting Togle. You can also select a profile in New task and remember the choice for that folder.
 3. **Create Work.** Choose the company AI connection and the work profiles on each device. Add only sessions you intend this AI to see. For a recognized sign-in, older sessions with no recorded identity stay out unless you choose **Include older sessions**. A worker that cannot report an identity is grouped by installation. Use a dedicated installation for that account.
 4. **Create Personal.** Choose its AI connection and personal profiles. An agent profile can belong to one active workspace at a time. Use the workspace name in the panel header to switch. To change a profile’s assignment, remove it in **Edit agents** first. You can keep using the ordinary Agents list throughout.
 
-Named workspaces have separate chats, memories, skills, calendars, jobs, policies and phone access. They can run at the same time while the desktop is open. The count in the header includes items in other workspaces you can access. **Pause** applies to the selected workspace. Finish a live meeting before switching on the desktop.
+Named workspaces have separate goals, chats, memories, skills, calendars, jobs, policies and phone access. They can run at the same time while the desktop is open. The count in the header includes items in other workspaces you can access. **Pause** applies to the selected workspace. Finish a live meeting before switching on the desktop.
 
 Your first named workspace sets aside the original Geni. Archive every named workspace to return to it. **Restore** reopens an archived workspace with the original AI account and available profiles. Returning or restoring keeps saved content, pauses pending jobs and leaves phone grants and AI suggestions off for review. Archiving leaves the underlying agent sessions and files intact.
 
@@ -60,7 +89,7 @@ The wrench stays in Geni's header. Local checks use pending requests, overlappin
 
 When a plan runs low and another approved worker has a recent reading with room to spare, choose **Review delegation**. Select the sessions and check the target computer and timing. A linked release meeting can also offer a one-time check 15 minutes before it starts. Both choices open a review. Only confirming the review sends or schedules the request.
 
-In **Worker access**, choose the agent, device and work folder. For a remote device, enable starting tasks in the desired shared folder on its host. Use the same **Shared project label** only for folders containing the same work. **Account name** is a display label. Verified matches count once across devices. For other matches, use **Shares usage with** only when the profiles are billed together. Select Geni there if the worker shares the manager’s allowance. Review **Confirm sign-in and save** before allowing automatic selection or company inbox checks.
+In **Agent accounts**, choose the agent's **Permissions** to set a work folder. For a remote device, enable starting tasks in the desired shared folder on its host. Use the same **Shared project label** only for folders containing the same work. Under **Nickname and shared limits**, **Account name** is a display label. Verified matches count once across devices. For other matches, use **Shares usage with** only when the profiles are billed together. Select Geni there if the worker shares the manager’s allowance. Review **Confirm sign-in and save** before allowing automatic selection or company inbox checks.
 
 Open **Usage & reserve** to inspect reported limits, reset times, usage and cost when available. The default reserve is 10%. Shared plans use the tightest current window. A remaining percentage describes that plan only. It cannot predict the cost of a task or compare the number of tokens on two different plans. The reserve applies to new delegated calls. It doesn't interrupt ordinary agent work.
 
@@ -105,7 +134,7 @@ Type `/` to see the skills available here. Choose **Create skill** and give it a
 2. Allow actions and chat replies for the phone. On the desktop, open **Geni settings → Phone access**, select the phone and review the grant.
 3. On the phone, open the **Ask Geni** tab. A single authorized, online desktop can be selected on first use. Choose the desktop and, when multiple workspaces are available, tap the workspace name to switch. Your choice on the phone is independent of the desktop. If a chosen desktop disconnects, Geni waits for it or for you to choose a different one.
 
-Grant access only to a trusted phone. Repeat the grant in each workspace you want to share. Access includes shared agents on other computers, Geni history, preferences, habits, skills, reports, to-dos, preparation, calendar details and guest addresses. The phone can use the desktop's AI, review actions, change YOLO, schedule calls and edit meetings. Its ordinary personal to-do list remains separate. Revoking the Geni grant stops new requests and pauses schedules created by that phone. Review any work already started in Agents.
+Grant access only to a trusted phone. Repeat the grant in each workspace you want to share. Access includes shared agents on other computers, Geni goals and history, preferences, habits, skills, reports, to-dos, preparation, calendar details and guest addresses. The phone can use the desktop's AI, review actions, change YOLO, schedule calls and edit meetings. Its ordinary personal to-do list remains separate. Revoking the Geni grant stops new requests and clears its pending to-do queue and pauses schedules created by that phone. Review any work already started in Agents.
 
 ## Prepare and run a meeting
 
@@ -130,7 +159,7 @@ Sign in using the system browser. Togle uses a temporary local callback port. **
 
 ## Data and verification
 
-Geni saves its account bindings, assistant names, settings, conversations, learning records, preparation, skills, job history and review receipts in the desktop's encrypted app storage. Use **Clear this chat** in settings to clear a saved conversation. The connection chosen for a request can receive relevant session information, tool results, meeting excerpts and any selected image. The manager does not need the worker's own sign-in. Review the permissions and retention settings of each provider and worker, especially for workplace data.
+Geni saves its account bindings, assistant names, settings, goals, conversations, learning records, preparation, skills, job history and review receipts in the desktop's encrypted app storage. Use **Clear this chat** in settings to clear a saved conversation. The connection chosen for a request can receive relevant session information, tool results, meeting excerpts and any selected image. The manager does not need the worker's own sign-in. Review the permissions and retention settings of each provider and worker, especially for workplace data.
 
 For development, run `npm run typecheck`, `npm test`, `npm run test:geni:ui` and `npm run test:give` from the desktop checkout. For the phone, run `npm --prefix mobile run typecheck`, `npm --prefix mobile run lint` and `npm --prefix mobile test -- --runInBand`. Tests use isolated accounts, provider responses and device fixtures. The desktop flow uses the built renderer. The Give test runs the real bridge and agent runner against a local model fixture and a stand-in worker. Calendar sign-in, OS capture permissions and physical device audio need separate testing in the target environment.
 

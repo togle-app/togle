@@ -24,6 +24,14 @@ export function profileAgent(runner: string): string {
   return /^(claude|codex)-p-[a-f0-9]{20}$/.test(runner) ? runner.split('-')[0] : runner
 }
 export const isProfile = (runner: string): boolean => profileAgent(runner) !== runner
+/** A display label for the new configuration, never a provider identity. */
+export function nextAccountName(profiles: readonly AgentProfile[], agent: ProfileAgent) {
+  const names = new Set(profiles.filter(row => row.agent === agent).map(row => row.name.toLowerCase()))
+  let n = 2
+  while (names.has('account ' + n)) n++
+  return 'Account ' + n
+}
+
 export const loginLabel = (login?: Pick<AgentLogin, 'state'>) => {
   if (login?.state === 'verified') return 'Verified sign-in'
   if (login?.state === 'observed') return 'Sign-in detected'

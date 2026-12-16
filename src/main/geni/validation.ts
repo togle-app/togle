@@ -29,7 +29,7 @@ const id = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{24,32}$/.
 function checkDecision(d: GeniDecision): void {
   requireThat(object(d) && word(d.id) && id(d.version))
   switch (d.action) {
-    case 'send': return requireThat(prose(d.text) && optional(d.quote, item => prose(item, 1200)))
+    case 'send': return requireThat(prose(d.text) && optional(d.quote, item => prose(item, 1200)) && optional(d.goalId, id))
     case 'stop': return requireThat(!d.keep || word(d.keep.id) && d.keep.id !== d.id && id(d.keep.version))
     case 'yolo': return requireThat(bool(d.enabled))
     case 'decide': return requireThat(word(d.request) && bool(d.allow))
@@ -90,6 +90,25 @@ export function checkEvent(d: GeniEventDraft): void {
 function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
   requireThat(object(c))
   switch (c.op) {
+    case 'todo-checks': {
+      requireThat(Number.isSafeInteger(c.version) && c.version >= 0 && ['hourly', 'daily', 'off'].includes(c.frequency))
+      const batch = c.batch
+      if (!batch) return
+      requireThat(object(batch) && word(batch.worker) && id(batch.scope) && Array.isArray(batch.items) &&
+        batch.items.length > 0 && batch.items.length <= (c.frequency === 'off' ? 1 : 12) &&
+        batch.items.every(t => object(t) && Number.isSafeInteger(t.line) && t.line >= 0 && word(t.text, 1000) &&
+          !t.text.trim().startsWith('/') && !inboxIntent(t.text) && hideSecrets(t.text) === t.text) &&
+        new Set(batch.items.map(t => t.line)).size === batch.items.length, 'Select current to-dos without credentials, commands or mailbox requests.')
+      return
+    }
+    case 'model':
+      return requireThat((c.model === null || word(c.model, 240)) && (c.previous === null || word(c.previous, 240)), 'Choose a model from this connection.')
+    case 'goal':
+      return requireThat(optional(c.previous, id) && Array.isArray(c.sources) && c.sources.length <= GENI_SOURCE_LIMIT &&
+        c.sources.every(s => object(s) && word(s.version)) && ids(c.sources.map(s => s.id)) && (c.title === undefined
+        ? !!c.previous && !c.sources.length
+        : word(c.title, 240) && !/[\r\n]/.test(c.title) && hideSecrets(c.title) === c.title && c.sources.length > 0),
+      'Use a short goal without credentials and choose the sessions to follow.')
     case 'assistant-name':
       return requireThat(validAssistantName(c.name) && hideSecrets(c.name) === c.name, 'Use a name beginning with a letter, up to 24 characters.')
     case 'space-switch': return requireThat(id(c.id))
@@ -179,6 +198,7 @@ export function checkQuery(value: unknown, owner: boolean): asserts value is Gen
   requireThat(object(value) && JSON.stringify(value).length <= 48_000)
   const query = value as GeniQuery
   switch (query.op) {
+    case 'models': return requireThat(id(query.epoch))
     case 'snapshot': return requireThat(optional(query.refresh, bool))
     case 'history': return requireThat(optional(query.event, id) && optional(query.context, id))
     case 'updates': return requireThat(optional(query.context, id) && (query.ids === undefined || ids(query.ids, 40)))
@@ -186,7 +206,9 @@ export function checkQuery(value: unknown, owner: boolean): asserts value is Gen
       const p = query.prompt
       requireThat(id(query.epoch) && object(p) && id(p.id) && (p.mode === 'agents' || p.mode === 'meeting') && prose(p.text) &&
         optional(p.skill, id) && optional(p.event, id) && optional(p.session, word) &&
-        (p.intent === undefined || ['reply', 'recap', 'impact', 'draft', 'updates'].includes(p.intent)))
+        (p.intent === undefined || ['reply', 'recap', 'impact', 'draft', 'updates', 'goal'].includes(p.intent)))
+      if (p.intent === 'goal') requireThat(p.mode === 'agents' && id(p.goalId) && !p.skill && !p.session)
+      else requireThat(p.goalId === undefined)
       if (p.intent === 'updates') requireThat(!p.image && !p.turn && !p.skill)
       if (p.mode === 'agents') requireThat(!p.event && !p.live && !p.after && !p.turn && !p.image)
       if (p.additional !== undefined) requireThat(owner && (p.live || p.after) && ids(p.additional, GENI_SOURCE_LIMIT))

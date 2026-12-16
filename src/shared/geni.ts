@@ -62,7 +62,7 @@ export interface GeniEvidence {
 }
 export type GeniTarget = { id: string; version: string }
 export type GeniDecision = GeniTarget & (
-  | { action: 'send'; text: string; quote?: string }
+  | { action: 'send'; text: string; quote?: string; goalId?: string }
   | { action: 'reply'; request: string; text: string }
   | { action: 'choose'; request: string; choice: number }
   | { action: 'decide'; request: string; allow: boolean }
@@ -176,6 +176,8 @@ export type GeniEventDraft = {
   calendar: 'local' | GeniCalendar
 }
 export type GeniEvent = GeniEventDraft & {
+  /** A saved preparation conversation in the current account. */
+  hasChat?: boolean
   id: string
   version: number
   sources: string[]
@@ -205,7 +207,16 @@ export type GeniInsight = {
 export type GeniWorkKind = 'updates' | 'local' | 'analysis' | 'chat' | 'prep' | 'reply' | 'recap' | 'compare' | 'vision' | 'suggestion'
 /** Short-lived descriptions of authorized reads. Never include tool arguments or worker messages. */
 export type GeniStage = 'sessions' | 'usage' | 'meetings' | 'tasks' | 'settings' | 'calls'
-export type GeniWork = { kind: GeniWorkKind; at: number; model?: string; connection?: string; stage?: GeniStage }
+export type GeniWork = {
+  kind: GeniWorkKind
+  at: number
+  model?: string
+  connection?: string
+  stage?: GeniStage
+  planning?: boolean
+  /** Live session scope only. Excludes prompts, task titles and sign-in information. */
+  scope?: string
+}
 export interface GeniPresence {
   active: GeniWork[]
   latest?: GeniWork & { ended: number; outcome: 'completed' | 'stopped' | 'failed' }
@@ -224,6 +235,8 @@ export interface GeniRoute {
 }
 
 export interface GeniConnection extends GeniRoute {
+  /** Set only when the host supports a separate selection for Geni. */
+  chatModel?: string | null
   tools: boolean
   /** Jobs which use a different model or connection from the main chat. */
   routes?: Partial<Record<'background' | 'quick' | 'vision', GeniRoute>>
@@ -232,7 +245,27 @@ export interface GeniConnection extends GeniRoute {
 }
 export interface GeniBadge { status: 'online' | 'paused' | 'offline'; count: number }
 
+export interface GeniGoal {
+  id: string
+  title: string
+  sources: string[]
+  missing: number
+}
+
+export type CheckFrequency = 'hourly' | 'daily' | 'off'
+export interface GeniChecks {
+  frequency: CheckFrequency
+  version: number
+  next?: number
+  at?: number
+  note?: string
+  queued: number[]
+  worker?: string
+}
 export interface GeniSnapshot {
+  checks?: GeniChecks
+  /** Older hosts omit this. A host with no active goal returns null. */
+  goal?: GeniGoal | null
   assistant?: string
   presence?: GeniPresence
   memory?: import('./geni-memory').GeniMemory
@@ -280,6 +313,8 @@ export type GeniProposal =
   | { kind: 'native'; operation: string; fields: Record<string, string | number | boolean> }
 
 export interface GeniMessage {
+  place?: import('./geni-navigation').GeniPlace
+  goalId?: string
   /** The speaker and route at the time of this answer, even after settings change. */
   author?: string
   work?: GeniWork
@@ -310,13 +345,17 @@ export interface GeniPrompt {
   additional?: string[]
   /** Private questions live only in the current window, never in synced history. */
   context?: Pick<GeniMessage, 'role' | 'text'>[]
-  intent?: 'reply' | 'recap' | 'impact' | 'draft' | 'updates'
+  intent?: 'reply' | 'recap' | 'impact' | 'draft' | 'updates' | 'goal'
+  goalId?: string
   /** Reference to one user-reviewed image held in memory in the main process. */
   image?: string
   /** A final, remote speaker turn selected for automatic private help. */
   turn?: string
 }
 export type GeniCommand =
+  | { op: 'todo-checks'; version: number; frequency: CheckFrequency; batch?: { worker: string; scope: string; items: TodoRef[] } }
+  | { op: 'model'; model: string | null; previous: string | null }
+  | { op: 'goal'; previous?: string; title?: string; sources: GeniTarget[] }
   | { op: 'assistant-name'; name: string }
   | import('./geni-memory').MemoryChange
   | { op: 'space-switch'; id: string }
@@ -359,11 +398,13 @@ export type GeniOwnerCommand =
 export type GeniWrite = { id: string; epoch: string; change: GeniCommand | GeniOwnerCommand }
 export type GeniResult = { message: string; id?: string; session?: string; reused?: boolean; failed?: string[] }
 export type GeniRead =
+  | { op: 'models'; epoch: string }
   | { op: 'snapshot'; refresh?: boolean }
   | { op: 'updates'; context?: string; ids?: string[] }
   | { op: 'history'; context?: string; event?: string; mode?: GeniMode }
 export type GeniQuery = GeniRead | { op: 'ask'; prompt: GeniPrompt; epoch: string } | { op: 'change'; request: GeniWrite }
 export type GeniResponse =
+  | { op: 'models'; data: { id: string; label: string; tools: boolean }[] }
   | { op: 'snapshot'; data: GeniSnapshot }
   | { op: 'history'; data: GeniMessage[] }
   | { op: 'updates'; data: GeniEvidence[] }

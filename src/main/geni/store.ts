@@ -7,8 +7,14 @@ import { digest, newId } from './workspace'
 /** Private fields stay on the owner. Provider event references, phone grants,
  * dispatch receipts and source fingerprints have no place in a model prompt. */
 export type CalendarLink = { calendar: GeniCalendar; remote: string; revision: string; url?: string }
-export type RunRecord = GeniRun & { completeTitle?: boolean; account?: string; scope?: string; key: string; input: string; workerVersion?: string; ended?: number; owner?: string }
+export type RunRecord = GeniRun & { completeTitle?: boolean; account?: string; scope?: string; key: string; input: string; workerVersion?: string; hasReply?: boolean; ended?: number; owner?: string }
 export type Schedule = GeniJob & { owner?: string }
+export type TodoPlan = Omit<import('@shared/geni').GeniChecks, 'queued'> & {
+  items: import('@shared/todo').TodoRef[]
+  scope?: string
+  owner?: string
+  lastRun?: string
+}
 export type Receipt = { owner: string; id: string; hash: string; at: number; result?: GeniResult; error?: string }
 export interface GeniData {
   format: 1
@@ -21,6 +27,7 @@ export interface GeniData {
   reserve: number
   phones: string[]
   todoKeys?: string[]
+  checks?: Record<string, TodoPlan>
   policies: WorkerPolicy[]
   dismissed: string[]
   activity: GeniActivity[]
@@ -37,6 +44,8 @@ export interface GeniData {
   usageByAccount?: Record<string, GeniConnection['tokens'] & { day: string }>
   proactiveAccount?: string
   assistantNames?: Record<string, string>
+  chatModels?: Record<string, string>
+  goals?: Record<string, { id: string; title: string; members: { id: string; identity: string }[] }>
   learning?: Record<string, import('./learning').Learning>
   callAccounts?: Record<string, string>
 }
