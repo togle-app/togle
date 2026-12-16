@@ -477,7 +477,7 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
     if (!missedConfirm && [manager.device, hostId.device].includes(box.from) &&
         [manager.device, hostId.device].includes(box.to)) {
       const note = readNote(box)
-      if (!missedAnswer && note.kind === 'noise-answer') { missedAnswer = true; reply(); return }
+      if (!missedAnswer && note.kind === 'noise-hybrid-answer') { missedAnswer = true; reply(); return }
       if (note.kind === 'noise-confirm') { missedConfirm = true; reply(); return }
     }
     forward()
@@ -542,7 +542,10 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
   assert.equal(channel(desktop, hostId), channel(host, manager))
   assert.equal(channel(phone, hostId), channel(host, phoneId))
   assert.equal(channel(desktop, oldId), undefined)
-  assert.ok(desktop.options.store.values.get('reach-session-peers').peers.includes(hostId.device))
+  // The desktop, the Linux host and the phone's own build of the same code all add ML-KEM.
+  for (const [client, peer] of [[desktop, hostId], [host, manager], [phone, hostId], [host, phoneId], [desktop, phoneId]])
+    assert.ok(client.options.store.values.get('reach-session-peers').hybrid.includes(peer.device))
+  assert.equal(desktop.state().devices.some(row => row.olderEncryption), false)
   await until(() => desktop.taskDelivery.canConfirmReports(hostId.device) && host.taskDelivery.canConfirmReports(manager.device),
     'both peers to negotiate task delivery when a session record replaces the lost confirmation')
 

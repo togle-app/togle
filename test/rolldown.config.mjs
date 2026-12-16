@@ -6,9 +6,10 @@ import path from 'node:path'
 const here = import.meta.dirname
 const shared = path.resolve(here, '../src/shared')
 const phone = path.resolve(here, '../mobile/device-core')
-// Match the mobile build's curve alias when its dependencies are installed. Desktop-only
-// checkouts provide the same versions of curves, hashes and ciphers in the root package.
-const phoneCurves = path.resolve(here, '../mobile/node_modules/@noble/curves')
+// Match the mobile build's aliases when its dependencies are installed. Desktop-only
+// checkouts provide the same versions of these packages in the root package.
+const phoneNoble = Object.fromEntries(['@noble/curves', '@noble/post-quantum']
+  .map(name => [name, path.resolve(here, '../mobile/node_modules', name)]).filter(([, folder]) => existsSync(folder)))
 
 export default [
   {
@@ -27,7 +28,7 @@ export default [
     external: ['ws'],
     resolve: { alias: {
       '@shared': shared,
-      ...(existsSync(phoneCurves) ? { '@noble/curves': phoneCurves } : {}),
+      ...phoneNoble,
       'node:crypto': path.join(phone, 'native-crypto.mjs'),
       './connection-events.mjs': path.join(here, 'phone-connection-events.mjs')
     } },

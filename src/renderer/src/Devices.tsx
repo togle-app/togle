@@ -182,7 +182,7 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
   const status = unavailable ? 'Host unavailable' : confirming ? 'Confirming access…'
     : awaiting ? 'Access unconfirmed. Check the host.'
     : !allowed ? 'View only' : chat === false ? 'Task controls only' : 'Chat and task controls'
-  const note = device.updateRequired || (!selected && allowed === undefined) ? deviceNote(device) : `Phone${device.online ? '' : ' · offline'} · ${status}`
+  const note = device.updateRequired || (!selected && allowed === undefined) ? deviceNote(device) : `Phone${device.online ? '' : ' · offline'} · ${status}${encryptionNote(device)}`
   const control = (selected || allowed !== undefined) &&
     <ControlSwitch name={selected ? `${device.name} on ${hostName}` : device.name}
       checked={!!allowed} disabled={!!busy || unavailable || confirming} chat={!!selected || device.chatReplies !== undefined}
@@ -410,12 +410,14 @@ function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
   )
 }
 
+const encryptionNote = (device: ReachDevice): string => device.olderEncryption ? ' · Update Togle on it for stronger encryption' : ''
+
 function deviceNote(device: ReachDevice, terminal = false): string {
   if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role)}`
   const access = device.remoteControl === false ? ' · View only'
     : terminal ? (device.chatReplies === false ? ' · Chat replies off · Terminal allowed' : ' · Terminal allowed')
     : device.remoteControl && device.chatReplies === false ? ' · Task controls only' : ''
-  const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline') + access
+  const kind = ROLE_WORDS[device.role] + (device.online ? '' : ' · offline') + access + encryptionNote(device)
   const update = device.update
   if (!update) return kind
   const installed = `${kind} · Togle ${update.current}`

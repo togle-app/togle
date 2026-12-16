@@ -432,6 +432,7 @@ export class Reach extends EventEmitter<{
         this.taskDelivery.suspend(device)
         this.taskDelivery.advertise(device, true, true)
         this.outbox.wake(device)
+        if (this.deviceSessions?.olderEncryption(device)) this.emit('changed')
       },
       upgradeChanged: (device, required) => {
         if (required) {
@@ -656,6 +657,7 @@ export class Reach extends EventEmitter<{
         device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
         online: pass.device === this.identity?.device ? this.link?.state === 'member' : this.online.has(pass.device),
         ...(this.deviceSessions?.updateRequired(pass.device) ? { updateRequired: true } : {}),
+        ...(this.deviceSessions?.olderEncryption(pass.device) ? { olderEncryption: true } : {}),
         ...(pass.role === 'server' && this.hostUpdates.has(pass.device) ? { update: this.hostUpdates.get(pass.device)!.status } : {}),
         ...(phoneAccess ? { phoneAccess } : {}),
         ...(pass.role === 'phone' ? { starts: !!pass.starts }

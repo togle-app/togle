@@ -38,6 +38,7 @@ const aliases = {
   '@shared': path.join(root, '../src/shared'),
   // The keys, device list and pairing come from the desktop's src/main/reach. They use the phone's copy of the curves.
   '@noble/curves': path.join(root, 'node_modules/@noble/curves'),
+  '@noble/post-quantum': path.join(root, 'node_modules/@noble/post-quantum'),
   'node:crypto': path.join(core, 'native-crypto.mjs'),
   'node:events': path.join(core, 'platform.mjs'),
   'node:path': path.join(core, 'phone-path.mjs'),

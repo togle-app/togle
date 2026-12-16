@@ -1,12 +1,20 @@
 import {
   createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman,
-  generateKeyPairSync, hkdfSync, type KeyObject
+  generateKeyPairSync, hkdfSync, randomBytes, type KeyObject
 } from 'node:crypto'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 
 const PROTOCOL = Buffer.from('Noise_KK_25519_AESGCM_SHA256')
+// A second key agreement inside the same handshake, as the Noise authors' draft for hybrid forward secrecy adds one
+// (noise_hfs, revision 1). The draft's rule puts e1 right after the first DH: e, es, e1, ss, then e, ee, ekem1, se. Its
+// table has e1 one place earlier. With the rule's order every key still seals exactly one thing.
+const HYBRID_PROTOCOL = Buffer.from('Noise_KKhfs_25519+MLKEM768_AESGCM_SHA256')
 const X25519_SPKI = Buffer.from('302a300506032b656e032100', 'hex')
 const EMPTY = new Uint8Array(0)
 const INITIAL_NONCE = new Uint8Array(12)
+const TAG = 16
+const KEM_KEY = 1184 + TAG
+const KEM_ANSWER = 1088 + TAG
 
 export type NoiseKeyPair = { publicKey: Uint8Array; privateKey: KeyObject }
 export type NoiseKeys = { send: Uint8Array; receive: Uint8Array; hash: Uint8Array }
@@ -42,7 +50,7 @@ export function noiseDecrypt(key: Uint8Array, nonce: Uint8Array, aad: Uint8Array
   return Buffer.concat([cipher.update(packet.subarray(0, -16)), cipher.final()])
 }
 
-/** The Noise symmetric state for the two-flight KK pattern. Each flight mixes a new key before its one payload. */
+/** The Noise symmetric state for the two-flight KK patterns. Each key is mixed for the one thing it seals. */
 class SymmetricState {
   constructor(private hash: Uint8Array, private chaining = hash) {}
 
@@ -50,14 +58,19 @@ class SymmetricState {
     this.hash = createHash('sha256').update(this.hash).update(bytes).digest()
   }
 
-  mixDH(local: NoiseKeyPair, remote: Uint8Array): Uint8Array {
-    const shared = diffieHellman({ privateKey: local.privateKey, publicKey: publicX25519(remote) })
+  /** Mixes in a secret that both devices have, and wipes it. */
+  mixKey(secret: Uint8Array): Uint8Array {
     try {
-      if (shared.every(byte => byte === 0)) throw new Error('Invalid Noise agreement.')
-      const material = Buffer.from(hkdfSync('sha256', shared, this.chaining, EMPTY, 64))
+      const material = Buffer.from(hkdfSync('sha256', secret, this.chaining, EMPTY, 64))
       this.chaining = material.subarray(0, 32)
       return material.subarray(32)
-    } finally { shared.fill(0) }
+    } finally { secret.fill(0) }
+  }
+
+  mixDH(local: NoiseKeyPair, remote: Uint8Array): Uint8Array {
+    const shared = diffieHellman({ privateKey: local.privateKey, publicKey: publicX25519(remote) })
+    if (shared.every(byte => byte === 0)) throw new Error('Invalid Noise agreement.')
+    return this.mixKey(shared)
   }
 
   encrypt(key: Uint8Array, payload: Uint8Array): Buffer {
@@ -83,9 +96,10 @@ class SymmetricState {
   }
 }
 
-function initialState(prologue: Uint8Array, initiator: Uint8Array, responder: Uint8Array): SymmetricState {
-  const name = new Uint8Array(32)
-  name.set(PROTOCOL)
+function initialState(protocol: Uint8Array, prologue: Uint8Array, initiator: Uint8Array, responder: Uint8Array): SymmetricState {
+  // Noise pads a name that fits in 32 bytes and hashes a longer one.
+  const name = protocol.length <= 32 ? new Uint8Array(32) : createHash('sha256').update(protocol).digest()
+  if (protocol.length <= 32) name.set(protocol)
   const state = new SymmetricState(name)
   state.mixHash(prologue)
   state.mixHash(initiator)
@@ -93,40 +107,78 @@ function initialState(prologue: Uint8Array, initiator: Uint8Array, responder: Ui
   return state
 }
 
-function readFlight(message: Uint8Array): Uint8Array {
-  if (message.length < 48 || message.length > 65_535) throw new Error('Invalid Noise handshake message.')
-  return message.subarray(0, 32)
+/** A flight's temporary key, the sealed part of the second key agreement when it has one, and its sealed payload. */
+function readFlight(message: Uint8Array, sealed = 0): [key: Uint8Array, second: Uint8Array, payload: Uint8Array] {
+  if (message.length < 32 + sealed + TAG || message.length > 65_535) throw new Error('Invalid Noise handshake message.')
+  return [message.subarray(0, 32), message.subarray(32, 32 + sealed), message.subarray(32 + sealed)]
 }
 
-/** Noise KK with pre-shared public identity keys. Application data starts after the handshake. */
-export function initiateNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array,
-  payload = EMPTY, temporary = ephemeral()) {
-  const state = initialState(prologue, local.publicKey, remote)
+type Handshake = { message: Uint8Array; finish(message: Uint8Array): { keys: NoiseKeys; payload: Uint8Array } }
+type Answer = { message: Uint8Array; keys: NoiseKeys; payload: Uint8Array }
+
+function initiate(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, payload: Uint8Array,
+  temporary: NoiseKeyPair, kem?: { publicKey: Uint8Array; secretKey: Uint8Array }): Handshake {
+  const state = initialState(kem ? HYBRID_PROTOCOL : PROTOCOL, prologue, local.publicKey, remote)
   state.mixHash(temporary.publicKey)
-  state.mixDH(temporary, remote) // es
+  const key = state.mixDH(temporary, remote) // es
+  const offered = kem ? state.encrypt(key, kem.publicKey) : EMPTY // e1
   const first = state.encrypt(state.mixDH(local, remote), payload) // ss
   return {
-    message: Buffer.concat([temporary.publicKey, first]),
-    finish(message: Uint8Array): { keys: NoiseKeys; payload: Uint8Array } {
-      const other = readFlight(message)
+    message: Buffer.concat([temporary.publicKey, offered, first]),
+    finish(message) {
+      const [other, answered, last] = readFlight(message, kem ? KEM_ANSWER : 0)
       const finishing = state.fork()
       finishing.mixHash(other)
-      finishing.mixDH(temporary, other) // ee
-      const payload = finishing.decrypt(finishing.mixDH(local, other), message.subarray(32)) // se
+      const key = finishing.mixDH(temporary, other) // ee
+      if (kem) finishing.mixKey(ml_kem768.decapsulate(finishing.decrypt(key, answered), kem.secretKey)) // ekem1
+      const payload = finishing.decrypt(finishing.mixDH(local, other), last) // se
+      kem?.secretKey.fill(0)
       return { keys: finishing.split(true), payload }
     }
   }
 }
 
-export function answerNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, message: Uint8Array,
-  payload = EMPTY, temporary = ephemeral()): { message: Uint8Array; keys: NoiseKeys; payload: Uint8Array } {
-  const other = readFlight(message)
-  const state = initialState(prologue, remote, local.publicKey)
+function answer(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, message: Uint8Array, payload: Uint8Array,
+  temporary: NoiseKeyPair, random?: Uint8Array): Answer {
+  const [other, offered, first] = readFlight(message, random ? KEM_KEY : 0)
+  const state = initialState(random ? HYBRID_PROTOCOL : PROTOCOL, prologue, remote, local.publicKey)
   state.mixHash(other)
-  state.mixDH(local, other) // es
-  const read = state.decrypt(state.mixDH(local, remote), message.subarray(32)) // ss
+  const key = state.mixDH(local, other) // es
+  const kem = random && state.decrypt(key, offered) // e1
+  const read = state.decrypt(state.mixDH(local, remote), first) // ss
   state.mixHash(temporary.publicKey)
-  state.mixDH(temporary, other) // ee
+  const next = state.mixDH(temporary, other) // ee
+  let answered: Uint8Array = EMPTY
+  if (kem) {
+    const { cipherText, sharedSecret } = ml_kem768.encapsulate(kem, random)
+    answered = state.encrypt(next, cipherText) // ekem1
+    state.mixKey(sharedSecret)
+  }
   const second = state.encrypt(state.mixDH(temporary, remote), payload) // se
-  return { message: Buffer.concat([temporary.publicKey, second]), keys: state.split(false), payload: read }
+  return { message: Buffer.concat([temporary.publicKey, answered, second]), keys: state.split(false), payload: read }
+}
+
+/** Noise KK with pre-shared public identity keys. Application data starts after the handshake. */
+export function initiateNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array,
+  payload = EMPTY, temporary = ephemeral()): Handshake {
+  return initiate(local, remote, prologue, payload, temporary)
+}
+
+export function answerNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, message: Uint8Array,
+  payload = EMPTY, temporary = ephemeral()): Answer {
+  return answer(local, remote, prologue, message, payload, temporary)
+}
+
+/**
+ * Noise KK with ML-KEM-768 inside it. Someone who recorded the traffic has to break both X25519 and ML-KEM to read it. The
+ * devices still prove who they are with their X25519 keys alone. `seed` and `random` are 64 and 32 fresh random bytes.
+ */
+export function initiateHybridNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array,
+  payload = EMPTY, temporary = ephemeral(), seed: Uint8Array = randomBytes(64)): Handshake {
+  return initiate(local, remote, prologue, payload, temporary, ml_kem768.keygen(seed))
+}
+
+export function answerHybridNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, message: Uint8Array,
+  payload = EMPTY, temporary = ephemeral(), random: Uint8Array = randomBytes(32)): Answer {
+  return answer(local, remote, prologue, message, payload, temporary, random)
 }

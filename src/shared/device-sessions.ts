@@ -1,12 +1,17 @@
-import { hkdfSync, randomBytes } from 'node:crypto'
+import { createHash, hkdfSync, randomBytes } from 'node:crypto'
 import { isDeviceId, type Box } from './courier-protocol'
-import { answerNoise, initiateNoise, noiseDecrypt, noiseEncrypt, noiseIdentity, type NoiseKeys } from './noise'
+import {
+  answerHybridNoise, answerNoise, initiateHybridNoise, initiateNoise, noiseDecrypt, noiseEncrypt, noiseIdentity, type NoiseKeys
+} from './noise'
 
 export const DEVICE_SESSION_PEERS_FILE = 'reach-session-peers'
 const HELLO_SIGNATURE = 'togle-reach-noise-hello-v1'
+const HYBRID_SIGNATURE = 'togle-reach-noise-hybrid-v1'
 const RECORD_KEY = Buffer.from('togle-reach-record-key-v1')
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
 const FLIGHT = /^[A-Za-z0-9_-]{64}$/
+const HYBRID_OFFER = /^[A-Za-z0-9_-]{1664}$/
+const HYBRID_ANSWER = /^[A-Za-z0-9_-]{1536}$/
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/
 const RETRIES = [800, 1600, 3200]
 const WAIT_MS = 6500
@@ -16,13 +21,15 @@ const RECORD_WINDOW = 512
 type Device = { device: string; agree: string; sign: string }
 type Identity = Device & { agreeKey: string; signKey: string }
 type Scope = { identity: Identity; group: string }
-type Hello = { kind: 'noise-hello'; token: string; signature: string }
-type Offer = { kind: 'noise-offer'; initiator: string; responder: string; message: string }
-type Answer = { kind: 'noise-answer'; initiator: string; responder: string; offer: string; message: string }
+/** `hybrid` signs the same hello once more: this device can add ML-KEM to the handshake. An older Togle does not read it. */
+type Hello = { kind: 'noise-hello'; token: string; signature: string; hybrid?: string }
+type Offer = { kind: 'noise-offer' | 'noise-hybrid-offer'; initiator: string; responder: string; message: string }
+type Answer = { kind: 'noise-answer' | 'noise-hybrid-answer'; initiator: string; responder: string; offer: string; message: string }
 type Confirm = { kind: 'noise-confirm' }
 export type SessionNote = Hello | Offer | Answer | Confirm
+const SESSION_NOTES = ['noise-hello', 'noise-offer', 'noise-answer', 'noise-hybrid-offer', 'noise-hybrid-answer', 'noise-confirm']
 export function isSessionNote(note: { kind: string }): note is SessionNote {
-  return note.kind === 'noise-hello' || note.kind === 'noise-offer' || note.kind === 'noise-answer' || note.kind === 'noise-confirm'
+  return SESSION_NOTES.includes(note.kind)
 }
 
 type Store = {
@@ -47,10 +54,14 @@ type Peer = {
   hello: Hello
   advertised?: true
   updateRequired?: true
+  /** It used the hybrid handshake before, and its hello no longer offers it: it runs an older Togle. */
+  outdated?: true
+  /** Both devices can do the hybrid handshake, so they use no other. */
+  hybrid?: true
   remote?: string
   offer?: { note: Offer; exchange: ReturnType<typeof initiateNoise> }
   answer?: { note: Answer; channel: DeviceChannel }
-  active?: { remote: string; channel: DeviceChannel; answer?: Pick<Answer, 'offer' | 'message'> }
+  active?: { remote: string; channel: DeviceChannel; hybrid?: true; answer?: Pick<Answer, 'offer' | 'message'> }
   retry?: ReturnType<typeof setTimeout>
   tries: number
   waiters: Set<(channel?: DeviceChannel) => void>
@@ -58,6 +69,14 @@ type Peer = {
 
 function helloBody(scope: Scope, from: string, to: string, token: string) {
   return [scope.group, from, to, token]
+}
+
+const isOffer = (note: Offer | Answer): note is Offer => note.kind === 'noise-offer' || note.kind === 'noise-hybrid-offer'
+
+/** What an answer calls its offer. A hybrid offer is long, so its digest stands for it. */
+function offerName(offer: Offer): string {
+  return offer.kind === 'noise-offer' ? offer.message
+    : Buffer.from(createHash('sha256').update(offer.message).digest()).toString('base64url')
 }
 
 function prologue(group: string, initiator: string, responder: string, first: string, second: string): Buffer {
@@ -134,25 +153,34 @@ export class DeviceChannel {
 export class DeviceSessions {
   private readonly peers = new Map<string, Peer>()
   private readonly modern = new Set<string>()
+  /** Peers that had a hybrid session with this device. They get no other kind again. */
+  private readonly hybrid = new Set<string>()
   private saved = new Set<string>()
+  private savedHybrid = new Set<string>()
   private saving = Promise.resolve()
 
   constructor(private readonly options: Options) {}
 
   async load(identity: string): Promise<void> {
-    const pins = await this.options.store.read<{ identity?: unknown; peers?: unknown }>(DEVICE_SESSION_PEERS_FILE)
+    const pins = await this.options.store.read<{ identity?: unknown; peers?: unknown; hybrid?: unknown }>(DEVICE_SESSION_PEERS_FILE)
     if (pins === null) return
-    if (!isDeviceId(pins.identity) || !Array.isArray(pins.peers) || !pins.peers.every(isDeviceId))
+    const { peers, hybrid = [] } = pins
+    if (!isDeviceId(pins.identity) || !Array.isArray(peers) || !peers.every(isDeviceId) ||
+        !Array.isArray(hybrid) || !hybrid.every(isDeviceId))
       throw new Error('Could not read the saved device encryption settings.')
     if (pins.identity !== identity) return
-    this.saved = new Set(pins.peers)
+    this.saved = new Set(peers)
+    this.savedHybrid = new Set(hybrid)
     for (const peer of this.saved) this.modern.add(peer)
+    for (const peer of this.savedHybrid) this.hybrid.add(peer)
   }
 
   resetIdentity(): void {
     this.disconnect()
     this.saved.clear()
+    this.savedHybrid.clear()
     this.modern.clear()
+    this.hybrid.clear()
   }
 
   required(device: string): boolean {
@@ -168,23 +196,31 @@ export class DeviceSessions {
     return this.peers.get(device)?.updateRequired === true
   }
 
+  /** The device is connected without ML-KEM: its Togle is older than the hybrid handshake. */
+  olderEncryption(device: string): boolean {
+    const peer = this.peers.get(device)
+    return !!peer && this.owns(peer) && !!peer.active && !peer.active.hybrid
+  }
+
   /** An authenticated roster message identifies an older peer that needs an update. */
   observeBook(device: string, supportsNoise: boolean): void {
     const peer = this.peer(device)
-    if (!peer || peer.active) return
+    if (!peer || peer.active || peer.outdated) return
     if (supportsNoise) {
       const previouslyRequired = peer.updateRequired
       peer.advertised = true
       peer.updateRequired = undefined
       this.greet(device)
       if (previouslyRequired) this.options.upgradeChanged(device, false)
-    } else if (!peer.updateRequired && !this.required(device)) {
-      peer.updateRequired = true
-      clearTimeout(peer.retry)
-      peer.retry = undefined
-      for (const finish of peer.waiters) finish()
-      this.options.upgradeChanged(device, true)
-    }
+    } else if (!peer.updateRequired && !this.required(device)) this.requireUpdate(peer)
+  }
+
+  private requireUpdate(peer: Peer): void {
+    peer.updateRequired = true
+    clearTimeout(peer.retry)
+    peer.retry = undefined
+    for (const finish of peer.waiters) finish()
+    this.options.upgradeChanged(peer.device, true)
   }
 
   greet(device: string): void {
@@ -214,14 +250,28 @@ export class DeviceSessions {
     const member = this.options.trusted(device)
     if (!peer || !member) return
     if (note.kind === 'noise-hello') {
-      if (typeof note.token !== 'string' || !TOKEN.test(note.token) ||
-          typeof note.signature !== 'string' || !SIGNATURE.test(note.signature) ||
-          !this.options.verify(member.sign, HELLO_SIGNATURE, helloBody(peer.scope, device, peer.scope.identity.device, note.token), note.signature)) return
+      if (typeof note.token !== 'string' || !TOKEN.test(note.token)) return
+      const body = helloBody(peer.scope, device, peer.scope.identity.device, note.token)
+      const signed = (domain: string, signature: unknown) => typeof signature === 'string' && SIGNATURE.test(signature) &&
+        this.options.verify(member.sign, domain, body, signature)
+      if (!signed(HELLO_SIGNATURE, note.signature) || (note.hybrid !== undefined && !signed(HYBRID_SIGNATURE, note.hybrid))) return
+      const hybrid = note.hybrid !== undefined
+      if (!hybrid && this.hybrid.has(device)) {
+        // An older Togle on a device is no reason to go back to the weaker handshake with it. While a session is open, such a
+        // hello can only be an old one that was sent again.
+        if (peer.outdated || peer.active) return
+        peer.outdated = true
+        this.dropNegotiation(peer)
+        this.requireUpdate(peer)
+        return
+      }
       await this.remember(peer)
       if (!this.owns(peer) || peer.remote === note.token) return
       const previouslyRequired = peer.updateRequired
       peer.advertised = true
       peer.updateRequired = undefined
+      peer.outdated = undefined
+      peer.hybrid = hybrid || undefined
       peer.remote = note.token
       this.dropNegotiation(peer)
       if (peer.active?.remote !== note.token) this.restart(peer)
@@ -231,34 +281,39 @@ export class DeviceSessions {
     const initiate = peer.scope.identity.device < device
     const first = initiate ? peer.hello.token : peer.remote
     const second = initiate ? peer.remote : peer.hello.token
+    // The two hellos settle which handshake it is. The other kind gets no answer.
+    const hybrid = note.kind === 'noise-hybrid-offer' || note.kind === 'noise-hybrid-answer'
+    if (hybrid !== (peer.hybrid === true)) return
+    const flight = !hybrid ? FLIGHT : isOffer(note) ? HYBRID_OFFER : HYBRID_ANSWER
     if (!first || !second || note.initiator !== first || note.responder !== second ||
-        typeof note.message !== 'string' || !FLIGHT.test(note.message)) return
+        typeof note.message !== 'string' || !flight.test(note.message)) return
     const context = prologue(peer.scope.group, initiate ? peer.scope.identity.device : device,
       initiate ? device : peer.scope.identity.device, first, second)
     const message = Buffer.from(note.message, 'base64url')
-    if (note.kind === 'noise-offer' && !initiate) {
-      if (peer.answer?.note.offer === note.message) {
+    if (isOffer(note) && !initiate) {
+      const offer = offerName(note)
+      if (peer.answer?.note.offer === offer) {
         this.send(peer, peer.answer.note)
         return
       }
       if (peer.active?.remote === peer.remote) return
       const local = noiseIdentity(peer.scope.identity)
-      const answer = answerNoise(local, Buffer.from(member.agree, 'base64url'), context, message)
+      const answer = (peer.hybrid ? answerHybridNoise : answerNoise)(local, Buffer.from(member.agree, 'base64url'), context, message)
       if (answer.payload.length) return
       peer.answer?.channel.close()
       peer.answer = {
-        note: { kind: 'noise-answer', initiator: first, responder: second, offer: note.message,
+        note: { kind: peer.hybrid ? 'noise-hybrid-answer' : 'noise-answer', initiator: first, responder: second, offer,
           message: Buffer.from(answer.message).toString('base64url') },
         channel: new DeviceChannel(answer.keys, peer.scope.identity.device, device)
       }
       this.send(peer, peer.answer.note)
-    } else if (note.kind === 'noise-answer' && initiate) {
+    } else if (!isOffer(note) && initiate) {
       if (peer.active && peer.active.remote === peer.remote) {
         if (peer.active.answer?.offer === note.offer && peer.active.answer.message === note.message)
           this.send(peer, { kind: 'noise-confirm' }, peer.active.channel)
         return
       }
-      if (!peer.offer || peer.offer.note.message !== note.offer) return
+      if (!peer.offer || offerName(peer.offer.note) !== note.offer) return
       const answer = peer.offer.exchange.finish(message)
       if (answer.payload.length) return
       const channel = new DeviceChannel(answer.keys, peer.scope.identity.device, device)
@@ -296,8 +351,9 @@ export class DeviceSessions {
     if (existing?.scope.identity.device === scope.identity.device && existing.scope.group === scope.group) return existing
     if (existing) this.disconnect(device)
     const token = randomBytes(16).toString('base64url')
-    const hello: Hello = { kind: 'noise-hello', token, signature: this.options.sign(scope.identity,
-      HELLO_SIGNATURE, helloBody(scope, scope.identity.device, device, token)) }
+    const body = helloBody(scope, scope.identity.device, device, token)
+    const hello: Hello = { kind: 'noise-hello', token, signature: this.options.sign(scope.identity, HELLO_SIGNATURE, body),
+      hybrid: this.options.sign(scope.identity, HYBRID_SIGNATURE, body) }
     const peer: Peer = { scope, device, hello, tries: 0, waiters: new Set() }
     this.peers.set(device, peer)
     return peer
@@ -311,12 +367,14 @@ export class DeviceSessions {
 
   private remember(peer: Peer): Promise<void> {
     this.modern.add(peer.device)
-    if (this.saved.has(peer.device)) return Promise.resolve()
+    const kept = () => this.saved.has(peer.device) && (!this.hybrid.has(peer.device) || this.savedHybrid.has(peer.device))
+    if (kept()) return Promise.resolve()
     const saving = this.saving.catch(() => undefined).then(async () => {
-      if (this.saved.has(peer.device)) return
-      const peers = [...this.modern]
-      await this.options.store.write(DEVICE_SESSION_PEERS_FILE, { identity: peer.scope.identity.device, peers })
+      if (kept()) return
+      const peers = [...this.modern], hybrid = [...this.hybrid]
+      await this.options.store.write(DEVICE_SESSION_PEERS_FILE, { identity: peer.scope.identity.device, peers, hybrid })
       this.saved = new Set(peers)
+      this.savedHybrid = new Set(hybrid)
     })
     this.saving = saving
     return saving
@@ -337,9 +395,10 @@ export class DeviceSessions {
       if (!peer.offer) {
         const initiator = peer.hello.token, responder = peer.remote
         try {
-          const exchange = initiateNoise(noiseIdentity(peer.scope.identity), Buffer.from(remote.agree, 'base64url'),
-            prologue(peer.scope.group, peer.scope.identity.device, peer.device, initiator, responder))
-          peer.offer = { exchange, note: { kind: 'noise-offer', initiator, responder, message: exchange.message.toString('base64url') } }
+          const exchange = (peer.hybrid ? initiateHybridNoise : initiateNoise)(noiseIdentity(peer.scope.identity),
+            Buffer.from(remote.agree, 'base64url'), prologue(peer.scope.group, peer.scope.identity.device, peer.device, initiator, responder))
+          peer.offer = { exchange, note: { kind: peer.hybrid ? 'noise-hybrid-offer' : 'noise-offer', initiator, responder,
+            message: Buffer.from(exchange.message).toString('base64url') } }
         } catch { return }
       }
       this.send(peer, peer.offer.note)
@@ -360,7 +419,11 @@ export class DeviceSessions {
     peer.retry = undefined
     peer.active?.channel.close()
     peer.offer = undefined
-    peer.active = { channel, remote: peer.remote!, answer }
+    peer.active = { channel, remote: peer.remote!, ...(peer.hybrid ? { hybrid: true } : {}), answer }
+    if (peer.hybrid) {
+      this.hybrid.add(peer.device)
+      void this.remember(peer).catch(() => undefined)
+    }
     if (answer) this.send(peer, { kind: 'noise-confirm' }, channel)
     this.options.ready(peer.device)
     for (const finish of peer.waiters) finish(channel)

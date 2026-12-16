@@ -10,6 +10,6 @@ module.exports = {
   },
   transform: { '^.+\\.mjs$': 'babel-jest' },
   transformIgnorePatterns: [
-    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|marked|entities)/)',
+    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@noble|marked|entities)/)',
   ],
 };
