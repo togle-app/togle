@@ -32,7 +32,7 @@ export function removeRole(store: GeniStore, account: string, id: string, now: n
 /** Keep connections and credentials inside the selected CLI profile. Only the
  * owner can prepare a working directory or authorize a connector installation. */
 export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string, store: GeniStore,
-  workspace: GeniWorkspace, connect: SetupConnector | undefined, check: Check): Promise<GeniResult> {
+  workspace: GeniWorkspace, connect: SetupConnector | undefined, check: Check, prepareFolder = false): Promise<GeniResult> {
   check()
   const worker = view.workers.find(w => w.id === c.worker && w.scope === c.scope)
   const stale = 'The profile changed. Choose it again.'
@@ -52,7 +52,7 @@ export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string,
   requireThat(before?.pool !== 'geni' || before.manager === account, 'Review the shared sign-in in Worker access first.')
   requireThat(!c.folder || local && !worker.folder, 'Review the current working folder in Worker access.')
   let folder = worker.folder || c.folder
-  if (!folder && local && c.auto) {
+  if (!folder && local && (c.auto || prepareFolder)) {
     folder = path.join(app.getPath('userData'), 'team-work', digest(account, worker.id))
     await mkdir(folder, { recursive: true, mode: 0o700 })
   }

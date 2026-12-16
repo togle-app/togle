@@ -1,3 +1,4 @@
+import {serviceReport} from '../../../src/shared/geni-team';
 import React, { useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { assistantName, workModel } from '../../../src/shared/geni-presence';
@@ -22,6 +23,7 @@ function Message({ message }: { message: GeniMessage }) {
     if (session) open(session);
     else client.error('This session is no longer shared.');
   };
+  const service = !view.paused && serviceReport(message.serviceRun, view);
   if (message.role === 'user') return (
     <View style={[styles.mine, {backgroundColor: colors.tint}]}>
       <Text style={s.text} selectable>{message.text}</Text>
@@ -52,6 +54,7 @@ function Message({ message }: { message: GeniMessage }) {
         <ChatText text={message.text} />
         {!view.paused && !!message.sources?.length && <Links ids={message.sources} />}
       </>}
+      {!!service && <Text style={s.text} selectable accessibilityLiveRegion="polite">{service}</Text>}
       {!view.paused && message.place && <Chip label={'Open ' + places[message.place]} onPress={() => client.show(message.place!)} />}
       {!view.paused && (!message.goalId || message.goalId === view.goal?.id) && !!message.proposals?.length && (
         <View style={g.wrap}>

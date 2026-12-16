@@ -2,7 +2,7 @@
 // Settings scrolled there.
 
 /** A part of Settings: the AI plan (under Accounts), speech recognition, voice typing, the keys, or your devices. */
-export type SettingsPart = 'ai' | 'connections' | 'speech' | 'dictation' | 'keys' | 'devices' | 'agents'
+export type SettingsPart = 'ai' | 'connections' | 'speech' | 'dictation' | 'keys' | 'devices' | 'agents' | 'appearance' | 'appUpdates' | 'meetingSettings'
 
 const EVENT = 'togle:open-settings'
 

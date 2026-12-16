@@ -33,7 +33,8 @@ import {
   type Task,
 } from './device-client';
 import { Icon } from './icons';
-import { GeniTab } from './geni/GeniTab';
+import { destination } from '../../src/shared/geni-destination';
+import { GeniTab, PhoneWork, type DesktopLink } from './geni/GeniTab';
 import { GeniMark, type Status } from './geni/Common';
 import { LiveTerminal } from './LiveTerminal';
 import { PairingScanner } from './PairingScanner';
@@ -132,6 +133,22 @@ export function Workspace({
   const { s, colors } = useTheme();
   const insets = useInsets();
   const [tab, setTab] = useState<Tab>('Agents');
+  const [desktop, setDesktop] = useState<DesktopLink>();
+  const work = React.useSyncExternalStore(desktop?.client.subscribe ?? (() => () => {}), () => desktop?.client.page);
+  const target = work && destination(work);
+  const actionTab = target === 'todo' ? 'To-do' : 'Agents';
+  const detail = !!target && tab === actionTab && work?.page !== 'calls';
+  useEffect(() => {
+    if (target) {
+      Keyboard.dismiss();
+      if (actionTab === 'Agents') setSelected(undefined);
+      setTab(actionTab);
+    }
+  }, [work, target, actionTab]);
+  const asking = React.useSyncExternalStore(desktop?.client.subscribe ?? (() => () => {}), () => desktop?.client.get().pending?.id);
+  React.useEffect(() => {
+    if (asking) setTab('Ask Geni');
+  }, [asking]);
   const [geniStatus, setGeniStatus] = useState<Status>('offline');
   const [geniCount, setGeniCount] = useState(0);
   const [geniName, setGeniName] = useState('Geni');
@@ -704,6 +721,11 @@ export function Workspace({
     </Block>
   ) : null;
 
+  const linked = desktop && devices.some(d => d.device === desktop.device && d.online && d.geni?.allowed && !d.updateRequired);
+  const tools = linked && desktop ? {link:desktop, openAccount, openSettings, openSession,
+    agents:() => { desktop.client.home(); closeSession(); setTab('Agents'); },
+    todo:() => { desktop.client.home(); setTab('To-do'); },
+    addTodo:(title:string) => !!todos.current?.add(title)} : undefined;
   return (
     <View style={s.fill}>
       <View {...covered}>
@@ -711,7 +733,7 @@ export function Workspace({
       </View>
       <View style={s.grow} {...covered}>
         <Pane
-          active={tab === 'Agents' && !activeSession}
+          active={tab === 'Agents' && !activeSession && !detail}
           shift={activeSession ? -PAGE_SHIFT : 0}
         >
           <AgentsPage
@@ -737,11 +759,15 @@ export function Workspace({
             onOpen={openSession}
           />
         </Pane>
-        <Pane active={tab === 'To-do'} narrow>
-          <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession} />
+        <Pane active={tab === 'To-do' && !detail} narrow>
+          <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession}
+            schedules={tools && tab === 'To-do' && !detail ? <PhoneWork {...tools} jobs /> : undefined} />
         </Pane>
+        {detail && tools && <Pane active narrow>
+          <PhoneWork {...tools} />
+        </Pane>}
         <Pane active={tab === 'Ask Geni'} full>
-          <GeniTab key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
+          <GeniTab onLink={setDesktop} showJobs={tab === 'To-do' || detail} key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
             connection={tab === 'Ask Geni' ? notice : null} pairing={showPaste || !!phone?.invitation || !!pairingAction}
             openAccount={openAccount} openSettings={openSettings}
             phone={connected && !phone?.needsInvitation ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}
@@ -816,6 +842,7 @@ export function Workspace({
               onPress={() => {
                 Keyboard.dismiss();
                 if (name === 'Agents' && tab === name) closeSession();
+                desktop?.client.home();
                 setTab(name);
               }}
             >

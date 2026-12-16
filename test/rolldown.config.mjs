@@ -1,6 +1,6 @@
 // Bundles the code under test for Node: the main-process modules (with a fake Electron), and the renderer's
 // voice activity detection and dictation capture.
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 const here = import.meta.dirname
@@ -14,6 +14,15 @@ const phoneNoble = Object.fromEntries(['@noble/curves', '@noble/post-quantum']
 export default [
   {
     input: path.join(here, 'entry.ts'),
+    plugins: [{
+      name: 'bundled-skill-markdown',
+      resolveId(source, importer) {
+        if (importer && source.endsWith('/SKILL.md?raw')) return path.resolve(path.dirname(importer), source.slice(0,-4))
+      },
+      load(file) {
+        if (file.endsWith('SKILL.md')) return 'export default ' + JSON.stringify(readFileSync(file, 'utf8'))
+      }
+    }],
     output: { file: path.join(here, '.build/togle.mjs'), format: 'esm' },
     platform: 'node',
     external: ['jszip', 'unpdf', 'mammoth', 'koffi', 'node-pty', '@anthropic-ai/sdk', '@anthropic-ai/claude-agent-sdk', 'zod', 'ws'],

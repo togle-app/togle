@@ -1,3 +1,4 @@
+import { ScheduledJobs } from './ScheduledJobs'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { isFresh, needsYou, taskHandoffProblem, type RunnerStatus, type TaskView, type ViewRequest } from '@shared/runner'
 import { canAllowHere, shownPart } from '@shared/runner-command'
@@ -330,6 +331,7 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
           <button className="small" onClick={() => onOpenTask(task.key)}>Open</button>
         </div>)}
       </section>}
+      <ScheduledJobs />
       <section className="todo-group" aria-label="To do">
         <div className="todo-list-head"><h3 className="tasks-label">To do</h3>
           {!!items.length && !clearing && <button className="quiet-action" onClick={() => setClearing(items)}>Clear list</button>}

@@ -1,7 +1,7 @@
 import { isTeamRole } from './geni-team'
 import { stageLabels, validAssistantName, workLabels } from './geni-presence'
 import { isAgentLogin } from './agent-account'
-import { isPlace } from './geni-navigation'
+import { isPlace, validUI } from './geni-navigation'
 import type { GeniResponse } from './geni'
 import { isUsage } from './phone-report'
 
@@ -37,8 +37,8 @@ const work = (w: Row) => typeof w.kind === 'string' && Object.prototype.hasOwnPr
   (w.stage === undefined || typeof w.stage === 'string' && Object.prototype.hasOwnProperty.call(stageLabels, w.stage)) &&
   num(w.at) && opt(w, 'model connection scope') && (w.planning === undefined || bool(w.planning))
 const chat = (m: Row) => fields(m, 'id text') && (m.role === 'assistant' || m.role === 'user') && num(m.at) &&
-  (m.place === undefined || isPlace(m.place)) &&
-  opt(m, 'goalId') &&
+  (m.ui === undefined || validUI(m.ui)) && (m.place === undefined || isPlace(m.place)) &&
+  opt(m, 'goalId serviceRun') &&
   (m.author === undefined || validAssistantName(m.author)) && (m.work === undefined || row(m.work) && work(m.work)) &&
   (m.progress === undefined || row(m.progress) && str(m.progress.query) && opt(m.progress, 'session') && num(m.progress.total) &&
     list(m.progress.rows, r => fields(r, 'version text'))) &&

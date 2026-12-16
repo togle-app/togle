@@ -283,6 +283,7 @@ export function MeetingHome() {
 export function MeetingPage({page}: {page: GeniPage}) {
   const { view } = useGeni();
   switch (page.page) {
+    case 'meeting-list': return <MeetingHome />;
     case 'calendars': return <Calendars />;
     case 'event': {
       const event = view.events.find(row => row.id === page.id);

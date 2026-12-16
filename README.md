@@ -42,9 +42,9 @@ The command checks the signed AppImage and installs it for your user. Open **Tog
 
 The window has three places, **To-do**, **Agents** and **Meetings**, and **Settings**. It opens on To-do.
 
-Open [**Ask Geni**](docs/geni.md) in the title bar to coordinate agents across devices or prepare for a meeting. **Get updates** reads shared progress without sending a message. Review decisions, compare agent usage and schedule work from the same panel. The phone’s **Ask Geni** tab connects to a desktop and workspace you authorize.
+Open [**Ask Geni**](docs/geni.md) in the title bar or use the phone’s **Ask Geni** tab. Chat is Geni’s only interface. Geni can take you to a session, open the relevant setting, or fill in a draft for review. **To-do → Scheduled jobs** is where you create, edit, pause and remove jobs.
 
-Ask Geni to [**set up my team**](docs/geni.md#set-up-my-team) or type `/team`. Choose email, Jira, Slack or GitHub. Geni guides you through choosing a CLI profile, connecting the service and reviewing the first result.
+Say [**“Help me set up my team”**](docs/geni.md#set-up-my-team) or type `/team`. Geni guides you in chat through isolated CLI sign-in, email, Jira, Slack and GitHub. For automatic setup, try “Automatically set up Jira and Slack agents on my work Codex profile.”
 
 Use [**Geni workspaces**](docs/geni.md#keep-work-and-personal-accounts-separate) to separate work and personal accounts. You can give Claude Code or Codex a second profile on one computer. Type `/memory` to see [**what Geni learns**](docs/geni.md#what-geni-learns), correct a preference or pause learning. Repeated checks can become a draft skill or schedule for you to review.
 

@@ -1,4 +1,4 @@
-import { teamInstructions, teamShortcuts } from './geni-team'
+import { teamShortcuts } from './geni-team'
 import { assistantName } from './geni-presence'
 import { profileAgent, unknownLogin, changedLogin } from './agent-account'
 import {
@@ -140,7 +140,7 @@ export function routeCall(view: CapacityView, call: GeniCall, scheduling = call.
   const choice = usual || best
   let reason: string | undefined
   if (!choice) reason = auto ? 'No approved worker has a current allowance above the reserve.' :
-    call.kind === 'inbox' ? 'Choose a company inbox worker in Geni settings on the desktop.' : 'Choose an available agent.'
+    call.kind === 'inbox' ? 'Choose a company inbox worker in Settings → Agent accounts on the desktop.' : 'Choose an available agent.'
   else if (choice.worker.accountChanged) reason = changedLogin
   else if (choice.worker.login && (!choice.worker.login.tag || !choice.worker.confirmed) &&
     (call.timing !== 'now' || call.kind === 'inbox' && !call.team || auto)) reason = choice.worker.login.tag ?
@@ -153,7 +153,6 @@ export function routeCall(view: CapacityView, call: GeniCall, scheduling = call.
 }
 
 export function callInstructions(call: GeniCall, sources: GeniSession[]): string {
-  if (call.team) return teamInstructions(call.team.role)
   if (call.kind === 'custom') return (call.instructions || '').trim()
   if (call.kind === 'inbox') return [
     'Using only the company mailbox already connected to you, identify up to five unresolved decisions or requests for me. Prioritize imminent deadlines.',
@@ -407,16 +406,20 @@ export function recommendations(view: Pick<GeniSnapshot, 'sessions' | 'runs' | '
 
 export const GENI_SKILLS = [
   ...teamShortcuts,
+  ['activity', 'Activity', 'Open recent work and model usage'],
+  ['settings', 'Assistant settings', 'Change preferences in Togle'],
+  ['pause', 'Pause assistant', 'Pause automatic work and suggestions'],
+  ['meetings', 'Meetings', 'Open meetings and continue in meeting chat'],
   ['updates', 'Get updates', 'Read progress without messaging agents'],
   ['checks', 'To-do checks', 'Check hourly or daily and work through selected items'],
   ['models', 'Chat model', 'Choose the model Geni uses for chat and planning'],
-  ['calls', 'Agent calls', 'Review scheduled work and results'],
+  ['calls', 'Scheduled jobs', 'Review scheduled work and results in To-do'],
   ['goal', 'Set a goal', 'Coordinate selected sessions around one outcome'],
   ['decisions', 'Review decisions', 'Prioritize unresolved work across devices'],
   ['usage', 'Check usage', 'Compare accounts and reserves'],
   ['delegate', 'Delegate a check', 'Choose an agent for an investigation'],
   ['inbox', 'Company inbox', 'Ask your designated work agent for urgent decisions'],
-  ['schedule-agent', 'Schedule an agent call', 'Run once or every weekday'],
+  ['schedule-agent', 'Schedule a job', 'Run once or every weekday'],
   ['task', 'Start a task', 'Give work to one agent'],
   ['prepare', 'Prepare a meeting', 'Choose a meeting and related sessions'],
   ['schedule', 'Schedule a meeting', 'Choose a time and calendar'],
@@ -427,7 +430,7 @@ export const GENI_SKILLS = [
   ['compare', 'Check agent work', 'Compare meeting decisions with agent instructions'],
   ['memory', 'What Geni remembers', 'Review habits and personal preferences'],
   ['remember', 'Teach Geni', 'Save a preference for future answers'],
-  ['skills', 'My skills', 'Edit your saved shortcuts'],
+  ['skills', 'Available skills', 'Ask which skills you can use'],
   ['create', 'Create skill', 'Save reusable instructions']
 ] as const
 export type GeniShortcut = (typeof GENI_SKILLS)[number][0]
@@ -437,7 +440,7 @@ export function builtins(mode: GeniMode, live = false, prep = false, after = fal
     after ? ['recap', 'compare', 'updates', 'decisions'] :
     prep ? ['agenda', 'risks', 'schedule', 'updates', 'decisions'] : ['prepare', 'schedule', 'updates', 'usage']
   if (mode === 'agents') keys.splice(1, 0, ...teamShortcuts.map(([key]) => key))
-  return [...keys, 'memory', 'remember', 'skills', 'create'].map(key => GENI_SKILLS.find(item => item[0] === key)!)
+  return [...keys, 'activity', 'settings', 'pause', 'meetings', 'memory', 'remember', 'skills', 'create'].map(key => GENI_SKILLS.find(item => item[0] === key)!)
 }
 export function safeSkillKey(value: string): string {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32)

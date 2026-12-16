@@ -82,6 +82,7 @@ async function workspace(second = false) {
         sources:['session'],
       }]};
       case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
+        ...(value.prompt.text === 'Where can I check my jobs?' ? {ui:{action:'open' as const,screen:'calls' as const}} : {}),
         ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
           query: value.prompt.text, total: 1, rows: [{version: 'v1', text: 'Draft release notes are ready.'}],
         } })}};
@@ -152,21 +153,38 @@ async function workspace(second = false) {
   return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
 
-test('Geni guides team setup on the host and requests an approved role by id from the phone', async () => {
-  const {press, views, change, writes, dispose, labels} = await workspace();
+test('a team request stays in chat, and To-do shows and manages the selected host’s actual schedule', async () => {
+  const {press,views,change,query,writes,dispose,labels,button,field} = await workspace();
   try {
-    views.work.team = [{id:'approved', role:'jira', worker:'local/codex', scope:'scope1',
-      auto:true, billing:'api', connector:'existing'}];
+    views.work.team = [];
+    views.work.schedules = [{id:'job1',version:4,due:now+600000,paused:false,call:{
+      kind:'custom',instructions:'Check queue',target:'local/codex',timing:'weekdays',sources:[]}}];
     await press('Ask Geni');
     await change('Ask Geni a question', 'Set up a Slack agent');
     await press('Send to Geni');
-    expect(labels().join(' ')).toContain('On Work laptop, type /slack-agent');
-    await press('My team');
-    await press('Jira agent');
-    expect(labels().join(' ')).toContain('billed per use');
+    expect(query).toHaveBeenCalledWith('work',expect.objectContaining({op:'ask',prompt:expect.objectContaining({text:'Set up a Slack agent'})}));
+    expect(field('Ask Geni a question')).toBeDefined();
+    expect(button('My team')).toBeUndefined();
+    expect(button('Geni settings')).toBeUndefined();
+    expect(button('Manage agents')).toBeUndefined();
     expect(writes()).toHaveLength(0);
-    await press('Run Jira check');
-    expect(writes()).toEqual([{op:'team-run', id:'approved'}]);
+    await press('To-do');
+    expect(labels()).toContain('Scheduled jobs');
+    expect(labels()).toContain('Check queue');
+    await press('Pause schedule');
+    expect(writes()).toEqual([{op:'schedule',id:'job1',version:4,action:'pause'}]);
+  } finally { await dispose(); }
+});
+test('a UI request opens the selected desktop’s jobs on this phone without making a change', async () => {
+  const {press, change, labels, writes, dispose} = await workspace();
+  try {
+    await press('Ask Geni');
+    await change('Ask Geni a question','Where can I check my jobs?');
+    await press('Send to Geni');
+    expect(labels()).toContain('Scheduled jobs');
+    expect(writes()).toHaveLength(0);
+    await press('Ask Geni');
+    expect(labels()).toContain('The draft is waiting.');
   } finally { await dispose(); }
 });
 
@@ -181,9 +199,10 @@ test('choose a model and schedule selected desktop to-dos directly from chat', a
     view.workers[0].confirmed = true;
     view.todos = [{line:0, text:'Check the build', done:false}, {line:1, text:'Draft the changelog', done:false}];
     await press('Ask Geni');
-    await press('Choose chat model');
+    await press('Choose skill'); await press('Chat model');
     await press('Fast model');
     expect(writes()).toContainEqual({op:'model', model:'small', previous:null});
+    await press('Ask Geni');
     await change('Ask Geni a question', 'Check my to-dos daily');
     await press('Send to Geni');
     await press('Check the build');
@@ -203,9 +222,7 @@ test('Geni owns the tab header and hosts the existing invitation flow without du
     await press('Ask Geni');
     expect(labels()).not.toContain('Togle app bar');
     expect(labels().filter(text => text === 'Scan QR code')).toHaveLength(1);
-    await press('Geni settings');
-    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(true);
-    await press('Geni settings');
+    expect(button('Geni settings')).toBeUndefined();
     await press('Paste invitation');
     expect(field('Pairing invitation')).toBeDefined();
     expect(query).not.toHaveBeenCalled();
@@ -226,18 +243,19 @@ test('a quiet desktop shows the original working session without asking agents f
     view.insights = [];
     Object.assign(view.sessions[0], {state:'working', status:'Working', requests:[], line:'Assembling the changelog'});
     await press('Ask Geni');
-    expect(labels()).toContain('Assembling the changelog');
+    expect(labels()).not.toContain('Assembling the changelog');
+    await press('Choose skill'); await press('Activity');
     expect(query.mock.calls.every(([, command]) => ['snapshot', 'history'].includes(command.op))).toBe(true);
-    await press('Open Release notes');
+    await press('Open session');
     expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
     expect(button('Back to Agents')).toBeDefined();
     await press('Ask Geni');
-    await press('Geni settings');
-    expect(button('Meeting help')).toBeDefined();
-    await press('Meeting help');
-    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(false);
+    await press('Choose skill'); await press('Meetings');
+    expect(button('Meeting help')).toBeUndefined();
+
+    expect(button('Geni settings')).toBeUndefined();
     expect(button('Schedule meeting')).toBeDefined();
-    expect(labels()).not.toContain('Togle app bar');
+    expect(labels()).toContain('Togle app bar');
   } finally { await dispose(); }
 });
 
@@ -246,15 +264,15 @@ test('paused chat is read only and offers agent, general meeting and saved prepa
   try {
     views.work.events.push({id:'event', title:'Sprint planning', minutes:30, guests:[], sources:[], calendar:'local', hasChat:true, version:1});
     await press('Ask Geni');
-    await press('Pause Geni');
+    await press('Choose skill'); await press('Pause assistant');
     expect(labels().join(' ')).toContain('An earlier agent reply');
     expect(button('Review message')).toBeUndefined();
     expect(field('Ask Geni a question')).toBeUndefined();
-    await press('Meeting help');
+    await press('Meeting history');
     expect(labels().join(' ')).toContain('An earlier meeting reply');
     await press('Sprint planning');
     expect(labels().join(' ')).toContain('An earlier brief');
-    await press('Manage agents');
+    await press('General chat');
     expect(labels().join(' ')).toContain('An earlier agent reply');
     expect(writes()).toEqual([{op:'pause',paused:true}]);
     expect(query.mock.calls.some(([,q]) => q.op === 'ask' || q.op === 'updates')).toBe(false);
@@ -264,10 +282,10 @@ test('paused chat is read only and offers agent, general meeting and saved prepa
 });
 
 test('a phone suggests sessions, asks for a plan on its desktop and keeps the original decision accessible', async () => {
-  const { press, query, change, labels, button, writes, dispose } = await workspace();
+  const { press, query, change, labels, field, button, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
-    expect(labels()).toContain('Watching 1 session for blockers');
+    expect(button('Review blocker')).toBeUndefined();
     await press('Choose skill');
     await press('Set a goal');
     await change('What should the agents accomplish?', 'Finish the release');
@@ -275,9 +293,9 @@ test('a phone suggests sessions, asks for a plan on its desktop and keeps the or
     await press('Save & plan');
     expect(writes()).toEqual([{op:'goal', title:'Finish the release',sources:[{id:'session', version:'v1'}]}]);
     expect(query.mock.calls.find(([,q]) => q.op === 'ask')?.[1]).toMatchObject({prompt:{intent:'goal', goalId:'goal1'}});
-    expect(labels()).toContain('Finish the release');
-    expect(button('Review blocker')).toBeDefined();
-    await press('Edit goal');
+    await press('Ask Geni'); await press('Choose skill'); await press('Set a goal');
+    expect(field('What should the agents accomplish?')?.props.value).toBe('Finish the release');
+
     await press('Clear goal');
     expect(button('Edit goal')).toBeUndefined();
     expect(writes().length).toBe(2);
@@ -290,19 +308,19 @@ test('tracks the named assistant and the active and configured models of the sel
     views.work.presence!.active = [{kind: 'analysis', at: now, model: 'actual-model'}];
     await press('Ask Geni');
     await press('Work laptop');
-    expect(labels()).toContain('Comparing agent progress');
+    expect(button('Activity')).toBeUndefined();
     expect(labels().join(' ')).toContain('actual-model');
-    await press('Activity');
+    await press('Choose skill'); await press('Activity');
     expect(labels()).toEqual(expect.arrayContaining(['Work AI · planning-test', 'Fast AI · reply-test']));
-    await press('Back in Geni');
-    await press('Geni settings');
+    await press('Ask Geni');
+    await press('Choose skill'); await press('Assistant settings');
     await change('Assistant name', 'Mira');
     await press('Save name');
     expect(writes()).toEqual([{op: 'assistant-name', name: 'Mira'}]);
-    await press('Geni settings');
+    await press('Ask Mira');
     expect(button('Ask Mira')).toBeDefined();
     expect(field('Ask Mira a question')).toBeDefined();
-    await press('Pause Mira');
+    await press('Choose skill'); await press('Pause assistant');
     expect(labels()).toContain('Mira is paused');
     await press('Resume Mira');
     await press('Choose desktop, Work laptop');
@@ -325,17 +343,17 @@ test('Ask Geni has a tab, preserves context across Agents and discards it across
     await press('Work laptop');
     expect(mockWrite).toHaveBeenCalledWith('geni-desktop-v1', 'work');
     await change('Ask Geni a question', 'unfinished work question');
-    await press('Activity');
+    await press('Choose skill'); await press('Activity');
     await press('Open session');
     expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
     expect(button('Back to Agents')).toBeDefined();
     await press('Ask Geni');
-    await press('Back in Geni');
+
     expect(field('Ask Geni a question')?.props.value).toBe('unfinished work question');
     await press('Choose desktop, Work laptop');
     await press('Mac mini');
     expect(field('Ask Geni a question')?.props.value).toBe('');
-    await press('Pause Geni');
+    await press('Choose skill'); await press('Pause assistant');
     expect(query).toHaveBeenCalledWith('home', expect.objectContaining({op: 'change', request: expect.objectContaining({
       change: {op: 'pause', paused: true},
     })}));
@@ -353,30 +371,30 @@ test('Ask Geni has a tab, preserves context across Agents and discards it across
   } finally { await dispose(); }
 });
 
-test('reads updates without a write, reviews answers against the exact version, and keeps the wrench visible', async () => {
+test('reads progress in chat, reviews the exact version in Agents and runs saved skills', async () => {
   const { query, button, press, change, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
-    await press('Get updates');
+    await press('Choose skill'); await press('Get updates');
     expect(button('Open session Release notes')?.props.accessibilityHint).toContain('Draft release notes are ready.');
-    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'updates', ids:['session']}));
-    expect(query.mock.calls.some(([, request]) => request.op === 'ask')).toBe(false);
+    expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op:'ask',prompt:expect.objectContaining({intent:'updates'})}));
+    expect(button('Geni settings')).toBeUndefined();
     expect(writes()).toEqual([]);
-    await press('Back in Geni');
+    await press('Choose skill'); await press('Review decisions');
     await press('Review request');
     await press('Answer');
     await change('Your answer', 'Use the beta channel');
     expect(writes()).toEqual([]);
     await press('Send answer');
     expect(writes()).toEqual([{op: 'session', decision: { action: 'reply', id: 'session', version: 'v1', text: 'Use the beta channel', request: 'prompt' }}]);
-    await press('Geni settings');
-    expect(button('Geni settings')?.props.accessibilityState.selected).toBe(true);
+    await press('Ask Geni'); await press('Choose skill'); await press('Assistant settings');
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
     await press('My skills');
     await press('New skill');
     await change('Name', 'Morning triage');
     await change('Instructions', 'List urgent decisions in {input}');
     await press('Save skill');
-    await press('Geni settings');
+    await press('Ask Geni');
     await change('Ask Geni a question', '/mor');
     await press('Morning triage');
     await change('Ask Geni a question', '/morning-triage Notes');
@@ -389,7 +407,7 @@ test('prepares a shared brief and reviews invitations without any live meeting c
   const { query, button, press, change, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
-    await press('Meeting help');
+    await press('Choose skill'); await press('Meetings');
     expect(button('Suggest reply')).toBeUndefined();
     expect(button('Start recording')).toBeUndefined();
     await press('Prepare meeting');
@@ -400,6 +418,7 @@ test('prepares a shared brief and reviews invitations without any live meeting c
     await press('Draft agenda');
     expect(writes().at(-1)).toMatchObject({op: 'sources', ids: ['session'], version: 1});
     expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({event: 'evt', mode: 'meeting'})}));
+    await press('Ask Geni'); await press('Choose skill'); await press('Meetings');
     await press('Schedule');
     await press('Google Calendar');
     await change('Guests', 'participant@example.test');
@@ -422,14 +441,15 @@ test('a low allowance offers a reviewed check before a linked meeting without co
     views.work.insights = [{ id: 'budget', kind: 'capacity', title: 'Work plan · 6% left', detail: 'Use the laptop.',
       priority: 1, sources: [], proposal: {kind: 'call', call: {kind: 'release', target: 'local/codex', timing: 'now', sources: []}} }];
     await press('Ask Geni');
+    await press('Choose skill'); await press('Review decisions');
     await press('Review delegation');
     expect(button('Run check')?.props.disabled).toBe(true);
-    await press('Back in Geni');
+    await press('Back');
     await press('Check 15 min before Release review');
-    expect(labels()).toContain('Schedule an agent call');
+    expect(labels()).toContain('Schedule a job');
     expect(labels().join(' ')).toContain('Release review');
     expect(writes()).toEqual([]);
-    await press('Schedule call');
+    await press('Schedule job');
     expect(writes()).toEqual([expect.objectContaining({ op: 'call', call: expect.objectContaining({
       kind: 'release', timing: 'once', when: now + 45 * 60_000, target: 'local/codex',
       event: 'event', sources: ['session'], sourceVersions: {session: 'v1'}, scopes: {'local/codex': 'scope1'},
@@ -446,11 +466,12 @@ test('schedules a weekday call on the reviewed worker and moves a finding into l
     await press('Delegate a check');
     await press('Release notes');
     await press('Weekdays');
-    await press('Schedule call');
+    await press('Schedule job');
     expect(writes().at(-1)).toMatchObject({
       op: 'call', call: {kind: 'release', timing: 'weekdays', candidates: ['local/codex'],
         scopes: {'local/codex': 'scope1'}, sourceVersions: {session: 'v1'}},
     });
+    await press('To-do'); await press('Recent runs');
     await press('Work briefing');
     await press('Edit draft');
     await press('Add to-do');
@@ -488,7 +509,7 @@ test('the first manager is remembered and an older activity opens its native ses
     await Renderer.act(async () => { publish(true); });
     await press('Ask Geni');
     expect(mockWrite).toHaveBeenCalledWith('geni-desktop-v1', 'work');
-    await press('Activity');
+    await press('Choose skill'); await press('Activity');
     await press('Open session');
     expect(more).toHaveBeenCalledWith('work');
     expect(more).toHaveBeenCalledTimes(1);
@@ -518,16 +539,17 @@ test('edits the desktop’s preferences, pauses learning and discards drafts whe
     await press('Send to Geni');
     expect(field('What should Geni remember?')?.props.value).toBe('Lead with blockers.');
     await press('Save preference');
-    await press('Geni settings');
+    await press('Ask Geni'); await press('Choose skill'); await press('Assistant settings');
     await press('What Geni remembers');
     await press('Pause learning');
     expect(button('Resume learning')).toBeDefined();
     await press('Forget');
-    await press('Geni settings');
+    await press('Ask Geni');
     await change('Ask Geni a question', 'Company draft');
-    await press('Geni settings');
+    await press('Choose skill'); await press('Assistant settings');
     await press('Geni workspaces');
     await press('Personal');
+    await press('Ask Geni');
     expect(field('Ask Geni a question')?.props.value).toBe('');
     expect(button('Choose workspace, Personal')?.props.accessibilityHint).toContain('1 to review');
     await press('Choose workspace, Personal');

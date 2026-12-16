@@ -28,6 +28,7 @@ function isItem(value: unknown): value is Item {
 export type TodoActions = { add(title: string): boolean };
 
 export function Todo({
+  schedules,
   actions,
   userId,
   waiting,
@@ -35,6 +36,7 @@ export function Todo({
 }: {
   userId: string;
   actions?: React.Ref<TodoActions>;
+  schedules?: React.ReactNode;
   waiting: WaitingQuestion[];
   onOpen(host: Device, task: Task): void;
 }) {
@@ -229,6 +231,7 @@ export function Todo({
           </View>
         </View>
       )}
+      {schedules}
       <View style={styles.section}>
         <View style={styles.listHeader}>
           <View style={s.grow}>

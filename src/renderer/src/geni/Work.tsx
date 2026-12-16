@@ -1,9 +1,8 @@
 import { assistantName } from '@shared/geni-presence'
-import { Routine } from './Memory'
 import { loginLabel, type ProfileAgent } from '@shared/agent-account'
 import { accountGroups } from '@shared/geni-accounts'
 import { useState } from 'react'
-import { GENI_LOCAL, GENI_RESERVES, geniDate, geniJobTitle, geniWorkerName,
+import { GENI_LOCAL, GENI_RESERVES, geniDate, geniWorkerName,
   type GeniCall, type GeniFinding, type GeniJobKind, type GeniRun, type GeniWorker } from '@shared/geni'
 import { accountLimits, callInstructions, callPreview, capacities, fromLocalFields, localFields,
   remaining, suggestedCall, usageLabel, weekdayAt } from '@shared/geni-logic'
@@ -72,7 +71,14 @@ export function Usage() {
   </>
 }
 
-function AddAccount() {
+type AccountFocus = {focus?: 'addCodex' | 'addClaude' | 'existingProfile'}
+function AddAccount({focus}: AccountFocus) {
+  const reveal = (el: HTMLElement | null) => {
+    if (!el || !focus || el.dataset.shown === focus) return
+    el.dataset.shown = focus
+    el.scrollIntoView({block:'center'})
+    el.focus({preventScroll:true})
+  }
   const { state, client } = useGeni()
   const [name, setName] = useState('')
   const add = async (agent: ProfileAgent, existing = false) => {
@@ -86,11 +92,11 @@ function AddAccount() {
   return <Section title="Add another account">
     <p className="g-sub">Sign in with the agent. Your existing sign-in stays in place.</p>
     <div className="g-actions">
-      <button disabled={state.busy} onClick={() => void add('claude')}><Icon name="plus" />Claude Code</button>
-      <button disabled={state.busy} onClick={() => void add('codex')}><Icon name="plus" />Codex</button>
+      <button ref={focus === 'addClaude' ? reveal : undefined} disabled={state.busy} onClick={() => void add('claude')}><Icon name="plus" />Claude Code</button>
+      <button ref={focus === 'addCodex' ? reveal : undefined} disabled={state.busy} onClick={() => void add('codex')}><Icon name="plus" />Codex</button>
     </div>
-    <details className="g-detail">
-      <summary>Nickname or existing folder</summary>
+    <details className="g-detail" open={focus === 'existingProfile' || undefined}>
+      <summary ref={focus === 'existingProfile' ? reveal : undefined}>Nickname or existing folder</summary>
       <label>Nickname (optional)<input placeholder="Work or Personal" value={name} maxLength={50} onChange={e => setName(e.target.value)} /></label>
       <p>Already using a separate configuration folder?</p>
       <div className="g-actions">
@@ -102,7 +108,7 @@ function AddAccount() {
   </Section>
 }
 
-export function Profiles() {
+export function Profiles({focus}: AccountFocus) {
   const { view, client, state } = useGeni()
   const [remove, setRemove] = useState('')
   const v = view!
@@ -111,7 +117,7 @@ export function Profiles() {
   return <>
     <Heading>Agent accounts</Heading>
     <p className="g-sub">Togle finds sign-ins on connected devices. Only verified matches are grouped automatically.</p>
-    <AddAccount />
+    <AddAccount focus={focus} />
     <Section title="Detected accounts" detail={<button className="link" disabled={state.busy} onClick={() => void client.refresh(true)}>Refresh</button>}>
       {!groups.length && <p className="g-sub">No agent sign-ins found yet.</p>}
       {groups.map(group => <div className="g-box" key={group[0].row.id}>
@@ -236,7 +242,7 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
     setPicking(false)
   }
   return <>
-    <Heading>{edit ? 'Edit schedule' : scheduled ? 'Schedule an agent call' : 'Delegate to an agent'}</Heading>
+    <Heading>{edit ? 'Edit schedule' : scheduled ? 'Schedule a job' : 'Delegate to an agent'}</Heading>
     {meeting && <p className="g-sub">{meeting.title}{meeting.start && ' · ' + geniDate(meeting.start, v.zone)}</p>}
     <div className="g-segments">{(['release', 'inbox', 'custom'] as const).map(kind =>
       <button key={kind} aria-pressed={kind === call.kind} onClick={() => changeKind(kind)}>
@@ -282,53 +288,10 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
     </details>
     {problem && <p className="g-sub">{problem}</p>}
     {workers.length ? <button className="primary" disabled={!!problem || state.busy} onClick={() => void submit()}>
-      {state.busy ? 'Confirming…' : edit ? 'Save changes' : scheduled ? 'Schedule call' : call.kind === 'custom' ? 'Start task' : 'Run check'}</button> :
+      {state.busy ? 'Confirming…' : edit ? 'Save changes' : scheduled ? 'Schedule job' : call.kind === 'custom' ? 'Start task' : 'Run check'}</button> :
       <button className="primary" onClick={() => client.push({ page: 'workers' })}>Set up a worker</button>}
   </>
 }
-
-export function AgentCalls() {
-  const { view, client, state } = useGeni()
-  const v = view!
-  const [confirm, setConfirm] = useState('')
-  return <>
-    <Heading>Agent calls</Heading>
-    <div className="g-actions">
-      <button className="primary" onClick={() => void client.run('/schedule-agent')}><Icon name="calendar" />Schedule call</button>
-      <button onClick={() => void client.run('/inbox')}>Company inbox</button>
-    </div>
-    <Routine calls />
-    <Section title="Schedules">
-      {!v.schedules.length && <p className="g-sub">Run a check before a meeting, or ask a work agent for a weekday briefing.</p>}
-      {v.schedules.map(job => {
-        const worker = v.workers.find(w => w.id === job.call.target)
-        const last = job.last && v.runs.find(r => r.id === job.last?.run)
-        const change = (action: 'remove' | 'pause' | 'resume') =>
-          void client.change({ op: 'schedule', id: job.id, version: job.version, action })
-        return <div key={job.id} className="g-confirm">
-          <div className="g-line"><b>{geniJobTitle(job.call)}</b><small>{job.paused ? 'Paused' : job.finished ? 'Ended' : job.call.timing === 'once' ? 'Once' : 'Weekdays'}</small></div>
-          <p>{worker ? geniWorkerName(worker) : job.call.target === 'auto' ? 'Automatic' : 'Worker unavailable'}</p>
-          {!job.finished && <small>Next · {geniDate(job.due, v.zone)}</small>}
-          {job.last && <small>Last · {geniDate(job.last.at, v.zone)} · {job.last.status} · {job.last.detail}</small>}
-          <div className="g-actions">
-            {!job.finished && <button disabled={state.busy} onClick={() => client.reschedule(job)}>{job.call.team ? 'View agent' : 'Edit'}</button>}
-            {last && <button className="link" onClick={() => client.push({ page: 'report', id: last.id })}>Latest call</button>}
-            {!job.finished && <button disabled={state.busy} onClick={() => change(job.paused ? 'resume' : 'pause')}>{job.paused ? 'Resume' : 'Pause'}</button>}
-            {confirm === job.id ? <><button onClick={() => setConfirm('')}>Keep</button>
-              <button className="g-danger" disabled={state.busy} onClick={() => change('remove')}>Confirm removal</button></> :
-              <button onClick={() => setConfirm(job.id)}>Remove</button>}
-          </div>
-        </div>
-      })}
-    </Section>
-    <Section title="Recent calls">
-      {!v.runs.length && <p className="g-sub">No agent calls yet.</p>}
-      {v.runs.map(run => <Row key={run.id} icon="file" title={run.title} note={run.agent + ' · ' + run.host + ' · ' + run.status}
-        onClick={() => client.push({ page: 'report', id: run.id })} />)}
-    </Section>
-  </>
-}
-
 
 function Finding({ item }: { item: GeniFinding }) {
   const { client, view } = useGeni()

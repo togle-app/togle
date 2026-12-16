@@ -233,7 +233,7 @@ export function MeetingSources({ hint = '' }: { hint?: string }) {
     <SessionPicker view={view!} sessions={others} value={picked} onChange={set} byAgent search={hint} />
     {!!unavailable.length && <button onClick={() => set(picked.filter(id => !unavailable.includes(id)))}>Remove unavailable sessions</button>}
     <div className="g-sticky"><button className="primary" disabled={!!unavailable.length || !!state.pending}
-      onClick={() => { client.meetingSources(picked); client.home() }}>Use selection</button></div>
+      onClick={() => { client.meetingSources(picked); client.back() }}>Use selection</button></div>
   </>
 }
 

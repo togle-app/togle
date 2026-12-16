@@ -70,7 +70,7 @@ test('a chat model belongs to the account and host, keeps quick routing and is s
   assert.equal((await snapshot()).connection.model, 'base')
 })
 
-test('only the foreground device follows an explicit view request once, using an unambiguous session', async t => {
+test('only the foreground device follows the UI tool once, using an unambiguous session', async t => {
   const { host, grant, sessions, ai, requests } = await setup(t)
   await grant()
   const navigation = []
@@ -86,15 +86,59 @@ test('only the foreground device follows an explicit view request once, using an
   assert.equal(navigation.length, 2)
   assert.equal(requests.length, 0)
   ai.provider.stream = async (input, options) => {
-    const link = input.tools.find(t => t.name === 'togle_show')
-    assert.match(await link.run({screen:'invalid'}), /available screen/)
-    await link.run({screen:'todo'})
+    const ui = input.tools.find(t => t.name === 'togle_ui')
+    const state = JSON.parse(await ui.run({action:'inspect'}))
+    assert.equal(state.device, 'phone')
+    assert.equal(state.screens.includes('connections'),false)
+    assert.match(await ui.run({action:'open',screen:'connections'}), /available screen/)
+    assert.match(await ui.run({action:'open',screen:'invalid'}), /available screen/)
+    await ui.run({action:'open',screen:'todo'})
     options.onDelta('Check the list')
   }
   const answer = await client.ask('How should we prioritize this week?')
-  assert.equal(answer.place, 'todo')
+  assert.deepEqual(answer.ui, {action:'open',screen:'todo'})
   assert.equal(T.isGeniResponse({op:'ask',data:{...answer,place:'invalid'}}), false)
-  assert.equal(navigation.length, 2)
+  assert.equal(T.isGeniResponse({op:'ask',data:{...answer,ui:{action:'open',screen:'todo',click:'allow'}}}), false)
+  await client.loadHistory()
+  assert.deepEqual(navigation,[['todo'],['session','one'],['todo']])
+  client.dispose()
+})
+
+test('UI tool can inspect, prefill and back out of a native form. A late reply cannot steal focus', async t => {
+  const {host, ai, snapshot, changes} = await setup(t)
+  const client = new T.GeniClient(q=>host.query(q))
+  t.after(()=>client.dispose())
+  await client.refresh()
+  const navigation = []
+  client.connectNavigation(place=>navigation.push(place),'agents')
+  await client.ask('Open AI connections')
+  assert.deepEqual(navigation,['connections'])
+  ai.provider.stream = async (input, options) => {
+    const ui = input.tools.find(t => t.name === 'togle_ui')
+    const state = JSON.parse(await ui.run({action:'inspect'}))
+    assert.equal(state.current,'agents')
+    assert.equal(state.device,'desktop')
+    assert.match(await ui.run({action:'review'}),/one proposal/)
+    assert.match(await ui.run({action:'open',screen:'addCodex',draft:'secret'}), /available screen/)
+    await ui.run({action:'open',screen:'newJob',draft:'Review incoming issues'})
+    options.onDelta('Review the time and profile.')
+  }
+  await client.ask('Help me monitor incoming issues')
+  assert.equal(client.page.page, 'delegate')
+  assert.equal(client.page.call.timing,'once')
+  assert.match(JSON.stringify(client.page.call),/Review incoming issues/)
+  await client.ask('go back')
+  assert.equal(client.page.page, 'home')
+  assert.equal((await snapshot()).schedules.length,0)
+  ai.provider.stream = async (input, options) => {
+    await input.tools.find(t=>t.name==='togle_ui').run({action:'open',screen:'devices'})
+    client.push({page:'checks'})
+    options.onDelta('Here is where to pair the phone.')
+  }
+  await client.ask('Where can I pair a phone?')
+  assert.equal(client.page.page,'checks')
+  assert.deepEqual(navigation,['connections'])
+  assert.equal(changes.length,0)
 })
 
 async function teamFixture(t, extra) {
@@ -118,24 +162,155 @@ async function teamFixture(t, extra) {
   return { ...state, worker, starts, save }
 }
 
-test('Geni team skills open locally and guide the user without sending a prompt or starting a job', async t => {
-  const {host, requests, starts} = await teamFixture(t)
+test('bundled skills guide setup in the actual conversation and keep the composer available', async t => {
+  const {host, requests, starts, snapshot, ask, grant} = await teamFixture(t)
   const client = new T.GeniClient(q => host.query(q))
   t.after(() => client.dispose())
   await client.refresh()
-  for (const [words, role] of [
-    ['Set up my team', undefined], ['Help me set up an email management agent', 'email'],
-    ['connect isolated agent profile', 'profile'], ['Set up my Jira ticket management agent', 'jira'],
-    ['Set up Slack and Jira agents', undefined], ['Review my pull requests', 'github'],
-    ['/team', undefined], ['/connect-profile','profile'], ...T.geniTeam.teamRoles.map(role => ['/' + role + '-agent',role])
-  ]) {
-    await client.run(words)
-    assert.equal(client.page.page, 'team', words)
-    assert.equal(client.page.role, role, words)
-    client.back()
+  for (const words of ['Set up my team','connect isolated agent profile','/team','/connect-profile',
+    ...T.geniTeam.teamRoles.map(role => '/' + role + '-agent')]) {
+    const reply = await client.run(words)
+    assert.equal(client.page.page, 'home', words)
+    assert.equal(client.get().messages.at(-1).id, reply.id)
+    assert.ok(reply.text.length > 10)
   }
-  assert.equal(requests.length + starts.length, 0)
-  assert.equal(T.geniTeam.teamIntent('Open my Jira agent session'), undefined)
+  await client.run('Help me set up a Jira ticket management agent')
+  const guide = await client.run('Codex')
+  assert.match(guide.text, /Atlassian/)
+  assert.deepEqual((await snapshot()).team,[])
+  const result = await client.run('done')
+  assert.match(result.text,/assigned to Codex/)
+  assert.equal(requests.length + starts.length,0)
+  const check = await client.run('Review my Jira tickets')
+  assert.ok(check.serviceRun)
+  assert.match(starts[0].text,/Jira issues/)
+  await host.tick()
+  const schedule = await client.run('Schedule Jira every weekday at 8:30 am')
+  assert.match(schedule.text,/8:30/)
+  await client.run('yes')
+  const [first] = (await snapshot()).schedules
+  const revise = await client.run('Schedule Jira every weekday at 10:15 am')
+  assert.match(revise.text,/Change the schedule/)
+  await client.run('yes')
+  const {schedules} = await snapshot()
+  assert.equal(schedules.length,1)
+  assert.equal(schedules[0].id,first.id)
+  assert.equal(schedules[0].version,first.version+1)
+  assert.notEqual(schedules[0].due,first.due)
+  await grant()
+  const phone = await ask({text:'Set up an email agent'},'phone')
+  assert.match(phone.text,/Desktop/)
+  assert.equal((await snapshot()).team.length,1)
+})
+
+test('explicit automatic setup uses only the named profile and roles, and a stale reply cannot authorize work', async t => {
+  const {ask, requests, snapshot, starts, worker, grant} = await teamFixture(t)
+  const setup = await ask({text:'Automatically set up Jira and Slack agents on Codex using API + MCP'})
+  assert.match(setup.text,/Jira is assigned/)
+  assert.match(setup.text,/Slack is assigned/)
+  const {team} = await snapshot()
+  assert.deepEqual(team.map(m=>m.role),['jira','slack'])
+  assert.ok(team.every(m=>m.worker === worker.id && m.billing==='api' && m.auto))
+  assert.equal(starts.length+requests.length,0)
+  await ask({text:'Check my Slack mentions'})
+  await ask({text:'yes'})
+  assert.equal(starts.length,1)
+  await ask({text:'/email-agent'})
+  await ask({text:'Codex'})
+  worker.scope = key()
+  await ask({text:'auto'})
+  assert.equal((await snapshot()).team.length,2)
+  await grant()
+  await ask({text:'/github-agent'})
+  await ask({text:'1'})
+  await ask({text:'done'},'phone')
+  assert.equal((await snapshot()).team.length,2)
+})
+
+test('setup distinguishes profiles of the same CLI and preserves assignments until replacement is confirmed', async t=>{
+  const {worker, workspace, snapshot, ask} = await teamFixture(t)
+  const id = 'codex-p-' + '4'.repeat(20)
+  const other = {...worker,id:'local/'+id,runner:id,profile:'Work',name:'Codex · Work',scope:key()}
+  workspace.workers = async () => [worker,other]
+  const question = await ask({text:'Automatically set up Jira on Codex'})
+  assert.match(question.text,/Which profile/)
+  assert.equal((await snapshot()).team.length,0)
+  await ask({text:'1'})
+  const [first] = (await snapshot()).team
+  assert.equal(first.worker,worker.id)
+  assert.equal(first.auto,true)
+  assert.match((await ask({text:'Help me set up a Jira agent on Codex'})).text,/Which profile/)
+  assert.match((await ask({text:'1'})).text,/Replace the current assignment/)
+  await ask({text:'cancel'})
+  assert.equal((await snapshot()).team[0].id,first.id)
+  assert.match((await ask({text:'Automatically set up Jira on my work Codex profile'})).text,/Codex · Work/)
+  assert.equal((await snapshot()).team[0].id,first.id)
+})
+
+test('the UI tool presents a single proposed operation in the native tab without applying it', async t=>{
+  const {host,ai,changes} = await setup(t)
+  const client = new T.GeniClient(q=>host.query(q))
+  t.after(()=>client.dispose())
+  await client.refresh()
+  client.connectNavigation(()=>{},'todo')
+  ai.provider.stream = async (input,options) => {
+    await input.tools.find(t=>t.name==='session_send').run({id:'S1',text:'Review the release'})
+    const tool = input.tools.find(t=>t.name==='togle_ui')
+    await tool.run({action:'review'})
+    options.onDelta('Review the message in Agents.')
+  }
+  await client.ask('Please tell Codex to check the release')
+  assert.equal(client.page.page,'review')
+  assert.equal(client.page.proposal.decision.text,'Review the release')
+  assert.equal(changes.length,0)
+  client.mode('meeting')
+  ai.provider.stream = async (input,options) => {
+    await input.tools.find(t=>t.name==='togle_ui').run({action:'open',screen:'calendars'})
+    options.onDelta('Choose the calendar you want to use.')
+  }
+  await client.ask('How can I add a calendar?')
+  assert.equal(client.page.page,'calendars')
+})
+
+test('a guided chat can finish a fresh isolated profile and prepare its folder without registering MCP',async t=>{
+  const profiles = [], logins = []
+  const profileId = 'codex-p-' + '5'.repeat(20)
+  const {worker, workspace, snapshot, ask} = await teamFixture(t,{
+    profiles:{list:profiles,add:async(agent,name)=>{
+      const row = {agent,name,id:profileId,directory:'isolated'}
+      profiles.push(row)
+      return row
+    }},
+    signin:async p=>logins.push(p.id)
+  })
+  const scope=key()
+  workspace.workers = async (_,policies) => {
+    const policy = policies.find(p=>p.id===worker.id)
+    return [policy ? {...worker,...policy,login:worker.login,scope,start:true} : worker]
+  }
+  await ask({text:'/slack-agent'})
+  assert.match((await ask({text:'new Codex'})).text,/separate codex sign-in/)
+  assert.deepEqual(logins,[profileId])
+  Object.assign(worker, {runner:profileId,id:'local/'+profileId,folder:undefined,start:false})
+  assert.match((await ask({text:'done'})).text,/separate work folder/)
+  assert.match((await ask({text:'done'})).text,/Slack is assigned/)
+  const v = await snapshot()
+  assert.equal(v.team[0].auto,false)
+  assert.equal(v.team[0].worker,worker.id)
+  assert.equal(v.team[0].connector,'existing')
+  assert.equal(v.workers[0].teamOnly,true)
+})
+
+test('the model can read packaged skills for conversational help without executing setup',async t=>{
+  const {ai,ask,snapshot} = await teamFixture(t)
+  ai.provider.stream = async (input,options) => {
+    const tool = input.tools.find(row=>row.name==='geni_skill')
+    assert.match(await tool.run({name:'slack-agent'}), /Slack workspace/)
+    assert.doesNotMatch(await tool.run({name:'../secret'}), /## Review/)
+    options.onDelta('Choose the correct workspace.')
+  }
+  await ask({text:'How do agent integrations work?'})
+  assert.deepEqual((await snapshot()).team,[])
 })
 
 test('a team role belongs to one account and exact profile, including phone runs and weekday reviews', async t => {
@@ -151,7 +326,7 @@ test('a team role belongs to one account and exact profile, including phone runs
   assert.equal(member.id, id)
   assert.equal(T.isGeniResponse({op:'snapshot',data:{...view, team:[{...member,role:'unknown'}]}}), false)
   const call = T.geniTeam.teamCall(member)
-  await assert.rejects(change({op:'call',call}), /My team/)
+  await assert.rejects(change({op:'call',call}), /in chat/)
   await assert.rejects(change({op:'team-remove',id},'phone'), /desktop/)
   const schedule = {op:'team-schedule',id,when:view.now + 3600000}
   await assert.rejects(change(schedule), /first check/)

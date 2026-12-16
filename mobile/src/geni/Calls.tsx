@@ -1,5 +1,4 @@
 import { assistantName } from '../../../src/shared/geni-presence';
-import { Routine } from './Memory';
 import { accountGroups } from '../../../src/shared/geni-accounts';
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -139,7 +138,7 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
   };
   return (
     <>
-      <Text style={s.h2}>{edit ? 'Edit schedule' : scheduled ? 'Schedule an agent call' : 'Delegate to an agent'}</Text>
+      <Text style={s.h2}>{edit ? 'Edit schedule' : scheduled ? 'Schedule a job' : 'Delegate to an agent'}</Text>
       {meeting && <Text style={s.meta}>{meeting.title}{!!meeting.start && ' · ' + geniDate(meeting.start, view.zone)}</Text>}
       <SwitchBar value={call.kind} options={[['release', 'Release'], ['inbox', 'Inbox'], ['custom', 'Custom']]}
         onSelect={kindChanged} />
@@ -193,30 +192,30 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
       <Item icon="agents" title={preview ? 'Hide instructions' : 'Review what the agent receives'} onPress={() => showPreview(!preview)} />
       {preview && <Card><Text style={s.text} selectable>{callInstructions(call, sources)}</Text></Card>}
       {!!problem && <Tip warn>{problem}</Tip>}
-      {workers.length ? <Button primary title={state.busy ? 'Confirming…' : edit ? 'Save changes' : scheduled ? 'Schedule call' : call.kind === 'custom' ? 'Start task' : 'Run check'}
+      {workers.length ? <Button primary title={state.busy ? 'Confirming…' : edit ? 'Save changes' : scheduled ? 'Schedule job' : call.kind === 'custom' ? 'Start task' : 'Run check'}
         disabled={!!problem || state.busy} onPress={submit} /> :
         <Button title="Worker settings" onPress={() => client.push({page: 'workers'})} />}
     </>
   );
 }
 
-function Calls() {
+export function ScheduledJobs() {
   const { s } = useTheme();
   const { view, client, state } = useGeni();
   const [remove, askRemove] = useState<string>();
+  const [history, showHistory] = useState(false);
+  const jobs = view.schedules.filter(j => !j.finished).sort((a,b) => a.due - b.due);
   return (
-    <>
-      <Text style={s.h2}>Agent calls</Text>
+    <View style={g.stack}>
+      <Text style={s.section} accessibilityRole="header">Scheduled jobs</Text>
+      <Text style={s.meta}>{view.host} · {view.zone}{view.paused ? ' · Paused' : ''}</Text>
       <View style={g.wrap}>
-        <Chip label="Schedule call" icon="calendar" active onPress={() => { client.run('/schedule-agent'); }} />
-        <Chip label="Company inbox" onPress={() => { client.run('/inbox'); }} />
-        <Chip label="Start a task" icon="plus" onPress={() => { client.run('/task'); }} />
+        <Chip label="Schedule job" icon="plus" disabled={view.paused || state.busy} onPress={() => { client.run('/schedule-agent'); }} />
+        {!!view.checks && <Chip label="To-do checks" disabled={view.paused} onPress={() => client.push({page:'checks'})} />}
       </View>
-      <Text style={s.section}>Schedules · {view.zone}</Text>
-      <Routine calls />
-      {!view.schedules.length && <Tip>Schedule one agent call or repeat it each weekday on {view.host}.</Tip>}
-      {view.schedules.map(job => {
+      {jobs.map(job => {
         const worker = view.workers.find(row => row.id === job.call.target);
+        const key = job.id + '/' + job.version;
         const change = async (action: 'pause' | 'resume' | 'remove') => {
           if (await client.change({op: 'schedule', id: job.id, version: job.version, action})) askRemove(undefined);
         };
@@ -230,20 +229,19 @@ function Calls() {
             {!job.finished && job.editable !== false && <Chip label="Edit schedule" onPress={() => client.reschedule(job)} disabled={state.busy} />}
             {!job.finished && <Chip label={job.paused ? 'Resume schedule' : 'Pause schedule'} disabled={state.busy}
               onPress={() => { change(job.paused ? 'resume' : 'pause'); }} />}
-            <Chip label={remove === job.id ? 'Confirm removal' : 'Remove'} danger disabled={state.busy}
-              onPress={() => { if (remove === job.id) change('remove'); else askRemove(job.id); }} />
-            {remove === job.id && <Chip label="Cancel" onPress={() => askRemove(undefined)} />}
+            <Chip label={remove === key ? 'Confirm removal' : 'Remove'} danger disabled={state.busy}
+              onPress={() => { if (remove === key) change('remove'); else askRemove(key); }} />
+            {remove === key && <Chip label="Cancel" onPress={() => askRemove(undefined)} />}
           </View>}
         </Card>;
       })}
-      <Text style={s.section}>Previous calls</Text>
-      <Card>
-        {!view.runs.length && <Text style={s.secondary}>Results will appear here.</Text>}
+      {!!view.runs.length && <Chip label={history ? 'Hide recent runs' : 'Recent runs'} onPress={() => showHistory(!history)} />}
+      {history && <Card>
         {view.runs.map((run, i) => <Item key={run.id} divider={i > 0} title={run.title} agent={run.agent}
           detail={[run.agent, run.host, run.status, geniDate(run.at)].join(' · ')}
           onPress={() => client.push({page: 'report', id: run.id})} />)}
-      </Card>
-    </>
+      </Card>}
+    </View>
   );
 }
 
@@ -301,7 +299,7 @@ export function CallPage({page}: {page: GeniPage}) {
   switch (page.page) {
     case 'delegate': return <Delegate initial={page.call} edit={page.edit} />;
     case 'usage': return <Usage />;
-    case 'calls': return <Calls />;
+    case 'calls': return <ScheduledJobs />;
     case 'workers': return <Workers />;
     case 'worker': return <Workers id={page.id} />;
     case 'report': {

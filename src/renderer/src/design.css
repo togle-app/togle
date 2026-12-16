@@ -302,6 +302,7 @@ button.icon:hover, button.icon.active { background: var(--raised); color: var(--
 .todo-line code { padding: 0; border-radius: 0; background: none; color: inherit; font: 0.9em var(--font-mono); }
 .todo-line code.danger { color: var(--danger); }
 .todo-offer { font-size: 13px; overflow-wrap: anywhere; }
+.job-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 12px; }
 .todo-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .todo-remove { color: var(--muted); }
 .meeting-suggestions { margin-top: 14px; }

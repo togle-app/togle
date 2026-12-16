@@ -320,6 +320,8 @@ export type GeniProposal =
   | { kind: 'native'; operation: string; fields: Record<string, string | number | boolean> }
 
 export interface GeniMessage {
+  ui?: import('./geni-navigation').GeniUICommand
+  serviceRun?: string
   place?: import('./geni-navigation').GeniPlace
   goalId?: string
   /** The speaker and route at the time of this answer, even after settings change. */
@@ -331,12 +333,13 @@ export interface GeniMessage {
   text: string
   sources?: string[]
   proposals?: GeniProposal[]
-  /** Only the latest Manage agents report follows new evidence in the UI.
+  /** Only the latest agent report follows new evidence in the UI.
    * Keep the saved response unchanged as the record of what the user saw. */
   progress?: { query: string; session?: string; total: number; rows: { version: string; text: string }[] }
   epoch?: string
 }
 export interface GeniPrompt {
+  screen?: import('./geni-navigation').GeniPlace | 'chat'
   id: string
   text: string
   mode: GeniMode
@@ -394,7 +397,7 @@ export type GeniDesktopCommand =
 export type GeniOwnerCommand =
   | TeamSave
   | { op: 'team-remove'; id: string }
-  | { op: 'team-schedule'; id: string; when: number }
+  | { op: 'team-schedule'; id: string; when: number; edit?: { id: string; version: number } }
   | GeniDesktopCommand
   | import('./geni-space').SpaceChange
   | { op: 'meeting-setup'; call: string; replies: boolean; screen?: string }

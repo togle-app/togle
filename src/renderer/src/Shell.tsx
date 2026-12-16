@@ -1,3 +1,5 @@
+import { destination } from '@shared/geni-destination'
+import { lazy, Suspense } from 'react'
 import { GeniButton, GeniPanel } from './geni/Geni'
 import { GeniContext, useDesktopGeni, type StartOptions } from './geni/desktop'
 import { MeetingDialogs } from './geni/Live'
@@ -26,6 +28,8 @@ import { useCall } from './useCall'
 import { MeetingConsent } from './TellOthers'
 
 const api = window.togle
+
+const WorkspaceAction = lazy(() => import('./geni/WorkspaceAction').then(m => ({default:m.WorkspaceAction})))
 
 type View = 'todo' | 'agents' | 'meetings' | 'settings'
 
@@ -146,9 +150,28 @@ export function Shell() {
     setConsent({ meeting, event })
   }, [call.listening, call.starting, stt.state, showLive])
   const manager = useDesktopGeni(call, {
+    visible: view !== 'settings' ? view : settingsAt === 'agents' ? 'agentSettings' :
+      settingsAt === 'ai' ? 'connections' : settingsAt ?? 'preferences',
     openTask, openCall: openMeeting, openTodo: () => setView('todo'), meetingList: showMeetingList, showLive,
     start: event => writeDown(undefined, event), inMeetings: view === 'meetings', viewingLive: view === 'meetings' && live
   })
+  const action = manager.client.page
+  const target = destination(action)
+  const detail = target === view && action.page !== 'calls'
+  const connections = detail && action.page === 'space' && settingsAt === 'connections'
+  useLayoutEffect(() => {
+    if (!target) return
+    setSettingsAt(undefined)
+    setView(target)
+    if (window.innerWidth < 1000) manager.setOpen(false)
+    if (content.current) content.current.scrollTop = 0
+  }, [action,target,manager.setOpen])
+  const chooseTab = (tab: View) => {
+    manager.client.home()
+    if (!manager.state.pending && manager.state.mode !== (tab === 'meetings' ? 'meeting' : 'agents'))
+      manager.client.mode(tab === 'meetings' ? 'meeting' : 'agents')
+    setView(tab)
+  }
   const startNotes = (options: StartOptions) => {
     if (!consent) return
     setConsent(undefined)
@@ -272,14 +295,14 @@ export function Shell() {
       <div className={`shell-layout${manager.open ? ' has-geni' : ''}${iconsOnly ? ' nav-icons' : ''}`} style={{ '--nav-width': `${nav}px` } as CSSProperties}>
         <nav className="shell-nav workspace-nav" aria-label="Places">
           {PLACES.map((place) => (
-            <button key={place.id} aria-label={place.label} title={place.title} aria-current={view === place.id ? 'page' : undefined} onClick={() => { if (place.id === 'meetings' && view === 'meetings') { showMeetingList(); return } if (place.id === 'meetings') setLive(call.listening); setView(place.id) }}>
+            <button key={place.id} aria-label={place.label} title={place.title} aria-current={view === place.id ? 'page' : undefined} onClick={() => { if (place.id === 'meetings' && view === 'meetings') { showMeetingList(); return } if (place.id === 'meetings') setLive(call.listening); chooseTab(place.id) }}>
               <Icon name={place.icon as 'todo'} size={16} /><span>{place.label}</span>
               {place.id === 'todo' && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting for you`}>{waiting}</span>}
               {place.id === 'meetings' && call.listening && <span className="dot live" role="img" aria-label="A call is being written down" />}
             </button>
           ))}
           <span className="spacer" />
-          <button className="shell-settings" aria-label="Settings" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => { setSettingsAt(undefined); setView('settings') }}><Icon name="settings" size={16} /><span>Settings</span></button>
+          <button className="shell-settings" aria-label="Settings" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => { setSettingsAt(undefined); chooseTab('settings') }}><Icon name="settings" size={16} /><span>Settings</span></button>
         </nav>
         <ResizeHandle
           label="Resize the navigation"
@@ -316,6 +339,9 @@ export function Shell() {
             <div className="notice" role="alert"><span>{call.warning}</span><button className="dismiss" aria-label="Dismiss" title="Dismiss" onClick={call.clearWarning}><Icon name="close" size={12} /></button></div>
           )}
           {/* Once, on a Togle that has never run: the first minute, then the to-do list. */}
+          {detail && <Suspense fallback={null}><WorkspaceAction hidden={connections} /></Suspense>}
+          {connections && <button className="link" onClick={() => setSettingsAt(undefined)}>Back to workspace</button>}
+          {(!detail || connections) && <>
           {view === 'todo' && settings && !settings.firstMinute?.done && <FirstMinute onOpenTask={openTask} onDone={() => void changeSettings({ firstMinute: { done: true } })} />}
           {view === 'todo' && settings?.firstMinute?.done && <Todo onOpenTask={openTask} onOpenCall={openMeeting} />}
           {view === 'agents' && <Tasks focus={taskFocus} resultKeys={resultKeys} closeResults={() => setResultKeys([])} />}
@@ -325,6 +351,7 @@ export function Shell() {
             : <div className="settings meetings-page"><MeetingsPage agents={[]} callKey={call.callKey}
                 temporary={call.temporary && { ...call.temporary, transcript: call.transcript, marks: call.flags.marks }} liveId={call.listening ? call.callKey : undefined} onOpenLive={showLive} onWriteDown={() => void writeDown()} focus={meetingFocus} openId={meetingId} setOpenId={setMeetingId} noise={call.noise && !call.listening ? { callId: call.callKey, finding: call.noise } : undefined} microphone={microphone} /></div>)}
           {view === 'settings' && settings && <SettingsPage settings={settings} stt={stt} at={settingsAt} onSave={changeSettings} />}
+          </>}
         </main>
         <GeniPanel />
       </div>

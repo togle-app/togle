@@ -1,6 +1,5 @@
 import { assistantName, ASSISTANT_PURPOSE, routeLabel, validAssistantName } from '../../../src/shared/geni-presence';
 import { Memory } from './Memory';
-import { Team } from './Team';
 import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 import { type GeniSkill } from '../../../src/shared/geni';
@@ -88,7 +87,6 @@ function Skills() {
         <Chip icon="plus" label="New skill" active onPress={() => client.push({page: 'skill'})} />
       </View>
       <Text style={s.secondary}>Type / in Ask Geni to see skills for the current conversation.</Text>
-      {view.team && <Card><Item title="My team" icon="slash" detail="Set up email, Jira, Slack and GitHub agents" onPress={() => client.push({page:'team'})} /></Card>}
       {!view.skills.length ? <Tip>Save a request you use often, like “Show me what’s blocking the release and who needs an answer.”</Tip> :
         <Card>
           {view.skills.map((skill, i) => <Item key={skill.id} title={skill.name} detail={'/' + skill.key} icon="slash"
@@ -137,7 +135,6 @@ export function Preferences({page}: {page: GeniPage}) {
   const { view } = useGeni();
   switch (page.page) {
     case 'spaces': return <Workspaces />;
-    case 'team': return <Team role={page.role} />;
     case 'memory': return <Memory edit={page.edit} initial={page.initial} />;
     case 'settings': return <Settings />;
     case 'skills': return <Skills />;

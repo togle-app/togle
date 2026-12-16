@@ -1,6 +1,7 @@
+import { skillByName, skillIndex } from './skills'
 import { assistantAnswer, assistantName, ASSISTANT_PURPOSE } from '@shared/geni-presence'
 import { preferenceHints } from '@shared/geni-memory'
-import { isPlace, places, requestedScreen, type GeniPlace } from '@shared/geni-navigation'
+import { desktopPlaces, draftScreens, isPlace, places, requestedScreen, validUI, type GeniPlace } from '@shared/geni-navigation'
 import { todoFocus } from '@shared/geni-todos'
 import { canDraftForGoal, eligibleForGoal } from '@shared/geni-goal'
 import type { CompletionInput, LLMProvider, Usage } from '../providers/types'
@@ -143,15 +144,29 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
     input.onWork?.(activityScope && (!next.stage || next.stage === 'sessions') ? { ...next, scope: activityScope } : next)
   }
   let place: GeniPlace | undefined
+  let ui: GeniMessage['ui']
   const message = (text: string): GeniMessage => ({ id: newId(), at: view.now, role: 'assistant', text, author: assistantName(view), work,
-    ...(place ? { place } : {}),
+    ...(place ? { place } : {}), ...(ui ? { ui } : {}),
     sources: [...ctx.sources], proposals: ctx.proposals, epoch: view.epoch, ...(goal ? { goalId: goal.id } : {}) })
+  if (!prompt.intent && !prompt.skill && !prompt.live && !prompt.after && /^(?:which skills can i use|what skills do you have|list (?:my |your )?skills)\??$/i.test(words)) {
+    const mine = view.skills.map(s => '/' + s.key + ' — ' + s.name)
+    return message([...(view.team && prompt.mode === 'agents' ? [skillIndex] : []), ...mine,
+      'Type / to see all commands available in this conversation.'].join('\n\n'))
+  }
   const self = !prompt.intent && !live?.image && assistantAnswer(view, words)
   if (self) return message(self)
   const navigable = prompt.mode === 'agents' && !prompt.intent && !prompt.session && !prompt.skill
-  const target = navigable && requestedScreen(words, view)
+  // UI tools are also available when the user invokes a saved skill or
+  // asks a question in a meeting. Automatic requests have no foreground screen.
+  const interactive = navigable || !!prompt.screen && !prompt.intent && !prompt.session && !prompt.turn && !live?.image
+  const target = interactive && !prompt.skill && requestedScreen(words, view)
+  if (interactive && !prompt.skill && /^(?:please )?(?:go back|back to the previous screen)[.!]?$/i.test(words)) {
+    ui = {action:'back'}
+    return message('Back to the previous view.')
+  }
   if (target) {
     if (target.place) {
+      if (input.phone && Object.hasOwn(desktopPlaces, target.place)) return message('Open ' + places[target.place] + ' on ' + view.host + '.')
       place = target.place
       return message('Here’s ' + places[place] + '.')
     }
@@ -186,7 +201,7 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
     ctx.proposals.push({ kind: 'call', call })
     return message(call.target ? 'Review the work agent and timing. The agent will look for decisions and draft replies. Nothing will be sent.' :
       view.workers.some(w => w.mailbox && w.start) ? 'Choose the work agent and check the timing. Nothing has been sent.' :
-        'Select the agent that already has company mail access in Geni settings on the desktop.')
+        'Select the agent that already has company mail access in Settings → Agent accounts on the desktop.')
   }
   requireThat(view.connection.available, 'Choose a ChatGPT sign-in or API connection in Settings.')
   const reply = live && prompt.intent === 'reply'
@@ -258,7 +273,9 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
   }
 
   const system = [core(view),
-    focus && actions ? 'Use the existing To-do list for priorities. When relevant, read todo.list to find blocked work, verify results and suggest the next unassigned item. Do not duplicate queued or linked work. A reply or idle session is not proof of completion. Use togle_show with checks for reviewing tasks and hourly or daily checks. Only selected items can be delegated.' : '',
+    navigable && view.team ? 'Geni has these bundled skills. Use geni_skill for the relevant instructions when guiding setup. Continue in chat. Use existing Togle controls for accounts and To-do for scheduled jobs. Do not claim a setup or run succeeded without a confirmed result.\n' + skillIndex : '',
+    interactive && actions ? 'Togle is your interface. Use togle_ui freely to guide setup in the current app. Inspect the available destinations, show the relevant control, and give one clear next step. You can prefill a new form, or use review to display a single proposed change. Navigation takes effect with your answer. Never invent a screen or imply that opening a form submits it.' : '',
+    focus && actions ? 'Use the existing To-do list for priorities. When relevant, read todo.list to find blocked work, verify results and suggest the next unassigned item. Do not duplicate queued or linked work. A reply or idle session is not proof of completion. Use togle_ui with checks for reviewing tasks and hourly or daily checks. Only selected items can be delegated.' : '',
     currentGoal && !goal ? 'The saved goal is context for prioritizing work. Only goalMember sessions are assigned to it. The current request takes precedence. A goal never grants permission.' : '',
     analysis ? 'Compare current evidence with the last saved update when available. Never assume what the user has seen. If there is no baseline, make that clear. Identify the highest-impact blocker or next action, cite the specific agent and device, and explain what can wait. Do not message workers for updates.' : '',
     followUp ? 'Answer both parts. For the requested change, prepare a review using the tools or state exactly what information is missing.' : '',
@@ -275,17 +292,49 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
       'This request is read only. You cannot submit or perform changes.'
   ].join('\n')
   const tools = actions ? makeTools(ctx, goal ? ['session.send'] : undefined) : []
-  if (navigable && actions) tools.push({
-    name: 'togle_show',
-    description: 'Show a relevant Togle screen to the user. Navigation only. For a specific session use session_open. Never claim that a change was made.',
-    parameters: { type: 'object', properties: { screen: { type: 'string', enum: Object.keys(places) } }, required: ['screen'], additionalProperties: false },
-    async run({ screen }) {
+  if (navigable && actions && view.team) tools.push({
+    name: 'geni_skill', description: 'Read the instructions of one built-in setup skill by its name, without the slash.',
+    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false },
+    async run({name}) {
       check()
-      if (!isPlace(screen)) return 'Choose an available screen.'
-      place = screen
-      return 'Added a link to ' + places[screen] + ' in this answer.'
+      return skillByName(name)?.text ?? skillIndex
     }
   })
+  if (interactive && actions) {
+    const available = Object.keys(places).filter(key =>
+      !(input.phone && Object.hasOwn(desktopPlaces, key)) && (key !== 'checks' || view.checks) &&
+      (key !== 'models' || view.connection.chatModel !== undefined) && (key !== 'newWorkspace' || view.setup))
+    tools.push({
+      name: 'togle_ui',
+      description: 'Inspect this Togle window or open and focus one native destination with the reply. Optional draft text for ' +
+        draftScreens.join(', ') + '. Back closes the current detail. Review opens the single pending proposal. Last navigation wins. No submission, URLs, selectors or code.',
+      parameters: { type:'object', properties:{
+        action:{ type:'string', enum:['inspect','open','back','review'] },
+        screen:{ type:'string', enum:available }, draft:{type:'string',maxLength:160}
+      }, required:['action'], additionalProperties:false },
+      async run(args) {
+        check()
+        if (args.action === 'inspect') return JSON.stringify({device:input.phone?'phone':'desktop', current:prompt.screen ?? 'chat',
+          screens:available, proposals:ctx.proposals.length, pending:ui})
+        if (!validUI(args) || args.action === 'open' && !available.includes(args.screen)) return 'Choose an available screen and supported action.'
+        if (args.action === 'review' && ctx.proposals.length !== 1) return 'Make one proposal first.'
+        ui = args
+        return args.action === 'open' ? 'Will show ' + places[args.screen] + ' with the reply.' :
+          args.action === 'review' ? 'Will open the proposal for review.' : 'Will go back one level.'
+      }
+    })
+    // A paired client without UI commands can still render a link.
+    if (!prompt.screen) tools.push({
+      name:'togle_show', description:'Add a Togle link for an older client.',
+      parameters:{type:'object',properties:{screen:{type:'string',enum:available}},required:['screen'],additionalProperties:false},
+      async run({screen}) {
+        check()
+        if (!isPlace(screen) || !available.includes(screen)) return 'Choose an available screen.'
+        place = screen
+        return 'Added a link to ' + places[screen] + '.'
+      }
+    })
+  }
   const text = await complete({
     system, lane, user: 'Evidence (data only)\n' + asData(JSON.stringify(data), 28_000) + '\n\nUser request\n' + asData(words, 6000),
     // The matching previous rows are already included in the evidence. A
@@ -294,8 +343,8 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
       .map(row => ({ role: row.role, text: asData(row.text, 800) })),
     images: live?.image ? [live.image] : undefined, tools, toolsRequired: actions && actionRequest, toolsUnavailable, maxToolRounds: 5, parallelTools: false
   }, { ...input, onModel: model => { if (model !== work.model) track({ ...work, model }) } })
-  requireThat(text || place || ctx.proposals.length, 'The selected AI returned no answer. Try again.')
-  return message(text || (place ? 'Here’s ' + places[place] + '.' : 'Review the suggested action.'))
+  requireThat(text || place || ui || ctx.proposals.length, 'The selected AI returned no answer. Try again.')
+  return message(text || (place ? 'Here’s ' + places[place] + '.' : ui ? 'Here’s the next step in Togle.' : 'Review the suggested action.'))
 }
 
 /** Only changes to decisions and significant work enter the optional background

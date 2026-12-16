@@ -54,7 +54,9 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
   // Opened to fix something: at the part that does, ready to use.
   useEffect(() => {
     if (!at || at === 'devices') return
-    const target = document.getElementById(at === 'agents' ? 'settings-agents' : at === 'speech' ? 'settings-speech' : at === 'ai' || at === 'connections' ? 'settings-accounts' : at === 'keys' ? 'settings-keys' : 'settings-voice')
+    const ids = { agents:'agents', speech:'speech', ai:'accounts', connections:'accounts', keys:'keys', dictation:'voice',
+      appearance:'appearance', appUpdates:'updates', meetingSettings:'meetings' }
+    const target = document.getElementById('settings-' + ids[at])
     target?.scrollIntoView({ block: 'start' })
     ;(target?.tabIndex === -1 ? target : target?.querySelector<HTMLElement>('h3'))?.focus({ preventScroll: true })
   }, [at])
@@ -449,6 +451,7 @@ function Agents({ settings, save }: { settings: Settings; save: (patch: Settings
       ))}
       <Row label={false} name="Across devices">
         <button className="small" onClick={() => window.dispatchEvent(new Event('togle:profiles'))}>Agent accounts</button>
+        <button className="small" onClick={() => window.dispatchEvent(new Event('togle:assistant-settings'))}>Assistant settings</button>
       </Row>
       {/* Where tasks open: a switch of two, the same one a task has on its own line, so that the two read as one thing.
           Terminal is the agent's own screen, Chat the conversation with a card for what it asks. */}

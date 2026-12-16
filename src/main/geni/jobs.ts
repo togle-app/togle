@@ -1,3 +1,5 @@
+import { teamInstructions } from '@shared/geni-team'
+import { setupSkill } from './skills'
 import { learnRun, scheduleReviewed } from './learning'
 import { geniError, geniJobTitle, geniShort, geniWorkerName, type GeniCall, type GeniEvidence, type GeniFinding,
   type GeniJob, type GeniResult, type GeniSession, type GeniSnapshot } from '@shared/geni'
@@ -101,7 +103,7 @@ function reviewed(call: GeniCall, view: Snapshot, scheduled: boolean) {
     const member = view.team?.find(m => m.id === call.team!.id && m.role === call.team!.role)
     requireThat(member && member.worker === call.target && member.scope === call.scopes?.[call.target],
       'The team or profile changed. Review this agent again.')
-    requireThat(call.timing === 'now' || member.auto && member.billing === 'subscription',
+    requireThat(call.timing === 'now' || member.billing === 'subscription',
       'This profile needs a separate review for each check.')
   }
   const sources = call.sources.map(id => {
@@ -175,13 +177,13 @@ export class GeniJobs {
       const previous = edit && data.jobs.find(j => j.id === edit.id)
       if (edit) {
         requireThat(previous && previous.version === edit.version && !previous.finished, 'The schedule changed. Review it again.')
-        requireThat(!previous.call.team, 'Manage team reviews from My team.')
+        requireThat(previous.call.team?.id === call.team?.id, 'Manage team reviews in To-do.')
         requireThat(!owner || previous.owner === owner, 'Edit this schedule on its original device.')
       }
       requireThat(previous || data.jobs.filter(j => !j.finished).length < 60, 'Remove a scheduled call first.')
       requireThat(!data.jobs.some(j => j !== previous && !j.finished && j.due === job.due && taskKey(j.call) === taskKey(call)),
       'This call is already scheduled.')
-      if (call.team) requireThat(!data.jobs.some(j => !j.finished && j.call.team?.id === call.team!.id),
+      if (call.team) requireThat(!data.jobs.some(j => j !== previous && !j.finished && j.call.team?.id === call.team!.id),
         'This agent already has a weekday review.')
       scheduleReviewed(data, this.host.account?.(), call, now)
       if (previous) {
@@ -193,7 +195,7 @@ export class GeniJobs {
       }
       data.jobs.unshift(job)
       recordActivity(data, now, 'Scheduled ' + geniJobTitle(call), call.timing === 'weekdays' ? 'Every weekday' : 'Once')
-      return { message: 'Agent call scheduled.', id: job.id }
+      return { message: 'Job scheduled in To-do.', id: job.id }
     })
   }
 
@@ -307,7 +309,8 @@ export class GeniJobs {
       requireThat(!current.route.reason && current.route.choice?.worker.id === worker.id, current.route.reason || 'The recommended agent changed. Review the call again.')
       guard()
       attempted = true
-      session = await workspace.start(worker, title, callInstructions(call, sources), id, guard, view.assistant, !!verifyTodo)
+      const instructions = call.team ? teamInstructions(call.team.role, setupSkill(call.team.role).review!) : callInstructions(call, sources)
+      session = await workspace.start(worker, title, instructions, id, guard, view.assistant, !!verifyTodo)
     } catch (error) {
       const unknown = error instanceof RemoteStartUnconfirmed
       const detail = unknown ? 'Waiting for the host to confirm delivery. Check the worker before retrying.' : privateError(error)

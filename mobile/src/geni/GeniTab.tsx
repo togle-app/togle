@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator, BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View,
+  ActivityIndicator, BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { deviceStore } from '../account';
 import type { Device, PhoneClient, Task } from '../device-client';
@@ -9,16 +9,18 @@ import { Button, useGutter, useKeyboardSpace, useTheme } from '../ui';
 import { GENI_LOCAL, type GeniSession } from '../../../src/shared/geni';
 import { assistantName, assistantStatus } from '../../../src/shared/geni-presence';
 import { GeniClient, displayState, otherNotices, type GeniPage } from '../../../src/shared/geni-client';
-import { Card, GeniContext, GeniMark, Glyph, Item, SwitchBar, g, type PhoneActions, type Status } from './Common';
-import { AgentHome, AgentPage } from './AgentPages';
-import { CallPage } from './Calls';
-import { MeetingHome, MeetingPage } from './Meetings';
+import { Card, GeniContext, GeniMark, Item, g, type PhoneActions, type Status } from './Common';
+import { AgentPage } from './AgentPages';
+import { CallPage, ScheduledJobs } from './Calls';
+import { MeetingPage } from './Meetings';
 import { Preferences } from './Preferences';
 import { Chat, Composer } from './Chat';
 
 type Props = Omit<PhoneActions, 'open'> & {
   userId: string;
   active: boolean;
+  showJobs?: boolean;
+  onLink?(value?: DesktopLink): void;
   connection?: React.ReactNode;
   pairing?: boolean;
   openAccount?(): void;
@@ -52,7 +54,6 @@ export function GeniTab(props: Props) {
   const { s, colors } = useTheme();
   const gutter = Math.max(18, useGutter());
   const keyboard = useKeyboardSpace();
-  const [settings, showSettings] = useState(false);
   const {connection, pairing} = props;
   const computers = devices.filter(d => d.role === 'computer');
   const available = computers.filter(usable);
@@ -64,8 +65,8 @@ export function GeniTab(props: Props) {
   const only = available.length === 1 ? available[0].device : undefined;
 
   useEffect(() => {
-    if (active) enter(true);
-  }, [active]);
+    if (active || props.showJobs) enter(true);
+  }, [active, props.showJobs]);
   useEffect(() => {
     if (!phone?.queryGeni && !entered) return;
     if (selected !== undefined) return;
@@ -79,18 +80,15 @@ export function GeniTab(props: Props) {
   // First use on an unambiguous desktop. Once chosen, never silently transfer
   // a private request or draft to a different manager, even after disconnect.
   useEffect(() => {
-    if (active && selected === '' && only && phone?.queryGeni && !chooser) {
+    if ((active || props.showJobs) && selected === '' && only && phone?.queryGeni && !chooser) {
       select(only);
       store.write(preference, only).catch(() => warn('Couldn’t save your desktop preference.'));
     }
-  }, [active, chooser, only, phone, selected, store]);
+  }, [active, props.showJobs, chooser, only, phone, selected, store]);
 
   const host = phone?.queryGeni && available.find(device => device.device === selected);
   const picking = !host || chooser;
   const previous = computers.find(device => device.device === selected);
-  useEffect(() => {
-    if (!picking || pairing) showSettings(false);
-  }, [picking, pairing]);
   useEffect(() => {
     const idle = phone?.queryGeni && selected === '' && only ? available.find(item => item.device === only) : host;
     const badge = idle?.geni?.badge;
@@ -99,24 +97,22 @@ export function GeniTab(props: Props) {
   useEffect(() => {
     if (!active || !picking || pairing) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (settings) showSettings(false);
-      else if (host) showChooser(false);
+      if (host) showChooser(false);
       else agents();
       return true;
     });
     return () => back.remove();
-  }, [active, picking, host, agents, settings, pairing]);
+  }, [active, picking, host, agents, pairing]);
 
   const choose = (device: string) => {
     Keyboard.dismiss();
     select(device);
     showChooser(false);
-    showSettings(false);
     warn('');
     store.write(preference, device).catch(() => warn('Couldn’t save your desktop preference.'));
   };
 
-  if (!entered && !active) return null;
+  if (!entered && !active && !props.showJobs) return null;
   if (selected === undefined) return <ActivityIndicator style={s.grow} />;
   return (
     <View style={[s.fill, {backgroundColor: colors.surface}]}>
@@ -138,18 +134,10 @@ export function GeniTab(props: Props) {
                   <Text style={[s.small, styles.short]} numberOfLines={1}>{phone && previous ? previous.name : 'No desktop connected'}</Text>
                 </View>
               </View>
-              <Glyph icon="wrench" label="Geni settings" active={settings}
-                disabled={!!pairing} onPress={() => { Keyboard.dismiss(); showSettings(!settings); }} />
             </View>
           </View>
-          <ScrollView key={settings ? 'preferences' : 'desktops'} keyboardShouldPersistTaps="handled"
+          <ScrollView keyboardShouldPersistTaps="handled"
             contentContainerStyle={[styles.page, {paddingHorizontal: gutter}]}>
-            {settings ? <>
-              <Text style={s.h2}>Geni settings</Text>
-              <Text style={s.secondary}>Select a desktop to manage its AI connection, skills and calendars.</Text>
-              <PhoneSettings {...props} />
-              <Button title="Done" link onPress={() => showSettings(false)} />
-            </> : <>
               {host && <Button title={'Back to ' + selectedName} link onPress={() => showChooser(false)} />}
               {phone && computers.length ? <>
                 <Text style={s.h2}>Choose a desktop</Text>
@@ -168,7 +156,7 @@ export function GeniTab(props: Props) {
                 </Card>
                 {available.length !== computers.length && <>
                   {computers.some(d => d.online && d.geni && !d.geni.allowed) &&
-                    <Text style={s.secondary}>On the desktop, allow actions and replies in Devices. Open Ask Geni, select the wrench and allow this phone under Phone access.</Text>}
+                    <Text style={s.secondary}>On the desktop, allow actions and replies in Devices. In Settings → Assistant settings, allow this phone under Phone access.</Text>}
                   <Button title="Check again" onPress={() => {
                     phone.refreshSessions?.();
                     computers.filter(d => d.online && !usable(d)).forEach(d => phone.refreshGeni?.(d.device));
@@ -183,7 +171,7 @@ export function GeniTab(props: Props) {
                 {connection}
                 {phone && !computers.length && <Button title="Open Agents" link onPress={agents} />}
               </>}
-            </>}
+              {!pairing && !host && <PhoneSettings {...props} />}
           </ScrollView>
         </View>
       )}
@@ -191,7 +179,7 @@ export function GeniTab(props: Props) {
   );
 }
 
-function Connected({ phone, devices, host, active, onStatus, onName, openSession, agents, todo, addTodo, choose, openSettings, openAccount }:
+function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, onName, openSession, agents, todo, addTodo, choose, openSettings }:
   Props & {host: Device; phone: PhoneClient; choose(): void}) {
   const { colors, s } = useTheme();
   const gutter = Math.max(18, useGutter());
@@ -209,11 +197,8 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   const home = page.page === 'home';
   const current = view?.spaces?.find(item => item.current);
   const elsewhere = otherNotices(view);
-  const settings = state.stack.some(item => item.page === 'settings');
   const showBack = !home || (mode === 'meeting' && !!event);
-  const { width, fontScale } = useWindowDimensions();
-  const compact = width / fontScale < 370;
-  const canChat = (home || page.page === 'updates') && status === 'online';
+  const canChat = status === 'online';
   const name = assistantName(view);
   const now = view && !state.offline ? assistantStatus(view) : undefined;
   useEffect(() => {
@@ -221,22 +206,6 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     return () => onName('Geni');
   }, [onName, name]);
   const [pausing, pause] = useState(false);
-  const working = status === 'online' && (!!now?.active.length || !!state.pending);
-  const activity = (home || working && page.page !== 'activity') && view?.enabled && now &&
-    <Pressable accessibilityRole="button" accessibilityLabel="Activity"
-    accessibilityHint={now.headline + '. ' + now.caption} onPress={() => client.push({page: 'activity'})}
-    style={[styles.now, {borderColor: colors.line}]}>
-    {working ? <ActivityIndicator color={colors.accent} size="small" /> : status === 'paused'
-      ? <Icon name="geniPause" color={colors.accent} size={16} />
-      : <View style={[styles.dot, {backgroundColor: status === 'online' ? colors.good : colors.muted}]} />}
-    <View style={g.leading} accessibilityLiveRegion="polite">
-      <Text style={s.label} numberOfLines={1}>{state.pending && !now.active.length ? 'Waiting for a response…' : now.headline}</Text>
-      <Text style={s.meta} numberOfLines={2}>{state.pending && !now.active.length ? now.context : now.caption}</Text>
-    </View>
-    <Text style={s.meta}>Activity</Text>
-    <Icon name="right" size={12} color={colors.muted} />
-  </Pressable>;
-
   useEffect(() => {
     if (!host.geni?.badge && view) onStatus(status, 0);
   }, [onStatus, host.geni?.badge, status, view]);
@@ -251,7 +220,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   }, [active, client, showBack, agents]);
 
   useEffect(() => {
-    if (!active) { first.current = true; return; }
+    if (!active && !showJobs) { first.current = true; return; }
     if (first.current) {
       first.current = false;
       client.refresh();
@@ -261,7 +230,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     // for the foreground tab and coalesce rapid changes.
     const timer = setTimeout(() => { client.refresh(); }, 240);
     return () => clearTimeout(timer);
-  }, [active, client, revision]);
+  }, [active, showJobs, client, revision]);
   useEffect(() => active ? client.watchProgress() : undefined, [client, active]);
   useEffect(() => client.attach(), [client]);
   useEffect(() => {
@@ -279,6 +248,12 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     return () => clearTimeout(timer);
   }, [active, home, last, state.pending, view?.paused]);
 
+  const liveOpen = useRef(open);
+  liveOpen.current = open;
+  useEffect(() => {
+    onLink?.({client, device, open: row => liveOpen.current(row)});
+    return () => onLink?.();
+  }, [client, device, onLink]);
   function open(row: GeniSession) {
     const source = devices.find(d => d.device === (row.device === GENI_LOCAL ? device : row.device));
     const task = source?.tasks.find(item => item.key === row.key);
@@ -293,9 +268,10 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   useEffect(() => {
     if (!active) return;
     return client.connectNavigation((place, id) => {
+      if (place === 'preferences') openSettings?.();
       if (place === 'agents') agents();
       if (place === 'todo') todo();
-      if (place === 'meetings') client.mode('meeting');
+      if (place === 'meetings') { client.mode('meeting'); client.push({page:'meeting-list'}); }
       if (place === 'accounts') client.push({page:'workers'});
       if (place === 'session') {
         const row = view?.sessions.find(item => item.id === id);
@@ -307,7 +283,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
   const requested = useRef<{search: typeof seeking; count: number} | undefined>(undefined);
   useEffect(() => {
     if (!seeking) { requested.current = undefined; return; }
-    if (!active || page !== seeking.page || !view?.enabled || view.paused) {
+    if ((!active && !showJobs && home) || page !== seeking.page || !view?.enabled || view.paused) {
       seek(undefined);
       return;
     }
@@ -330,7 +306,7 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
     phone.loadMoreSessions(origin.device).catch(reason => {
       if (requested.current === request) { seek(undefined); client.error(reason); }
     });
-  }, [active, client, openSession, origin, page, phone, seeking, view?.enabled, view?.paused]);
+  }, [active, showJobs, home, client, openSession, origin, page, phone, seeking, view?.enabled, view?.paused]);
   useEffect(() => {
     if (!seeking) return;
     const timer = setTimeout(() => {
@@ -366,22 +342,12 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
                   <Text style={[s.small, styles.short]} numberOfLines={1}>{host.name}</Text>
                   <Icon name="down" color={colors.muted} size={12} />
                 </Pressable>
-                {now && (status === 'online' && view?.connection.chatModel !== undefined ?
-                  <Pressable style={styles.name} accessibilityRole="button" accessibilityLabel="Choose chat model" hitSlop={6} onPress={() => client.show('models')}>
-                    <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>
-                    <Icon name="down" color={colors.muted} size={12} />
-                  </Pressable> : <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>)}
+                {now && <Text style={[s.small, styles.model]} numberOfLines={1}>{now.model || now.connection}</Text>}
             </View>
           </View>
-          {!!view?.enabled && !state.offline && <Pressable accessibilityRole="button" accessibilityLabel={(view?.paused ? 'Resume ' : 'Pause ') + name}
-            style={[styles.pause, view.paused && {backgroundColor:colors.tint}]} onPress={togglePause} disabled={pausing}>
-            <Icon name={view.paused ? 'play' : 'geniPause'} size={15} color={colors.accent} />
-            {!compact && <Text style={[s.small, {color:colors.accent}]}>{view.paused ? 'Resume' : 'Pause'}</Text>}
-          </Pressable>}
-          <Glyph icon="wrench" label="Geni settings" active={settings} disabled={!view} onPress={client.settings} />
+          {view?.paused && <Button title={'Resume '+name} disabled={pausing} onPress={togglePause} />}
+          {mode === 'meeting' && <Button title="General chat" link onPress={() => client.mode('agents')} />}
         </View>
-        {status !== 'offline' && <SwitchBar value={mode} options={[['agents', 'Manage agents', 'geniList'], ['meeting', 'Meeting help', 'geniWave']]} onSelect={client.mode} />}
-        {activity}
       </View>
       {!!(error || notice) && (
         <Pressable onPress={() => client.tell()} accessibilityRole="button" accessibilityHint="Dismiss">
@@ -395,20 +361,16 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
           <GeniContext.Provider value={{client, state, view, open, agents, todo, addTodo}}>
             <ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
               contentContainerStyle={[styles.page, home && status === 'online' && styles.home, { paddingHorizontal: gutter }]}>
-              {showBack && page.page !== 'settings' && <Pressable accessibilityRole="button" accessibilityLabel="Back in Geni"
-                style={styles.back} onPress={client.back}>
-                <Icon name="left" color={colors.accent} size={16} />
-                <Text style={[s.label, {color:colors.accent}]}>Back</Text>
-              </Pressable>}
-              {home ? (
-                status === 'paused' ? (
+              {status === 'paused' ? (
                   <>
                     {mode === 'agents' && view.goal && <Text style={s.secondary}>Goal on hold · {view.goal.title}</Text>}
                     <View style={g.row}><Text style={[s.title, s.grow]}>Chat history</Text><Text style={s.meta}>Read only</Text></View>
+                    {mode === 'agents' && <Button link title="Meeting history" onPress={() => client.mode('meeting')} />}
                     {mode === 'meeting' && (event
                       ? <Text style={s.title}>{view.events.find(e => e.id === event)?.title}</Text>
                       : view.events.filter(e => e.hasChat).map(e => <Item key={e.id} icon="calendar" title={e.title} onPress={() => client.meeting(e.id)} />))}
                     {!state.messages.length && <Text style={s.secondary}>No saved messages in this conversation.</Text>}
+                    <Text style={s.meta}>{name} is paused</Text>
                     <Chat />
                   </>
                 ) : status === 'offline' ? (
@@ -420,25 +382,51 @@ function Connected({ phone, devices, host, active, onStatus, onName, openSession
                   </View>
                 ) : (
                   <>
-                    {mode === 'agents' ? <AgentHome /> : <MeetingHome />}
+                    {!state.messages.length && !state.pending && <Text style={s.secondary}>What can I help with? Ask about your agents or schedule a job.</Text>}
                     <Chat />
                   </>
-                )
-              ) : (
-                <React.Fragment key={page.page + '/' + state.stack.length}>
-                  <AgentPage page={page} />
-                  <CallPage page={page} />
-                  <MeetingPage page={page} />
-                  <Preferences page={page} />
-                  {page.page === 'settings' && <PhoneSettings openAccount={openAccount} openSettings={openSettings} />}
-                </React.Fragment>
-              )}
+                )}
             </ScrollView>
             {canChat && <Composer />}
           </GeniContext.Provider>
         )}
     </View>
   );
+}
+
+export type DesktopLink = {client: GeniClient; device: string; open(row: GeniSession): void};
+
+/** Mounted by the real To-do or Agents tab. Both share the chat's selected
+ * desktop, current revision and request guards. */
+export function PhoneWork({link, jobs, agents, todo, addTodo, openAccount, openSettings}: {
+  link: DesktopLink; jobs?: boolean;
+} & Omit<PhoneActions,'open'> & Pick<Props,'openAccount'|'openSettings'>) {
+  const {client,open} = link;
+  const state = useSyncExternalStore(client.subscribe, client.get);
+  const {view} = state;
+  const {s} = useTheme();
+  const page = client.page;
+  useEffect(() => {
+    if (jobs) return;
+    const handle = BackHandler.addEventListener('hardwareBackPress', () => {client.back();return true;});
+    return () => handle.remove();
+  }, [client, jobs]);
+  if (!view || state.offline || !view.enabled && jobs) return null;
+  return <GeniContext.Provider value={{client,state,view,open,agents,todo,addTodo}}>
+    <View style={g.stack}>
+      {jobs ? <ScheduledJobs /> : <>
+        <Button link title="Back" onPress={client.back}/>
+        <React.Fragment key={page.page + '/' + state.stack.length}>
+          <AgentPage page={page} />
+          <CallPage page={page} />
+          <MeetingPage page={page} />
+          <Preferences page={page} />
+          {page.page === 'settings' && <PhoneSettings openAccount={openAccount} openSettings={openSettings} />}
+        </React.Fragment>
+      </>}
+      {!!(state.error || state.notice) && <Text style={state.error ? s.error : s.secondary}>{state.error || state.notice}</Text>}
+    </View>
+  </GeniContext.Provider>;
 }
 
 const styles = StyleSheet.create({

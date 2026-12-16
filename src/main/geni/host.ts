@@ -2,6 +2,8 @@ import { forgetSkillPatterns, dismissedSuggestion, hasExpiredMemory, pruneMemory
 import { phoneReview } from './tools'
 import { teamCall, teamWorker } from '@shared/geni-team'
 import { removeRole, saveRole, type SetupConnector } from './team'
+import { TeamChat } from './team-chat'
+import { nextAccountName } from '@shared/agent-account'
 import { chatModels, chatSelection } from './chat-model'
 import { TodoChecks } from './todo-checks'
 import { nextCheck } from '@shared/geni-todos'
@@ -84,6 +86,7 @@ export class GeniHost {
   private readonly checks: TodoChecks
   private readonly planner: Planner
   private epoch = newId()
+  private readonly teamChat = new TeamChat()
   private context = newId()
   private revision = 0
   private count = 0
@@ -215,6 +218,7 @@ export class GeniHost {
   }
 
   invalidate(): void {
+    this.teamChat.clear()
     this.epoch = newId()
     this.nextUsage = 0
     this.observation = undefined
@@ -676,7 +680,39 @@ export class GeniHost {
       check()
       const skillReads = prompt.skill ? new Set<string>() : undefined
       const skillVersion = view.skills.find(s => s.id === prompt.skill)?.version
-      const result = await answer({
+      const local = prompt.mode === 'agents' && !prompt.intent && !prompt.skill && !prompt.session &&
+        await this.teamChat.reply(prompt.text, history.at(-1)?.id, view, phone, {
+          check,
+          snapshot: async () => {
+            check()
+            await this.workspace.refreshUsage(true)
+            check()
+            return this.snapshot(phone)
+          },
+          save: (change, current) => {
+            requireThat(!phone)
+            return saveRole(change, current, account, this.store, this.workspace, this.options.connectTeamService, check, true)
+          },
+          run: id => this.change({ op: 'team-run', id }, prompt.id, phone, check),
+          schedule: (id, when, edit) => {
+            requireThat(!phone)
+            return this.change({ op: 'team-schedule', id, when, edit }, prompt.id, phone, check)
+          },
+          remove: id => {
+            requireThat(!phone)
+            return removeRole(this.store, account, id, view.now, check)
+          },
+          connect: async agent => {
+            const { profiles, signin } = this.options
+            requireThat(!phone && profiles && signin, 'Connect the profile in Settings → Agents on this desktop.')
+            check()
+            const profile = await profiles.add(agent, nextAccountName(profiles.list, agent))
+            check()
+            await signin(profile)
+            return geniWorkerId('local', profile.id)
+          }
+        })
+      const result = local || await answer({
         onWork: work => { check(); turn.work = work; this.changed() },
         skillReads, preferredReads: preferredReads(this.store.data, account, prompt, view.now),
         check, view, phone: !!phone, prompt, history: live ? prompt.context ?? [] : history, live, workspace: this.workspace, native: phone ? undefined : this.options.readNative,
@@ -814,11 +850,11 @@ export class GeniHost {
         const view = await this.snapshot(phone)
         acting()
         const member = view.team?.find(m => m.id === c.id)
-        requireThat(member && teamWorker(view, member), 'Review the profile and working folder in My team.')
+        requireThat(member && teamWorker(view, member), 'Review the profile and working folder in Settings → Agents.')
         const when = c.op === 'team-schedule' ? c.when : undefined
         if (when) requireThat(view.runs.some(run => run.teamId === member.id && run.status === 'done' && run.reviewedService && !run.stale),
           'Run a first check and review the result before scheduling.')
-        return this.jobs.submit(teamCall(member, when), acting, phone)
+        return this.jobs.submit(teamCall(member, when), acting, phone, c.op === 'team-schedule' ? c.edit : undefined)
       }
       case 'todo-checks': {
         active()

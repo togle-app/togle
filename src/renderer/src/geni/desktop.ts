@@ -9,6 +9,7 @@ import { openSettings, type SettingsPart } from '../open-settings'
 
 export type StartOptions = { event?: string; replies: boolean; screen?: string }
 type Navigation = {
+  visible: import('@shared/geni-navigation').GeniPlace
   openTask(id: string, destination?: TaskDestination): void
   openCall(id: string): void
   openTodo(): void
@@ -61,10 +62,15 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     void client.loadHistory()
   }, [client])
   useEffect(() => {
-    const manage = () => show({ page: 'profiles' })
+    const manage = () => client.push({ page: 'profiles' })
+    const preferences = () => client.push({ page: 'settings' })
+    window.addEventListener('togle:assistant-settings', preferences)
     window.addEventListener('togle:profiles', manage)
-    return () => window.removeEventListener('togle:profiles', manage)
-  }, [show])
+    return () => {
+      window.removeEventListener('togle:profiles', manage)
+      window.removeEventListener('togle:assistant-settings', preferences)
+    }
+  }, [client])
   const toggle = useCallback(() => {
     if (open) { setOpen(false); return }
     const { nav } = interaction.current
@@ -73,19 +79,26 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
   }, [client, open, show])
   const openTask = useCallback((key: string, destination?: TaskDestination) => {
     if (window.innerWidth < 1160) setOpen(false)
+    client.home()
     nav.openTask(key, destination)
-  }, [nav.openTask])
-  const settings = useCallback((at?: SettingsPart) => { setOpen(false); openSettings(at) }, [])
+  }, [client, nav.openTask])
+  const settings = useCallback((at?: SettingsPart) => {
+    if (at !== 'connections' || client.page.page !== 'space') client.home()
+    setOpen(false)
+    openSettings(at)
+  }, [client])
   useEffect(() => {
     if (!open) return
     return client.connectNavigation((place, id) => {
+      client.home()
       if (place === 'accounts') { client.push({ page: 'profiles' }); return }
       if (place === 'session' && id) { openTask(id); return }
       if (window.innerWidth < 1160) setOpen(false)
       if (place === 'agents') nav.openTask('', { view: 'list' })
-      if (place === 'todo') nav.openTodo()
-      if (place === 'meetings') nav.meetingList()
-    })
+      else if (place === 'todo') nav.openTodo()
+      else if (place === 'meetings') nav.meetingList()
+      else if (place !== 'session') openSettings(place === 'agentSettings' ? 'agents' : place === 'preferences' ? undefined : place)
+    }, nav.visible)
   }, [client, open, openTask, nav])
   // Record only deliberate choices. A call ending, Geni being paused, or
   // a failed screen request must never train a new default. A correction

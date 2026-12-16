@@ -1,8 +1,6 @@
 import { ASSISTANT_PURPOSE, ASSISTANT_ROLE, assistantName, jobRoutes, latestWorkLabel, routeLabel, workAction, workModel } from '@shared/geni-presence'
 import { Routine } from './Memory'
-import { Goal } from './Goal'
 import { canDraftForGoal } from '@shared/geni-goal'
-import { nextCard } from '@shared/geni-card'
 import { useEffect, useState } from 'react'
 import { geniDate, geniTarget, geniTaskName, type GeniEvidence, type GeniInsight, type GeniProposal,
   type GeniRequestItem, type GeniSession } from '@shared/geni'
@@ -61,48 +59,6 @@ export function Insight({ item, full = false }: { item: GeniInsight; full?: bool
       {item.event && kind !== 'meeting' && <button className="link" onClick={() => client.meeting(item.event)}>Meeting brief</button>}
     </div>
   </article>
-}
-
-export function AgentHome() {
-  const { client, view, state, openTask } = useGeni()
-  const v = view!
-  const { kind, focus, recent, priority, more, status, changed } = nextCard(v)
-  const next = focus.next
-  const conversation = !!state.messages.length || !!state.pending
-  if (conversation && (kind === 'empty' || kind === 'recent') && !changed?.length) return null
-  return <>
-    <section className="g-next" aria-label="Next action">
-      {kind === 'goal' ? <Goal /> : kind === 'todo' && next ? <>
-        <small>{focus.summary} · {v.host}</small>
-        <b>{next.item.text}</b>
-        {next.session && <p>{next.session.agent} · {next.session.host} · {next.session.status}</p>}
-        <div className="g-actions">
-          {next.session && <button onClick={() => openTask(next.session!.id)}>Open session</button>}
-          {next.rank === 1 && <button onClick={() => client.review({ kind: 'todo', change: {
-            action: 'done', done: true, ref: { line: next.item.line, text: next.item.text } } })}>Review completion</button>}
-          <button onClick={() => client.show('checks')}>{next.rank === 2 ? 'Work through To-do' : 'To-do checks'}</button>
-        </div>
-      </> : kind === 'insight' ? <Insight item={priority} /> : kind === 'recent' ? <>
-        <b>{recent.session.title}</b><small>{recent.status}</small>
-        {recent.detail && <p>{recent.detail}</p>}
-        <button className="link" onClick={() => openTask(recent.session.id)}>Open session <Icon name="geniExternal" size={13} /></button>
-      </> : <>
-        <b>What should we work on?</b>
-        <p>Ask me to show a session, check usage or work through your to-dos.</p>
-        <div className="g-actions"><button onClick={() => client.show('todo')}>Open To-do</button>
-          <button onClick={() => client.show('agents')}>Open Agents</button></div>
-      </>}
-      {more > 0 && <button className="link" onClick={() => client.show('decisions')}>View all decisions · {v.insights.length}</button>}
-      {v.team && !conversation && <button className="link" onClick={() => client.push({ page: 'team' })}>
-        {v.team.length ? 'My team · ' + v.team.length : 'Set up my team'}</button>}
-    </section>
-    {!conversation && !!v.sessions.length && <div className="g-line">
-      <small>{status}</small><button className="link" onClick={() => client.show('updates')}>Get updates</button>
-    </div>}
-    {!!changed?.length && <div className="g-line">
-      <button className="link" onClick={() => client.push({ page: 'pick', action: 'review', ids: changed.map(s => s.id) })}>Changed while paused · {changed.length}</button>
-      <ToolButton title="Dismiss catch-up" icon="close" onClick={() => void client.change({ op: 'catch-up' }, undefined, true)} /></div>}
-  </>
 }
 
 export function LatestUpdates() {
