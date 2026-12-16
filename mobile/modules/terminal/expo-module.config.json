@@ -2,5 +2,9 @@
   "platforms": ["android"],
   "android": {
     "modules": ["app.togle.terminal.TerminalModule"]
+  },
+  "apple": {
+    "modules": ["TerminalModule"],
+    "podspecPath": "TogleTerminal.podspec"
   }
 }

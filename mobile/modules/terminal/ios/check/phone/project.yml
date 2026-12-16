@@ -1,0 +1,31 @@
+# The project of the check that runs on an iPhone or its simulator. xcodegen makes it: see ios/check/phone.sh
+name: TerminalCheck
+options:
+  deploymentTarget:
+    iOS: "16.4"
+settings:
+  GENERATE_INFOPLIST_FILE: YES
+  CODE_SIGNING_ALLOWED: NO
+targets:
+  Host:
+    type: application
+    platform: iOS
+    sources: [Host.swift]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: app.togle.terminalcheck.host
+  TerminalCheck:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [TerminalCheck.swift]
+    dependencies:
+      - target: Host
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: app.togle.terminalcheck
+schemes:
+  TerminalCheck:
+    build:
+      targets:
+        Host: all
+        TerminalCheck: [test]
+    test:
+      targets: [TerminalCheck]

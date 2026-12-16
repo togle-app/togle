@@ -1,25 +1,38 @@
 # Terminal
 
-The terminal view of Togle's Android app. [Ghostty](https://github.com/ghostty-org/ghostty)'s engine, libghostty-vt, reads a program's output and keeps the grid. This module draws the grid and reads touch and keys. The app decides what is written to the view and where the keys go.
+The terminal view of Togle's phone app. [Ghostty](https://github.com/ghostty-org/ghostty)'s engine, libghostty-vt, reads a program's output and keeps the grid. This module draws the grid and reads touch and keys. The app decides what is written to the view and where the keys go.
 
-The iPhone app does not use this module. The engine needs a 64-bit phone with Android 10 or newer. The app asks `available` before it opens a terminal.
+Both phones have the same functions under the name `TogleTerminal`. The app asks `available` before it opens a terminal. On Android the engine needs a 64-bit phone with Android 10 or newer.
 
-## Where it comes from
+The iPhone's half is being tried and is left out of iPhone builds. To build with it, add `apple` to `platforms` in `expo-module.config.json`, as `.github/workflows/ios-terminal.yml` does.
 
-Adapted from [expo-libghostty](https://github.com/arcboxlabs/expo-libghostty) 0.8.1 (MIT). `ghostty_jni.cpp` and `GhosttyVt.kt` are its code under new names. `TerminalView.kt` differs in these points:
+## Behaviour
 
 - The app sets the grid's columns and rows. The text is sized to fit the width, and opening the keyboard does not change the grid.
 - Keys reach the terminal only while `typing` is on. Until then the view only shows.
 - A pinch asks the app for larger or smaller text.
-- Box lines and block characters are drawn to the edges of their cells (`CellShapes.kt`). A symbol wider than its cell is made to fit.
+- Box lines, blocks and the player symbols are drawn as shapes, to the edges of their cells. A symbol wider than its cell is made to fit.
 - The engine's answers to a program's questions are dropped, because the terminal on the computer answers them.
 
-## The engine
+## Android
 
-`android/build.gradle` fetches the engine once, 7 MB, and checks its SHA-256 digest. To move to another build of Ghostty, change the address and the digest there, then compare `ghostty_jni.cpp` with the new headers.
+`android/` is adapted from [expo-libghostty](https://github.com/arcboxlabs/expo-libghostty) 0.8.1 (MIT). `ghostty_jni.cpp` and `GhosttyVt.kt` are its code under new names.
+
+`android/build.gradle` fetches the engine once, 7 MB, and checks its SHA-256 digest. It was built from a Ghostty commit before version 1.0. To move to another build, change the address and the digest there, then compare `ghostty_jni.cpp` with the new headers.
+
+## iPhone
+
+- `core/` is the layer over libghostty-vt 1.1.0: plain C++ with a C interface, and nothing of the iPhone in it. Android can move to it when there is an Android build of that version.
+- `ios/TerminalScreen.swift` draws, `ios/TerminalView.swift` takes touch and keys, and `ios/TerminalModule.swift` offers the view to the app.
+- `ios/fetch.rb` fetches Ghostty's own release of the engine and the symbol font, 20 MB together, and checks their digests. `pod install` runs it.
+
+Two checks need a Mac:
+
+- `ios/check/draw.sh <folder>` draws the recorded terminals into pictures. It needs neither the app nor a phone.
+- `ios/check/phone.sh <simulator> <folder>` uses the terminal in the installed app: it answers a question, scrolls, pinches, selects, copies and types.
 
 ## Recorded terminals
 
-A development build carries recordings in `mobile/android/app/src/development/assets/terminal`. They let you try the view without a computer. No other build has them, so no other build shows the trial.
+`recordings/terminal` lets you try the view without a computer. Each one is what a real program printed in a Windows terminal, at three widths: Claude Code in a scripted conversation, `npm test` and a Vite server. The project in them is a sample.
 
-Each one is what a real program printed in a Windows terminal, at three widths: Claude Code in a scripted conversation, `npm test` and a Vite server. The project in them is a sample.
+Android's development builds carry them. An iPhone build carries them when `TOGLE_TERMINAL_TRIAL=1` is set at `pod install`. Other builds have none, so they show no way into the trial.

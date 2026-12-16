@@ -136,6 +136,12 @@ android {
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }
+    sourceSets {
+        development {
+            // Recorded terminals to try the terminal view with. No other build carries them.
+            assets.srcDirs += '../../modules/terminal/recordings'
+        }
+    }
 }
 
 androidComponents {

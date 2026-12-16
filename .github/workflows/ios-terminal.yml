@@ -1,0 +1,97 @@
+name: iOS terminal
+
+on:
+  push:
+    branches: [build]
+    paths:
+      - .github/workflows/ios-terminal.yml
+      - mobile/modules/terminal/*
+      - mobile/modules/terminal/core/**
+      - mobile/modules/terminal/ios/**
+      - mobile/modules/terminal/recordings/**
+      - mobile/src/Terminal*
+      - mobile/src/terminal*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The terminal's drawing alone, in a few minutes. It finds most mistakes before the long job needs to.
+  draw:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Draw the recorded terminals
+        run: bash mobile/modules/terminal/ios/check/draw.sh "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: terminal-drawn
+          path: ${{ runner.temp }}/pictures
+
+  phone:
+    needs: draw
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      TOGLE_TERMINAL_TRIAL: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - name: Include the terminal in this iPhone build
+        run: |
+          node -e '
+            const fs = require("node:fs"), file = "modules/terminal/expo-module.config.json"
+            const config = JSON.parse(fs.readFileSync(file, "utf8"))
+            fs.writeFileSync(file, JSON.stringify({ ...config, platforms: ["apple", "android"] }))
+          '
+      - name: Install CocoaPods and native dependencies
+        working-directory: mobile/ios
+        run: |
+          bundle config set --local path vendor/bundle
+          bundle install --jobs 4 --retry 2
+          bundle exec pod install
+      - name: Build the app with recorded terminals
+        working-directory: mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace Togle.xcworkspace -scheme Togle -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/togle-ios" ARCHS="$(uname -m)" build | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: .*terminal|BUILD" || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: Use the terminal on a simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | node -e '
+            const { devices } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            const phone = Object.entries(devices)
+              .filter(([runtime]) => runtime.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+              .flatMap(([, phones]) => phones)
+              .find(phone => phone.isAvailable && phone.name.startsWith("iPhone"))
+            if (!phone) throw new Error("No iPhone simulator is available.")
+            process.stdout.write(phone.udid)
+          ')
+          brew install --quiet xcodegen
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/togle-ios/Build/Products/Release-iphonesimulator/Togle.app"
+          bash modules/terminal/ios/check/phone.sh "$device" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: terminal-on-iphone
+          path: |
+            ${{ runner.temp }}/pictures
+            ${{ runner.temp }}/build.log
