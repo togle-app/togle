@@ -24,7 +24,7 @@ export interface ReachDevice {
   /** This device. */
   me: boolean
   online: boolean
-  /** This paired device needs a build that supports fresh connection keys, or the stronger ones it had before. */
+  /** This paired device needs a build that supports fresh connection keys. */
   updateRequired?: boolean
   /** It is connected without ML-KEM in its encryption, because its Togle is older than that. */
   olderEncryption?: boolean

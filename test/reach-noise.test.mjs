@@ -161,10 +161,11 @@ test('the handshake with ML-KEM agrees with a second implementation, whichever s
 test('the session keys need both the X25519 and the ML-KEM secret, and a changed byte ends the handshake', () => {
   const local = fixedKey(vector.init_static), peer = fixedKey(vector.resp_static), context = Buffer.from('paired device test')
   const mine = fixedKey(vector.init_ephemeral), theirs = fixedKey(vector.resp_ephemeral)
-  const seed = Buffer.alloc(64, 1), random = Buffer.alloc(32, 2)
-  const run = ({ temporary = mine, answering = theirs, secret = random } = {}) => {
+  const run = ({ temporary = mine, answering = theirs, secret = Buffer.alloc(32, 2) } = {}) => {
+    const seed = Buffer.alloc(64, 1), random = Buffer.from(secret)
     const request = initiateHybridNoise(local, peer.publicKey, context, undefined, temporary, seed)
-    const response = answerHybridNoise(peer, local.publicKey, context, request.message, undefined, answering, secret)
+    const response = answerHybridNoise(peer, local.publicKey, context, request.message, undefined, answering, random)
+    assert.ok(seed.every(byte => byte === 0) && random.every(byte => byte === 0), 'the random bytes are wiped once used')
     const { keys } = request.finish(response.message)
     assert.deepEqual(keys.send, response.keys.receive)
     assert.deepEqual(keys.receive, response.keys.send)
@@ -182,6 +183,11 @@ test('the session keys need both the X25519 and the ML-KEM secret, and a changed
   const response = answerHybridNoise(peer, local.publicKey, context, request.message)
   for (const at of [0, 40, 1135, 1140]) assert.throws(() => request.finish(changed(response.message, at)), `answer byte ${at}`)
   assert.deepEqual(request.finish(response.message).keys.send, response.keys.receive, 'a changed answer leaves the true one usable')
+  // An offer that will not be finished keeps no secret.
+  const dropped = initiateHybridNoise(local, peer.publicKey, context)
+  const late = answerHybridNoise(peer, local.publicKey, context, dropped.message)
+  dropped.close()
+  assert.throws(() => dropped.finish(late.message))
   assert.throws(() => answerHybridNoise(peer, local.publicKey, context, initiateNoise(local, peer.publicKey, context).message), /Invalid Noise/)
 })
 
@@ -216,11 +222,14 @@ test('a device session opens reordered records once and rejects records from its
 
 test('unreadable peer capabilities cannot fall back to the older encryption protocol', async () => {
   const { device } = makeIdentity()
-  for (const saved of [{ peers: [null] }, { peers: [device], hybrid: [null] }, { peers: [device], hybrid: 'all' }]) {
-    const sessions = new DeviceSessions({ store: { read: async () => ({ identity: device, ...saved }) } })
-    await assert.rejects(sessions.load(device), /saved device encryption settings/)
-  }
+  const sessions = new DeviceSessions({ store: { read: async () => ({ identity: device, peers: [null] }) } })
+  await assert.rejects(sessions.load(device), /saved device encryption settings/)
 })
+
+const until = async (check, what, ms = 8000) => {
+  for (const began = Date.now(); !check(); await new Promise(resolve => setTimeout(resolve, 20)))
+    if (Date.now() - began > ms) throw new Error(`Timed out waiting for ${what}`)
+}
 
 /** Two paired devices and the wire between them. The first one starts the handshake. `older` names those with an older Togle. */
 function devices() {
@@ -231,7 +240,7 @@ function devices() {
   })
   return {
     identities, stores,
-    async connect({ older = [], change = note => note } = {}) {
+    async connect({ older = [], change = note => note, after = () => [] } = {}) {
       const sent = [], upgrades = []
       let wire = Promise.resolve()
       const sessions = identities.map((identity, index) => {
@@ -246,7 +255,10 @@ function devices() {
             if (given.kind === 'noise-hello' && older.length) delete given.hybrid
             sent.push({ from: index, ...given })
             const box = channel?.seal(Buffer.from(JSON.stringify(given)))
-            wire = wire.then(() => box ? void sessions[1 - index].open(box) : sessions[1 - index].receive(identity.device, given, false))
+            // A message that the other device cannot take is dropped, as Reach drops it. `after` adds what the relay sends next.
+            for (const next of [given, ...(box ? [] : after(given, index))])
+              wire = wire.then(() => box ? void sessions[1 - index].open(box) : sessions[1 - index].receive(identity.device, next, false))
+                .catch(() => undefined)
           },
           ready() {},
           upgradeChanged: (_device, required) => upgrades.push([index, required])
@@ -275,8 +287,7 @@ test('two current devices use ML-KEM, keep one session and remember each other',
   for (const index of [0, 1]) {
     assert.equal(link.older(index), false)
     assert.equal(link.updateRequired(index), false)
-    assert.deepEqual(group.pins(index), { identity: group.identities[index].device,
-      peers: [group.identities[1 - index].device], hybrid: [group.identities[1 - index].device] })
+    assert.deepEqual(group.pins(index), { identity: group.identities[index].device, peers: [group.identities[1 - index].device] })
   }
   link.close()
 })
@@ -288,40 +299,56 @@ test('a device with an older Togle connects as before and is told apart', async 
   assert.equal(link.channel(0).id, link.channel(1)?.id)
   assert.equal(link.older(0), true)
   assert.equal(link.updateRequired(0), false)
-  assert.deepEqual(group.pins(0).hybrid, [])
   link.close()
 
   const updated = await group.connect()
   assert.equal(updated.kinds().has('noise-offer'), false)
   assert.equal(updated.older(0), false)
-  assert.deepEqual(group.pins(0).hybrid, [group.identities[1].device])
   updated.close()
+
+  // Back on the older Togle, it connects as it did then.
+  const again = await group.connect({ older: [1] })
+  assert.equal(again.channel(0).id, again.channel(1)?.id)
+  assert.equal(again.older(0), true)
+  assert.equal(again.updateRequired(0), false)
+  assert.deepEqual(again.upgrades, [])
+  again.close()
 })
 
-for (const returning of [0, 1]) {
-  test(`a device that ${returning ? 'answers' : 'starts'} the handshake gets no session when it comes back with an older Togle`, async () => {
-    const group = devices(), current = 1 - returning
-    ;(await group.connect()).close()
-    // The older Togle keeps no list of who can do more.
-    const { hybrid: _hybrid, ...older } = group.pins(returning)
-    group.stores[returning].values.set('reach-session-peers', older)
+test('a device put back to an older Togle while the other keeps its session is connected again, as older', async () => {
+  const group = devices(), older = []
+  const link = await group.connect({ older })
+  const [first] = group.identities, before = link.channel(0).id
+  assert.equal(link.older(0), false)
+  // Restored from an earlier copy: it has no session, an older Togle, and the relay says nothing.
+  older.push(1)
+  link.sessions[1].disconnect()
+  link.sessions[1].greet(first.device)
+  await until(() => link.channel(0) && link.channel(0).id !== before && link.channel(0).id === link.channel(1)?.id, 'a new session')
+  assert.equal(link.older(0), true)
+  assert.equal(link.updateRequired(0), false)
+  link.close()
+})
 
-    const link = await group.connect({ older: [returning] })
-    assert.equal(link.updateRequired(current), true)
-    assert.deepEqual(link.upgrades, [[current, true]])
-    assert.equal(link.channel(current), undefined)
-    assert.equal(link.sent.some(note => note.from === current && note.kind !== 'noise-hello'), false, 'no offer and no answer')
-    // Its roster still says that it supports fresh keys, which does not undo this.
-    link.sessions[current].observeBook(group.identities[returning].device, true)
-    assert.equal(link.updateRequired(current), true)
-    link.close()
-
-    const updated = await group.connect()
-    assert.equal(updated.updateRequired(current), false)
-    assert.equal(updated.channel(0).id, updated.channel(1)?.id)
-    updated.close()
+test('a device that cannot save keeps connecting to the devices it knows', async () => {
+  const group = devices()
+  // Each knows the other from an older Togle, and now nothing can be written.
+  group.identities.forEach((identity, index) => {
+    group.stores[index].values.set('reach-session-peers', { identity: identity.device, peers: [group.identities[1 - index].device] })
+    group.stores[index].write = async () => { throw new Error('The disk is full.') }
   })
-}
+  const link = await group.connect()
+  for (let time = 0; time < 3; time++) {
+    const before = link.channel(0)?.id
+    assert.ok(before)
+    assert.equal(link.older(0), false)
+    // Both connect again, and each keeps what it knew.
+    link.sessions.forEach((session, index) => session.disconnect(group.identities[1 - index].device))
+    link.sessions.forEach((session, index) => session.greet(group.identities[1 - index].device))
+    await until(() => link.channel(0) && link.channel(0).id !== before && link.channel(0).id === link.channel(1)?.id, `session ${time + 2}`)
+  }
+  link.close()
+})
 
 test('a relay can neither talk two devices out of ML-KEM nor disturb them with an old message', async () => {
   const group = devices()
@@ -337,11 +364,30 @@ test('a relay can neither talk two devices out of ML-KEM nor disturb them with a
 
   const link = await group.connect()
   const [first, second] = group.identities, id = link.channel(0).id
-  const token = Buffer.alloc(16, 7).toString('base64url')
-  const old = { kind: 'noise-hello', token, signature: signWith(second, 'togle-reach-noise-hello-v1', ['a group', second.device, first.device, token]) }
-  await link.sessions[0].receive(second.device, old, false)
+  const oldHello = (from, to, fill) => {
+    const token = Buffer.alloc(16, fill).toString('base64url')
+    return { kind: 'noise-hello', token, signature: signWith(from, 'togle-reach-noise-hello-v1', ['a group', from.device, to.device, token]) }
+  }
+  await link.sessions[0].receive(second.device, oldHello(second, first, 7), false)
   await link.settle()
   assert.equal(link.updateRequired(0), false)
   assert.equal(link.channel(0).id, id)
   link.close()
+
+  // A hello from before the update, sent again right after the true one, holds an older token. A handshake on it gets no
+  // answer, and the true hello, sent again, settles it.
+  for (const [index, from, to] of [[1, second, first], [0, first, second]]) {
+    let once = true
+    const replayed = await group.connect({ after: (note, sender) => {
+      if (sender !== index || note.kind !== 'noise-hello' || !once) return []
+      once = false
+      return [oldHello(from, to, 9)]
+    } })
+    await until(() => replayed.channel(0) && replayed.channel(0).id === replayed.channel(1)?.id, 'a session after the old hello')
+    assert.equal(replayed.older(0), false)
+    assert.equal(replayed.older(1), false)
+    assert.equal(replayed.updateRequired(0) || replayed.updateRequired(1), false)
+    assert.equal(replayed.kinds().has('noise-answer'), false, 'no handshake of the older kind is answered')
+    replayed.close()
+  }
 })

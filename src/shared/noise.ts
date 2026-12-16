@@ -113,7 +113,12 @@ function readFlight(message: Uint8Array, sealed = 0): [key: Uint8Array, second: 
   return [message.subarray(0, 32), message.subarray(32, 32 + sealed), message.subarray(32 + sealed)]
 }
 
-type Handshake = { message: Uint8Array; finish(message: Uint8Array): { keys: NoiseKeys; payload: Uint8Array } }
+type Handshake = {
+  message: Uint8Array
+  finish(message: Uint8Array): { keys: NoiseKeys; payload: Uint8Array }
+  /** Wipes the secret of an offer that will not be finished. */
+  close(): void
+}
 type Answer = { message: Uint8Array; keys: NoiseKeys; payload: Uint8Array }
 
 function initiate(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, payload: Uint8Array,
@@ -134,6 +139,9 @@ function initiate(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array,
       const payload = finishing.decrypt(finishing.mixDH(local, other), last) // se
       kem?.secretKey.fill(0)
       return { keys: finishing.split(true), payload }
+    },
+    close() {
+      kem?.secretKey.fill(0)
     }
   }
 }
@@ -151,6 +159,7 @@ function answer(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, m
   let answered: Uint8Array = EMPTY
   if (kem) {
     const { cipherText, sharedSecret } = ml_kem768.encapsulate(kem, random)
+    random?.fill(0)
     answered = state.encrypt(next, cipherText) // ekem1
     state.mixKey(sharedSecret)
   }
@@ -171,11 +180,14 @@ export function answerNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: U
 
 /**
  * Noise KK with ML-KEM-768 inside it. Someone who recorded the traffic has to break both X25519 and ML-KEM to read it. The
- * devices still prove who they are with their X25519 keys alone. `seed` and `random` are 64 and 32 fresh random bytes.
+ * devices still prove who they are with their X25519 keys alone. `seed` and `random` are 64 and 32 fresh random bytes, which
+ * are wiped once used.
  */
 export function initiateHybridNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array,
   payload = EMPTY, temporary = ephemeral(), seed: Uint8Array = randomBytes(64)): Handshake {
-  return initiate(local, remote, prologue, payload, temporary, ml_kem768.keygen(seed))
+  try {
+    return initiate(local, remote, prologue, payload, temporary, ml_kem768.keygen(seed))
+  } finally { seed.fill(0) }
 }
 
 export function answerHybridNoise(local: NoiseKeyPair, remote: Uint8Array, prologue: Uint8Array, message: Uint8Array,

@@ -54,9 +54,10 @@ type Peer = {
   hello: Hello
   advertised?: true
   updateRequired?: true
-  /** It used the hybrid handshake before, and its hello no longer offers it: it runs an older Togle. */
-  outdated?: true
-  /** Both devices can do the hybrid handshake, so they use no other. */
+  /**
+   * Both hellos of this connection offer the hybrid handshake, so it is the only kind. A relay cannot take the offer out of
+   * a hello, which is signed. An older hello that it sends again holds an older token, and a handshake on it gets no answer.
+   */
   hybrid?: true
   remote?: string
   offer?: { note: Offer; exchange: ReturnType<typeof initiateNoise> }
@@ -153,34 +154,25 @@ export class DeviceChannel {
 export class DeviceSessions {
   private readonly peers = new Map<string, Peer>()
   private readonly modern = new Set<string>()
-  /** Peers that had a hybrid session with this device. They get no other kind again. */
-  private readonly hybrid = new Set<string>()
   private saved = new Set<string>()
-  private savedHybrid = new Set<string>()
   private saving = Promise.resolve()
 
   constructor(private readonly options: Options) {}
 
   async load(identity: string): Promise<void> {
-    const pins = await this.options.store.read<{ identity?: unknown; peers?: unknown; hybrid?: unknown }>(DEVICE_SESSION_PEERS_FILE)
+    const pins = await this.options.store.read<{ identity?: unknown; peers?: unknown }>(DEVICE_SESSION_PEERS_FILE)
     if (pins === null) return
-    const { peers, hybrid = [] } = pins
-    if (!isDeviceId(pins.identity) || !Array.isArray(peers) || !peers.every(isDeviceId) ||
-        !Array.isArray(hybrid) || !hybrid.every(isDeviceId))
+    if (!isDeviceId(pins.identity) || !Array.isArray(pins.peers) || !pins.peers.every(isDeviceId))
       throw new Error('Could not read the saved device encryption settings.')
     if (pins.identity !== identity) return
-    this.saved = new Set(peers)
-    this.savedHybrid = new Set(hybrid)
+    this.saved = new Set(pins.peers)
     for (const peer of this.saved) this.modern.add(peer)
-    for (const peer of this.savedHybrid) this.hybrid.add(peer)
   }
 
   resetIdentity(): void {
     this.disconnect()
     this.saved.clear()
-    this.savedHybrid.clear()
     this.modern.clear()
-    this.hybrid.clear()
   }
 
   required(device: string): boolean {
@@ -205,22 +197,20 @@ export class DeviceSessions {
   /** An authenticated roster message identifies an older peer that needs an update. */
   observeBook(device: string, supportsNoise: boolean): void {
     const peer = this.peer(device)
-    if (!peer || peer.active || peer.outdated) return
+    if (!peer || peer.active) return
     if (supportsNoise) {
       const previouslyRequired = peer.updateRequired
       peer.advertised = true
       peer.updateRequired = undefined
       this.greet(device)
       if (previouslyRequired) this.options.upgradeChanged(device, false)
-    } else if (!peer.updateRequired && !this.required(device)) this.requireUpdate(peer)
-  }
-
-  private requireUpdate(peer: Peer): void {
-    peer.updateRequired = true
-    clearTimeout(peer.retry)
-    peer.retry = undefined
-    for (const finish of peer.waiters) finish()
-    this.options.upgradeChanged(peer.device, true)
+    } else if (!peer.updateRequired && !this.required(device)) {
+      peer.updateRequired = true
+      clearTimeout(peer.retry)
+      peer.retry = undefined
+      for (const finish of peer.waiters) finish()
+      this.options.upgradeChanged(device, true)
+    }
   }
 
   greet(device: string): void {
@@ -255,23 +245,12 @@ export class DeviceSessions {
       const signed = (domain: string, signature: unknown) => typeof signature === 'string' && SIGNATURE.test(signature) &&
         this.options.verify(member.sign, domain, body, signature)
       if (!signed(HELLO_SIGNATURE, note.signature) || (note.hybrid !== undefined && !signed(HYBRID_SIGNATURE, note.hybrid))) return
-      const hybrid = note.hybrid !== undefined
-      if (!hybrid && this.hybrid.has(device)) {
-        // An older Togle on a device is no reason to go back to the weaker handshake with it. While a session is open, such a
-        // hello can only be an old one that was sent again.
-        if (peer.outdated || peer.active) return
-        peer.outdated = true
-        this.dropNegotiation(peer)
-        this.requireUpdate(peer)
-        return
-      }
       await this.remember(peer)
       if (!this.owns(peer) || peer.remote === note.token) return
       const previouslyRequired = peer.updateRequired
       peer.advertised = true
       peer.updateRequired = undefined
-      peer.outdated = undefined
-      peer.hybrid = hybrid || undefined
+      peer.hybrid = note.hybrid !== undefined || undefined
       peer.remote = note.token
       this.dropNegotiation(peer)
       if (peer.active?.remote !== note.token) this.restart(peer)
@@ -367,14 +346,12 @@ export class DeviceSessions {
 
   private remember(peer: Peer): Promise<void> {
     this.modern.add(peer.device)
-    const kept = () => this.saved.has(peer.device) && (!this.hybrid.has(peer.device) || this.savedHybrid.has(peer.device))
-    if (kept()) return Promise.resolve()
+    if (this.saved.has(peer.device)) return Promise.resolve()
     const saving = this.saving.catch(() => undefined).then(async () => {
-      if (kept()) return
-      const peers = [...this.modern], hybrid = [...this.hybrid]
-      await this.options.store.write(DEVICE_SESSION_PEERS_FILE, { identity: peer.scope.identity.device, peers, hybrid })
+      if (this.saved.has(peer.device)) return
+      const peers = [...this.modern]
+      await this.options.store.write(DEVICE_SESSION_PEERS_FILE, { identity: peer.scope.identity.device, peers })
       this.saved = new Set(peers)
-      this.savedHybrid = new Set(hybrid)
     })
     this.saving = saving
     return saving
@@ -420,10 +397,6 @@ export class DeviceSessions {
     peer.active?.channel.close()
     peer.offer = undefined
     peer.active = { channel, remote: peer.remote!, ...(peer.hybrid ? { hybrid: true } : {}), answer }
-    if (peer.hybrid) {
-      this.hybrid.add(peer.device)
-      void this.remember(peer).catch(() => undefined)
-    }
     if (answer) this.send(peer, { kind: 'noise-confirm' }, channel)
     this.options.ready(peer.device)
     for (const finish of peer.waiters) finish(channel)
@@ -432,6 +405,7 @@ export class DeviceSessions {
   private dropNegotiation(peer: Peer): void {
     clearTimeout(peer.retry)
     peer.retry = undefined
+    peer.offer?.exchange.close()
     peer.offer = undefined
     peer.answer?.channel.close()
     peer.answer = undefined

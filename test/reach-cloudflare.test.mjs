@@ -543,8 +543,9 @@ test('desktop and Android require fresh keys, show the upgrade, and reconnect af
   assert.equal(channel(phone, hostId), channel(host, phoneId))
   assert.equal(channel(desktop, oldId), undefined)
   // The desktop, the Linux host and the phone's own build of the same code all add ML-KEM.
-  for (const [client, peer] of [[desktop, hostId], [host, manager], [phone, hostId], [host, phoneId], [desktop, phoneId]])
-    assert.ok(client.options.store.values.get('reach-session-peers').hybrid.includes(peer.device))
+  await until(() => channel(desktop, phoneId) && channel(desktop, phoneId) === channel(phone, manager), 'the desktop and Android session')
+  for (const [client, peer] of [[desktop, hostId], [host, manager], [phone, hostId], [host, phoneId], [desktop, phoneId], [phone, manager]])
+    assert.equal(client.deviceSessions.olderEncryption(peer.device), false)
   assert.equal(desktop.state().devices.some(row => row.olderEncryption), false)
   await until(() => desktop.taskDelivery.canConfirmReports(hostId.device) && host.taskDelivery.canConfirmReports(manager.device),
     'both peers to negotiate task delivery when a session record replaces the lost confirmation')
