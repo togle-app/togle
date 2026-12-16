@@ -20,6 +20,7 @@ import {
 } from './src/account';
 import { Appear, Motion } from './src/motion';
 import { SignIn } from './src/SignIn';
+import { recordedTerminals } from './src/terminal';
 import {
   Block,
   Button,
@@ -34,6 +35,9 @@ import { Workspace } from './src/Workspace';
 import { UpdateSettings, useAndroidUpdates } from './src/UpdateSettings';
 
 const logo = require('./assets/togle.png');
+// Only a development build has recorded terminals to try. The other builds never run this code.
+const TerminalTrial: typeof import('./src/TerminalTrial').TerminalTrial | undefined =
+  recordedTerminals && require('./src/TerminalTrial').TerminalTrial;
 // The plan the account service gave last time, kept on the phone under the account's name.
 const PLAN_KEPT = 'mobile-plan-v2';
 const PLAN_LABELS: Record<Plan, string> = {
@@ -70,6 +74,7 @@ function Togle() {
   const [planRetry, setPlanRetry] = useState(0);
   const [showAccount, setShowAccount] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showTerminal, setShowTerminal] = useState(false);
   const updateSettings = useAndroidUpdates();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
@@ -235,6 +240,7 @@ function Togle() {
         <Text style={s.wordmark}>Togle</Text>
       </View>
       <View style={styles.headerControls}>
+        {TerminalTrial ? <Button title="Terminal" link onPress={() => setShowTerminal(true)} /> : null}
         {updateSettings ? <Button title="Settings" link onPress={() => setShowSettings(true)} /> : null}
         {email && (
           <Pressable
@@ -332,6 +338,9 @@ function Togle() {
           <UpdateSettings {...updateSettings} />
           <Button title="Close" link onPress={() => setShowSettings(false)} />
         </Sheet>
+      ) : null}
+      {TerminalTrial && showTerminal ? (
+        <TerminalTrial onClose={() => setShowTerminal(false)} />
       ) : null}
     </SafeAreaView>
   );

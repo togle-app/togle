@@ -29,6 +29,8 @@ From `mobile/android`, run `./gradlew :app:assembleDevelopment` (`gradlew.bat` o
 
 Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongside an installed development app. Its separate Android application ID keeps its sign-in and pairing state separate.
 
+Pass `-PtogleDevelopmentSuffix=.terminal` to build **Togle Terminal**, which installs alongside the others. **Terminal** at the top of any development build opens recorded terminals and needs no account. [modules/terminal](modules/terminal/README.md) describes the view. The first Android build fetches its engine, 7 MB.
+
 For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run an installed Togle beta on the computer, choose the isolated task folder in Settings → Devices, and turn on remote actions there. A run from source shares no folder, so it cannot show conversations, the chat composer or task controls on the phone.
 
 ## Build iOS
@@ -59,4 +61,5 @@ Use a GitHub prerelease named `mobile-ota` for the files served by `updates/work
 - [React Native app template](licenses/react-native-template.txt)
 - [Agent icons](assets/icons/agent-icons.txt)
 - [Feather](licenses/feather.txt) and [Lucide](licenses/lucide.txt) interface icons
+- [Ghostty](licenses/ghostty.txt)'s terminal engine, the Android view adapted from [expo-libghostty](licenses/expo-libghostty.txt) and the [Nerd Fonts](licenses/nerd-fonts.txt) symbols
 - [Inter](android/app/src/main/assets/fonts/OFL-Inter.txt) and [Bricolage Grotesque](android/app/src/main/assets/fonts/OFL-Bricolage-Grotesque.txt) fonts

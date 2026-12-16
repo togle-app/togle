@@ -1,0 +1,60 @@
+import type React from 'react';
+import { requireNativeView } from 'expo';
+import type { StyleProp, ViewStyle } from 'react-native';
+
+export type HeldKey = 'ctrl' | 'alt' | 'shift';
+export type TerminalKey =
+  | 'escape'
+  | 'tab'
+  | 'enter'
+  | 'backspace'
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'home'
+  | 'end'
+  | 'pageUp'
+  | 'pageDown';
+
+export type TerminalHandle = {
+  /** What the program printed. */
+  write(text: string): Promise<void>;
+  /** Text as if it came from the keyboard. */
+  type(text: string): Promise<void>;
+  /** A named key, or one character for a chord such as Ctrl+C. */
+  press(key: TerminalKey | string, held: HeldKey[]): Promise<void>;
+  paste(): Promise<void>;
+};
+
+type TerminalViewProps = {
+  ref?: React.Ref<TerminalHandle>;
+  style?: StyleProp<ViewStyle>;
+  accessibilityLabel?: string;
+  /** The terminal's columns. The text is sized so that they fill the width. */
+  cols: number;
+  /** Its rows. Left out, the view takes as many as fit. */
+  rows?: number;
+  /** Whether keys go to the terminal. While it is off, the view only shows. */
+  typing: boolean;
+  /** Ctrl and Alt held for the next key. */
+  modifiers: HeldKey[];
+  theme: {
+    foreground: string;
+    background: string;
+    cursor: string;
+    selection: string;
+  };
+  /** The view is laid out and takes output. Comes again when the grid changes. */
+  onGrid(event: { nativeEvent: { cols: number; rows: number } }): void;
+  /** Keys on their way to the program. `data` holds the exact bytes in base64. */
+  onInput(event: { nativeEvent: { text: string; data: string } }): void;
+  /** A pinch: 1 asks for larger text, -1 for smaller. */
+  onTextSize(event: { nativeEvent: { step: number } }): void;
+  /** The held keys went out with a key. */
+  onModifiersUsed(): void;
+};
+
+/** The terminal itself, drawn by modules/terminal. Only for phones where `recordedTerminals` says there is one. */
+export const TerminalView: React.ComponentType<TerminalViewProps> =
+  requireNativeView('TogleTerminal');

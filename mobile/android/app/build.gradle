@@ -123,8 +123,9 @@ android {
         development {
             initWith debug
             applicationIdSuffix developmentSuffix
-            if (developmentSuffix == '.qrdev') {
-                manifestPlaceholders.appDisplayName = 'Togle QR Development'
+            def displayName = ['.qrdev': 'Togle QR Development', '.terminal': 'Togle Terminal'][developmentSuffix]
+            if (displayName) {
+                manifestPlaceholders.appDisplayName = displayName
             }
             debuggable false
             matchingFallbacks = ['release', 'debug']

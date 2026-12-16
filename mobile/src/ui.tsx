@@ -261,8 +261,16 @@ const makeTheme = (colors: typeof light, isDark: boolean) => ({
 const Theme = createContext(makeTheme(light, false));
 export const useTheme = () => useContext(Theme);
 
-export function Palette({ children }: { children: React.ReactNode }) {
-  const isDark = useColorScheme() === 'dark';
+/** The phone's light or dark colours for everything inside. With `always`, one page keeps to its own. */
+export function Palette({
+  always,
+  children,
+}: {
+  always?: 'dark';
+  children: React.ReactNode;
+}) {
+  const scheme = useColorScheme();
+  const isDark = (always ?? scheme) === 'dark';
   const value = useMemo(
     () => makeTheme(isDark ? dark : light, isDark),
     [isDark],
