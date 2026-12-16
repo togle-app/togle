@@ -20,7 +20,7 @@ internal object GhosttyVt {
     false
   }
 
-  /** Create a terminal session. Returns 0 on failure. */
+  /** Create a terminal session with a history of up to [maxScrollback] bytes. Returns 0 on failure. */
   external fun nativeCreate(cols: Int, rows: Int, maxScrollback: Long): Long
 
   external fun nativeFree(handle: Long)

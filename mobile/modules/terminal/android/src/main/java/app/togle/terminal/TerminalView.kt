@@ -81,7 +81,7 @@ internal class TerminalView(context: Context) : View(context) {
       invalidate()
     }
 
-  private var handle: Long = GhosttyVt.nativeCreate(INITIAL_COLS, INITIAL_ROWS, MAX_SCROLLBACK)
+  private var handle: Long = GhosttyVt.nativeCreate(INITIAL_COLS, INITIAL_ROWS, HISTORY_BYTES)
 
   // ── Text ──
   private val textPaint = newTextPaint(Typeface.MONOSPACE)
@@ -1122,7 +1122,8 @@ internal class TerminalView(context: Context) : View(context) {
     private const val INITIAL_ROWS = 24
     private const val MIN_CELLS = 2
     private const val MAX_CELLS = 500
-    private const val MAX_SCROLLBACK = 10_000L
+    // The engine counts its history in bytes, although its header says lines. This is over 5,000 lines of 200 columns.
+    private const val HISTORY_BYTES = 10_000_000L
     private const val BLINK_INTERVAL_MS = 600L
     private const val PINCH_STEP = 1.2f
     private const val FAINT_ALPHA = 160
