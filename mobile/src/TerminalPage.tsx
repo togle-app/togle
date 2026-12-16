@@ -11,6 +11,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import type { TerminalSize } from '../../src/shared/remote-terminal';
 import { AgentMark, Icon } from './icons';
 import { Appear, Spin } from './motion';
 import {
@@ -35,9 +36,12 @@ export type TerminalTab = {
   label: string;
   agent?: string;
   title: string;
-  state: 'working' | 'waiting' | 'idle' | 'failed';
+  state: 'working' | 'waiting' | 'idle' | 'failed' | 'stopped';
   note: string;
 };
+
+/** The view, as far as a feed needs it. */
+export type TerminalScreen = Pick<TerminalHandle, 'write' | 'show'>;
 
 /** The screen behind one tab: the computer's terminal, or a recorded one. */
 export type TerminalFeed = {
@@ -45,16 +49,9 @@ export type TerminalFeed = {
   key: string;
   cols: number;
   rows?: number;
-  /** Hands over what the terminal shows now, then each change. */
-  watch(write: (text: string) => void): () => void;
-  input(text: string): void;
-};
-
-export type TerminalApproval = {
-  host: string;
-  folder: string;
-  title: string;
-  command: string;
+  /** The view is laid out in this grid. It takes what the terminal shows now, then each change. */
+  watch(view: TerminalScreen, grid: TerminalSize): () => void;
+  input?(text: string): void;
 };
 
 // The colours of the desktop's terminal in its dark theme.
@@ -104,10 +101,11 @@ export function TerminalPage(props: {
   tabs: TerminalTab[];
   open: string;
   feed?: TerminalFeed;
-  approval?: TerminalApproval;
-  onDecide(choice: 'allow' | 'refuse'): void;
+  /** A question over the terminal, in a card of its own. */
+  card?: React.ReactNode;
   onOpen(id: string): void;
-  onAdd(): void;
+  /** Left out, there is no way to open another terminal here. */
+  onAdd?(): void;
   onChat(): void;
   onClose(): void;
   onTextSize(step: 1 | -1): void;
@@ -115,6 +113,10 @@ export function TerminalPage(props: {
   actions?: { title: string; run(): void }[];
   /** Starts with the keyboard up: a terminal that was opened to type in. */
   typeAtOnce?: boolean;
+  /** How many of the terminal's columns the width holds. The rest is reached by sliding. Left out, it holds them all. */
+  across?: number;
+  /** Words over the bar, with something to press when there is something to do. */
+  notice?: { text: string; action?: { title: string; run(): void } };
 }) {
   return (
     <Palette always="dark">
@@ -127,8 +129,7 @@ function Page({
   tabs,
   open,
   feed,
-  approval,
-  onDecide,
+  card,
   onOpen,
   onAdd,
   onChat,
@@ -136,6 +137,8 @@ function Page({
   onTextSize,
   actions = [],
   typeAtOnce = false,
+  across,
+  notice,
 }: React.ComponentProps<typeof TerminalPage>) {
   const { s, colors } = useTheme();
   const insets = useInsets();
@@ -145,6 +148,7 @@ function Page({
   const [typing, setTyping] = useState(false);
   const [held, setHeld] = useState<HeldKey[]>([]);
   const [menu, setMenu] = useState(false);
+  const [room, setRoom] = useState(0);
   const tab = tabs.find(item => item.id === open) ?? tabs[0];
   const { width, height } = useWindowDimensions();
   // Sideways there is room beside the terminal for the card, and none under it.
@@ -193,6 +197,19 @@ function Page({
     setMenu(false);
     run();
   };
+  const screen = feed ? (
+    <Screen
+      key={feed.key}
+      feed={feed}
+      name={tab.title}
+      terminal={terminal}
+      typing={typing}
+      held={held}
+      onHeldUsed={() => setHeld([])}
+      onUnsafePaste={askToPaste}
+      onTextSize={onTextSize}
+    />
+  ) : null;
   return (
     <View
       ref={keyboard.ref}
@@ -235,26 +252,31 @@ function Page({
       </View>
       <View style={[styles.body, sideways && styles.row]}>
         <View
-          style={[styles.screen, feed && { maxWidth: feed.cols * WIDEST_CELL }]}
+          style={[
+            styles.screen,
+            feed && { maxWidth: (across ?? feed.cols) * WIDEST_CELL },
+          ]}
         >
-          {feed ? (
-            <Screen
-              key={feed.key}
-              feed={feed}
-              name={tab.title}
-              terminal={terminal}
-              typing={typing}
-              held={held}
-              onHeldUsed={() => setHeld([])}
-              onUnsafePaste={askToPaste}
-              onTextSize={onTextSize}
-            />
-          ) : null}
+          {across === undefined ? (
+            screen
+          ) : (
+            <ScrollView
+              horizontal
+              bounces={false}
+              overScrollMode="never"
+              onLayout={({ nativeEvent }) => setRoom(nativeEvent.layout.width)}
+              contentContainerStyle={{
+                width: room * Math.max(1, (feed?.cols ?? 0) / across),
+              }}
+            >
+              {room ? screen : null}
+            </ScrollView>
+          )}
         </View>
-        {approval && !typing ? (
+        {card && !typing ? (
           <Appear
             rise={24}
-            testID="terminal-approval"
+            testID="terminal-card"
             style={[styles.cardFrame, sideways && styles.cardBeside]}
           >
             <View
@@ -263,42 +285,21 @@ function Page({
                 { backgroundColor: colors.surface, borderColor: colors.line },
               ]}
             >
-              <View style={styles.cardHost}>
-                <Icon name="laptop" size={15} color={colors.muted} />
-                <Text numberOfLines={1} style={[s.small, s.grow]}>
-                  {`On ${approval.host} · ${approval.folder}`}
-                </Text>
-              </View>
-              <Text accessibilityRole="header" style={[s.h2, styles.cardTitle]}>
-                {approval.title}
-              </Text>
-              <Text
-                selectable
-                style={[
-                  s.message,
-                  s.mono,
-                  styles.command,
-                  { backgroundColor: colors.raised },
-                ]}
-              >
-                {approval.command}
-              </Text>
-              <View style={styles.choices}>
-                <Button
-                  title="Allow once"
-                  primary
-                  onPress={() => onDecide('allow')}
-                />
-                <Button
-                  title="Refuse"
-                  danger
-                  onPress={() => onDecide('refuse')}
-                />
-              </View>
+              {card}
             </View>
           </Appear>
         ) : null}
       </View>
+      {notice ? (
+        <View style={styles.notice}>
+          <Text accessibilityLiveRegion="polite" style={[s.secondary, styles.noticeText]}>
+            {notice.text}
+          </Text>
+          {notice.action ? (
+            <Button title={notice.action.title} onPress={notice.action.run} />
+          ) : null}
+        </View>
+      ) : null}
       {typing ? (
         <KeyRow
           held={held}
@@ -365,14 +366,18 @@ function Page({
               ))}
             </ScrollView>
           </View>
-          <Round label="New terminal" onPress={onAdd}>
-            <Icon name="plus" size={19} color={colors.ink} />
-          </Round>
-          <Round label="Type in the terminal" onPress={() => setTyping(true)}>
-            <Text maxFontSizeMultiplier={1.3} style={s.label}>
-              Type
-            </Text>
-          </Round>
+          {onAdd ? (
+            <Round label="New terminal" onPress={onAdd}>
+              <Icon name="plus" size={19} color={colors.ink} />
+            </Round>
+          ) : null}
+          {feed?.input ? (
+            <Round label="Type in the terminal" onPress={() => setTyping(true)}>
+              <Text maxFontSizeMultiplier={1.3} style={s.label}>
+                Type
+              </Text>
+            </Round>
+          ) : null}
         </View>
       )}
       <Sheet open={menu} onClose={() => setMenu(false)}>
@@ -426,12 +431,11 @@ function Screen({
       typing={typing}
       modifiers={held}
       theme={SCREEN}
-      onGrid={() => {
-        leave.current ??= feed.watch(text => {
-          terminal.current?.write(text).catch(() => {});
-        });
+      onGrid={({ nativeEvent: { cols, rows } }) => {
+        if (terminal.current)
+          leave.current ??= feed.watch(terminal.current, { cols, rows });
       }}
-      onInput={({ nativeEvent }) => feed.input(nativeEvent.text)}
+      onInput={({ nativeEvent }) => feed.input?.(nativeEvent.text)}
       onModifiersUsed={onHeldUsed}
       onUnsafePaste={onUnsafePaste}
       onTextSize={({ nativeEvent }) =>
@@ -534,14 +538,8 @@ function StateMark({ state }: { state: TerminalTab['state'] }) {
     return (
       <View style={[styles.mark, styles.ring, { borderColor: colors.good }]} />
     );
-  return (
-    <View
-      style={[
-        styles.mark,
-        { backgroundColor: state === 'waiting' ? colors.wait : colors.danger },
-      ]}
-    />
-  );
+  const ink = { waiting: colors.wait, failed: colors.danger, stopped: colors.muted };
+  return <View style={[styles.mark, { backgroundColor: ink[state] }]} />;
 }
 
 function PillTab({
@@ -672,10 +670,8 @@ const styles = StyleSheet.create({
   cardFrame: { paddingHorizontal: 12, paddingTop: 8 },
   cardBeside: { width: 340, alignSelf: 'flex-end' },
   card: { borderWidth: 1, borderRadius: 14, padding: 14, gap: 10 },
-  cardHost: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  cardTitle: { fontSize: 16, letterSpacing: -0.4 },
-  command: { padding: 10, borderRadius: 7 },
-  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  notice: { alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 8 },
+  noticeText: { textAlign: 'center' },
   bar: {
     flexDirection: 'row',
     alignItems: 'center',

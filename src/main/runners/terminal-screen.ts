@@ -21,8 +21,9 @@ export class TerminalScreen {
     this.enqueue('', () => this.screen.resize(cols, rows))
   }
 
-  read(): Promise<string | undefined> {
-    return this.inspect(() => this.serializer.serialize({ scrollback: 0 }))
+  /** The visible cells as terminal output, and the size they were drawn for. */
+  read(): Promise<{ text: string; size: { cols: number; rows: number } } | undefined> {
+    return this.inspect(({ cols, rows }) => ({ text: this.serializer.serialize({ scrollback: 0 }), size: { cols, rows } }))
   }
 
   /** Read the rendered cells after all bytes and resizes already queued for this screen. */

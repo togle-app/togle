@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,6 +147,72 @@ test('a terminal keep waits for queued writes and recovers missing output from t
   host.keep('desktop', lease, 0)
   assert.equal(sent.length, 4, 'a late keep cannot rewind the confirmed position')
   assert.equal(sent[3].data, 'Third\r\n')
+})
+
+// A phone that only looks. It has drawn each part as soon as it arrives, unless `send` says otherwise.
+async function lookAt(t, { screen, send = async () => {} } = {}) {
+  const host = new T.TerminalHost()
+  t.after(() => host.close())
+  const sent = [], size = { cols: 120, rows: 32 }
+  let printed = 'what led to this screen', changed, lease
+  const terminal = {
+    watching: true,
+    active: () => true,
+    read: () => ({ text: printed, end: printed.length }),
+    size: () => ({ ...size }),
+    snapshot: async () => screen === undefined ? { text: `screen ${size.cols}`, end: printed.length, size: { ...size } } : screen(printed, size),
+    onOutput: listener => { changed = listener; return () => { changed = undefined } },
+    write() {}, resize() {}, close() {}
+  }
+  const first = await host.open('phone', async () => ({ allowed: () => true, terminal }), undefined, undefined, true, true)
+  lease = first.lease
+  host.watch('phone', lease, first.next, async frame => {
+    sent.push(frame)
+    await send(frame, sent.length)
+    host.receipt('phone', lease, frame.next)
+  })
+  return { host, lease, first, sent, print: text => { printed += text; changed?.() },
+    resize: (cols, rows) => { Object.assign(size, { cols, rows }); changed?.() } }
+}
+const parts = frames => frames.map(({ data, reset, size }) => [data, ...(reset ? [size ?? 'no size'] : [])])
+const settled = () => new Promise(resolve => setTimeout(resolve, 400))
+
+test('whoever looks at a terminal gets the screen as it is with its size, what is printed, and a new screen at another size', async t => {
+  const { first, sent, print, resize } = await lookAt(t)
+  assert.deepEqual(parts([first]), [['screen 120', { cols: 120, rows: 32 }]])
+  print('one ')
+  await until(() => sent.length === 1, 'what was printed')
+  resize(90, 25)
+  await until(() => sent.length === 2, 'the screen at its new size')
+  print('two')
+  await until(() => sent.length === 3, 'what was printed after it')
+  await settled()
+  assert.deepEqual(parts(sent), [['one '], ['screen 90', { cols: 90, rows: 25 }], ['two']])
+})
+
+test('a new screen that gets lost on its way comes again, with its size', async t => {
+  const { host, lease, first, sent, resize } = await lookAt(t, { send: async (_frame, count) => { if (count === 1) throw new Error('connection lost') } })
+  resize(90, 25)
+  await until(() => sent.length === 1, 'the screen at its new size')
+  await settled()
+  host.keep('phone', lease, first.next)
+  await until(() => sent.length === 2, 'the same screen again')
+  assert.deepEqual(parts(sent), Array(2).fill(['screen 90', { cols: 90, rows: 25 }]))
+})
+
+test('a screen that cannot be captured, or is too large to send whole, goes out once, with its size', async t => {
+  // Text that does not get smaller, more than any frame holds.
+  const noise = randomBytes(52_500).toString('base64')
+  for (const screen of [() => undefined, (printed, size) => ({ text: noise, end: printed.length, size: { ...size } })]) {
+    const { first, sent, print, resize } = await lookAt(t, { screen })
+    assert.deepEqual(parts([first]), [['what led to this screen', { cols: 120, rows: 32 }]])
+    print(' and on')
+    await until(() => sent.length === 1, 'what was printed')
+    resize(90, 25)
+    await until(() => sent.length === 2, 'the screen at its new size')
+    await settled()
+    assert.deepEqual(parts(sent), [[' and on'], ['what led to this screen and on', { cols: 90, rows: 25 }]])
+  }
 })
 
 test('rate-limited terminal output resumes on the same lease', async t => {

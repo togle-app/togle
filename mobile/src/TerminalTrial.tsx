@@ -1,4 +1,5 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react';
+import { ApprovalCard } from './Approval';
 import { recordedTerminals } from './terminal';
 import { Tape, type Recording } from './terminal-tape';
 import {
@@ -7,9 +8,14 @@ import {
   type TerminalTab,
 } from './TerminalPage';
 
-const HOST = 'Studio PC';
+const HOST = { name: 'Studio PC', role: 'computer' } as const;
 const FOLDER = 'website';
-const COMMAND = 'npm run migrate';
+const ASKED = {
+  id: 'trial',
+  kind: 'command',
+  folder: FOLDER,
+  command: 'npm run migrate',
+} as const;
 // How many columns a phone's width holds in readable text.
 const USUAL_COLS = 52;
 const PROMPT = `\x1b[38;2;85;211;182m${FOLDER}\x1b[0m $ `;
@@ -115,7 +121,10 @@ export function TerminalTrial({ onClose }: { onClose(): void }) {
     key: `${open}:${keyOf(opened.tape)}`,
     cols: shell ? cols : opened.tape.recording.cols,
     rows: opened.tape.recording.rows,
-    watch: write => opened.tape.watch(write),
+    watch: view =>
+      opened.tape.watch(text => {
+        view.write(text).catch(() => {});
+      }),
     input: text =>
       shell ? typeInShell(opened, text) : typeInRecording(opened, text),
   };
@@ -124,17 +133,17 @@ export function TerminalTrial({ onClose }: { onClose(): void }) {
       tabs={tabs}
       open={open}
       feed={feed}
-      approval={
-        opened?.tape.state === 'waiting'
-          ? {
-              host: HOST,
-              folder: FOLDER,
-              title: 'Allow this action?',
-              command: COMMAND,
+      card={
+        opened?.tape.state === 'waiting' && (
+          <ApprovalCard
+            host={HOST}
+            request={ASKED}
+            onDecide={choice =>
+              opened.tape.answer(choice === 'allow-once' ? 'allow' : 'refuse')
             }
-          : undefined
+          />
+        )
       }
-      onDecide={choice => opened?.tape.answer(choice)}
       onOpen={show}
       onAdd={addShell}
       onChat={onClose}

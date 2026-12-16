@@ -185,7 +185,7 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
   const note = device.updateRequired || (!selected && allowed === undefined) ? deviceNote(device) : `Phone${device.online ? '' : ' · offline'} · ${status}${encryptionNote(device)}`
   const control = (selected || allowed !== undefined) &&
     <ControlSwitch name={selected ? `${device.name} on ${hostName}` : device.name}
-      checked={!!allowed} disabled={!!busy || unavailable || confirming} chat={!!selected || device.chatReplies !== undefined}
+      checked={!!allowed} disabled={!!busy || unavailable || confirming} chat={!!selected || device.chatReplies !== undefined} phone
       onChange={on => void run(`control-${device.device}`, async () => {
         if (!selected) return api.reachControlAccess(device.device, on)
         await api.reachHostPhoneAccess(selected.device, device.device, on)
@@ -291,11 +291,14 @@ function Member({ reach, busy, run }: PartProps) {
   )
 }
 
-function ControlSwitch({ name, checked, disabled, chat = true, onChange }: {
-  name: string; checked: boolean; disabled: boolean; chat?: boolean; onChange: (on: boolean) => void
+// A terminal shows what Chat hides: paths, and any password or key a program prints.
+const PHONE_WATCHES = ' A phone can then also watch agent terminals, and it sees everything they show.'
+
+function ControlSwitch({ name, checked, disabled, chat = true, phone = false, onChange }: {
+  name: string; checked: boolean; disabled: boolean; chat?: boolean; phone?: boolean; onChange: (on: boolean) => void
 }) {
   return (
-    <label className="reach-device-switch" title={chat ? 'Allow Chat replies and task controls.' : 'Allow task controls.'}>
+    <label className="reach-device-switch" title={chat ? `Allow Chat replies and task controls.${phone ? PHONE_WATCHES : ''}` : 'Allow task controls.'}>
       <span>Allow control</span>
       <input type="checkbox" role="switch" className="switch" aria-label={`Allow control for ${name}`}
         checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
@@ -492,8 +495,10 @@ function PairingApproval({ reach, busy, run }: PartProps) {
         <>
           <span className="note">
             This device can view shared sessions{adding.role === 'phone' ? ' and usage' : ''}. Allow control to enable Chat replies and task controls.
+            {adding.role === 'phone' ? PHONE_WATCHES : ''}
           </span>
-          <ControlSwitch name={adding.name ?? 'this device'} checked={allowControl} disabled={disabled} onChange={setAllowControl} />
+          <ControlSwitch name={adding.name ?? 'this device'} checked={allowControl} disabled={disabled} phone={adding.role === 'phone'}
+            onChange={setAllowControl} />
         </>
       ) : adding.canShareAccess ? <span className="note">It will share this computer’s access to your devices.</span>
         : adding.alreadyPaired && <span className="note">It keeps its current access.</span>}

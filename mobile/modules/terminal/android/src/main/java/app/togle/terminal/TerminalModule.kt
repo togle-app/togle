@@ -10,6 +10,7 @@ import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import java.util.zip.Inflater
 
 /**
  * A terminal on the phone: Ghostty's engine behind an Android view. The view shows what the app writes to it and tells
@@ -44,6 +45,9 @@ class TerminalModule : Module() {
       OnViewDidUpdateProps { view: TerminalHost -> view.terminal.fitGrid() }
 
       AsyncFunction("write") { view: TerminalHost, text: String -> view.terminal.write(text.toByteArray(Charsets.UTF_8)) }
+      AsyncFunction("show") { view: TerminalHost, screen: String, compressed: Boolean ->
+        view.terminal.show(if (compressed) inflate(screen) else screen.toByteArray(Charsets.UTF_8))
+      }
       AsyncFunction("type") { view: TerminalHost, text: String -> view.terminal.type(text) }
       AsyncFunction("press") { view: TerminalHost, key: String, held: List<String> ->
         val character = key.singleOrNull()
@@ -53,6 +57,21 @@ class TerminalModule : Module() {
       AsyncFunction("paste") { view: TerminalHost, confirmed: Boolean -> view.terminal.paste(confirmed) }
 
       OnViewDestroys { view: TerminalHost -> view.terminal.destroy() }
+    }
+  }
+
+  /** A whole screen as a computer sends it: base64 of a raw deflate stream. */
+  private fun inflate(packed: String): ByteArray {
+    val inflater = Inflater(true)
+    try {
+      // Java asks for one more byte after a raw stream.
+      inflater.setInput(Base64.decode(packed, Base64.DEFAULT) + 0)
+      val screen = ByteArray(SCREEN_BYTES + 1)
+      val length = inflater.inflate(screen)
+      require(inflater.finished() && length <= SCREEN_BYTES) { "This is not a terminal screen." }
+      return screen.copyOf(length)
+    } finally {
+      inflater.end()
     }
   }
 
@@ -67,6 +86,9 @@ class TerminalModule : Module() {
 
   private companion object {
     const val RECORDINGS = "terminal"
+
+    // No screen that a computer sends is larger (TERMINAL_SCREEN_BYTES in src/shared/remote-terminal.ts).
+    const val SCREEN_BYTES = 384 * 1024
 
     val KEYS = mapOf(
       "escape" to KeyEvent.KEYCODE_ESCAPE,

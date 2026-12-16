@@ -9,6 +9,8 @@ Both phones have the same functions under the name `TogleTerminal`. The app asks
 - The app sets the grid's columns and rows. The text is sized to fit the width, and opening the keyboard does not change the grid.
 - Keys reach the terminal only while `typing` is on. Until then the view only shows.
 - A pinch asks the app for larger or smaller text.
+- `write` adds what a program printed. `show` puts a whole screen in place of what is there: a full reset, then the view's own colours for text, background and cursor, because a reset alone keeps the ones a program set. A computer sends a large screen compressed, and the view unpacks it.
+- A drag to the side belongs to the page around the view, so that a terminal wider than the phone can slide.
 - Box lines, blocks and the player symbols are drawn as shapes, to the edges of their cells. A symbol wider than its cell is made to fit.
 - The engine's answers to a program's questions are dropped, because the terminal on the computer answers them.
 - Several lines are pasted only after a question, because a shell may run each one. A program that takes a paste as one piece, as coding agents do, gets it at once.

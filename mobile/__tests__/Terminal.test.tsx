@@ -137,7 +137,8 @@ test('an agent opens at a readable width, only to watch, and asks in a card over
   expect(words()).toEqual(
     expect.arrayContaining([
       'Waiting for you · recorded',
-      'On Studio PC · website',
+      'On Studio PC',
+      'website',
       'Allow this action?',
       'npm run migrate',
     ]),

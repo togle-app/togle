@@ -7,7 +7,7 @@ import { test } from 'node:test'
 const { HostAccess } = await import('./.build/togle.mjs')
 
 /** What the agents' side of a computer or a server can do for Reach. */
-const TASKS = { phone: {}, phoneMessage() {}, status() {}, terminal() {} }
+const TASKS = { phone: {}, phoneMessage() {}, status() {}, terminal() {}, watchTerminal() {} }
 
 /** The person's devices. `pairedBy` names the device that added one and shared its own access with it. */
 const GROUP = [
@@ -74,6 +74,7 @@ function offers({ access }) {
  *   control   refuse a request, stop a task, answer a question
  *   reply     send a message into a session
  *   terminal  the agent's own screen, Allow once, YOLO, new tasks, folders and groups
+ *   watch     the agent's own screen, without typing
  *   usage     the agents' usage and limits
  *   manage    update the host from the managing computer
  *   manage-phones  set what a phone may do on this host, from the managing computer
@@ -90,6 +91,7 @@ function may({ access, book, connected }, device) {
     control && 'control',
     access.mayReply(pass) && 'reply',
     access.mayUseTerminal(device) && 'terminal',
+    access.mayWatchTerminal(pass) && 'watch',
     (access.phoneSeesUsage(pass) || access.managerSeesUsage(pass)) && 'usage',
     access.mayManageHost(device) && 'manage',
     access.maySetPhoneAccess(device) && 'manage-phones',
@@ -120,7 +122,7 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones answers replies', {
     laptop: 'view read control reply',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply continue as-phone'
+    'laptop-phone': 'view read control reply watch continue as-phone'
   }],
   ['Chat without Control gives nothing', { chat: ['laptop'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
@@ -145,7 +147,7 @@ const ROWS = [
   }],
   ['the phone holds Control and Chat', { control: ['phone'], chat: ['phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    phone: 'view read control reply continue as-phone',
+    phone: 'view read control reply watch continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ["a computer that holds Control through a phone and Terminal by name has a computer's controls", { control: ['phone'], terminal: ['phone-guest'] },
@@ -164,11 +166,11 @@ const ROWS = [
   ['the host turned Control and Chat off for the devices that others added', { control: ['laptop', 'phone'], chat: ['laptop', 'phone'], blocked: ['laptop-guest', 'laptop-phone', 'phone-guest'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     laptop: 'view read control reply',
-    phone: 'view read control reply continue as-phone'
+    phone: 'view read control reply watch continue as-phone'
   }],
   ['a phone this host added itself holds Control and Chat here without a grant', { added: [NEW_PHONE] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    'new-phone': 'view read control reply continue as-phone'
+    'new-phone': 'view read control reply watch continue as-phone'
   }],
   ['until the host turns that off for it', { added: [NEW_PHONE], blocked: ['new-phone'] },
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
@@ -189,9 +191,9 @@ const ROWS = [
     'conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply usage manage manage-phones continue',
     laptop: 'view read control reply',
-    phone: 'view read control reply continue as-phone',
+    phone: 'view read control reply watch continue as-phone',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply continue as-phone',
+    'laptop-phone': 'view read control reply watch continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ['the laptop and the phone are offline: they read nothing and the laptop has no Terminal', { ...EVERYTHING, offline: ['laptop', 'phone'] },
@@ -200,7 +202,7 @@ const ROWS = [
     laptop: 'view control reply',
     phone: 'view control reply as-phone',
     'laptop-guest': 'view read control reply',
-    'laptop-phone': 'view read control reply continue as-phone',
+    'laptop-phone': 'view read control reply watch continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ['this host is not connected to the group: nobody reads, no Terminal, no managing', { ...EVERYTHING, connection: undefined },
@@ -212,7 +214,7 @@ const ROWS = [
     'laptop-phone': 'view control reply as-phone',
     'phone-guest': 'view control reply as-phone'
   }],
-  ['the Togle account is signed out on this host: no Terminal, no managing. Reach also stops listening to other devices then', { ...EVERYTHING, accountPaused: true },
+  ['the Togle account is signed out on this host: no Terminal, no look at one, no managing. Reach also stops listening to other devices then', { ...EVERYTHING, accountPaused: true },
     'folder conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply usage',
     laptop: 'view read control reply',
@@ -225,7 +227,7 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones answers replies', {
     manager: 'view read control reply usage manage manage-phones continue',
     laptop: 'view control reply',
-    phone: 'view read control reply continue as-phone',
+    phone: 'view read control reply watch continue as-phone',
     'laptop-guest': 'nothing',
     'laptop-phone': 'nothing',
     'phone-guest': 'view read control reply as-phone'
@@ -245,7 +247,7 @@ const ROWS = [
     'folder conversations-to-computers conversations-to-phones answers replies', {}],
   ['on the managing computer, a phone it added with its own access', { me: 'manager', added: [{ device: 'new-phone', role: 'phone', pairedBy: 'manager' }] },
     'folder conversations-to-computers conversations-to-phones answers replies', {
-    'new-phone': 'view read control reply continue as-phone'
+    'new-phone': 'view read control reply watch continue as-phone'
   }],
   // On a server.
   ['on a server, nothing granted', { me: 'server' },
@@ -258,7 +260,7 @@ const ROWS = [
   }],
   ['on a server that shares terminal sessions with their history, the phone may continue one', { me: 'server', control: ['phone'], chat: ['phone'], shareTerminalSessions: true, terminalHistoryScope: null },
     'folder conversations-to-computers conversations-to-phones answers replies history', {
-    phone: 'view read control reply continue as-phone',
+    phone: 'view read control reply watch continue as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   ['not without Chat', { me: 'server', control: ['phone'], shareTerminalSessions: true, terminalHistoryScope: null },
@@ -268,7 +270,7 @@ const ROWS = [
   }],
   ['not while the server keeps its terminal sessions to itself', { me: 'server', control: ['phone'], chat: ['phone'], terminalHistoryScope: null },
     'folder conversations-to-computers conversations-to-phones answers replies history', {
-    phone: 'view read control reply as-phone',
+    phone: 'view read control reply watch as-phone',
     'phone-guest': 'view read control reply as-phone'
   }],
   // What the agents on the host can do.

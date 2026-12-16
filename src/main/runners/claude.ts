@@ -255,7 +255,8 @@ export class ClaudeBackend implements Backend {
         return { queued: agentQueueWords(history) ?? [], said: history?.entries.filter(entry => entry.kind === 'you').map(entry => entry.text) ?? [] }
       }),
       over: (job) => void this.finished(job),
-      beforeAttach: (task, checkAccess) => this.prepareAttach(task, checkAccess)
+      beforeAttach: (task, checkAccess) => this.prepareAttach(task, checkAccess),
+      attachedElsewhere: (job) => this.attachedElsewhere(job)
     }))
     this.resolved.catch(() => { this.resolved = undefined })
     return this.resolved

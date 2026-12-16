@@ -43,14 +43,16 @@ export interface Detected {
   version?: string
 }
 
-export type TerminalSnapshot = { text: string; end: number }
+export type TerminalSnapshot = { text: string; end: number; size?: TerminalSize }
 
 /** A task that runs in a terminal of Togle's own: what it printed, and what the person types into it. */
 export interface TerminalSide {
   /** What it printed so far (the last part, when it printed a lot), and where that ends among all it ever printed. */
   read(): { text: string; end: number; start?: number }
   snapshot?(): Promise<TerminalSnapshot | undefined>
+  /** Calls back when it printed something, and when its size changed. */
   onOutput?(listener: () => void): () => void
+  size?(): TerminalSize
   /** What the person types, as their keys send it. */
   write(data: string): void
   resize(cols: number, rows: number): void
@@ -80,6 +82,11 @@ export interface ScreenSide {
   readonly closed: string | undefined
   /** Opens the screen here. A screen open in another window is closed by it, as the agent has one at a time. */
   show(checkAccess?: () => void, size?: TerminalSize): Promise<void>
+  /**
+   * Whether the screen can be opened just to look: the task runs without it, and opening it takes it from no other window.
+   * Absent where the screen is the running program itself (Hermes).
+   */
+  free?(): Promise<boolean>
   /** Closes the screen here. The task goes on. */
   hide(): Promise<void>
   /** The line that opens the screen in the person's own terminal. */

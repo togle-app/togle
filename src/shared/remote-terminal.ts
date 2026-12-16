@@ -28,6 +28,8 @@ export interface RemoteTerminalFrame {
   watchOnSync?: true
   /** The host applied the size sent with open. */
   sized?: true
+  /** How big the terminal is, with each whole screen that someone gets who only watches it. */
+  size?: TerminalSize
   /** Limit live output until the viewer confirms that it has applied it. */
   outputReceipts?: true
   stream?: string
@@ -88,5 +90,6 @@ export function terminalFrame(value: unknown): value is RemoteTerminalFrame {
     (frame.read === undefined || frame.read === true) && (frame.pipelined === undefined || frame.pipelined === true) &&
     (frame.streaming === undefined || frame.streaming === true) && (frame.watchOnSync === undefined || frame.watchOnSync === true) &&
     (frame.outputReceipts === undefined || frame.outputReceipts === true) && (frame.sized === undefined || frame.sized === true) &&
+    (frame.size === undefined || (frame.reset === true && validSize(frame.size))) &&
     (frame.stream === undefined || terminalId(frame.stream))
 }

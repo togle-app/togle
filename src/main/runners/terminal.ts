@@ -381,8 +381,12 @@ export class TerminalTask extends TaskBase implements TerminalSide {
   async snapshot(): Promise<TerminalSnapshot | undefined> {
     const end = this.printed
     const continuation = this.modesNow.mouseEncoding() + unfinishedTerminalSequence(this.output)
-    const text = await this.screenBuffer.read()
-    return text === undefined ? undefined : { text: text + continuation, end }
+    const screen = await this.screenBuffer.read()
+    return screen && { text: screen.text + continuation, end, size: screen.size }
+  }
+
+  size(): TerminalSize {
+    return { cols: this.term.cols, rows: this.term.rows }
   }
 
   write(data: string): void {
@@ -392,8 +396,10 @@ export class TerminalTask extends TaskBase implements TerminalSide {
   resize(cols: number, rows: number): void {
     if (this.ended) return
     try {
+      const changed = cols !== this.term.cols || rows !== this.term.rows
       this.term.resize(cols, rows)
       this.screenBuffer.resize(cols, rows)
+      if (changed) for (const listener of this.outputListeners) listener()
     } catch {
       // It ended as it was resized.
     }

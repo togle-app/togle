@@ -1,3 +1,4 @@
+import Compression
 import CoreGraphics
 import CoreText
 import Foundation
@@ -61,6 +62,24 @@ final class TerminalScreen {
       togle_terminal_write(engine, bytes.baseAddress, bytes.count)
     }
   }
+
+  /// A whole screen in place of what is here. A full reset alone keeps the colours that a program set for text,
+  /// background and cursor, so those go back to the view's own.
+  func show(_ screen: String) {
+    write("\u{1B}c\u{1B}]110\u{7}\u{1B}]111\u{7}\u{1B}]112\u{7}" + screen)
+  }
+
+  /// The text of a whole screen as a computer sends it: base64 of a raw deflate stream.
+  static func unpack(_ packed: String) -> String? {
+    guard let data = Data(base64Encoded: packed) else { return nil }
+    let bytes = [UInt8](data)
+    var screen = [UInt8](repeating: 0, count: screenBytes + 1)
+    let length = compression_decode_buffer(&screen, screen.count, bytes, bytes.count, nil, COMPRESSION_ZLIB)
+    return length > 0 && length <= screenBytes ? String(decoding: screen[..<length], as: UTF8.self) : nil
+  }
+
+  /// No screen that a computer sends is larger (TERMINAL_SCREEN_BYTES in src/shared/remote-terminal.ts).
+  private static let screenBytes = 384 * 1024
 
   /// Colours in Ghostty's own syntax, such as "#0f1217".
   func setColors(foreground: String?, background: String?, cursor: String?, selection: String?) {

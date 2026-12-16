@@ -53,6 +53,7 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
       line: item.line, mine: item.mine, updatedAt, commandsRunning,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
       ...(item.canRead === true ? { canRead: true } : {}),
+      ...(item.mine && item.remoteTerminal === true ? { remoteTerminal: true } : {}),
       ...(continueToken ? { handoff: { kind: 'saved', token: continueToken } } : {}),
       ...(item.canSend === true ? { canSend: true } : {}),
       ...(item.canSend === true && item.canStop === true ? { canStop: true } : {}),

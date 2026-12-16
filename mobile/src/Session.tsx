@@ -15,7 +15,8 @@ import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../.
 import { sessionStatus } from '../../src/shared/session-status';
 import { chatClock } from '../../src/shared/chat-display';
 import { cleanQuote, replyWords } from '../../src/shared/quote';
-import { approvalConfirmation, approvalTitle, canReviewApproval, type ApprovalChoice } from '../../src/shared/remote-approval';
+import { approvalConfirmation, type ApprovalChoice } from '../../src/shared/remote-approval';
+import { ApprovalCard, useApproval } from './Approval';
 import {
   ChatDock,
   ChatQueue,
@@ -51,14 +52,13 @@ import {
   useKeyboardSpace,
   useLate,
   useTheme,
+  wordsOf,
 } from './ui';
 
 export type ChangeSent = (
   update: (sent: SentMessage[]) => SentMessage[],
 ) => void;
 
-const wordsOf = (failure: unknown, otherwise: string) =>
-  failure instanceof Error ? failure.message : otherwise;
 const EMPTY_QUEUED: QueuedRemoteReply[] = [];
 
 const sessionDate = new Intl.DateTimeFormat(undefined, {
@@ -155,6 +155,7 @@ function SessionNavigation({
   detailsOpen,
   side,
   onBack,
+  onTerminal,
   onToggleDetails,
 }: {
   host: string;
@@ -164,9 +165,22 @@ function SessionNavigation({
   detailsOpen: boolean;
   side: number;
   onBack(): void;
+  onTerminal?(): void;
   onToggleDetails?(): void;
 }) {
   const { s, colors } = useTheme();
+  const terminal = onTerminal && (
+    <Rounded radius={8}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onTerminal}
+        android_ripple={{ color: colors.line }}
+        style={styles.back}
+      >
+        <Text style={[s.label, { color: colors.accent }]}>Terminal</Text>
+      </Pressable>
+    </Rounded>
+  );
   return (
     <View style={[styles.breadcrumb, { paddingHorizontal: side }]}>
       <Rounded radius={8} style={styles.backFrame}>
@@ -184,6 +198,7 @@ function SessionNavigation({
       {onToggleDetails ? (
         <>
           <Text accessibilityRole="header" numberOfLines={1} style={[s.strong, s.grow]}>{title}</Text>
+          {terminal}
           <Rounded radius={8}>
             <Pressable
               accessibilityRole="button"
@@ -201,13 +216,16 @@ function SessionNavigation({
           </Rounded>
         </>
       ) : (
-        <View style={[styles.location, s.grow]}>
-          <View style={[styles.hostChip, { backgroundColor: colors.tint }]}>
-            <Icon name={role === 'server' ? 'server' : 'laptop'} size={14} color={colors.accent} />
-            <Text numberOfLines={1} style={[s.small, styles.model, { color: colors.accent }]}>{host}</Text>
+        <>
+          <View style={[styles.location, s.grow]}>
+            <View style={[styles.hostChip, { backgroundColor: colors.tint }]}>
+              <Icon name={role === 'server' ? 'server' : 'laptop'} size={14} color={colors.accent} />
+              <Text numberOfLines={1} style={[s.small, styles.model, { color: colors.accent }]}>{host}</Text>
+            </View>
+            {!!folder && <Text numberOfLines={1} style={[s.meta, styles.folder]}>{folder}</Text>}
           </View>
-          {!!folder && <Text numberOfLines={1} style={[s.meta, styles.folder]}>{folder}</Text>}
-        </View>
+          {terminal}
+        </>
       )}
     </View>
   );
@@ -348,6 +366,7 @@ export function Session({
   confirmation,
   onQueueReply,
   onCancelReply,
+  onTerminal,
 }: {
   host: Device;
   task: Task | undefined;
@@ -375,6 +394,8 @@ export function Session({
   confirmation?: RemoteReplyConfirmation;
   onQueueReply?(message: PhoneReply): Promise<void>;
   onCancelReply?(reply: QueuedRemoteReply): Promise<void>;
+  /** Shows the agent's own screen. Missing where this phone may not look at it, or cannot show it. */
+  onTerminal?(): void;
 }) {
   const { s, colors } = useTheme();
   const keyboard = useKeyboardSpace();
@@ -433,9 +454,6 @@ export function Session({
   const [opening, setOpening] = useState<string>();
   const openingToken = useRef<string | undefined>(undefined);
   const stopPending = useRef<symbol | undefined>(undefined);
-  const approvalInFlight = useRef(false);
-  const [decision, setDecision] = useState<{ token: string; choice: ApprovalChoice;
-    state: 'sending' | 'confirmed' | 'failed'; error?: string }>();
   const lastSentDraft = useRef<ChatDraft | undefined>(undefined);
   const sendingIds = useRef(new Set<string>()).current;
   const stopHeld = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -459,16 +477,10 @@ export function Session({
     (!currentAnswer || currentAnswer.phase === 'failed')
       ? request
       : undefined;
-  const reviewable = currentSnapshot && canReply && onChat && task?.mine && task.state === 'waiting'
-    ? task.pending : undefined;
-  const review = useMemo(() => reviewable?.find(canReviewApproval), [reviewable]);
-  const currentDecision = review?.approval === decision?.token ? decision : undefined;
-  const approval = currentDecision?.state === 'confirmed' ? undefined : review;
-  const decidingApproval = decision?.state === 'sending';
-  const pendingDecision = currentDecision?.state === 'sending' ? currentDecision.choice : undefined;
+  const approval = useApproval(host, task, canReply && onChat ? act : undefined);
   // The agent waits for something this phone was not given: the answer is made on its computer.
   const handBack =
-    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer && !review;
+    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer && !approval.review;
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
@@ -625,19 +637,9 @@ export function Session({
     return result.finally(() => setActivityRevision(value => value + 1));
   }
 
-  function decideApproval(what: ApprovalChoice) {
-    const token = approval?.approval;
-    if (!approval || !token || approvalInFlight.current) return;
-    approvalInFlight.current = true;
-    setDecision({ token, choice: what, state: 'sending' });
+  function decideApproval(choice: ApprovalChoice) {
     setActionError('');
-    act({ what, token, request: approval.id }).then(
-      () => setDecision({ token, choice: what, state: 'confirmed' }),
-      failure => setDecision({ token, choice: what, state: 'failed',
-        error: wordsOf(failure, 'The host did not confirm the decision.') }),
-    ).finally(() => {
-      approvalInFlight.current = false;
-    });
+    approval.decide(choice);
   }
 
   function deliver(message: SentMessage) {
@@ -823,6 +825,7 @@ export function Session({
             detailsOpen={detailsOpen}
             side={side}
             onBack={onBack}
+            onTerminal={onTerminal}
             onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
           />
           {!fixedHeader && (task || !host.online) && (
@@ -898,7 +901,7 @@ export function Session({
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
-              {active && working && !pending && !approval && !unread && !loading && (
+              {active && working && !pending && !approval.request && !unread && !loading && (
                 <TurnProgress since={completed.current === promptKey ? undefined : turnPrompt?.at} />
               )}
               {onCancelReply && queuedReplies.length ? (
@@ -1003,32 +1006,15 @@ export function Session({
                       <Button title="Try again" link onPress={retry} />
                     </View>
                   )}
-                  {currentDecision?.state === 'confirmed' && (
+                  {approval.decision?.state === 'confirmed' && (
                     <Text style={s.secondary} accessibilityLiveRegion="polite">
-                      {approvalConfirmation(currentDecision.choice, host.name)}
+                      {approvalConfirmation(approval.decision.choice, host.name)}
                     </Text>
                   )}
-                  {approval && (
+                  {approval.request && (
                     <Appear on={opened.current} testID="chat-approval" style={card}>
-                      <View style={styles.approvalHost}>
-                        <Icon name={deviceIcon} size={15} color={colors.muted} />
-                        <Text style={[s.small, styles.model]}>{`On ${host.name}`}</Text>
-                      </View>
-                      <Text accessibilityRole="header" style={[s.h2, styles.questionTitle]}>
-                        {approvalTitle(approval)}
-                      </Text>
-                      {approval.folder && <Text selectable style={s.secondary}>{approval.folder}</Text>}
-                      <Text selectable style={[s.message, s.mono, styles.reviewText, { backgroundColor: colors.raised }]}>
-                        {approval.command ?? approval.files?.join('\n')}
-                      </Text>
-                      {approval.danger && <Text style={[s.secondary, { color: colors.danger }]}>{approval.danger}</Text>}
-                      <View style={styles.approvalActions}>
-                        <Button title={pendingDecision === 'allow-once' ? 'Allowing…' : 'Allow once'} primary
-                          disabled={decidingApproval} onPress={() => decideApproval('allow-once')} />
-                        <Button title={pendingDecision === 'refuse-approval' ? 'Refusing…' : 'Refuse'} danger
-                          disabled={decidingApproval} onPress={() => decideApproval('refuse-approval')} />
-                      </View>
-                      <ErrorMessage message={currentDecision?.error ?? ''} />
+                      <ApprovalCard host={host} request={approval.request} decision={approval.decision}
+                        busy={approval.busy} onDecide={decideApproval} />
                     </Appear>
                   )}
                   {handBack && (
@@ -1249,9 +1235,6 @@ const styles = StyleSheet.create({
   },
   questionTitle: { fontSize: 16, letterSpacing: -0.4 },
   choices: { gap: 12 },
-  approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  approvalHost: { flexDirection: 'row', gap: 6, alignItems: 'center' },
-  reviewText: { padding: 10, borderRadius: 7 },
   choice: {
     flexDirection: 'row',
     justifyContent: 'space-between',

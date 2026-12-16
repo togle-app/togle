@@ -2652,6 +2652,7 @@ if (process.argv.includes('--togle-hook')) {
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
         reviewFolder: (folder, checkAccess, runner) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess, runner),
         terminal: (key, folder, size) => hubForReach.acquireRemoteTerminal(key, folder, size),
+        watchTerminal: (key, folder, size) => hubForReach.watchTerminal(key, folder, size),
         answer: (key, request, decision) => hubForReach.answer(key, request, decision),
         decideApproval: (key, request, decision, matches) => hubForReach.decideApproval(key, request, decision, matches),
         workIdentity: key => hubForReach.workIdentity(key),

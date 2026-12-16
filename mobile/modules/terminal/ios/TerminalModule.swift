@@ -45,6 +45,12 @@ public final class TerminalModule: Module {
       AsyncFunction("write") { (view: TerminalHost, text: String) -> Void in
         view.terminal?.write(text)
       }.runOnQueue(.main)
+      AsyncFunction("show") { (view: TerminalHost, screen: String, compressed: Bool) -> Void in
+        guard let words = compressed ? TerminalScreen.unpack(screen) : screen else {
+          throw Exception(name: "ERR_TERMINAL_SCREEN", description: "This is not a terminal screen.")
+        }
+        view.terminal?.show(words)
+      }.runOnQueue(.main)
       AsyncFunction("type") { (view: TerminalHost, text: String) -> Void in
         view.terminal?.enter(text)
       }.runOnQueue(.main)

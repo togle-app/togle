@@ -2,6 +2,8 @@ import type { GeniBadge, GeniQuery, GeniResponse } from '../../src/shared/geni';
 import type { PhoneQuery, PhoneReport, PhoneSessionReport } from './phone-report';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import type { TasksReadyTiming } from '../../src/shared/task-readiness';
+import type { TerminalSize } from '../../src/shared/remote-terminal';
+import type { TerminalViewer } from '../device-core/terminal-watch';
 import type { PhoneAccessLevel, QueuedRemoteReply, RemoteReplyConfirmation, RemoteReplyResult, RemoteRequest, RemoteTask } from '../../src/shared/reach';
 
 export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/shared/reach';
@@ -16,6 +18,8 @@ export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn'> & {
   line: string;
   mine: boolean;
   canRead?: boolean;
+  /** This phone may look at the agent's own screen. */
+  remoteTerminal?: boolean;
   handoff?: { kind: 'saved'; token: string };
   canSend?: boolean;
   canStop?: boolean;
@@ -93,6 +97,8 @@ export type PhoneClient = {
   loadMoreSessions?(device: string): Promise<void>;
   readPicture?(device: string, task: string, picture: string, signal?: AbortSignal, maxBytes?: number): Promise<string | null>;
   followChat?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
+  /** Shows an agent's screen until the returned function is called. A screen that is closed on the computer opens in `size`. */
+  watchTerminal?(device: string, task: string, size: TerminalSize, viewer: TerminalViewer): (() => void) | undefined;
   canQueueReply?(device: string, task: string): boolean;
   queueReply?(device: string, task: string, message: PhoneReply): Promise<void>;
   cancelQueuedReply?(device: string, id: string): Promise<void>;

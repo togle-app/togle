@@ -93,9 +93,22 @@ func checkPlaces(symbols: CTFont?) {
   }
 }
 
+/// A whole screen leaves nothing of the one before it, nor of the colours that its program set.
+func checkShow(symbols: CTFont?) {
+  let old = "\u{1B}]10;#00ff00\u{7}\u{1B}]11;#ff0000\u{7}\u{1B}]12;#0000ff\u{7}" + String(repeating: "old\r\n", count: 9)
+  let screen = terminal(old + "\u{1B}[?1049h\u{1B}[41mold", cols: 20, rows: 2, symbols: symbols)
+  screen.show("new\r\nscreen")
+  screen.read()
+  if screen.totalRows != screen.rows { fail("a new screen keeps the old history") }
+  if pixels(of: screen) != pixels("new\r\nscreen", symbols: symbols) { fail("a new screen shows something of the old one") }
+}
+
+func pixels(_ text: String, from col: Int = 0, symbols: CTFont?) -> [UInt8] {
+  pixels(of: terminal(text, cols: 20, rows: 2, symbols: symbols), from: col)
+}
+
 /// The pixels of a small terminal, from a column on.
-func pixels(_ text: String, from col: Int, symbols: CTFont?) -> [UInt8] {
-  let screen = terminal(text, cols: 20, rows: 2, symbols: symbols)
+func pixels(of screen: TerminalScreen, from col: Int = 0) -> [UInt8] {
   let context = picture(of: screen)
   let left = Int((CGFloat(col) * screen.cell.width * scale).rounded(.up))
   let bytes = UnsafeRawBufferPointer(start: context.data, count: context.bytesPerRow * context.height)
@@ -113,6 +126,11 @@ guard arguments.count == 4 else { fail("draw <folder of recordings> <symbol font
 let icons = symbols(at: arguments[2])
 if icons == nil { fail("no symbol font") }
 checkPlaces(symbols: icons)
+checkShow(symbols: icons)
+// What Node's deflateRawSync makes of a short screen, as a computer sends one.
+let packed = "k442zC1KTUyptJOONshVeDRnssKzae1P105X0B0FRIcAAA=="
+if TerminalScreen.unpack(packed) != "\u{1B}[1mready>\u{1B}[0m ✓ 文字 " + String(repeating: "-", count: 300) { fail("a compressed screen") }
+if TerminalScreen.unpack("bm90IGEgc2NyZWVu") != nil { fail("what is no screen is taken for one") }
 for name in try FileManager.default.contentsOfDirectory(atPath: arguments[1]).sorted() where name.hasSuffix(".json") {
   let data = try Data(contentsOf: URL(fileURLWithPath: arguments[1] + "/" + name))
   guard let recording = try JSONSerialization.jsonObject(with: data) as? [String: Any],

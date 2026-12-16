@@ -25,6 +25,8 @@ import { handoffKey, RECOVERY_WAITING, RECOVERY_WINDOW_MS, recoveryScope, Recove
 import { chatReadOptions } from '../../src/shared/chat-cursor-token'
 import { DeviceSessions, isSessionNote } from '../../src/shared/device-sessions'
 import { ChatFollower } from '../../src/shared/chat-follow'
+import type { TerminalSize } from '../../src/shared/remote-terminal'
+import { TerminalWatch, type TerminalReach, type TerminalViewer } from './terminal-watch'
 import { phoneQueueToken } from '../../src/shared/phone-queue-token'
 import { decodePhoneReport, fillRecentReport, isPhoneReport, recentChatCursor, recentChatPage, type ChatCursor, type ChatFollowEvent,
   type PhoneDelivery, type PhoneQuery, type PhoneReport, type PhoneSessionReport } from '../../src/shared/phone-report'
@@ -131,6 +133,8 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     device => !this.stopped && this.standing === 'member' && this.link?.state === 'member' &&
       this.link.welcome?.connection === 'on' && this.online.has(device) && !!this.deviceSessions?.channel(device) &&
       this.book?.trusted(device, this.now)?.role === 'computer', () => this.now, () => this.emit('changed'))
+  private readonly terminalWatch = new TerminalWatch((device, note) => this.send(device, note, TASK_REPORT_WAIT_MS), () => this.now,
+    () => randomBytes(16).toString('base64url'))
   private readonly sessionPages = new SessionPages()
   private sharing?: ReturnType<typeof setTimeout>
   private invitation?: { room: string; account: string; joining?: Joining; link?: CourierLink; timer?: ReturnType<typeof setTimeout> }
@@ -232,6 +236,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     this.pairingApproval.cancel()
     this.receiptResumePeers.clear()
     this.stopped = true
+    this.terminalWatch.close()
     this.deviceSessions?.disconnect()
     this.chatFollower.close()
     const savedReplies = this.outbox.stop()
@@ -821,11 +826,27 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     if (this.chatFollower.open({ token, device, task, pictures: true, allowed, decode, update }, recent)) return () => this.chatFollower.close(token)
   }
 
-  private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
+  /** Shows an agent's screen on a page of this phone. It can only be looked at. */
+  watchTerminal(device: string, task: string, size: TerminalSize, viewer: TerminalViewer): () => void {
+    return this.terminalWatch.open({ device, task, size, viewer, reach: () => this.terminalReach(device, task) })
+  }
+
+  private terminalReach(device: string, task: string): TerminalReach {
+    if (this.stopped || this.standing !== 'member') return 'gone'
+    if (!this.hasCurrentReport(device)) return 'waiting'
+    const snapshot = this.remote.get(device)
+    return snapshot && this.sessionPages.view(snapshot).tasks.some(item => item.key === task && item.remoteTerminal) ? 'ready' : 'gone'
+  }
+
+  /** The device is connected, and its task list is the one of this connection. */
+  private hasCurrentReport(device: string): boolean {
     const role = this.book?.trusted(device, this.now)?.role
-    if (this.standing !== 'member' || this.link?.state !== 'member' ||
-      this.link.welcome?.connection !== 'on' || (role !== 'computer' && role !== 'server') || !this.online.has(device) ||
-      !this.receivedReports.has(device) || this.taskRecoveries.has(device)) return false
+    return this.standing === 'member' && this.link?.state === 'member' && this.link.welcome?.connection === 'on' &&
+      (role === 'computer' || role === 'server') && this.online.has(device) && this.receivedReports.has(device) && !this.taskRecoveries.has(device)
+  }
+
+  private canReadPhoneReport(device: string, query: PhoneQuery): boolean {
+    if (!this.hasCurrentReport(device)) return false
     const snapshot = this.remote.get(device)
     if (!snapshot?.phoneReports) return false
     if (query.kind === 'usage') return true
@@ -848,6 +869,7 @@ export class Reach extends EventEmitter<{ changed: [] }> {
 
   private checkPhoneRequests(): void {
     this.chatFollower.check()
+    this.terminalWatch.check()
     for (const [n, read] of this.phoneReads) {
       if (!this.canReadPhoneReport(read.device, read.query)) this.finishPhoneRead(n)
     }
@@ -1372,6 +1394,10 @@ export class Reach extends EventEmitter<{ changed: [] }> {
       case 'chat-update':
       case 'chat-ended':
         this.chatFollower.receive(pass.device, note)
+        return
+      case 'terminal-response':
+      case 'terminal-output':
+        this.terminalWatch.receive(pass.device, note)
         return
       case 'geni-state':
       case 'geni-data':

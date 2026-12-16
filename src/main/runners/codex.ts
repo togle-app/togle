@@ -283,6 +283,11 @@ class CodexTask extends TaskBase implements ScreenSide {
     this.server.context.look()
   }
 
+  /** The thread runs on Codex's own server, and any number of screens can show it. */
+  async free(): Promise<boolean> {
+    return true
+  }
+
   async hide(): Promise<void> {
     const task = this.screenTask
     if (!task) return

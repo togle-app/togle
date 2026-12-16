@@ -4,7 +4,9 @@ import UIKit
 ///
 /// It scrolls like any list on an iPhone: its height is the history and the grid together, and only the rows that show
 /// are drawn. Opening the keyboard makes it shorter and leaves the grid as it is, so the program need not draw anew.
-final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEditMenuInteractionDelegate {
+final class TerminalView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIKeyInput,
+  UIEditMenuInteractionDelegate
+{
   var onInput: ((Data) -> Void)?
   var onGrid: ((_ cols: Int, _ rows: Int) -> Void)?
   var onTextSize: ((_ step: Int) -> Void)?
@@ -82,9 +84,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(pressed)))
     addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
+    gripPan.delegate = self
     addGestureRecognizer(gripPan)
-    // A finger on a selection's handle moves the handle, not the page.
-    panGestureRecognizer.require(toFail: gripPan)
   }
 
   @available(*, unavailable)
@@ -104,6 +105,14 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     terminal.write(text)
     cursorOn = true
     setNeedsLayout()
+  }
+
+  /// A whole screen in place of what is here.
+  func show(_ screen: String) {
+    if selecting { clearSelection() }
+    terminal.show(screen)
+    cursorOn = true
+    goToEnd()
   }
 
   override func layoutSubviews() {
@@ -318,6 +327,11 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEdit
     let toEnd = hypot(touch.x - end.x, touch.y - end.y)
     grip = toEnd <= toStart ? .end : .start
     return min(toStart, toEnd) < 30
+  }
+
+  /// A finger on a selection's handle moves the handle. Neither this page nor one around it moves then.
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+    recognizer === gripPan && other is UIPanGestureRecognizer
   }
 
   @objc private func gripMoved(_ pan: UIPanGestureRecognizer) {

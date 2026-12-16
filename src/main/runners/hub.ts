@@ -1157,6 +1157,37 @@ export class RunnerHub {
     }
   }
 
+  /**
+   * A task's screen for someone who only looks at it. Nothing can be typed through it, and nothing is held: the person at this
+   * computer keeps the keyboard, the size and what waits to be sent. A closed screen opens out of sight, in `size`, when that
+   * takes it from nobody.
+   */
+  async watchTerminal(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal> {
+    const owned = this.mine(key)
+    const { handle } = owned
+    const { screen } = handle
+    const same = () => !this.disposed && this.owned.get(key) === owned && handle.folder === folder
+    if (screen && !handle.terminal && same() && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup) && await screen.free?.())
+      await screen.show(() => { if (!same()) throw new Error('This terminal is unavailable.') }, size)
+    const terminal = handle.terminal
+    if (!terminal || !same()) throw new Error('This terminal is closed on the computer.')
+    const stream = this.terminalReaders.get(terminal) ?? randomBytes(16).toString('base64url')
+    this.terminalReaders.set(terminal, stream)
+    const refuse = () => { throw new Error('This terminal can only be watched.') }
+    return {
+      watching: true,
+      stream,
+      active: () => same() && handle.terminal === terminal,
+      read: () => terminal.read(),
+      ...(terminal.snapshot ? { snapshot: () => terminal.snapshot!() } : {}),
+      ...(terminal.onOutput ? { onOutput: (listener: () => void) => terminal.onOutput!(listener) } : {}),
+      ...(terminal.size ? { size: () => terminal.size!() } : {}),
+      write: refuse,
+      resize: refuse,
+      close() {}
+    }
+  }
+
   /** Types the words the task was given into its terminal, without Enter. */
   typeWords(key: string): void {
     const owned = this.mine(key)

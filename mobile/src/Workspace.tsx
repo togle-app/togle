@@ -14,8 +14,10 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { TerminalSize } from '../../src/shared/remote-terminal';
 import { deviceStore, tokenFor, type Plan } from './account';
 import { canUsePhoneChat } from '../device-core/task-summaries';
+import type { TerminalViewer } from '../device-core/terminal-watch';
 import { Agents } from './Agents';
 import { EMPTY_DRAFT, QueuedReplies, type ChatDraft, type ChangeDraft } from './ChatDock';
 import type { Answer } from './ChatThread';
@@ -33,6 +35,7 @@ import {
 import { Icon } from './icons';
 import { GeniTab } from './geni/GeniTab';
 import { GeniMark, type Status } from './geni/Common';
+import { LiveTerminal } from './LiveTerminal';
 import { PairingScanner } from './PairingScanner';
 import { refreshWhileVisible } from './refresh';
 import { shareReads } from './report-reads';
@@ -45,6 +48,7 @@ import {
 } from './ReportUsage';
 import type { SentMessage } from './sent';
 import { Session, type ChangeSent } from './Session';
+import { canShowTerminals } from './terminal';
 import { Todo, type TodoActions, type WaitingQuestion } from './Todo';
 import {
   Block,
@@ -145,6 +149,8 @@ export function Workspace({
   const [selected, setSelected] = useState<Selection>();
   // The session that was just closed: it stays drawn while it moves off the screen.
   const [closing, setClosing] = useState<Selection>();
+  // The session whose terminal covers the app.
+  const [terminal, setTerminal] = useState<string>();
   const [answers, setAnswers] = useState<Record<string, Answer[]>>({});
   const [drafts, setDrafts] = useState<Record<string, ChatDraft>>({});
   const [sent, setSent] = useState<Record<string, SentMessage[]>>({});
@@ -195,6 +201,7 @@ export function Workspace({
   const grant = key ? grants.get(key) : undefined;
   const sessionAnswers = (key && answers[key]) || EMPTY_ANSWERS;
   const activeSession = tab === 'Agents' && !!selected && !!host;
+  const showsTerminal = activeSession && terminal === key;
   const canReply = connected && !!host?.canAct;
   // A page joins the read its press started. Overlapping reads depend on the host's report queue support.
   const loadReport = useMemo<LoadReport>(
@@ -325,14 +332,15 @@ export function Workspace({
   }, [connected, userId, retry]);
 
   useEffect(() => {
-    if (!activeSession) return;
+    // Over a terminal, Back closes the terminal.
+    if (!activeSession || showsTerminal) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       setClosing(selected);
       setSelected(undefined);
       return true;
     });
     return () => listener.remove();
-  }, [activeSession, selected]);
+  }, [activeSession, showsTerminal, selected]);
 
   // Back to the list at the press; the page keeps its place on the screen for the moment it takes to move away.
   function closeSession() {
@@ -503,6 +511,7 @@ export function Workspace({
   const openSession = useCallback((device: Device, next: Task) => {
     peek(device, next);
     Keyboard.dismiss();
+    setTerminal(undefined);
     setClosing(undefined);
     setSelected({
       host: device.device,
@@ -521,6 +530,10 @@ export function Workspace({
     const result = await pictureClient.readPicture(selected.host, selected.task, picture, signal, maxBytes);
     return current() ? result : null;
   }, [pictureClient, selected, key, grants, grant]);
+  const watchTerminal = useCallback((size: TerminalSize, viewer: TerminalViewer) =>
+    selected && chatClient?.watchTerminal?.(selected.host, selected.task, size, viewer), [chatClient, selected]);
+  const covered = showsTerminal
+    ? { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' } as const : undefined;
   const canQueue = useMemo(() => phone?.standing === 'member' && !accessBlocked &&
     !!selected && !!grant && !!chatClient?.queueReply && chatClient.canQueueReply?.(selected.host, selected.task) === true,
   [phone, accessBlocked, selected, grant, chatClient]);
@@ -693,8 +706,10 @@ export function Workspace({
 
   return (
     <View style={s.fill}>
-      {tab === 'Ask Geni' ? <View style={{height: insets.top, backgroundColor: colors.surface}} /> : header}
-      <View style={s.grow}>
+      <View {...covered}>
+        {tab === 'Ask Geni' ? <View style={{height: insets.top, backgroundColor: colors.surface}} /> : header}
+      </View>
+      <View style={s.grow} {...covered}>
         <Pane
           active={tab === 'Agents' && !activeSession}
           shift={activeSession ? -PAGE_SHIFT : 0}
@@ -765,11 +780,16 @@ export function Workspace({
               confirmation={replyConfirmations?.find(entry => entry.device === drawn.host && entry.task === drawn.task)}
               onQueueReply={canQueue ? queueReply : undefined}
               onCancelReply={cancelQueuedReply}
+              onTerminal={task?.remoteTerminal && canShowTerminals() ? () => {
+                Keyboard.dismiss();
+                setTerminal(key);
+              } : undefined}
             />
           </Pane>
         )}
       </View>
       <View
+        {...covered}
         style={[
           styles.tabBar,
           {
@@ -835,6 +855,17 @@ export function Workspace({
           ))}
         </View>
       </View>
+      {showsTerminal && (
+        <LiveTerminal
+          key={key}
+          host={host}
+          task={task}
+          agent={selected.agent}
+          watch={watchTerminal}
+          onDecide={canReply ? chat : undefined}
+          onClose={() => setTerminal(undefined)}
+        />
+      )}
     </View>
   );
 }

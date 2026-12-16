@@ -379,6 +379,7 @@ async function serve(shutdown: AbortController): Promise<void> {
         workIdentity: key => running().hub.workIdentity(key),
         setYolo: (key, enabled, version, allowed, lease) => running().hub.setYolo(key, enabled, version, allowed, lease),
         terminal: (key, folder, size) => work(() => hostHub.acquireRemoteTerminal(key, folder, size)),
+        watchTerminal: (key, folder, size) => work(() => hostHub.watchTerminal(key, folder, size)),
         replyChoice: (key, id, choice) => running().hub.replyChoice(key, id, choice),
         stop: key => work(() => hostHub.stop(key)),
         endCommands: key => work(() => hostHub.endCommands(key)),

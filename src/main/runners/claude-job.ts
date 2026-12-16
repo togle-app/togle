@@ -213,6 +213,8 @@ export interface JobContext {
   over(job: ClaudeJob): void
   /** Validates the saved session and prepares its existing approval callback before opening a stopped worker. */
   beforeAttach(job: ClaudeJob, checkAccess?: () => void): Promise<boolean | undefined>
+  /** Whether a terminal of the person's own has the session open. */
+  attachedElsewhere(job: string): Promise<boolean>
 }
 
 /** How long a task started with words is shown as working before the list can say it is not: the program takes a moment to begin. */
@@ -538,6 +540,11 @@ export class ClaudeJob extends TaskBase implements HookTarget, ScreenSide {
     if (!this.opening) this.opening = this.openScreen(checkAccess, size).finally(() => { this.opening = null })
     await this.opening
     checkAccess?.()
+  }
+
+  /** A session at rest has no program, and opening it would start one. An open one has a single screen, which opening it takes. */
+  async free(): Promise<boolean> {
+    return !this.over && this.pid !== null && !await this.context.attachedElsewhere(this.job)
   }
 
   private async openScreen(checkAccess?: () => void, size?: TerminalSize): Promise<void> {

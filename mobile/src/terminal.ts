@@ -11,6 +11,9 @@ type TerminalModule = {
 
 const terminal = requireOptionalNativeModule<TerminalModule>('TogleTerminal');
 
+/** Whether this phone can show a terminal. Ask only when there is one to show, because asking loads the engine. */
+export const canShowTerminals = () => terminal?.available === true;
+
 // Asked in this order, a build without recordings starts without loading the engine.
 export const recordedTerminals =
   terminal && terminal.recordings.length > 0 && terminal.available

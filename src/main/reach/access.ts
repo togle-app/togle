@@ -9,6 +9,7 @@
 //   reply      messages and reviewable phone approvals    it may control, and holds Chat
 //   terminal   the agent's own screen, Allow once, YOLO,   it may control, and holds Terminal. Computers only
 //              new tasks, folders and groups
+//   watch      the agent's own screen, without typing      a phone that may reply, while it is connected
 //   usage      the agents' usage and limits                the managing computer, desktop viewers on phones,
 //                                                          and phones with a Usage grant on servers
 //
@@ -41,7 +42,7 @@ export type DeviceAccessKind = typeof DEVICE_ACCESS_KINDS[number]
 /** What this install is: its kind, and which agents' side it has. */
 export interface AccessOptions {
   kind: DeviceKind
-  tasks?: { phone?: unknown; phoneMessage?: unknown; status?: unknown; terminal?: unknown }
+  tasks?: { phone?: unknown; phoneMessage?: unknown; status?: unknown; terminal?: unknown; watchTerminal?: unknown }
 }
 
 /** What the rules read of the host. Reach answers each from its state at that moment. */
@@ -209,6 +210,11 @@ export class HostAccess {
   mayApproveFromPhone(pass: Pass): boolean {
     return pass.role === 'phone' && this.host.standing === 'member' && this.host.connection === 'on' &&
       !this.host.legacyBinding && !this.host.accountPaused && this.mayRead(pass) && this.mayReply(pass)
+  }
+
+  /** A phone that may tell an agent what to do may also look at its screen. It can't type there. */
+  mayWatchTerminal(pass: Pass): boolean {
+    return !!this.options.tasks?.watchTerminal && this.mayApproveFromPhone(pass)
   }
 
   /** Its controls are a phone's (no Refuse, no End commands): it is a phone, or holds Control through one without Terminal of its own. */

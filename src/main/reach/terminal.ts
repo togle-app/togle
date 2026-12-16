@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
-import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_SCREEN_BYTES, TERMINAL_SCREEN_CHUNK, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor } from '@shared/remote-terminal'
+import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_SCREEN_BYTES, TERMINAL_SCREEN_CHUNK, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor, type TerminalSize } from '@shared/remote-terminal'
 import { safeCut, TerminalModes } from '../runners/terminal-modes'
 import type { TerminalSnapshot } from '../runners/types'
 import { CourierError } from './link'
@@ -13,11 +13,14 @@ const TERMINAL_BACKLOG_LIMIT = 4 * TERMINAL_CHUNK
 
 export interface HostedTerminal {
   firstReader?: boolean
+  /** Someone only looks at it. They get the screen as it is, not what led to it, and each whole screen says how big it is. */
+  watching?: true
   stream?: string
   active(): boolean
   read(): { text: string; end: number; start?: number }
   snapshot?(): Promise<TerminalSnapshot | undefined>
   onOutput?(listener: () => void): () => void
+  size?(): TerminalSize
   write(text: string): void
   resize(cols: number, rows: number): void
   close(): void
@@ -52,6 +55,8 @@ type Lease = {
   outputReceipts: boolean
   screenCompression: boolean
   output?: Output
+  /** The size that a watcher was last told. */
+  size?: TerminalSize
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -66,6 +71,32 @@ function recentTerminalData(text: string): string {
   const modes = new TerminalModes()
   modes.feed(text.slice(0, cut))
   return modes.restore() + text.slice(cut)
+}
+
+/** The phones that look at a terminal here, one terminal each. */
+export class TerminalWatchers {
+  private readonly watchers = new Map<string, TerminalHost>()
+
+  of(device: string): TerminalHost | undefined {
+    return this.watchers.get(device)
+  }
+
+  /** The phone looks at something else now, even when its last terminal was still opening. */
+  start(device: string): TerminalHost {
+    this.watchers.get(device)?.close()
+    const watcher = new TerminalHost()
+    this.watchers.set(device, watcher)
+    return watcher
+  }
+
+  check(): void {
+    for (const watcher of this.watchers.values()) watcher.check()
+  }
+
+  close(): void {
+    for (const watcher of this.watchers.values()) watcher.close()
+    this.watchers.clear()
+  }
 }
 
 export function expandTerminalFrame(frame: RemoteTerminalFrame): RemoteTerminalFrame | undefined {
@@ -106,7 +137,7 @@ export class TerminalHost {
       const stream = access.terminal.stream
       const from = cursor && cursor.stream === stream ? cursor.from : undefined
       const returning = from !== undefined || access.terminal.firstReader === false
-      const frame = await this.resumeFrame(lease, from, returning ? TERMINAL_CHUNK : undefined)
+      const frame = await this.resumeFrame(lease, from, access.terminal.watching && from === undefined ? 0 : returning ? TERMINAL_CHUNK : undefined)
       this.leaseOf(device, lease.id)
       return {
         ...frame, read: true, pipelined: true,
@@ -163,6 +194,8 @@ export class TerminalHost {
       // A keep can repair missing output or a lost receipt. Let a viewer with queued writes finish applying them.
       if (!queued && from === receipts.applied && oldest &&
           (output.awaitingKeep || performance.now() - oldest.sentAt >= TERMINAL_OUTPUT_BACKOFF_MS)) {
+        // What was lost may have told a watcher the size. It gets the whole screen again.
+        lease.size = undefined
         output.from = from
         output.awaitingKeep = false
         for (const pending of receipts.pending.splice(0)) pending.settle()
@@ -215,7 +248,10 @@ export class TerminalHost {
     const from = output.from
     let frame: RemoteTerminalFrame
     try {
-      const prepared = this.resumeFrame(lease, from, receipts ? TERMINAL_BACKLOG_LIMIT : undefined)
+      const size = lease.access?.terminal.watching && lease.access.terminal.size?.()
+      // What was printed for another size does not fit on the watcher's screen. It starts again from the screen as it is now.
+      const resized = size && (size.cols !== lease.size?.cols || size.rows !== lease.size.rows)
+      const prepared = resized ? this.resumeFrame(lease, undefined, 0) : this.resumeFrame(lease, from, receipts ? TERMINAL_BACKLOG_LIMIT : undefined)
       frame = prepared instanceof Promise ? await prepared : prepared
     } catch {
       output.sending = false
@@ -241,6 +277,7 @@ export class TerminalHost {
       }
     } catch (error) {
       if (this.held !== lease || lease.output !== output) return
+      if (frame.size) lease.size = undefined
       if (!receipts || receipts.pending.at(-1)?.next === frame.next) {
         if (error instanceof CourierError && error.fromRelay && error.code === 'too-many') {
           // The relay rejected the frame before forwarding it. Retry from the same offset after its rate window resets.
@@ -370,7 +407,7 @@ export class TerminalHost {
     return terminal.snapshot().then(snapshot => {
       this.leaseOf(lease.device, lease.id)
       if (snapshot && snapshot.end >= printed.end) {
-        const screen = { lease: lease.id, next: snapshot.end, end: snapshot.end, reset: true } as const
+        const screen = { lease: lease.id, next: snapshot.end, end: snapshot.end, reset: true, ...this.told(lease, snapshot.size) } as const
         if (snapshot.text.length <= TERMINAL_CHUNK) return { ...screen, data: snapshot.text }
         if (lease.screenCompression && Buffer.byteLength(snapshot.text) <= TERMINAL_SCREEN_BYTES) {
           const data = deflateRawSync(snapshot.text, { level: 3 }).toString('base64')
@@ -381,12 +418,19 @@ export class TerminalHost {
     })
   }
 
+  /** Someone who only looks is told the size with each whole screen. What follows is printed for that size. */
+  private told(lease: Lease, size = lease.access!.terminal.size?.()): { size?: TerminalSize } {
+    if (!lease.access!.terminal.watching || !size) return {}
+    lease.size = size
+    return { size }
+  }
+
   private frame(lease: Lease, from: number | undefined, backlogLimit?: number, printed = lease.access!.terminal.read()): RemoteTerminalFrame {
     const { text, end, start = Math.max(0, end - text.length) } = printed
     const reset = from === undefined || from < start || from > end
     const at = reset ? start : from
     if (backlogLimit !== undefined && end - at > backlogLimit) {
-      return { lease: lease.id, data: recentTerminalData(text), next: end, end, reset: true }
+      return { lease: lease.id, data: recentTerminalData(text), next: end, end, reset: true, ...this.told(lease) }
     }
     const prefix = Math.max(0, text.length - (end - start))
     const offset = prefix + at - start
@@ -395,7 +439,7 @@ export class TerminalHost {
     if (at + count < end && last >= 0xd800 && last <= 0xdbff) count--
     return {
       lease: lease.id, next: at + count, end, data: (reset ? text.slice(0, prefix) : '') + text.slice(offset, offset + count),
-      ...(reset ? { reset: true } : {}),
+      ...(reset ? { reset: true, ...this.told(lease) } : {}),
       ...(from === undefined && lease.access?.terminal.firstReader ? { reply: true } : {})
     }
   }

@@ -442,6 +442,10 @@ export function Rounded({
   );
 }
 
+/** What a failure says, or other words when it says nothing. */
+export const wordsOf = (failure: unknown, otherwise: string) =>
+  failure instanceof Error ? failure.message : otherwise;
+
 export function ErrorMessage({ message }: { message: string }) {
   const { s } = useTheme();
   return message ? (

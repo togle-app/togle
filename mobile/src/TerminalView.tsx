@@ -20,6 +20,8 @@ export type TerminalKey =
 export type TerminalHandle = {
   /** What the program printed. */
   write(text: string): Promise<void>;
+  /** A whole screen in place of what is there. A compressed one is base64 of a raw deflate stream. */
+  show(screen: string, compressed: boolean): Promise<void>;
   /** Text as if it came from the keyboard. */
   type(text: string): Promise<void>;
   /** A named key, or one character for a chord such as Ctrl+C. */
@@ -58,6 +60,6 @@ type TerminalViewProps = {
   onUnsafePaste(): void;
 };
 
-/** The terminal itself, drawn by modules/terminal. Only for phones where `recordedTerminals` says there is one. */
+/** The terminal itself, drawn by modules/terminal. Only for phones where src/terminal.ts says there is one. */
 export const TerminalView: React.ComponentType<TerminalViewProps> =
   requireNativeView('TogleTerminal');

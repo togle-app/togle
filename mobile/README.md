@@ -31,6 +31,8 @@ Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongsi
 
 Pass `-PtogleDevelopmentSuffix=.terminal` to build **Togle Terminal**, which installs alongside the others. **Terminal** at the top of any development build opens recorded terminals and needs no account. [modules/terminal](modules/terminal/README.md) describes the view. The first Android build fetches its engine, 7 MB.
 
+In a session from a computer that lets this phone control it, **Terminal** in the top bar shows the agent's own screen, live. The phone only looks at it. [Device connection](../docs/reach.md) says who may, and what such a phone sees.
+
 For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run an installed Togle beta on the computer, choose the isolated task folder in Settings → Devices, and turn on remote actions there. A run from source shares no folder, so it cannot show conversations, the chat composer or task controls on the phone.
 
 ## Build iOS

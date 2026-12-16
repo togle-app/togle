@@ -25,6 +25,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -33,6 +34,7 @@ import android.widget.Magnifier
 import android.widget.OverScroller
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
@@ -294,6 +296,13 @@ internal class TerminalView(context: Context) : View(context) {
     GhosttyVt.nativeWrite(handle, data)
     holdBlinkSolid()
     scheduleFrame()
+  }
+
+  /** A whole screen in place of what is here. */
+  fun show(screen: ByteArray) {
+    if (selectionMode || actionMode != null) clearSelection()
+    write(AFRESH + screen)
+    jumpToEnd()
   }
 
   fun destroy() {
@@ -991,8 +1000,34 @@ internal class TerminalView(context: Context) : View(context) {
 
   // ── Touch and keys ──
 
+  // A drag to the side belongs to the page, which slides a terminal that is wider than the phone. The rest stays here.
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private var pressX = 0f
+  private var pressY = 0f
+  private var undecided = false
+
+  private fun shareTouch(event: MotionEvent) {
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        pressX = event.x
+        pressY = event.y
+        undecided = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+      }
+      MotionEvent.ACTION_POINTER_DOWN -> undecided = false
+      MotionEvent.ACTION_MOVE -> {
+        val across = abs(event.x - pressX)
+        val along = abs(event.y - pressY)
+        if (!undecided || max(across, along) <= touchSlop) return
+        undecided = false
+        if (across > along && draggingHandle == HANDLE_NONE) parent?.requestDisallowInterceptTouchEvent(false)
+      }
+    }
+  }
+
   override fun onTouchEvent(event: MotionEvent): Boolean {
     if (event.actionMasked == MotionEvent.ACTION_DOWN) scroller.abortAnimation()
+    shareTouch(event)
     scaleDetector.onTouchEvent(event)
     if (scaleDetector.isInProgress) {
       if (draggingHandle != HANDLE_NONE) {
@@ -1125,6 +1160,10 @@ internal class TerminalView(context: Context) : View(context) {
     // The engine counts its history in bytes, although its header says lines. This is over 5,000 lines of 200 columns.
     private const val HISTORY_BYTES = 10_000_000L
     private const val BLINK_INTERVAL_MS = 600L
+
+    // A full reset, then the view's own colours for text, background and cursor. A reset alone keeps those a program set.
+    private val AFRESH = "\u001bc\u001b]110\u0007\u001b]111\u0007\u001b]112\u0007".toByteArray()
+
     private const val PINCH_STEP = 1.2f
     private const val FAINT_ALPHA = 160
     private const val SYMBOLS_FONT = "SymbolsNerdFontMono-Regular.ttf"

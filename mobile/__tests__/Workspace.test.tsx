@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import { AppState, ScrollView, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { CameraView } from 'expo-camera';
 import { Workspace } from '../src/Workspace';
@@ -16,6 +16,16 @@ jest.mock('../src/config.generated', () => ({
   config: { relay: 'ws://test.invalid/v1' },
 }));
 jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
+let mockShowsTerminals = true;
+jest.mock('../src/terminal', () => ({ canShowTerminals: () => mockShowsTerminals }));
+jest.mock('../src/TerminalView', () => {
+  const { forwardRef, useImperativeHandle } = require('react');
+  const { View: Native } = require('react-native');
+  return { TerminalView: forwardRef((props: object, ref: unknown) => {
+    useImperativeHandle(ref, () => ({}));
+    return <Native {...props} testID="terminal" />;
+  }) };
+});
 
 const state: PhoneState = {
   standing: 'member',
@@ -858,6 +868,69 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
     expect(shows('Connect this phone')).toBe(false);
     expect(shows('Work laptop')).toBe(true);
   } finally {
+    await Renderer.act(() => tree.unmount());
+  }
+});
+
+test('a session whose screen this phone may see has a Terminal button, which shows it over the app', async () => {
+  const stop = jest.fn();
+  const watchTerminal = jest.fn(() => stop);
+  let update!: (next: PhoneState) => void;
+  jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
+    update = onChange;
+    onChange(withScreen(true));
+    return {
+      ready: Promise.resolve(), watchTerminal, close: jest.fn(),
+      joinInvitation: jest.fn(), cancelPair: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport: jest.fn(),
+    };
+  });
+  const withScreen = (remoteTerminal: boolean): PhoneState => ({
+    ...state,
+    devices: [{ ...state.devices[0], tasks: [{ ...state.devices[0].tasks[0], remoteTerminal }] }],
+  });
+  let tree!: Renderer.ReactTestRenderer;
+  const named = (label: string) => tree.root.findAll(node => typeof node.props.onPress === 'function' &&
+    (node.props.accessibilityLabel === label || node.findAllByType(Text).some(child => child.props.children === label)));
+  const press = (label: string) => Renderer.act(async () => { named(label)[0].props.onPress(); });
+  const terminals = () => tree.root.findAll(node => node.props.testID === 'terminal' && typeof node.type === 'string');
+  const layOut = () => Renderer.act(async () => {
+    tree.root.findAllByType(ScrollView).forEach(node => node.props.horizontal && node.props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
+  });
+  const openTerminal = async () => {
+    await press('Terminal');
+    await layOut();
+    await Renderer.act(async () => terminals()[0].props.onGrid({ nativeEvent: { cols: terminals()[0].props.cols, rows: 40 } }));
+  };
+
+  try {
+    await Renderer.act(async () => {
+      tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
+    });
+    await press('To-do');
+    await press('Reply to Review a release');
+    expect(named('Close the terminal')).toHaveLength(0);
+    await openTerminal();
+    expect(watchTerminal).toHaveBeenCalledWith('host', 'session', { cols: terminals()[0].props.cols, rows: 40 }, expect.anything());
+    // Chat is one press away, and so is the list.
+    await press('Chat');
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(named('Close the terminal')).toHaveLength(0);
+    expect(named('Back to Agents').length).toBeGreaterThan(0);
+
+    await openTerminal();
+    await press('Back to Agents');
+    await press('To-do');
+    await press('Reply to Review a release');
+    expect(named('Close the terminal')).toHaveLength(0);
+
+    // Taking control away takes the button. A terminal that shows says itself why it stopped.
+    await Renderer.act(async () => update(withScreen(false)));
+    expect(named('Terminal')).toHaveLength(0);
+    mockShowsTerminals = false;
+    await Renderer.act(async () => update(withScreen(true)));
+    expect(named('Terminal')).toHaveLength(0);
+  } finally {
+    mockShowsTerminals = true;
     await Renderer.act(() => tree.unmount());
   }
 });

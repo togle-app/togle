@@ -46,7 +46,7 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   const { relay, device, add } = await cloudflareWorld(t, {
     deliver: (box, forward, reply) => {
       const note = noteOf(box)
-      if (note?.kind === 'terminal-response') answered.push([box.from, box.to])
+      if (note?.kind === 'terminal-response') answered.push([box.from, box.to, { frame: note.frame, error: note.error }])
       if (note?.kind === 'terminal-request' && note.request.op === 'sync' && note.request.input === 'hello\r') { replayHello = forward; replayBox = box }
       if (watching && box.from === watching.host && box.to === watching.viewer) {
         // The relay accepts the first sync reply but does not hand it over yet.
@@ -139,16 +139,15 @@ test('a remote terminal is opt-in for each desktop, has one controller and rejec
   await until(() => offered(owner)?.[0] === task.key, 'the granted terminal')
   assert.deepEqual(offered(owner), [task.key])
   await assert.rejects(desktop.remoteTerminal(id, { op: 'open', task: task.key }), /not shared/)
-  // The phone app has no remote terminal (the old test asked the desktop class, with the phone's role, which refused on the device
-  // itself). What is left to check is the host: it lists no terminal for the phone, and when the phone seals a terminal request anyway
-  // the host handles it, opens nothing and answers nothing. observeNotes cannot read what the phone seals (the phone app has its own
-  // copy of the encryption code), so the host's own handler shows that the request arrived.
+  // A phone can look at a terminal, which reach-watch.test.mjs covers. It never gets the Terminal of a desktop: this host offers no
+  // look, so it lists no terminal for the phone, and a request the phone seals anyway opens nothing and is refused.
   await host.setControlAccess(phoneId, true)
   await until(() => phone.remoteTasks().find(item => item.device === id)?.tasks.length, 'the phone to see the host summaries')
   assert.ok(phone.remoteTasks().find(item => item.device === id).tasks.every(item => !item.remoteTerminal))
   await phone.send(id, { kind: 'terminal-request', id: 'p'.repeat(22), at: Date.now(), request: { op: 'open', task: task.key } })
   await until(() => handled.includes(phoneId), 'the host to handle the phone’s terminal request')
-  assert.deepEqual(answered.filter(([, to]) => to === phoneId), [], 'the host does not answer a phone’s terminal request')
+  assert.deepEqual(answered.filter(([, to]) => to === phoneId).map(([, , answer]) => answer),
+    [{ frame: undefined, error: 'This device does not show its terminals to this phone.' }])
   assert.equal(opened, 0)
   assert.equal(host.state().devices.find(peer => peer.device === desktopId)?.remoteControl, false)
   await assert.rejects(host.setTerminalAccess(desktopId, true), /enable remote control for this desktop/)
