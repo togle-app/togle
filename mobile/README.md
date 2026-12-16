@@ -49,6 +49,8 @@ Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-
 
 Android and iOS release builds check for signed Expo updates at launch and can open while an update downloads for a later launch. The native build selects `beta` by default. The production Expo Build profile sets `TOGLE_MOBILE_UPDATE_CHANNEL=production`. Each platform and channel has its own runtime in `updates/config.json`. Change the runtime when native code or dependencies need a new app build. On iOS, `npm run configure` generates `Expo.plist` with the selected runtime and public signing certificate.
 
+Beta 60 introduces runtime 3 for the native terminal on Android and iOS. Install a new native build to use it. Keep the runtime 1 and 2 feeds available for older installations. Deploy the updated feed worker before publishing a runtime 3 update.
+
 Run `npm run configure` with the account environment variables for the release channel. Export and prepare the update from `mobile/`, then sign it with the existing offline Togle release key named by `TOGLE_UPDATE_SIGNING_KEY_FILE`.
 
 ```sh

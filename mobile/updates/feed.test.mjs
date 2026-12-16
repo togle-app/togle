@@ -64,16 +64,22 @@ test('the iOS beta reads its own signed manifest', async t => {
   assert.equal(origin.mock.callCount(), 1);
 });
 
-test('older Android builds still get only their own update bundles', async t => {
-  const oldBeta = 'android-beta-1';
-  const origin = t.mock.method(globalThis, 'fetch', async url => {
-    assert.equal(url.href, `${config.assets}${oldBeta}.multipart`);
-    return new Response('older native build manifest');
-  });
-  assert.notEqual(beta, oldBeta);
-  assert.equal(await (await worker.fetch(updateRequest(oldBeta))).text(), 'older native build manifest');
-  assert.equal((await worker.fetch(updateRequest(beta, { 'expo-runtime-version': oldBeta }))).status, 406);
-  assert.equal(origin.mock.callCount(), 1);
+test('phones without the native terminal still get only their own update bundles', async t => {
+  const origin = t.mock.method(globalThis, 'fetch', async url => new Response(url.href));
+  for (const platform of ['android', 'ios']) {
+    for (const channel of ['beta', 'production']) {
+      const current = config[platform][channel];
+      for (const version of [1, 2]) {
+        const previous = `${platform}-${channel}-${version}`;
+        const headers = { 'expo-platform': platform };
+        const response = await worker.fetch(updateRequest(previous, headers));
+        assert.equal(await response.text(), `${config.assets}${previous}.multipart`);
+        const mismatch = updateRequest(current, { ...headers, 'expo-runtime-version': previous });
+        assert.equal((await worker.fetch(mismatch)).status, 406);
+      }
+    }
+  }
+  assert.equal(origin.mock.callCount(), 8);
 });
 
 test('the Worker returns the signed manifest bytes and reports upstream errors', async t => {
