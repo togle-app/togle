@@ -37,6 +37,8 @@ For a loopback smoke test, configure with `npm run configure -- --development` u
 
 Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Set the service addresses as above, then run `npm run configure` and `npm run ios` from `mobile/` to build and launch the simulator app.
 
+`pod install` fetches the [terminal view](modules/terminal/README.md)'s engine and symbols, 20 MB. With `TOGLE_TERMINAL_TRIAL=1` set, the build also carries recorded terminals: **Terminal** at the top of the app opens them and needs no account.
+
 For a local iPhone test, connect the phone to the Mac, open `ios/Togle.xcworkspace` and select the Apple team in the Togle target’s Signing & Capabilities tab. Select the phone as the run destination and run Togle. Xcode supports testing on a personal device with an Apple Account. Pair with a host using the same Togle account and check Chat, approvals, and reconnect. [Apple personal-device testing](https://developer.apple.com/help/account/basics/about-your-developer-account/)
 
 ## Expo builds and updates

@@ -4,8 +4,6 @@ The terminal view of Togle's phone app. [Ghostty](https://github.com/ghostty-org
 
 Both phones have the same functions under the name `TogleTerminal`. The app asks `available` before it opens a terminal. On Android the engine needs a 64-bit phone with Android 10 or newer.
 
-The iPhone's half is being tried and is left out of iPhone builds. To build with it, add `apple` to `platforms` in `expo-module.config.json`, as `.github/workflows/ios-terminal.yml` does.
-
 ## Behaviour
 
 - The app sets the grid's columns and rows. The text is sized to fit the width, and opening the keyboard does not change the grid.
@@ -25,9 +23,9 @@ The iPhone's half is being tried and is left out of iPhone builds. To build with
 
 - `core/` is the layer over libghostty-vt 1.1.0: plain C++ with a C interface, and nothing of the iPhone in it. Android can move to it when there is an Android build of that version.
 - `ios/TerminalScreen.swift` draws, `ios/TerminalView.swift` takes touch and keys, and `ios/TerminalModule.swift` offers the view to the app. VoiceOver reads the rows that show.
-- `ios/fetch.rb` fetches Ghostty's own release of the engine and the symbol font, 20 MB together, and checks their digests. `pod install` runs it.
+- `ios/fetch.rb` fetches Ghostty's own release of the engine and the symbol font, 20 MB together, and checks their digests. `pod install` runs it. The engine has no part for a simulator on an Intel Mac.
 
-Two checks need a Mac:
+Two checks need a Mac. `.github/workflows/ios-terminal.yml` runs both and keeps the pictures:
 
 - `ios/check/draw.sh <folder>` compiles the view, draws the recorded terminals into pictures and compares where letters stand. It needs neither the app nor a phone.
 - `ios/check/phone.sh <simulator> <folder>` uses the terminal in the installed app: it answers a question, scrolls, pinches, types, copies and pastes, and compares what the terminal says.

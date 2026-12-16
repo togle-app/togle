@@ -4,7 +4,7 @@ import UIKit
 ///
 /// It scrolls like any list on an iPhone: its height is the history and the grid together, and only the rows that show
 /// are drawn. Opening the keyboard makes it shorter and leaves the grid as it is, so the program need not draw anew.
-final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
+final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput, UIEditMenuInteractionDelegate {
   var onInput: ((Data) -> Void)?
   var onGrid: ((_ cols: Int, _ rows: Int) -> Void)?
   var onTextSize: ((_ step: Int) -> Void)?
@@ -44,8 +44,9 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
   private var selecting = false
   private var anchor: TerminalScreen.Place = (0, 0)
   private var lastPlace: TerminalScreen.Place = (0, 0)
-  private var grip: Grip?
-  private let editMenu = UIEditMenuInteraction(delegate: nil)
+  private var grip = Grip.end
+  private var reach = CGSize.zero
+  private lazy var editMenu = UIEditMenuInteraction(delegate: self)
   private lazy var gripPan = UIPanGestureRecognizer(target: self, action: #selector(gripMoved))
 
   /// Copied text that may run as commands. It waits for the person's yes.
@@ -60,6 +61,8 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
     delegate = self
     contentInsetAdjustmentBehavior = .never
     alwaysBounceVertical = true
+    // The page is dark whatever the phone's theme, and so are the menu and the keyboard over it.
+    overrideUserInterfaceStyle = .dark
     indicatorStyle = .white
     canvas.paint = { [weak self] context, size in self?.paint(in: context, size: size) }
     canvas.words = { [weak self] in self?.terminal.words }
@@ -133,9 +136,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
     }
     terminal.read()
 
-    // The page ends with the last row that is written on. The empty ones below it are nothing to scroll to.
-    let written = terminal.totalRows - terminal.rows + terminal.usedRows
-    let size = CGSize(width: bounds.width, height: CGFloat(written) * height)
+    let size = CGSize(width: bounds.width, height: terminal.pageHeight(in: bounds.height))
     if contentSize != size { contentSize = size }
     if following, !isTouched, abs(contentOffset.y - endOffset) >= 0.5 {
       contentOffset = CGPoint(x: 0, y: endOffset)
@@ -230,12 +231,10 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
     terminal.draw(in: context, size: size, top: rowsTop)
     let cursor: TerminalScreen.Cursor = !typing ? .outline : cursorOn ? .full : .none
     terminal.drawCursor(cursor, in: context, top: rowsTop)
-    guard let points = gripPoints else { return }
     context.setFillColor(UIColor(red: 0.6, green: 0.65, blue: 1, alpha: 1).cgColor)
-    for point in [points.start, points.end] {
-      let stem = terminal.cell.height / 3
-      context.fill(CGRect(x: point.x - 1, y: point.y - stem, width: 2, height: stem + 8))
-      context.fillEllipse(in: CGRect(x: point.x - 8, y: point.y, width: 16, height: 16))
+    for (stem, knob) in [handle(.start), handle(.end)].compactMap({ $0 }) {
+      context.fill(stem)
+      context.fillEllipse(in: CGRect(x: knob.x - 6, y: knob.y - 6, width: 12, height: 12))
     }
   }
 
@@ -272,15 +271,14 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
     case end
   }
 
-  /// Where the two handles hang, in the canvas.
-  private var gripPoints: (start: CGPoint, end: CGPoint)? {
+  /// A handle in the canvas, as iPhones draw them: a stem along the row, with a knob over the start or under the end.
+  private func handle(_ grip: Grip) -> (stem: CGRect, knob: CGPoint)? {
     guard selecting, let selection = terminal.selection else { return nil }
-    let point = { (place: TerminalScreen.Place) -> CGPoint in
-      CGPoint(
-        x: CGFloat(place.col) * self.terminal.cell.width,
-        y: CGFloat(place.row + 1) * self.terminal.cell.height - self.rowsTop)
-    }
-    return (start: point(selection.start), end: point(selection.end))
+    let place = grip == .start ? selection.start : selection.end
+    let stem = CGRect(
+      x: CGFloat(place.col) * terminal.cell.width - 1, y: CGFloat(place.row) * terminal.cell.height - rowsTop,
+      width: 2, height: terminal.cell.height)
+    return (stem: stem, knob: CGPoint(x: stem.midX, y: grip == .start ? stem.minY - 4 : stem.maxY + 4))
   }
 
   private func place(at point: CGPoint) -> TerminalScreen.Place {
@@ -314,25 +312,26 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
 
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
     guard recognizer === gripPan else { return super.gestureRecognizerShouldBegin(recognizer) }
-    guard let points = gripPoints else { return false }
+    guard let start = handle(.start)?.knob, let end = handle(.end)?.knob else { return false }
     let touch = recognizer.location(in: canvas)
-    let far = { (point: CGPoint) -> CGFloat in hypot(touch.x - point.x, touch.y - point.y - 8) }
-    let (toStart, toEnd) = (far(points.start), far(points.end))
-    grip = min(toStart, toEnd) > 30 ? nil : toEnd <= toStart ? .end : .start
-    return grip != nil
+    let toStart = hypot(touch.x - start.x, touch.y - start.y)
+    let toEnd = hypot(touch.x - end.x, touch.y - end.y)
+    grip = toEnd <= toStart ? .end : .start
+    return min(toStart, toEnd) < 30
   }
 
   @objc private func gripMoved(_ pan: UIPanGestureRecognizer) {
+    let touch = pan.location(in: canvas)
     switch pan.state {
     case .began:
-      guard let selection = terminal.selection else { return }
+      guard let selection = terminal.selection, let stem = handle(grip)?.stem else { return }
       anchor = grip == .end ? selection.start : (col: max(0, selection.end.col - 1), row: selection.end.row)
+      // The finger moves the last character on its side, and stays as far from it as it is now.
+      let half = terminal.cell.width / 2
+      reach = CGSize(width: stem.midX + (grip == .end ? -half : half) - touch.x, height: stem.midY - touch.y)
       editMenu.dismissMenu()
     case .changed:
-      // The handle hangs under its row, so the finger is one row lower than what it points at.
-      var touch = pan.location(in: canvas)
-      touch.y -= terminal.cell.height
-      terminal.select(from: anchor, to: place(at: touch))
+      terminal.select(from: anchor, to: place(at: CGPoint(x: touch.x + reach.width, y: touch.y + reach.height)))
       setNeedsLayout()
     case .ended:
       showMenu(at: pan.location(in: self))
@@ -350,6 +349,21 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
 
   private func showMenu(at point: CGPoint) {
     editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+  }
+
+  /// The menu stands clear of the selection and its handles.
+  func editMenuInteraction(
+    _ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration
+  ) -> CGRect {
+    let touch = CGRect(origin: configuration.sourcePoint, size: .zero)
+    guard let start = handle(.start), let end = handle(.end) else { return touch }
+    let oneRow = start.stem.minY == end.stem.minY
+    let left = oneRow ? start.stem.minX : 0
+    let right = oneRow ? end.stem.maxX : bounds.width
+    let area = CGRect(x: left, y: start.knob.y - 6, width: right - left, height: end.knob.y - start.knob.y + 12)
+    // Handles are placed in the canvas, and the canvas is where the page shows.
+    let shown = area.offsetBy(dx: bounds.minX, dy: bounds.minY).intersection(bounds)
+    return shown.isNull ? touch : shown
   }
 
   // iOS makes the menu of these and names them. On a connected keyboard they are Cmd+C, Cmd+V and Cmd+A.
@@ -374,6 +388,7 @@ final class TerminalView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
   override func selectAll(_ sender: Any?) {
     selecting = terminal.selectAll()
     setNeedsLayout()
+    layoutIfNeeded()
     showMenu(at: CGPoint(x: bounds.midX, y: bounds.midY))
   }
 

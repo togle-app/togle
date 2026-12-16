@@ -186,6 +186,7 @@ function Page({
         { text: 'Cancel', style: 'cancel', onPress: answer(false) },
         { text: 'Paste', onPress: answer(true) },
       ],
+      { userInterfaceStyle: 'dark' },
     );
   }
   const choose = (run: () => void) => () => {

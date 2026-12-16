@@ -1,10 +1,10 @@
 import { requireOptionalNativeModule } from 'expo';
 
-/** The Android module in modules/terminal. The iPhone app has none. */
+/** The native module in modules/terminal. An app from before it has none. */
 type TerminalModule = {
-  /** Whether the terminal engine runs here: on a 64-bit phone with Android 10 or newer. Asking loads it. */
+  /** Whether the engine runs here: on every iPhone, and on a 64-bit phone with Android 10 or newer. Asking loads it. */
   available: boolean;
-  /** Recorded terminals to try the view with. Only a development build carries any. */
+  /** Recorded terminals to try the view with. Only a build made to try it carries any. */
   recordings: string[];
   recording(name: string): Promise<string>;
 };

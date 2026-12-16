@@ -38,6 +38,7 @@ func terminal(_ text: String, cols: Int, rows: Int, symbols: CTFont?) -> Termina
 func draw(_ text: String, cols: Int, rows: Int, symbols: CTFont?, to path: String) {
   let screen = terminal(text, cols: cols, rows: rows, symbols: symbols)
   save(screen, to: path + ".png")
+  checkEnd(of: screen)
   if screen.totalRows > screen.rows {
     screen.scroll(to: 0)
     screen.read()
@@ -70,6 +71,17 @@ func save(_ screen: TerminalScreen, to path: String) {
   else { fail("no file") }
   CGImageDestinationAddImage(out, image, nil)
   if !CGImageDestinationFinalize(out) { fail("could not write \(path)") }
+}
+
+/// At the end of the page, a short view shows the last row that is written on. A tall one starts with the program's own
+/// page: the engine has no rows at hand from above it, and there would be a gap.
+func checkEnd(of screen: TerminalScreen) {
+  let own = screen.totalRows - screen.rows
+  for tall in [5, screen.usedRows - 1, screen.usedRows, screen.rows + 5] {
+    let view = CGFloat(tall) * screen.cell.height
+    let top = Int(((screen.pageHeight(in: view) - view) / screen.cell.height).rounded())
+    if top != own + max(0, screen.usedRows - tall) { fail("a view of \(tall) rows starts at row \(top)") }
+  }
 }
 
 /// Every letter stands in its own cell, whatever was drawn before it.

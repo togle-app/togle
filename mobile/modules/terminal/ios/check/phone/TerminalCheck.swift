@@ -18,7 +18,7 @@ final class TerminalCheck: XCTestCase {
     picture("working")
     XCTAssertTrue(app.buttons["Allow once"].waitForExistence(timeout: 40), "the question")
     says("Do you want to proceed?")
-    XCTAssertEqual(columns, 52)
+    hasColumns(52)
     picture("asks")
     terminal.swipeDown()
     XCTAssertTrue(app.buttons["Go to the end"].waitForExistence(timeout: 5), "the way back")
@@ -30,14 +30,14 @@ final class TerminalCheck: XCTestCase {
     says("accept edits on")
     picture("allowed")
 
-    // Two fingers change the size of the text.
+    // Two fingers change the size of the text, one step at a time.
     terminal.pinch(withScale: 1.6, velocity: 2)
-    says("accept edits on")
-    XCTAssertEqual(columns, 40)
+    hasColumns(40)
     picture("larger text")
-    terminal.pinch(withScale: 0.4, velocity: -2)
-    says("accept edits on")
-    XCTAssertEqual(columns, 64)
+    terminal.pinch(withScale: 0.5, velocity: -2)
+    hasColumns(52)
+    terminal.pinch(withScale: 0.5, velocity: -2)
+    hasColumns(64)
     picture("smaller text")
 
     // Keys reach the agent's own text box.
@@ -84,10 +84,23 @@ final class TerminalCheck: XCTestCase {
     XCTAssertNotEqual(lastLine, "website $", "the copied word is pasted")
     picture("pasted a word")
 
-    // Several lines go in only after a yes, and typing goes on after the question.
-    terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.1)).press(forDuration: 1)
-    item("Select All").tap()
+    // A handle takes less of a selection. The end's knob hangs under the last letter, and goes to the first row's.
+    selectAll()
     picture("selected all")
+    let letter = terminal.frame.width / 52
+    let row = letter * 1.93
+    let corner = terminal.coordinate(withNormalizedOffset: .zero)
+    let rows = words.split(separator: "\n").count
+    corner.withOffset(CGVector(dx: CGFloat(lastLine.count) * letter, dy: CGFloat(rows) * row + 4))
+      .press(forDuration: 0.1, thenDragTo: corner.withOffset(CGVector(dx: 7 * letter, dy: row + 4)))
+    picture("selected less")
+    item("Copy").tap()
+    let before = lastLine
+    press("Paste")
+    says(before + "website")
+
+    // Several lines go in only after a yes, and typing goes on after the question.
+    selectAll()
     item("Copy").tap()
     press("Paste")
     let question = app.alerts["Paste several lines?"]
@@ -140,8 +153,17 @@ final class TerminalCheck: XCTestCase {
 
   private var lastLine: String { words.split(separator: "\n").last.map(String.init) ?? "" }
 
-  /// An agent draws lines as wide as its terminal.
-  private var columns: Int { words.split(separator: "\n").map(\.count).max() ?? 0 }
+  /// Waits until the terminal has this many columns. An agent draws lines as wide as its terminal.
+  private func hasColumns(_ count: Int, line: UInt = #line) {
+    let end = Date(timeIntervalSinceNow: 10)
+    var widest = 0
+    repeat {
+      widest = words.split(separator: "\n").map(\.count).max() ?? 0
+      if widest == count { return }
+      usleep(300_000)
+    } while Date() < end
+    XCTAssertEqual(widest, count, "columns", line: line)
+  }
 
   /// Waits until the terminal says this.
   private func says(_ text: String, within seconds: TimeInterval = 20, line: UInt = #line) {
@@ -150,6 +172,12 @@ final class TerminalCheck: XCTestCase {
       if Date() > end { return XCTFail("The terminal does not say “\(text)”. It says:\n\(words)", line: line) }
       usleep(300_000)
     }
+  }
+
+  private func selectAll() {
+    terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.1)).press(forDuration: 1)
+    item("Select All").tap()
+    XCTAssertTrue(item("Copy").waitForExistence(timeout: 5), "the menu of a selection")
   }
 
   /// Presses keys of the phone's keyboard, one by one.

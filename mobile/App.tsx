@@ -35,7 +35,7 @@ import { Workspace } from './src/Workspace';
 import { UpdateSettings, useAndroidUpdates } from './src/UpdateSettings';
 
 const logo = require('./assets/togle.png');
-// Only a development build has recorded terminals to try. The other builds never run this code.
+// Only a build made to try the terminal has recorded ones. The other builds never run this code.
 const TerminalTrial: typeof import('./src/TerminalTrial').TerminalTrial | undefined =
   recordedTerminals && require('./src/TerminalTrial').TerminalTrial;
 // The plan the account service gave last time, kept on the phone under the account's name.

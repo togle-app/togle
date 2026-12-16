@@ -161,6 +161,12 @@ final class TerminalScreen {
     togle_terminal_scroll_to(engine, UInt64(max(0, row)))
   }
 
+  /// How tall the page is in a view of this height: the history, then the rows that are written on. While they leave
+  /// room, the program's own page starts at the top of the view, as it does on a computer.
+  func pageHeight(in view: CGFloat) -> CGFloat {
+    CGFloat(totalRows - rows) * cell.height + max(CGFloat(usedRows) * cell.height, view)
+  }
+
   /// Whether the program asked for a moment without drawing.
   var holds: Bool { togle_terminal_holds(engine) }
 

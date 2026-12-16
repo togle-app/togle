@@ -330,14 +330,14 @@ describe('the way in', () => {
     return { labels, required };
   }
 
-  test('a development build offers the recorded terminals', async () => {
+  test('a build with recorded terminals offers them', async () => {
     const { labels, required } = await start(mockModule);
     expect(labels).toContain('Terminal');
     expect(required).toHaveBeenCalledTimes(1);
   });
 
   test.each([
-    ['an iPhone, or an app older than the module', null],
+    ['an app older than the module', null],
     [
       'a release build, which carries no recordings',
       { ...mockModule, recordings: [] },

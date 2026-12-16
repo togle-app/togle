@@ -53,13 +53,6 @@ jobs:
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
-      - name: Include the terminal in this iPhone build
-        run: |
-          node -e '
-            const fs = require("node:fs"), file = "modules/terminal/expo-module.config.json"
-            const config = JSON.parse(fs.readFileSync(file, "utf8"))
-            fs.writeFileSync(file, JSON.stringify({ ...config, platforms: ["apple", "android"] }))
-          '
       - name: Install CocoaPods and native dependencies
         working-directory: mobile/ios
         run: |
