@@ -124,6 +124,8 @@ async function daemonCommand(word) {
 
 /** Everything the server holds, whichever way it is reached. */
 function core() {
+  let account = ['switch', 'same'].includes(process.env.FAKE_DEVICE_LOGIN) ? { type: 'chatgpt', email: 'work@example.test' } : null
+  let login
   const threads = new Map()
   const conns = new Set()
   let nextThread = 1
@@ -174,6 +176,14 @@ function core() {
     toSubscribers(thread, 'turn/started', { threadId: thread.id, turn: { id: turn.id, status: 'inProgress', items: [] } })
     // What was asked is the turn's first item, as Codex keeps it.
     thread.turns.at(-1)?.items.push({ id: `um${turn.id}`, type: 'userMessage', content: input ?? [{ type: 'text', text: prompt, text_elements: [] }] })
+    if (process.env.FAKE_DEVICE_LOGIN && prompt === 'First signed-out task') {
+      account = null
+      thread.turn = null
+      setStatus(thread, 'idle')
+      toSubscribers(thread, 'turn/completed', { threadId: thread.id, turn: { id: turn.id, status: 'failed', items: [],
+        error: { message: 'Authentication required' } } })
+      return
+    }
     const finish = (status) => {
       thread.turn = null
       setStatus(thread, 'idle')
@@ -271,7 +281,24 @@ function core() {
         return reply({ codexHome: 'fake', platformFamily: 'windows', platformOs: 'windows', userAgent: 'fake' })
       case 'initialized':
         return undefined
+      case 'account/login/start': {
+        if (!process.env.FAKE_DEVICE_LOGIN || params.type !== 'chatgptDeviceCode' || account || login) return fail('unavailable')
+        const loginId = login = 'login-1'
+        reply({ type: params.type, loginId, verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'DEMO-1234' })
+        broadcast('account/login/completed', { loginId: 'different', success: false })
+        setTimeout(() => {
+          if (login !== loginId) return
+          login = undefined
+          account = { type: 'chatgpt', email: process.env.FAKE_DEVICE_LOGIN === 'same' ? 'work@example.test' : 'personal@example.test' }
+          broadcast('account/login/completed', { loginId, success: true, error: null })
+        }, 60)
+        return
+      }
+      case 'account/login/cancel':
+        if (login === params.loginId) login = undefined
+        return reply({ status: 'canceled' })
       case 'account/read': {
+        if (process.env.FAKE_DEVICE_LOGIN) return reply({ account, requiresOpenaiAuth: true })
         const workspace = process.env.FAKE_PROFILE
         if (!workspace) return fail('unknown method account/read')
         if (process.env.CODEX_HOME !== process.env.FAKE_HOME) return fail('wrong profile directory')

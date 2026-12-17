@@ -9,6 +9,7 @@ import type { DeviceTasks } from '@shared/reach'
 import { DARK_TERMINAL, LIGHT_TERMINAL } from '@shared/terminal-colors'
 import { showClipboardContent } from '@shared/pasted-pictures'
 import { externalUrl } from '@shared/links'
+import { codexLoopbackLogin } from '@shared/codex-login'
 import { Icon } from './Icon'
 import { WaitLine } from './kept'
 import { AttachButton, diskPath, fileDrop, pathWords, readSelectedAttachments, type Attached } from './ReplyPictures'
@@ -89,20 +90,22 @@ export function pruneRemoteScreens(devices: DeviceTasks[]): void {
  * `guard` names the agent whose own screen this is (Claude Code, Codex, Hermes): /resume and /exit are not run on it. When Enter is
  * pressed with one of them on the line (see screen-guard.ts), Enter is not sent, the line is emptied, and a note says what to do.
  */
-export function TerminalView({ taskKey, screenId, guard, active = true, remoteDevice, remoteOnline = true, folderReview = false, canUpload = false, children }: {
-  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean; folderReview?: boolean; canUpload?: boolean; children?: ReactNode
+export function TerminalView({ taskKey, screenId, guard, active = true, remoteDevice, remoteOnline = true, managedCodexLogin = false, folderReview = false, canUpload = false, children }: {
+  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean; managedCodexLogin?: boolean; folderReview?: boolean; canUpload?: boolean; children?: ReactNode
 }) {
   const host = useRef<HTMLDivElement>(null)
   // Keep the drawn screen in the page while Chat is shown. A remote terminal only holds the keyboard and streams output in Terminal view.
   const screen = useRef<Terminal | null>(null)
   const inView = useRef(active)
   inView.current = active
+  const hasCodexLogin = useRef(managedCodexLogin)
+  hasCodexLogin.current = managedCodexLogin
   const commandGuard = useRef(guard)
   commandGuard.current = guard
   useEffect(() => {
     if (active) screen.current?.focus()
   }, [active])
-  const [note, setNote] = useState<{ title: string; body: string } | null>(null)
+  const [note, setNote] = useState<{ title: string; body: string; openAnyway?: () => void } | null>(null)
   // Until what the screen printed so far has come: a quiet sign that it is on its way, instead of a black screen.
   const [drawn, setDrawn] = useState(false)
   const [remoteError, setRemoteError] = useState('')
@@ -122,7 +125,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     return () => clearTimeout(timer)
   }, [note])
   // Another screen starts with no note.
-  useEffect(() => setNote(null), [taskKey, screenId, guard])
+  useEffect(() => setNote(null), [taskKey, screenId, guard, remoteDevice, remoteOnline])
   useEffect(() => {
     const element = host.current
     if (!element) return
@@ -132,6 +135,16 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       const url = /^https?:\/\//i.test(value) && externalUrl(value)
       if (!url) return
       event.preventDefault()
+      if (remoteDevice && codexLoopbackLogin(url)) {
+        setNote({
+          title: 'Sign in to Codex on the server.',
+          body: hasCodexLogin.current
+            ? 'Press Esc to cancel the terminal login, then choose Sign in with ChatGPT above.'
+            : 'Press Esc and choose Sign in with Device Code. This browser link needs port forwarding.',
+          openAnyway: hasCodexLogin.current ? undefined : () => { setNote(null); api.openExternal(url) }
+        })
+        return
+      }
       api.openExternal(url)
     }
     const term = new Terminal({
@@ -674,6 +687,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
             <span>
               <b>{note.title}</b> {note.body}
             </span>
+            {note.openAnyway && <button type="button" className="small terminal-open-link" onClick={note.openAnyway}>Open anyway</button>}
             <button type="button" className="ghost small" aria-label="Put this note away" onClick={() => setNote(null)}>
               <Icon name="close" size={12} />
             </button>

@@ -2,6 +2,7 @@
 // and when it is enabled. Installed beta builds use the account-restricted hosted relay.
 import { app, BrowserWindow, clipboard, dialog, safeStorage, systemPreferences } from 'electron'
 import os from 'node:os'
+import { codexLoginRequest } from '@shared/codex-login'
 import { realpath } from 'node:fs/promises'
 import { desktopHandoff, type ReachState, type RemoteAct, type RemoteGroupChange } from '@shared/reach'
 import { terminalRequest } from '@shared/remote-terminal'
@@ -45,6 +46,7 @@ const store: ReachStore = {
 const OFF: ReachState = { available: false, link: 'off', standing: 'alone', devices: [], actOnThis: true, acted: [] }
 
 export interface ReachDeps {
+  openCodexBrowser(url: string): Promise<void>
   handle(channel: string, listener: (...args: unknown[]) => unknown): void
   send(channel: string, payload: unknown): void
   tasks: ReachTasks
@@ -100,6 +102,7 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   }
   const reach = new Reach({
     courier: config.courier,
+    openCodexBrowser: deps.openCodexBrowser,
     timing: logReachTiming,
     approveDeviceChange,
     store,
@@ -127,6 +130,10 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
   handle('reach:device-notifications', async (device, on) => {
     if (typeof on !== 'boolean') throw new Error('Choose whether to show notifications for this device.')
     await reach.setDeviceNotifications(text(device, 'The device', 22), on)
+  })
+  handle('reach:codex-login', (device, request) => {
+    if (!codexLoginRequest(request)) throw new Error('Invalid sign-in request.')
+    return reach.remoteCodexLogin(text(device, 'The host', 22), request)
   })
   handle('reach:change-group', (device, change) => reach.changeRemoteGroups(text(device, 'The host', 22), change as RemoteGroupChange))
   handle('reach:session', async (device, task, older, since): Promise<SessionReadResult> => {

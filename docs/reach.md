@@ -57,6 +57,20 @@ On a managing computer with Chat and task access to a second computer, choose **
 
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
+### Sign in to Codex on a server
+
+In Togle Beta 60 or later on both devices, open **New task** on the managing desktop. Select the server and **Codex**. If Codex is signed out, choose **Sign in with ChatGPT**. You can also use this button in a conversation that stopped at sign-in or above the remote Codex terminal. The desktop needs Terminal access to the shared project.
+
+1. Check the server and profile in Togle. If Codex already shows a browser link in Terminal, press **Esc** to cancel that attempt first.
+2. Choose the ChatGPT account you want Codex to use on that server in your desktop browser. The server needs no browser or SSH forwarding.
+3. Return to Togle. Your draft stays in **New task**. For a failed conversation, review the message before sending it again. A conversation tied to another account stays paused.
+
+The desktop accepts a single matching browser response on loopback and sends it to the selected server over the encrypted device connection. Codex exchanges the authorization code and stores the credentials on that server. Togle confirms the account before enabling the task. **Cancel**, loss of access, disconnection or a ten-minute timeout ends a pending attempt. Keep browser links and codes private.
+
+If the browser doesn’t open or the callback port is busy, choose **Use device code**, then **Copy code & open ChatGPT**. Paste the code only at `auth.openai.com`. With an older host, choose **Sign in with Device Code** in Terminal or run `codex login --device-auth` as the same user with the same Codex home as the agent.
+
+If device codes are disabled, check **ChatGPT → Settings → Security** or ask your workspace administrator. See [OpenAI’s guide to signing in on headless devices](https://learn.chatgpt.com/docs/auth#login-on-headless-devices).
+
 ## Running from source
 
 An installed Beta uses the hosted relay. For development, set `TOGLE_COURIER` to the test relay and configure the matching account service. `TOGLE_GENUINE_QUESTION_SMOKE=1` enables the Codex input tool on new threads for tests that need a live question.

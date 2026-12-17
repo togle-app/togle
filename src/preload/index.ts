@@ -199,6 +199,7 @@ const api: TogleApi = {
   onReachChanged: cb => subscribe('reach:changed', () => cb()),
   reachRemoteTasks: () => ipcRenderer.invoke('reach:remote-tasks'),
   reachDeviceNotifications: (device, on) => ipcRenderer.invoke('reach:device-notifications', device, on),
+  reachCodexLogin: (device, request) => ipcRenderer.invoke('reach:codex-login', device, request),
   reachChangeGroup: (device, change) => ipcRenderer.invoke('reach:change-group', device, change),
   reachSession: (device, task, older, since) => ipcRenderer.invoke('reach:session', device, task, older, since),
   reachFollowChat: (token, device, task, recent) => ipcRenderer.invoke('reach:follow-chat', token, device, task, recent),

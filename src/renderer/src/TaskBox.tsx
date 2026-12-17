@@ -1,6 +1,7 @@
 import { loginLabel, profileAgent } from '@shared/agent-account'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
+import { CodexSignIn } from './CodexSignIn'
 import { Icon } from './Icon'
 import { Menu, type MenuItem } from './Menu'
 import { CLAUDE_FOLDER_TRUST_REQUIRED, asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type TaskBoxOpen, type TaskView } from '@shared/runner'
@@ -307,8 +308,18 @@ export function TaskBox() {
   const label = (path: string): string => (options.filter((other) => baseName(other) === baseName(path)).length > 1 ? `${baseName(path)} (in ${parentName(path)})` : baseName(path))
   const staleFolder = !!remoteFolder && (offer?.token !== remoteFolder.token || offer.browseFolders !== true)
   const canAttach = !remote || (existing ? device?.attachments === true : device?.fileActions === true)
+  const remoteSignIn = !existing && device?.role === 'server' && device.online && offer?.codexDeviceLogin &&
+    remoteAgent?.login?.state === 'signed-out' && profileAgent(remoteAgent.runner) === 'codex'
+  // The one-time code and help text can change the height without a new draft.
+  useLayoutEffect(() => {
+    const box = form.current
+    if (!box || !remoteSignIn) return
+    const resize = new ResizeObserver(() => api.sizeTaskBox(Math.max(Math.ceil(box.getBoundingClientRect().height), listEnds)))
+    resize.observe(box)
+    return () => resize.disconnect()
+  }, [remoteSignIn, listEnds])
   const ready = remote
-    ? device?.online === true && !attach && (canAttach || !attached.pictures.length) && (existing ? !!sharedTask : !!remoteAgent && !!offer && !staleFolder && (!groupId || !!remoteGroup))
+    ? device?.online === true && !remoteSignIn && !attach && (canAttach || !attached.pictures.length) && (existing ? !!sharedTask : !!remoteAgent && !!offer && !staleFolder && (!groupId || !!remoteGroup))
     : existing ? !!selected && !taskHandoffProblem(selected) : !!localAgent && !!folder &&
       !(localAgent.profile && localAgent.login?.state === 'signed-out')
   const changeDestination = (next: 'new' | 'existing'): void => {
@@ -791,6 +802,7 @@ export function TaskBox() {
               <button type="button" className="pick-chip" disabled={busy} onClick={() => void reviewTrust()}>Review folder</button>
             </div>
           )}
+          {remoteSignIn && <CodexSignIn device={device} runner={remoteAgent.runner} taskBox />}
           {needsLogin && pickedAgent?.profile && !pickedAgent.login?.tag && (
             <div className="taskbox-signin">
               <p className="hint" role="status">Finish signing in to {pickedAgent.name} before starting work.</p>

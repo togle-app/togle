@@ -72,6 +72,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
     ...(task.shells?.length ? { shells: shareBackground(task.shells) } : {}),
     ...(task.turnOver ? { turnOver: true } : {}),
     ...(task.setup ? { setup: task.setup } : {}),
+    ...(managed && task.signedOut ? { signedOut: true as const } : {}),
     line: clip(line, 240),
     ...(managed && task.state === 'waiting' && task.waitingFor && !task.pending.length
       ? { waitingFor: clip(hideSecrets(task.waitingFor), 160) } : {}),

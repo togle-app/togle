@@ -111,6 +111,7 @@ import { myTodoItems, type CallOffer, type TodoOffer } from '@shared/call-todo'
 import { FIRST_NAMES } from './names'
 import { CallTitles } from './call-titles'
 import { externalUrl, localFilePath } from '@shared/links'
+import { CODEX_DEVICE_PAGE } from '@shared/codex-login'
 import { MeetingNotes } from './meeting-notes'
 import type { MeetingNoteTemplate } from '@shared/types'
 import { CaptureProtection } from './capture-protection'
@@ -2195,9 +2196,12 @@ function registerIpc(): void {
     clearTimeout(hotkeysOff)
     hotkeysOff = setTimeout(registerHotkeys, HOTKEYS_OFF_MS)
   })
-  ipcMain.on('shell:open', (_e, url: string) => {
+  ipcMain.on('shell:open', (event, url: string) => {
     const target = externalUrl(url)
-    if (target) void shell.openExternal(target)
+    if (!target) return
+    const open = () => shell.openExternal(target)
+    const visit = target === CODEX_DEVICE_PAGE && taskBox.owns(event.sender) ? taskBox.visitVerificationPage(open) : open()
+    void visit.catch(() => undefined)
   })
   ipcMain.handle('shell:show-chat-file', async (event, href: unknown) => {
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return false
@@ -2628,8 +2632,12 @@ if (process.argv.includes('--togle-hook')) {
     // A development courier can use the same signed-in account to connect this computer.
     const hubForReach = runners
     reach = registerReach({
+      openCodexBrowser: url => taskBox.window?.isFocused()
+        ? taskBox.visitVerificationPage(() => shell.openExternal(url))
+        : shell.openExternal(url),
       handle: (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
-        const fromTaskBox = (channel === 'reach:remote-tasks' || channel === 'reach:terminal') && taskBox.owns(event.sender)
+        const signIn = channel === 'reach:codex-login' && (taskBox.isOpen || args[1]?.action === 'cancel')
+        const fromTaskBox = (channel === 'reach:remote-tasks' || channel === 'reach:terminal' || signIn) && taskBox.owns(event.sender)
         if ((!fromTaskBox && (!win || event.sender !== win.webContents)) || event.senderFrame !== event.sender.mainFrame)
           throw new Error('Open Devices in Togle to manage remote access.')
         return listener(...args)

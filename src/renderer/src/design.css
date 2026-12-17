@@ -999,6 +999,10 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .task-banner > span:not(.row) { min-width: 0; overflow-wrap: anywhere; }
 .task-banner .row { display: flex; gap: 6px; }
 .task-banner.signed-out, .task-banner.agent-setup { border-color: var(--wait); background: var(--wait-soft); color: var(--ink); }
+.task-banner.codex-sign-in { gap: 6px 10px; }
+.task-banner.codex-sign-in .row { flex-wrap: wrap; }
+.task-banner.codex-sign-in code { user-select: all; font-weight: 650; white-space: nowrap; }
+.taskbox:has(.codex-sign-in) { max-height: 358px; overflow-y: auto; }
 .task-banner.task-words { color: var(--ink); }
 .task-banner.folder-trust-review { display: grid; grid-template-columns: minmax(0, 1fr); }
 .task-banner.task-words q { color: var(--ink); font-style: italic; overflow-wrap: anywhere; }
@@ -1013,7 +1017,8 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .terminal-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--wait); border-radius: 10px; background: var(--wait-soft); color: var(--ink); font-size: 12px; }
 .terminal-note > span { min-width: 0; overflow-wrap: anywhere; }
 .terminal-note b { display: block; margin-bottom: 2px; font-weight: 600; }
-.terminal-note button { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: 0; padding: 0; }
+.terminal-note .terminal-open-link { flex: none; }
+.terminal-note button.ghost { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: 0; padding: 0; }
 /* xterm fits to the parent's computed size, which must exclude the frame and padding. */
 .terminal-view { flex: 1; min-height: 0; box-sizing: content-box; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
 .terminal-view .xterm { height: 100%; }

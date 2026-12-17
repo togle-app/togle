@@ -22,6 +22,7 @@ module.exports = function install(fixture) {
   let releasePhoneAccess = () => {}
   let confirmQueuedReply = () => {}
   let setRemoteTask = () => {}
+  let finishCodexLogin = () => {}
   let releaseRemoteReply = () => {}
   let releaseEarlierHistory = () => {}
   let holdTerminalResponse = () => {}
@@ -573,6 +574,38 @@ module.exports = function install(fixture) {
       pending: [], updatedAt: Date.now(), handoff: { kind: 'saved', token: 'r'.repeat(43), reviewClaudeFolder: true }
     })
     const reachChanged = () => emit('onReachChanged')
+    if (fixture.remoteCodexLogin) {
+      const host = remote[0]
+      const task = host.tasks[0]
+      const runner = 'codex'
+      const agent = { runner, name: 'Codex', login: { state: 'signed-out' } }
+      host.start = { token: 'b'.repeat(43), folder: 'shared-project', agents: [agent, { runner: 'hermes', name: 'Hermes' }] }
+      Object.assign(task, { state: 'failed', pending: [], line: 'Codex is signed out.', remoteTerminal: true })
+      if (fixture.remoteCodexLogin !== 'legacy') {
+        host.start.codexDeviceLogin = true
+        if (['browser', 'blocked'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
+        task.signedOut = true
+      }
+      let browserBlocked = fixture.remoteCodexLogin === 'blocked'
+      api.reachCodexLogin = async (device, request) => {
+        record('reachCodexLogin', [device, request])
+        if (request.action === 'cancel') return
+        if (request.action === 'browser' && browserBlocked) {
+          browserBlocked = false
+          throw new Error('private browser error')
+        }
+        finishCodexLogin = state => {
+          host.start.codexLoginResult = { id: request.id, runner, state }
+          if (state === 'connected') {
+            agent.login = { state: 'observed', tag: 'a'.repeat(32) }
+            if (fixture.remoteCodexLogin === 'switch') Object.assign(task, { accountChanged: true, origin: 'd'.repeat(32) })
+            else Object.assign(task, { state: 'idle', signedOut: undefined, line: '', canSend: true, origin: agent.login.tag })
+          }
+          reachChanged()
+        }
+        if (request.action === 'start') return 'DEMO-1234'
+      }
+    }
     if (fixture.remoteStartRecovery) {
       remote[0].start.startReceipts = true
       setStartHostOnline = online => {
@@ -721,6 +754,7 @@ module.exports = function install(fixture) {
       if (request.op === 'watch' || (fixture.terminalWatchOnSync && request.op === 'sync' && request.watch)) {
         streamFrom = request.from
         output += '\r\nOutput sent by the VPS' + (fixture.terminalLink ? '\r\nhttps://example.test/checks' : '')
+        if (fixture.terminalLink) output += '\r\nhttps://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback'
         queueMicrotask(pushOutput)
       }
       if (fixture.liveTerminal) {
@@ -750,6 +784,9 @@ module.exports = function install(fixture) {
       const task = host?.tasks.find(item => item.key === key)
       if (!task) throw new Error('The conversation is unavailable.')
       const at = task.updatedAt
+      if (fixture.remoteCodexLogin && key === 'codex:apply') return { kind: 'session', task: key,
+        activity: [{ id: 1, at, kind: 'you', text: 'Review the staging plan', delivery: 'delivered' }],
+        usage: { readings: [], limits: [] } }
       if (fixture.remoteLiveHistory && key === 'hermes:report') {
         const activity = task.line ? [{ id: 1, at, kind: 'agent', text: task.line }] : []
         const cursor = activity.map(entry => createHash('sha256').update(JSON.stringify(entry)).digest('base64url'))
@@ -1262,6 +1299,7 @@ module.exports = function install(fixture) {
     releasePhoneAccess: () => releasePhoneAccess(),
     confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
+    finishCodexLogin: state => finishCodexLogin(state),
     pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     releaseEarlierHistory: () => releaseEarlierHistory(),

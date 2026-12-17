@@ -366,7 +366,15 @@ async function serve(shutdown: AbortController): Promise<void> {
       hostUpdates: updates,
       tasks: {
         groups,
-        status: () => hostHub.status(),
+        status: async () => {
+          const agents = await hostHub.status()
+          // Preflight Codex before the first task. Other agents and non-ChatGPT
+          // configurations keep their normal start behaviour.
+          return Promise.all(agents.map(async agent => agent.installed && agent.runner === 'codex'
+            ? { ...agent, login: await hostHub.readAccount(agent.runner) } : agent))
+        },
+        codexBrowserLogin: true,
+        codexLogin: (runner, signal, method) => work(() => hostHub.codexLogin(runner, signal, method)),
         checkSessionAccount: (key, expected) => hostHub.checkSessionAccount(key, expected),
         start: (request, checkAccess) => work(() => hostHub.start(request, checkAccess)),
         reviewFolder: (folder, checkAccess, runner) => work(() => hostHub.reviewRemoteClaudeFolder(folder, checkAccess, runner)),
@@ -411,7 +419,11 @@ async function serve(shutdown: AbortController): Promise<void> {
     checkUpdates = setInterval(() => void updates.check(), 6 * 3600_000)
     checkUpdates.unref()
     refreshSharedTasks = setInterval(() => {
-      const { shareSubfolders, shareTerminalSessions } = host.state()
+      const { shareSubfolders, shareTerminalSessions, terminalPeers } = host.state()
+      // A user can complete device login in Codex's own terminal. Reuse the
+      // cached account probe until a previously signed-out profile changes.
+      if (terminalPeers?.length && hostHub.currentLogin('codex')?.state === 'signed-out')
+        void hostHub.readAccount('codex').catch(() => undefined)
       if (shareSubfolders || shareTerminalSessions) host.tasksChanged()
     }, 10_000)
     refreshSharedTasks.unref()

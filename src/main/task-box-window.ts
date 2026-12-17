@@ -20,6 +20,7 @@ export class TaskBoxWindow {
   private stopped = false
   /** A folder dialog is open: the box losing focus to it is not the person leaving. */
   private picking = false
+  private verifying = false
   /** It was asked for, and has not been put away: it shows as soon as its page is there. */
   private opened = false
   /** What it opened with (a saved call to work from, a to-do item, an agent and a folder). Gone when it is put away. */
@@ -48,7 +49,8 @@ export class TaskBoxWindow {
 
   /** Opens it, ready to type in; asked while it is open, it closes. */
   toggle(): void {
-    if (this.visible) this.hide()
+    if (this.verifying) this.window?.focus()
+    else if (this.visible) this.hide()
     else this.show()
   }
 
@@ -60,7 +62,30 @@ export class TaskBoxWindow {
     this.render()
   }
 
+  /** Keep the draft open behind the browser until the person returns. */
+  async visitVerificationPage(open: () => Promise<void>): Promise<void> {
+    const win = this.window
+    if (!win || !this.visible || this.headless()) return open()
+    this.verifying = true
+    win.setAlwaysOnTop(false)
+    win.setSkipTaskbar(false)
+    try { await open() } catch {
+      this.finishVisit()
+      throw new Error('Could not open the browser.')
+    }
+  }
+
+  private finishVisit(): void {
+    if (!this.verifying) return
+    this.verifying = false
+    const win = this.window
+    if (!win || win.isDestroyed()) return
+    win.setSkipTaskbar(true)
+    win.setAlwaysOnTop(true, process.platform === 'win32' ? 'screen-saver' : 'floating')
+  }
+
   hide(): void {
+    this.finishVisit()
     const win = this.window
     if (this.opened) {
       this.hidden?.()
@@ -140,13 +165,15 @@ export class TaskBoxWindow {
       if (this.opened) this.render()
     })
     // Clicking elsewhere puts it away; what was typed stays in it.
+    win.on('focus', () => this.finishVisit())
     win.on('blur', () => {
-      if (this.picking || this.headless()) return
+      if (this.picking || this.verifying || this.headless()) return
       this.hide()
     })
     win.webContents.on('render-process-gone', () => {
       if (this.window === win) {
         this.hidden?.()
+        this.verifying = false
         this.window = undefined
         this.ready = false
       }
@@ -154,6 +181,7 @@ export class TaskBoxWindow {
     })
     win.on('closed', () => {
       if (this.window === win) {
+        this.verifying = false
         this.window = undefined
         this.ready = false
       }

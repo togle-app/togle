@@ -12,7 +12,7 @@ export class RunnerSignins {
   private observations = new WeakMap<Backend, { at: number; value: AgentLogin }>()
   private pending = new WeakMap<Backend, Promise<AgentLogin>>()
   private readonly bindings = new Map<string, string>()
-  constructor(private readonly changed: (backend: Backend) => void, private readonly book?: SessionAccounts) {}
+  constructor(private readonly changed: (backend: Backend, previous?: AgentLogin) => void, private readonly book?: SessionAccounts) {}
 
   login(backend: Backend): AgentLogin | undefined { return this.observations.get(backend)?.value }
 
@@ -37,7 +37,7 @@ export class RunnerSignins {
       }
       const previous = this.login(backend)
       this.observations.set(backend, { at: Date.now(), value: observed })
-      if (previous?.state !== observed.state || previous?.tag !== observed.tag) this.changed(backend)
+      if (previous?.state !== observed.state || previous?.tag !== observed.tag) this.changed(backend, previous)
       return observed
     } finally {
       if (this.pending.get(backend) === request) this.pending.delete(backend)

@@ -176,6 +176,45 @@ test('the real process list holds this test and its parent, and a program and wh
 
 // ---- Codex ----
 
+for (const mode of ['signed-out', 'same', 'switch', 'terminal']) test('Codex logs in on its shared server after a failed turn · ' + mode, { timeout: 30_000 }, async t => {
+  const backend = codex({ FAKE_DEVICE_LOGIN: mode })
+  const hub = new T.RunnerHub({ backends: [backend], changed() {} })
+  t.after(() => hub.dispose())
+  const { key } = await hub.start({ runner: 'codex', folder: scratch(), prompt: 'First signed-out task' })
+  const report = () => hub.detail(key, 'report')
+  await until(async () => (await report()).task.signedOut, 'the failed sign-in')
+  assert.equal((await hub.readAccount('codex', true)).state, 'signed-out')
+  assert.equal(T.shareTask((await report()).task, false, true).signedOut, true)
+  const controller = new AbortController()
+  const challenge = mode === 'terminal' ? await backend.codexLogin(controller.signal, 'device') : await hub.codexLogin('codex', controller.signal)
+  assert.equal(challenge.userCode, 'DEMO-1234')
+  if (mode !== 'terminal') assert.equal(hub.idleForRestart(), false, 'wait for the browser before restarting the VPS')
+  assert.equal(await challenge.completed, true)
+  if (mode === 'terminal') {
+    assert.equal(hub.currentLogin('codex').state, 'signed-out')
+    await hub.readAccount('codex', true)
+  }
+  assert.equal(hub.idleForRestart(), true)
+  const { task, log } = await report()
+  assert.deepEqual(log.filter(message => message.kind === 'you').map(row => row.text), ['First signed-out task'])
+  assert.ok(!JSON.stringify({ task, log }).includes(challenge.userCode))
+  const current = hub.currentLogin('codex')
+  assert.equal(current.state, 'observed')
+  await assert.rejects(hub.codexLogin('codex', controller.signal), /device sign-in/)
+  if (mode === 'switch') {
+    assert.equal(task.accountChanged, true)
+    assert.notEqual(task.origin, current.tag)
+    assert.equal(T.shareTask(task, false, true).canSend, undefined)
+    await assert.rejects(hub.send(key, 'Reviewed retry'), /account changed/)
+  } else {
+    assert.equal(task.signedOut, undefined)
+    assert.equal(task.origin, current.tag)
+    assert.equal(T.shareTask(task, false, true).canSend, true)
+    assert.equal(await hub.sendFromPhone(key, 'Reviewed retry', undefined, current.tag), 'sent')
+    await until(async () => (await report()).log.some(row => row.kind === 'agent'), 'Codex to answer on the original thread')
+  }
+})
+
 test('Codex starts a task with its own approval policy, names it, and answers a plain turn', { timeout: 30_000 }, async () => {
   const backend = codex()
   try {

@@ -1,4 +1,5 @@
 import { accountOf } from './account'
+import { CodexAccountLogin } from './codex-login'
 // Codex on this computer. Togle runs each task as a thread on Codex's shared server (its "daemon", see codex-daemon.ts) and
 // opens the thread's screen when someone looks at it: Codex's own terminal program, `codex --remote unix:// resume <thread>`, in
 // a terminal of Togle's own. The person has the program they know, with its keys and commands, and the thread goes on when the
@@ -565,6 +566,7 @@ const openFailed =
 class CodexServer {
   readonly tasks = new Map<string, CodexTask>()
   readonly peer: RpcPeer
+  readonly login: CodexAccountLogin
   /** What the server asked of a thread that has no task yet. */
   private readonly early = new Map<string, { method: string; params: Record<string, unknown>; id: Id; settle: (answer: Promise<unknown>) => void }[]>()
 
@@ -582,6 +584,7 @@ class CodexServer {
     this.peer = shared
       ? new WsRpcPeer([context.command[0], ...context.command.slice(1), 'app-server', 'proxy'], context.env, handlers)
       : new JsonRpcPeer(spawn(context.command[0], [...context.command.slice(1), 'app-server'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: context.env }), handlers, false)
+    this.login = new CodexAccountLogin(this.peer)
   }
 
   /** The process that runs the commands of the threads: Codex's server, or ours. */
@@ -642,6 +645,7 @@ class CodexServer {
   }
 
   private notified(method: string, params: Record<string, unknown>): void {
+    if (method === 'account/login/completed') return this.login.completed(params)
     const event = codexNotification(method, params)
     if (!event) return
     const task = this.tasks.get(event.threadId)
@@ -660,6 +664,7 @@ class CodexServer {
   }
 
   private closed(): void {
+    this.login.closed()
     for (const task of [...this.tasks.values()]) task.gone()
     this.tasks.clear()
     this.onClosed()
@@ -711,9 +716,16 @@ export class CodexBackend implements Backend {
     this.costs = new SessionCosts(options.keep && path.join(options.keep, 'api-usage.json'))
   }
 
+  async codexLogin(signal: AbortSignal, method: 'browser' | 'device') {
+    // Start and authenticate the very same app-server that accepts turns.
+    const server = await this.join(true)
+    return server.login.start(signal, method)
+  }
+
   async account() {
     const server = await this.listing()
     const response = rec(await server.peer.request('account/read', { refreshToken: false }, 5000))
+    if (response.account === null && response.requiresOpenaiAuth === false) return { state: 'unknown' as const }
     return accountOf('codex', response.account)
   }
 

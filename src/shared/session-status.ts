@@ -5,6 +5,7 @@ export type BackgroundWait = { monitors: number; shells: number }
 export type SessionStatus = {
   state: TaskState
   signedOut?: boolean
+  accountChanged?: boolean
   setup?: string
   turnOver?: boolean
   monitors?: readonly unknown[]
@@ -40,7 +41,7 @@ export function sessionStatus(task: SessionStatus | undefined, online = true): {
 } {
   if (!online || !task) return { state: 'stopped', label: 'Offline' }
   if (task.setup) return { state: 'failed', label: 'Setup needed' }
-  if (task.signedOut) return { state: 'failed', label: 'Signed out' }
+  if (task.signedOut) return { state: 'failed', label: task.accountChanged ? 'Check sign-in' : 'Signed out' }
   const background = waitingOnBackground(task)
   return background
     ? { state: 'watching', label: `Background · ${backgroundWaitText(background)}` }

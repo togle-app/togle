@@ -303,6 +303,7 @@ export interface TogleApi {
   /** The tasks the person's other devices share, by device. */
   reachRemoteTasks(): Promise<import('./reach').DeviceTasks[]>
   reachDeviceNotifications(device: string, on: boolean): Promise<void>
+  reachCodexLogin(device: string, request: import('./codex-login').CodexLoginRequest): Promise<string | undefined>
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
   /** Recent conversation shared by an opted-in computer. */
   reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor,

@@ -152,6 +152,7 @@ export interface TaskHandle {
 export interface Backend {
   /** Official account status for this specific installation, when available. */
   account?(folder?: string): Promise<import('@shared/agent-account').AgentLogin>
+  codexLogin?(signal: AbortSignal, method: 'browser' | 'device'): Promise<import('./codex-login').CodexChallenge>
   usage?(sessionId?: string): Promise<import('@shared/runner-usage').RunnerUsage>
   limits?(): Promise<import('@shared/runner-usage').UsageWindow[]>
   readonly runner: RunnerKind

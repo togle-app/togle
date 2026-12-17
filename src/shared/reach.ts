@@ -77,6 +77,7 @@ export interface RemoteTask {
   folder: string
   state: TaskState
   setup?: AgentSetupIssue
+  signedOut?: true
   /** What it is doing or waiting for, in one line, with text that looks like a key or a password hidden. */
   line: string
   pending: RemoteRequest[]
@@ -160,6 +161,10 @@ export interface RemoteStartOffer {
   browseFolders?: true
   createFolders?: true
   reviewClaudeFolder?: true
+  /** Only a server's managing desktop with Terminal access can initiate this flow. */
+  codexDeviceLogin?: true
+  codexBrowserLogin?: true
+  codexLoginResult?: import('./codex-login').CodexLoginResult
   startReceipts?: true
 }
 

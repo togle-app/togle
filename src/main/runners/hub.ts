@@ -182,6 +182,7 @@ export class RunnerHub {
   private found: { at: number; status: RunnerStatus[] } | null = null
   private timer: NodeJS.Timeout | null = null
   private nextLog = 1
+  private loginsInFlight = 0
   private disposed = false
   private disposing: Promise<void> | null = null
   private readonly cacheMs: number
@@ -192,14 +193,29 @@ export class RunnerHub {
   private listGeneration = 0
 
   constructor(private readonly options: HubOptions) {
-    this.signins = new RunnerSignins(backend => {
+    this.signins = new RunnerSignins((backend, prior) => {
       const previous = this.limitReadings.has(backend)
       this.limitReadings.delete(backend)
       this.measuredLimits.delete(backend)
       this.usageReadings.delete(backend)
       if (previous) this.options.limitsChanged?.(backend.runner, [])
-      for (const owned of this.owned.values()) if (owned.handle.runner === backend.runner &&
-        this.signins.status(owned.key, backend).accountChanged) this.endLease(owned.key)
+      const login = this.signins.login(backend)
+      for (const owned of this.owned.values()) {
+        if (owned.handle.runner !== backend.runner) continue
+        if (this.signins.status(owned.key, backend).accountChanged) {
+          this.endLease(owned.key)
+          continue
+        }
+        // Codex can also finish sign-in in its own terminal. Only release an
+        // idle failed turn after observing the original account or a first
+        // sign-in on that profile. Never replay the message.
+        if (!backend.codexLogin || !login?.tag || this.disposed || !this.options.backends.includes(backend) ||
+            (prior?.state !== 'signed-out' && !this.signins.origin(owned.key)) ||
+            owned.handle.state !== 'idle' || owned.crash || !owned.fault || !isSignedOut(owned.fault)) continue
+        this.signins.bind(owned.key, login)
+        owned.fault = owned.problem = undefined
+        this.log(owned, 'note', 'Signed in to Codex. Review your last message before sending it again.')
+      }
       this.fresh()
     }, options.accounts)
     this.cacheMs = options.cacheMs ?? 4_000
@@ -233,6 +249,28 @@ export class RunnerHub {
 
   async readAccount(runner: string, fresh = false) {
     return this.signins.read(this.backend(runner), fresh)
+  }
+
+  async codexLogin(runner: string, signal: AbortSignal, method: 'browser' | 'device' = 'device') {
+    const backend = this.backend(runner)
+    if (this.disposed || profileAgent(runner) !== 'codex' || !backend.codexLogin || !backend.account || signal.aborted)
+      throw new Error('Codex sign-in is unavailable for this profile.')
+    const login = await backend.codexLogin(signal, method).catch(async error => {
+      // A terminal login may have finished since the last offer was sent.
+      if (!signal.aborted && !this.disposed) await this.signins.read(backend, true)
+      throw error
+    })
+    this.loginsInFlight++
+    return {
+      ...login,
+      completed: login.completed.then(async ok => {
+        if (!ok || signal.aborted || this.disposed || !this.options.backends.includes(backend)) return false
+        // Refresh the host's account binding before allowing another turn.
+        // A previously bound conversation must still match its original login.
+        const account = await this.signins.read(backend, true)
+        return !!account.tag && !signal.aborted && !this.disposed && this.options.backends.includes(backend)
+      }).finally(() => { this.loginsInFlight-- })
+    }
   }
 
   async checkSessionAccount(key: string, expected?: string): Promise<void> {
@@ -1341,7 +1379,7 @@ export class RunnerHub {
 
   /** Restart only when there is no running work, remote keyboard or reply held in memory. */
   idleForRestart(): boolean {
-    if (this.disposed || this.folderReview || this.resuming.size || this.terminalLeases.size) return false
+    if (this.disposed || this.loginsInFlight || this.folderReview || this.resuming.size || this.terminalLeases.size) return false
     return [...this.owned.values()].every(({ handle, running, held }) =>
       handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
