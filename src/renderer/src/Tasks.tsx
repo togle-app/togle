@@ -2608,7 +2608,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
   const serverCodex = device.role === 'server' && profileAgent(runner) === 'codex'
   // The server drops the error line when a thread becomes saved history. The
   // profile's live sign-in status survives that transition and a host restart.
-  const savedCodex = serverCodex && canReopenChat(task)
+  const savedCodex = serverCodex && canReopenChat(task) && (!task.handoff || task.handoff.kind === 'saved')
   const signedOut = profile?.login?.state === 'signed-out'
   const handoff = savedCodex && (signedOut || task.accountChanged) ? undefined : desktopHandoff(device, task)
   const takeOverToken = reachable ? handoff?.token : undefined

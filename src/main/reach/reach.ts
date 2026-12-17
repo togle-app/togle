@@ -3167,9 +3167,9 @@ export class Reach extends EventEmitter<{
       }
       if (this.access.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
       const local = localByKey?.get(task.key)
-      if (local && profileAgent(local.runner) === 'codex' && !this.mayContinueCodex(pass, local)) return
       if (chatOnly && (!local || !canReopenChat(local))) return
       const offer = local && await terminalHandoff?.offer(local, chatOnly)
+      if (offer?.kind === 'saved' && local && profileAgent(local.runner) === 'codex' && !this.mayContinueCodex(pass, local)) return
       if (chatOnly) {
         const token = chatContinueToken(offer)
         if (token) task.handoff = { kind: 'saved', token }
@@ -4198,11 +4198,11 @@ export class Reach extends EventEmitter<{
         if (!allowed() || !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'This terminal session is no longer available for handoff.')
         if (chatContinuation && !canReopenChat(task)) return answer(false, 'Continue this session on its host.')
-        const codex = profileAgent(task.runner) === 'codex'
-        if (codex && (!this.mayContinueCodex(pass, task) || act.interrupt !== undefined))
-          return answer(false, 'This Codex session needs the managing desktop with Chat and Terminal access.')
         const offer = await handoff.offer(task, chatContinuation)
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
+        const codex = offer.kind === 'saved' && profileAgent(task.runner) === 'codex'
+        if (codex && (!this.mayContinueCodex(pass, task) || act.interrupt !== undefined))
+          return answer(false, 'This Codex session needs the managing desktop with Chat and Terminal access.')
         if (chatContinuation && (act.interrupt !== undefined || chatContinueToken(offer) !== act.token))
           return answer(false, 'Continue this session on its host.')
         const root = codex && this.access.sharingFolder()
