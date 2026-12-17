@@ -3103,6 +3103,12 @@ export class Reach extends EventEmitter<{
     })
   }
 
+  private mayContinueCodex(pass: Pass, task: TaskView): boolean {
+    return this.options.kind === 'server' && pass.role === 'computer' && this.shareTerminalSessions &&
+      this.access.shareTerminalHistory && this.access.mayManageHost(pass.device) && this.access.mayUseTerminal(pass.device) &&
+      this.access.mayRead(pass) && this.access.mayReply(pass) && canReopenChat(task) && !task.accountChanged
+  }
+
   private async publishTasks(pass: Pass, peer: TaskPeer, updated: (() => Promise<TaskView[]>) | undefined, revision: number,
     deltaFrom?: true | number, resume?: TaskResumeRequest, replyChecks?: ReplyReceiptCheck[]): Promise<void> {
     const canAct = this.access.mayControl(pass.device)
@@ -3161,6 +3167,7 @@ export class Reach extends EventEmitter<{
       }
       if (this.access.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
       const local = localByKey?.get(task.key)
+      if (local && profileAgent(local.runner) === 'codex' && !this.mayContinueCodex(pass, local)) return
       if (chatOnly && (!local || !canReopenChat(local))) return
       const offer = local && await terminalHandoff?.offer(local, chatOnly)
       if (chatOnly) {
@@ -4191,11 +4198,22 @@ export class Reach extends EventEmitter<{
         if (!allowed() || !task || task.mine || !handoff || typeof act.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.token))
           return answer(false, 'This terminal session is no longer available for handoff.')
         if (chatContinuation && !canReopenChat(task)) return answer(false, 'Continue this session on its host.')
+        const codex = profileAgent(task.runner) === 'codex'
+        if (codex && (!this.mayContinueCodex(pass, task) || act.interrupt !== undefined))
+          return answer(false, 'This Codex session needs the managing desktop with Chat and Terminal access.')
         const offer = await handoff.offer(task, chatContinuation)
         if (!offer || offer.token !== act.token) return answer(false, 'This terminal session changed. Check it and try again.')
         if (chatContinuation && (act.interrupt !== undefined || chatContinueToken(offer) !== act.token))
           return answer(false, 'Continue this session on its host.')
-        const canOpen = () => allowed() && (!offer.needsTerminal || this.access.mayUseTerminal(pass.device))
+        const root = codex && this.access.sharingFolder()
+        const folder = root && await realpath(task.folder).catch(() => null)
+        const canOpen = () => {
+          if (!allowed() || (offer.needsTerminal && !this.access.mayUseTerminal(pass.device))) return false
+          if (!codex) return true
+          if (!root || !folder || !this.mayContinueCodex(pass, task) || !withinFolder(root, folder) ||
+              (!this.shareSubfolders && folder !== root)) return false
+          try { return realpathSync(root) === root && realpathSync(task.folder) === folder } catch { return false }
+        }
         if (!canOpen()) return answer(false, 'This session needs Terminal access on the host.')
         if (offer.interrupts && act.interrupt !== true)
           return answer(false, 'Confirm that you want to stop the current turn and take control.')
@@ -4223,7 +4241,7 @@ export class Reach extends EventEmitter<{
           throw error
         }
         this.folderReviews.delete(reviewKey)
-        what = `${chatContinuation ? 'Continued' : 'Took control of'} ${task.title}`
+        what = `${chatContinuation || codex ? 'Continued' : 'Took control of'} ${task.title}`
       } else if (act.what === 'reply-choice') {
         if (!this.access.takesAnswers() || this.book?.trusted(pass.device, this.now)?.role !== pass.role)
           return answer(false, 'This computer is not accepting remote answers to Codex questions.')

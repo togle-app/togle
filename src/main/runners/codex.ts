@@ -18,12 +18,13 @@ import { CodexAccountLogin } from './codex-login'
 // - A thread started with no `approvalPolicy` and `sandbox` follows the person's own Codex settings, as in their terminal.
 // - The server may report a thread `notLoaded` in the middle of a turn: that is not read as "not running" while a turn is.
 import { execFile, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { AgentQuestion, ModelInfo, StepDetail, TaskHistory, TaskInfo } from '@shared/runner'
 import type { TerminalSize } from '@shared/remote-terminal'
+import type { SessionHandoff } from '@shared/reach'
 import { askedLine, compactLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './usage'
@@ -978,6 +979,49 @@ export class CodexBackend implements Backend {
   }
 
   // ---- Starting and opening ----
+
+  /** Only the managing desktop can reopen a saved, inactive thread on a server.
+   * Bind its confirmation to the account the host actually observed. */
+  handoffOffer(info: TaskInfo, chatOnly: boolean, loginTag?: string): SessionHandoff | undefined {
+    if (chatOnly || !this.screens || !loginTag || !THREAD_ID.test(info.id) || !path.isAbsolute(info.folder) ||
+        info.pid || info.waitingFor || info.shells?.length || info.monitors?.length ||
+        !['idle', 'failed', 'stopped'].includes(info.state) || this.joined?.tasks.has(info.id)) return
+    const token = createHash('sha256').update(JSON.stringify([
+      'togle.codex.continue.v1', info.runner, info.id, info.folder, info.updatedAt, info.state, loginTag
+    ])).digest('base64url')
+    return { kind: 'saved', needsTerminal: true, token }
+  }
+
+  async takeOverSession(info: TaskInfo, token: string, allowed: () => boolean, chatOnly = false, loginTag?: string): Promise<TaskHandle> {
+    const changed = () => new Error('This Codex session changed. Check its status and try again.')
+    if (!loginTag || this.handoffOffer(info, chatOnly, loginTag)?.token !== token || !allowed()) throw changed()
+    const server = await this.join(true)
+    const matches = (thread: Record<string, unknown>) => {
+      const state = codexFormat.read.threadStatus(thread.status).type
+      return thread.id === info.id && folderOf(thread) === info.folder &&
+        (state === 'notLoaded' || state === 'idle' || state === 'systemError') &&
+        !server.tasks.has(info.id) && this.joined === server && allowed()
+    }
+    // A cached list can predate an active turn or a change of workspace. A
+    // login can also have switched from the listing process to the daemon.
+    if ((await this.account()).tag !== loginTag || !allowed()) throw changed()
+    // Codex may take the list time from the session file and the read time
+    // from its last recorded event. Compare like for like, without a tolerance.
+    const listed = (await server.threads(15_000)).find(row => row.id === info.id)
+    if (!listed || !matches(listed) || typeof listed.updatedAt !== 'number' || listed.updatedAt * 1000 !== info.updatedAt) throw changed()
+    const { thread } = codexThreadReply(await server.peer.request('thread/read', {
+      threadId: info.id, includeTurns: false
+    }, 15_000).catch(() => { throw new Error('Codex could not find this saved conversation. Start a new task to continue.') }))
+    if (!matches(thread)) throw changed()
+    // Resume only. No turn/start, interruption, terminal keystrokes or replay.
+    const resumed = codexThreadReply(await server.peer.request('thread/resume', {
+      threadId: info.id, ...policy(true)
+    }).catch(() => { throw new Error('Codex could not reopen this conversation. You can start a new task on the server.') }))
+    if (!matches(resumed.thread)) throw changed()
+    const task = server.adopt(resumed)
+    await this.remember(task)
+    return task
+  }
 
   async start(options: StartOptions): Promise<TaskHandle> {
     const server = await this.join(true)

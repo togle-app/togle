@@ -59,7 +59,9 @@ Build a host archive on its target Linux architecture with `npm run build:linux-
 
 ### Sign in to Codex on a server
 
-In Togle Beta 60 or later on both devices, open **New task** on the managing desktop. Select the server and **Codex**. If Codex is signed out, choose **Sign in with ChatGPT**. You can also use this button in a conversation that stopped at sign-in or above the remote Codex terminal. The desktop needs Terminal access to the shared project.
+On the managing desktop, open **New task** and select the server and **Codex**. If Codex is signed out, choose **Sign in with ChatGPT**. The same button appears in a conversation that stopped at sign-in or above the remote Codex terminal. Browser sign-in needs Togle Beta 60 or later on both devices and Terminal access to the shared project.
+
+**Already have a saved session?** With Beta 61 or later on both devices, open the conversation under the server in **Agents**. Even if it only shows **Failed** and an empty history, you can choose **Sign in with ChatGPT** there. After sign-in, choose **Continue** to open the same saved conversation in Chat and Terminal. Togle leaves the last message for you to review. This requires the managing desktop, shared conversation history, Chat replies and Terminal access. An active turn or a different account prevents reopening. If Codex cannot load the saved conversation, **New Codex task** opens a separate draft on the same server.
 
 1. Check the server and profile in Togle. If Codex already shows a browser link in Terminal, press **Esc** to cancel that attempt first.
 2. Choose the ChatGPT account you want Codex to use on that server in your desktop browser. The server needs no browser or SSH forwarding.

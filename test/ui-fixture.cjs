@@ -583,9 +583,11 @@ module.exports = function install(fixture) {
       Object.assign(task, { state: 'failed', pending: [], line: 'Codex is signed out.', remoteTerminal: true })
       if (fixture.remoteCodexLogin !== 'legacy') {
         host.start.codexDeviceLogin = true
-        if (['browser', 'blocked'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
+        if (['browser', 'blocked', 'history', 'history-unavailable'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
         task.signedOut = true
       }
+      const history = String(fixture.remoteCodexLogin).startsWith('history')
+      if (history) Object.assign(task, { mine: false, canRead: true, remoteTerminal: undefined, line: '', signedOut: undefined })
       let browserBlocked = fixture.remoteCodexLogin === 'blocked'
       api.reachCodexLogin = async (device, request) => {
         record('reachCodexLogin', [device, request])
@@ -598,7 +600,8 @@ module.exports = function install(fixture) {
           host.start.codexLoginResult = { id: request.id, runner, state }
           if (state === 'connected') {
             agent.login = { state: 'observed', tag: 'a'.repeat(32) }
-            if (fixture.remoteCodexLogin === 'switch') Object.assign(task, { accountChanged: true, origin: 'd'.repeat(32) })
+            if (history) task.handoff = { kind: 'saved', token: 'c'.repeat(43), needsTerminal: true }
+            else if (fixture.remoteCodexLogin === 'switch') Object.assign(task, { accountChanged: true, origin: 'd'.repeat(32) })
             else Object.assign(task, { state: 'idle', signedOut: undefined, line: '', canSend: true, origin: agent.login.tag })
           }
           reachChanged()
@@ -784,6 +787,8 @@ module.exports = function install(fixture) {
       const task = host?.tasks.find(item => item.key === key)
       if (!task) throw new Error('The conversation is unavailable.')
       const at = task.updatedAt
+      if (String(fixture.remoteCodexLogin).startsWith('history') && key === 'codex:apply' && !task.mine)
+        return { kind: 'session', task: key, activity: [], usage: { readings: [], limits: [] } }
       if (fixture.remoteCodexLogin && key === 'codex:apply') return { kind: 'session', task: key,
         activity: [{ id: 1, at, kind: 'you', text: 'Review the staging plan', delivery: 'delivered' }],
         usage: { readings: [], limits: [] } }
@@ -875,6 +880,8 @@ module.exports = function install(fixture) {
       }
       if (act.what === 'stop') task.state = 'stopped'
       if (act.what === 'take-over') {
+        if (fixture.remoteCodexLogin === 'history-unavailable') throw new Error('Codex could not find this saved conversation.')
+        if (fixture.remoteCodexLogin === 'history') Object.assign(task, { remoteTerminal: true, origin: 'a'.repeat(32) })
         if (fixture.savedFolderReview && task.key === 'claude:saved' && !remoteFolderApproved) {
           throw new Error('Review this folder in Claude Code before starting the task.')
         }

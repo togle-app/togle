@@ -64,10 +64,10 @@ export function profiled(backend: Backend, profile: AgentProfile): Backend {
     reviewFolder: backend.reviewFolder && ((folder, output, check) =>
       run(async () => task(await backend.reviewFolder!(folder, output && profileOutput(id, output), check)))),
     screenProblem: backend.screenProblem && (key => run(() => backend.screenProblem!(key))),
-    handoffOffer: backend.handoffOffer && ((info, chat) =>
-      run(() => backend.handoffOffer!({ ...info, runner: agent }, chat))),
-    takeOverSession: backend.takeOverSession && ((info, token, allowed, chat) =>
-      run(async () => task(await backend.takeOverSession!({ ...info, runner: agent }, token, allowed, chat)))),
+    handoffOffer: backend.handoffOffer && ((info, chat, login) =>
+      run(() => backend.handoffOffer!({ ...info, runner: agent }, chat, login))),
+    takeOverSession: backend.takeOverSession && ((info, token, allowed, chat, login) =>
+      run(async () => task(await backend.takeOverSession!({ ...info, runner: agent }, token, allowed, chat, login)))),
     limits: backend.limits && (() => run(() => backend.limits!())),
     usage: backend.usage && (key => run(() => backend.usage!(key))),
     account: backend.account && (folder => run(() => backend.account!(folder))),

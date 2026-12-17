@@ -3,7 +3,7 @@ import { CodexSignIn } from './CodexSignIn'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { approvalConfirmation, approvalTitle, canReviewApproval, connectorTitle, type ApprovalChoice } from '@shared/remote-approval'
-import { desktopHandoff, deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { canReopenChat, desktopHandoff, deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
@@ -2603,7 +2603,14 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
   const showTerminal = canUseTerminal && view === 'terminal'
   const openedTerminal = useRef(false)
   openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
-  const handoff = desktopHandoff(device, task)
+  const runner = task.key.split(':')[0]
+  const profile = device.start?.agents.find(agent => agent.runner === runner)
+  const serverCodex = device.role === 'server' && profileAgent(runner) === 'codex'
+  // The server drops the error line when a thread becomes saved history. The
+  // profile's live sign-in status survives that transition and a host restart.
+  const savedCodex = serverCodex && canReopenChat(task)
+  const signedOut = profile?.login?.state === 'signed-out'
+  const handoff = savedCodex && (signedOut || task.accountChanged) ? undefined : desktopHandoff(device, task)
   const takeOverToken = reachable ? handoff?.token : undefined
   const folderReview = handoff?.reviewClaudeFolder && reviewToken === takeOverToken ? reviewToken : undefined
   const confirmWorking = !!takeOverToken && handoff?.interrupts && confirmHandoff === takeOverToken
@@ -2618,19 +2625,19 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
     !showTerminal, confirmation?.id, device.chatFollow === true)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
-  const runner = task.key.split(':')[0]
-  const profile = device.start?.agents.find(agent => agent.runner === runner)
-  const codexFailure = reachable && here && !task.setup && device.role === 'server' && task.state === 'failed' &&
-    profileAgent(runner) === 'codex' && (task.signedOut || (!device.start?.codexDeviceLogin && failure === 'Codex is signed out.'))
-  const terminalLogin = showTerminal && reachable && device.role === 'server' && profileAgent(runner) === 'codex'
-  const signIn = (codexFailure || terminalLogin) && device.start?.codexDeviceLogin && profile?.login?.state === 'signed-out'
-  const differentLogin = codexFailure && task.accountChanged && !!profile?.login?.tag
+  const codexFailure = reachable && here && !task.setup && serverCodex && task.state === 'failed' &&
+    (task.signedOut || (!device.start?.codexDeviceLogin && failure === 'Codex is signed out.'))
+  const signIn = reachable && serverCodex && device.canAct === true && !device.updateRequired && !task.setup &&
+    device.start?.codexDeviceLogin && signedOut && (savedCodex || showTerminal || (here && task.state === 'failed'))
+  const differentLogin = serverCodex && task.accountChanged && !!profile?.login?.tag
   const manual = codexFailure && !device.start?.codexDeviceLogin
+  const newCodexTask = savedCodex && reachable && device.canAct === true && !device.updateRequired &&
+    profile && !task.accountChanged && !signIn && (!handoff || !!error)
   const [reviewLogin, setReviewLogin] = useState(false)
   useEffect(() => {
-    if (codexFailure && signIn) setReviewLogin(true)
-    else if (task.state !== 'idle' || task.accountChanged) setReviewLogin(false)
-  }, [codexFailure, signIn, task.state, task.accountChanged])
+    if ((codexFailure || savedCodex) && signIn) setReviewLogin(true)
+    else if ((!savedCodex && task.state !== 'idle') || task.accountChanged) setReviewLogin(false)
+  }, [codexFailure, savedCodex, signIn, task.state, task.accountChanged])
   const repeatsQuestion = task.pending.some(request => request.question && (latest === request.question || latest === `Asks: ${request.question}`))
   const activity = report?.activity
   const entries = useMemo(() => sharedEntries(activity ?? (latest && !failure && !repeatsQuestion ? [{ kind: 'agent', text: latest }] : [])),
@@ -2778,7 +2785,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
         </div>
         <div className="task-actions">
           {sessionMenu}
-          {handoff && !folderReview && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
+          {handoff && !folderReview && !savedCodex && <button className="small" disabled={!reachable || !!busy || !takeOverToken} onClick={() => {
             if (!takeOverToken) return
             if (handoff.interrupts) setConfirmHandoff(takeOverToken)
             else void perform({ what: 'take-over', task: task.key, token: takeOverToken })
@@ -2835,7 +2842,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
       {task.setup ? <TaskSetupNotice key={task.setup} issue={task.setup} agent={task.agent} device={device.name}
         request={withSent.findLast(entry => entry.kind === 'you')?.text}
         onTerminal={canUseTerminal && reachable ? () => setView('terminal') : undefined} />
-        : failure && !signIn && !manual && !differentLogin && <p className="error" role="alert">{failure}</p>}
+        : failure && !(signIn && codexFailure) && !manual && !differentLogin && <p className="error" role="alert">{failure}</p>}
       {reachable && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
       {confirmWorking && <div className="task-banner" role="group" aria-label="Confirm takeover">
         <span>Taking control stops the current turn on {device.name} and reopens the saved conversation in Togle.</span>
@@ -2847,13 +2854,24 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
           <button type="button" className="ghost small" onClick={() => setConfirmHandoff(undefined)}>Cancel</button>
         </span>
       </div>}
-      {terminalHistory && !confirmWorking && !folderReview && <div className="task-banner" role={busy?.what === 'take-over' ? 'status' : 'note'}><span>{busy?.what === 'take-over'
+      {terminalHistory && !signIn && !(savedCodex && task.accountChanged) && !confirmWorking && !folderReview && <div className="task-banner" role={busy?.what === 'take-over' ? 'status' : 'note'}><span>{busy?.what === 'take-over'
         ? `Opening this conversation on ${device.name}…` : handoff
         ? !reachable ? 'The conversation will be ready to review again when the device reconnects.'
           : !takeOverToken ? 'You can take control after the current turn and its background commands finish.'
+            : savedCodex ? reviewLogin ? `Signed in on ${device.name}. Open this conversation without resending your message.`
+              : 'Open this Codex conversation in Chat and Terminal.'
             : handoff.needsTerminal ? 'Open this conversation with its current Claude settings.'
               : 'Open this conversation to reply and use session controls.'
-        : `Read-only conversation. Continue this session on ${device.name}.`}</span></div>}
+        : newCodexTask ? `This saved conversation is read-only. You can start a new Codex task on ${device.name}.`
+        : `Read-only conversation. Continue this session on ${device.name}.`}</span>
+        {savedCodex && takeOverToken && <button type="button" className="primary small" disabled={!!busy}
+          onClick={() => void perform({ what: 'take-over', task: task.key, token: takeOverToken })}>
+          {busy?.what === 'take-over' ? 'Opening…' : 'Continue'}
+        </button>}
+        {newCodexTask && <button className="small" type="button" onClick={() => {
+          void api.openTaskBox({ device: device.device, runner, newTask: true }).catch(caught => setError(errorText(caught)))
+        }}>New Codex task</button>}
+      </div>}
       {folderReview && <form className="task-banner folder-trust-review" aria-label="Review Claude Code folder trust" onSubmit={event => {
         event.preventDefault()
         if (!reachable || busy) return
@@ -2868,7 +2886,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
       {task.accountChanged && !signIn && !manual && <div className="task-banner" role="note"><span>{differentLogin
         ? <>Codex is using a different account on {device.name}. Sign back in to the original account to continue this conversation.</>
         : <>Check the original sign-in for {task.agent} on {device.name}.</>}</span></div>}
-      {!terminalHistory && !task.mine && !task.terminal && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
+      {!terminalHistory && !task.mine && !task.terminal && !signIn && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
       {reachable && task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
         <div className="task-banner" role="status">
           <span>{task.agent} needs a decision in Terminal on {device.name}.</span>

@@ -12,6 +12,7 @@ import type { AgentSetupIssue } from '@shared/runner'
 import { agentQueueWords, canOpenRemoteTaskScreen, hasActiveTurn, isSignedOut, KNOWN_AGENTS, SIGN_IN_COMMANDS, taskHandoffProblem, type Decision, type LogEntry, type ModelInfo, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type StepDetail, type TaskAttention, type TaskDetail, type TaskEvent, type TaskHistory, type TaskInfo, type TaskOffers, type TaskState, type TaskView, type ViewRequest } from '@shared/runner'
 import { dangerOf } from '@shared/runner-command'
 import type { TerminalSize } from '@shared/remote-terminal'
+import { canReopenChat } from '@shared/reach'
 import type { PhoneDelivery, PhoneQueue } from '@shared/phone-report'
 import { PhoneMessageNotDispatched, queueRevision, ReportSessionChanged } from '../reach/phone-report'
 import type { HostedTerminal } from '../reach/terminal'
@@ -703,7 +704,10 @@ export class RunnerHub {
   }
 
   handoffOffer(task: TaskView, chatOnly: boolean) {
-    return this.options.backends.find(backend => backend.runner === task.runner)?.handoffOffer?.(task, chatOnly)
+    const backend = this.options.backends.find(row => row.runner === task.runner)
+    if (!backend?.handoffOffer) return
+    if (profileAgent(task.runner) === 'codex' && (!canReopenChat(task) || taskHandoffProblem(task))) return
+    return backend.handoffOffer(task, chatOnly, this.signins.login(backend)?.tag)
   }
 
   async takeOverFromDevice(task: TaskView, token: string, allowed: () => boolean, chatOnly = false): Promise<void> {
@@ -715,7 +719,7 @@ export class RunnerHub {
     const resumed = (async () => {
       const login = backend.account && await this.signins.check(backend, this.signins.origin(key) ?? task.origin, task.folder)
       if (!allowed()) throw new Error('Sharing access changed.')
-      const handle = await takeOver.call(backend, task, token, allowed, chatOnly)
+      const handle = await takeOver.call(backend, task, token, allowed, chatOnly, login?.tag)
       const owned = await this.adopt(handle)
       this.signins.bind(owned.key, login)
       this.fresh()

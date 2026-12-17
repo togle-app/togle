@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -147,6 +148,84 @@ test('device login in an isolated Codex profile leaves the other profile signed 
   assert.equal(await login.completed, true)
   assert.equal((await hub.readAccount(profiles[0].id, true)).state, 'signed-out')
   assert.equal((await hub.readAccount(profiles[1].id, true)).state, 'observed')
+})
+
+test('a failed saved Codex thread with no error line can be signed in and explicitly continued after a host restart', async t => {
+  const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-saved-codex-')))
+  const saved = { id: randomUUID(), folder, updatedAt: Math.floor(Date.now() / 1000) }
+  const key = 'codex:' + saved.id
+  const fake = path.join(import.meta.dirname, 'fake-codex.mjs')
+  const env = { ...process.env, CODEX_HOME: folder, FAKE_DEVICE_LOGIN: 'history',
+    FAKE_SAVED_CODEX: JSON.stringify(saved), FAKE_DAEMON_FILE: path.join(folder, 'daemon.json') }
+  const backend = new CodexBackend({ command: [process.execPath, fake], env, told: () => assert.fail('no screen until requested') })
+  let host
+  const hub = new RunnerHub({ backends: [backend], changed: () => host?.tasksChanged() })
+  const { device, add } = await cloudflareWorld(t)
+  t.after(async () => {
+    await hub.dispose()
+    execFileSync(process.execPath, [fake, 'app-server', 'daemon', 'stop'], { env })
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const tasks = Object.assign(new Tasks(), {
+    status: async () => [{ runner: 'codex', installed: true, name: 'Codex', login: await hub.readAccount('codex') }],
+    list: view => hub.list(view),
+    start: () => assert.fail('no replacement task'),
+    codexLogin: (runner, signal) => hub.codexLogin(runner, signal),
+    checkSessionAccount: (key, expected) => hub.checkSessionAccount(key, expected),
+    phone: { detail: key => hub.detail(key, 'report') },
+    phoneMessage: () => assert.fail('no automatic retry'),
+    terminal: () => assert.fail('no automatic terminal'),
+    terminalHandoff: {
+      offer: (...args) => hub.handoffOffer(...args),
+      takeOver: (...args) => hub.takeOverFromDevice(...args)
+    }
+  })
+  const owner = await device('Desktop', 'computer', { account: signedIn('test-token') })
+  await owner.connectAccount()
+  host = await device('VPS', 'server', { tasks })
+  await add(owner, host)
+  const desktop = owner.state().me.device
+  const id = host.state().me.device
+  await host.setSharedFolder(folder, { actOnThis: true, includeTerminal: true, includeTerminalHistory: true })
+  await host.setControlAccess(desktop, true)
+  await host.setChatAccess(desktop, true)
+  await host.setTerminalAccess(desktop, true)
+  const peer = () => owner.remoteTasks().find(row => row.device === id)
+  const row = () => peer()?.tasks.find(task => task.key === key)
+  await until(() => row()?.canRead && peer()?.start?.codexDeviceLogin, 'failed saved session on the server')
+  assert.deepEqual([row().state, row().mine, row().line, row().signedOut, row().handoff], ['failed', false, '', undefined, undefined])
+  assert.equal(peer().start.agents[0].login.state, 'signed-out')
+  await owner.remoteCodexLogin(id, request(peer().start.token))
+  const token = await until(() => row()?.handoff?.token, 'Continue on the original session')
+  assert.equal(row().handoff.needsTerminal, true)
+  assert.equal(row().mine, false)
+  const task = (await hub.list()).find(t => t.key === key)
+  assert.equal(hub.handoffOffer(task, true), undefined)
+  for (const patch of [{ state: 'waiting' }, { state: 'working' }, { commandsRunning: true }, { pid: 123 },
+    { pending: [{}] }, { accountChanged: true }, { id: '--other' }]) {
+    assert.equal(hub.handoffOffer({ ...task, ...patch }, false), undefined)
+  }
+  const resume = { what: 'take-over', task: key, token }
+  await assert.rejects(owner.act(id, { ...resume, interrupt: true }))
+  await assert.rejects(owner.act(id, { ...resume, token: 'w'.repeat(43) }))
+  await assert.rejects(hub.takeOverFromDevice({ ...task, updatedAt: task.updatedAt - 1000 }, token, () => true), /changed/)
+  const stale = { ...task, updatedAt: task.updatedAt - 3000 }
+  // The CLI's detail timestamp really is three seconds older. A fresh list
+  // must reject that stale offer but allow the current list's timestamp.
+  await assert.rejects(hub.takeOverFromDevice(stale, hub.handoffOffer(stale, false).token, () => true), /changed/)
+  await assert.rejects(hub.takeOverFromDevice(task, token, () => false), /changed/)
+  await assert.rejects(backend.takeOverSession(task, token, () => true, false, 'e'.repeat(32)), /changed/)
+  await host.setTerminalAccess(desktop, false)
+  await until(() => row() && !row().handoff, 'revoke before continuing')
+  await assert.rejects(owner.act(id, resume))
+  await host.setTerminalAccess(desktop, true)
+  await until(() => row()?.handoff?.token === token, 'newly approved access')
+  await owner.act(id, resume)
+  await until(() => row()?.mine && row()?.canSend && row()?.remoteTerminal, 'the same Chat and Terminal')
+  assert.equal(row().origin, peer().start.agents[0].login.tag)
+  assert.equal(row().state, 'idle')
+  assert.equal((await hub.detail(key, 'report')).log.filter(entry => entry.kind === 'you').length, 0)
+  await assert.rejects(owner.act(id, resume))
 })
 
 test('the desktop can retry a signed-out VPS task on the original Codex thread after login', async t => {

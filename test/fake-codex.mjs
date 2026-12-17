@@ -127,6 +127,11 @@ function core() {
   let account = ['switch', 'same'].includes(process.env.FAKE_DEVICE_LOGIN) ? { type: 'chatgpt', email: 'work@example.test' } : null
   let login
   const threads = new Map()
+  if (process.env.FAKE_SAVED_CODEX) {
+    const { id, folder, updatedAt } = JSON.parse(process.env.FAKE_SAVED_CODEX)
+    threads.set(id, { id, cwd: folder, status: { type: 'systemError' }, updatedAt, name: 'Saved task',
+      subscribers: new Set(), pending: new Map(), persisted: true })
+  }
   const conns = new Set()
   let nextThread = 1
   let nextKey = 1
@@ -326,6 +331,11 @@ function core() {
         return reply({ data: [...threads.keys()], nextCursor: null })
       case 'thread/resume': {
         const known = threads.get(params.threadId)
+        if (process.env.FAKE_SAVED_CODEX && known) {
+          if (!account || params.approvalPolicy !== 'untrusted' || params.sandbox !== 'workspace-write')
+            return fail('Saved threads require a login and normal remote approvals')
+          known.status = { type: 'idle' }
+        }
         if (known && !known.persisted) return fail(`no rollout found for thread id ${known.id}`)
         const thread = known ?? { id: params.threadId, cwd: 'C:\\work\\site', status: { type: 'notLoaded' }, updatedAt: 1, name: 'Fix the login redirect', subscribers: new Set(), pending: new Map(), persisted: true }
         threads.set(thread.id, thread)
@@ -339,6 +349,8 @@ function core() {
       }
       case 'thread/read': {
         const thread = threads.get(params.threadId)
+        if (thread && process.env.FAKE_SAVED_CODEX && !params.includeTurns)
+          return reply({ thread: { ...info(thread), updatedAt: thread.updatedAt - 3 } })
         return thread ? reply({ thread: info(thread, params.includeTurns === true) }) : fail('no such thread')
       }
       case 'thread/settings/update': {

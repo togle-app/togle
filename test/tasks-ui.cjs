@@ -5591,6 +5591,43 @@ async function checkRemoteCodexLogin(T, agent) {
   legacy.window.destroy()
 }
 
+async function checkSavedCodexLogin(T, agent) {
+  for (const mode of ['history', 'history-unavailable']) {
+    // A server restart leaves only an unowned failed thread without an error
+    // line, live terminal, sign-in flag, or readable message.
+    const ui = await open(T, agent, mode === 'history' ? 1150 : 720, undefined, { reach: true, remoteCodexLogin: mode })
+    await ui.click('.workspace-nav button', 'Agents')
+    await ui.task('Apply the staging plan')
+    await ui.wait("!!document.querySelector('.codex-sign-in')")
+    assert.equal(await ui.evaluate("document.body.innerText.includes('Read-only conversation')"), false)
+    assert.equal(await ui.evaluate("!!document.querySelector('.task-reply textarea, .view-switch')"), false)
+    assert.equal((await ui.calls('reachCodexLogin')).length, 0)
+    if (mode === 'history') await ui.capture('saved-codex-sign-in')
+    await ui.click('.codex-sign-in button', 'Sign in with ChatGPT')
+    await ui.wait("document.querySelector('.codex-sign-in')?.textContent.includes('in your browser')")
+    const [server, request] = (await ui.calls('reachCodexLogin'))[0].args
+    assert.deepEqual([server, request.runner, request.action], ['srv', 'codex', 'browser'])
+    await ui.evaluate("window.togleUITest.finishCodexLogin('connected')")
+    await ui.wait("!!document.querySelector('.task-banner button.primary') && !document.querySelector('.codex-sign-in')")
+    assert.equal(await ui.evaluate("document.body.innerText.includes('Claude settings')"), false)
+    assert.equal((await ui.calls('reachAct')).length, 0)
+    if (mode === 'history') await ui.capture('saved-codex-continue')
+    await ui.click('.task-banner button', 'Continue')
+    if (mode === 'history-unavailable') {
+      await ui.wait("document.body.innerText.includes('Codex could not find this saved conversation.')")
+      await ui.click('.task-banner button', 'New Codex task')
+      assert.deepEqual((await ui.calls('openTaskBox')).at(-1).args, [{ device: 'srv', runner: 'codex', newTask: true }])
+    } else {
+      await ui.wait("!!document.querySelector('.task-reply textarea') && !!document.querySelector('.view-switch')")
+      assert.equal(await ui.evaluate("document.querySelector('.task-reply textarea').value"), '')
+    }
+    assert.deepEqual((await ui.calls('reachAct')).map(call => call.args),
+      [['srv', { what: 'take-over', task: 'codex:apply', token: 'c'.repeat(43) }]])
+    assert.deepEqual(ui.errors, [])
+    ui.window.destroy()
+  }
+}
+
 async function checkTaskBoxCodexLogin(T, agent) {
   for (const mode of ['browser', 'blocked']) {
     const box = await open(T, agent, 600, 'taskbox', { reach: true, remoteCodexLogin: mode,
@@ -6258,6 +6295,7 @@ app.whenReady().then(async () => {
     await go(checkTaskBoxWaits)
     await go(checkTaskBoxAccounts)
     await go(checkRemoteCodexLogin)
+    await go(checkSavedCodexLogin)
     await go(checkTaskBoxCodexLogin)
     await go(checkRemoteAssignment)
     await go(checkRemoteStartRecovery)
