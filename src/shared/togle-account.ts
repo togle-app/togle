@@ -2,6 +2,7 @@
 export interface TogleAccountState {
   available: boolean
   beta?: true
+  dev?: 'local' | 'team'
   problem?: string
   user?: { id: string; email: string }
 }

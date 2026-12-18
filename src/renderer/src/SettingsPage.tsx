@@ -144,7 +144,8 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
     setBusy('install'); setFailure('')
     void api.installUpdate().catch(error => setFailure(errorText(error))).finally(() => setBusy(undefined))
   }
-  const value = phase === 'off' ? 'Updates unavailable in this build'
+  const value = state?.channel === 'dev' ? 'Togle Dev runs from your local build'
+    : phase === 'off' ? 'Updates unavailable in this build'
     : phase === 'checking' ? 'Checking…'
     : phase === 'downloading' ? `${download && download.received === download.total ? 'Verifying' : 'Downloading'} ${version}…`
     : phase === 'ready' ? `${version} is ready to install`
@@ -155,7 +156,7 @@ function Updates({ settings, save }: { settings: Settings; save: (patch: Setting
   return (
     <Section id="settings-updates" title="Updates">
       {state?.current && <Row label={false} name="Installed version">
-        <span>{state.current} · {state.channel === 'beta' ? 'Beta' : 'Public'}</span>
+        <span>{state.current} · {state.channel === 'dev' ? 'Dev' : state.channel === 'beta' ? 'Beta' : 'Public'}</span>
       </Row>}
       {state?.canInstallOnQuit && phase !== 'off' && <Row label={false} name="Install updates" note={mode === 'automatic' ? 'Togle restarts to install updates when idle. Quitting also installs them.' : undefined}>
         <Choice label="Install updates" value={mode} options={[

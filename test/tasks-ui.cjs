@@ -4085,7 +4085,15 @@ async function checkWindowBar(T, agent) {
   const ui = await open(T, agent, 1024)
   await ui.wait("!!document.querySelector('.titlebar .window-buttons')")
   assert.ok(await ui.evaluate("!!document.querySelector('.titlebar .brand .brand-mark')"), 'its mark in the bar')
-  assert.equal(await ui.evaluate("document.querySelector('.titlebar .brand').textContent"), 'Togle')
+  let expected = 'Togle'
+  if (process.env.TOGLE_UI_RENDERER) {
+    const manifest = path.resolve(path.dirname(process.env.TOGLE_UI_RENDERER), '../build-info.json')
+    const { appId } = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+    expected = Object.values(require('../scripts/channels.cjs').channels).find(c => c.id === appId)?.name
+    assert.ok(expected, 'the packaged renderer identifies a known Togle app')
+  }
+  assert.equal(await ui.evaluate("document.querySelector('.titlebar .brand').textContent"), expected)
+  assert.equal(await ui.evaluate('document.title'), expected)
   const buttons = () => ui.evaluate("[...document.querySelectorAll('.titlebar .window-buttons button')].map(b=>b.getAttribute('aria-label'))")
   assert.deepEqual(await buttons(), ['Minimize', 'Maximize', 'Close to tray'], 'minimize, maximize and close')
   await ui.click('.titlebar .window-buttons button', 'Maximize')

@@ -13,7 +13,7 @@ import { DictationVocabularyStore } from './dictation-vocabulary'
 import { correctSpeech, speechLesson, speechWords, withSpeechWord } from '@shared/speech-words'
 import type { DictationTarget, DictationVocabularyEdit } from '@shared/dictation'
 import { DictationTargetBridge } from './dictation-target'
-import { APP_ID, appUserModelId, TOAST_ACTIVATOR } from './app-id'
+import { APP_ID, appUserModelId, sourceRoot, TOAST_ACTIVATOR } from './app-id'
 import { WindowsNotices } from './windows-notices'
 import { devNotificationArgument } from './windows-dev-notifications'
 import { applyTheme, themeColors } from './theme'
@@ -62,7 +62,7 @@ import { agentSetup, installedAgents } from './runners/agent-setup'
 import { canStoreSecrets, readSecret, writeSecretSync } from './storage'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
-import { betaBuild } from './release-channel'
+import { betaBuild, devBuild, productName } from './release-channel'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
 import { RemoteStartUnconfirmed } from './reach/start-receipts'
@@ -173,7 +173,7 @@ accounts.onPlan = (id, usage) => {
 // Speech recognition on this PC: installed from Settings when it's picked, or the development copy (npm run
 // setup:whisper). An installer made before Togle downloaded it had it beside the app, and that copy is used too. A
 // check of the window that gives it a folder of its own (TOGLE_SPEECH_HOME) starts from nothing installed.
-const devSpeech = app.isPackaged ? path.join(process.resourcesPath, 'whisper') : process.env.TOGLE_SPEECH_HOME ? null : path.join(app.getAppPath(), 'resources', 'whisper')
+const devSpeech = app.isPackaged ? path.join(process.resourcesPath, 'whisper') : process.env.TOGLE_SPEECH_HOME ? null : path.join(sourceRoot(), 'resources', 'whisper')
 /**
  * Where this PC may have the same files as the install downloads, to take them from there: the development copy, and
  * a build run from its source folder (dist\win-unpacked) has the source's. A check of the window names its own
@@ -283,7 +283,10 @@ function startOfferedCall(id: CallApp): void {
 }
 const sourceNotifications = process.platform === 'win32' && !app.isPackaged && process.env.TOGLE_HEADLESS !== '1'
 const windowsNotices = process.platform === 'win32' ? new WindowsNotices(openNoticeDestination, startOfferedCall, sourceNotifications) : undefined
-let pendingDevActivation = sourceNotifications ? devNotificationArgument(process.argv) : undefined
+let pendingDevActivation = sourceNotifications ? devNotificationArgument([
+  ...process.argv, ...(devBuild ? [process.env.TOGLE_DEV_ACTIVATION ?? ''] : [])
+]) : undefined
+delete process.env.TOGLE_DEV_ACTIVATION
 let noticesStarted = false
 /** While a call is written down and Togle's window is closed, a small strip keeps the call's controls in reach. */
 function refreshCallStrip(): void {
@@ -333,7 +336,7 @@ const desktopMeetings = new DesktopMeetings((_id, provider) => {
   send('meeting:capture', state)
 })
 const desktopMeetingReader = ['win32', 'linux', 'darwin'].includes(process.platform) ? new DesktopMeetingReader(
-  path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'meeting-windows.ps1'),
+  path.join(app.isPackaged ? process.resourcesPath : path.join(sourceRoot(), 'resources'), 'meeting-windows.ps1'),
   desktopMeetings, () => !quitting && (getSettings().meetings.notice || desktopMeetings.needsReader) && (app.isPackaged || process.env.TOGLE_HEADLESS !== '1' && process.env.TOGLE_CALL_DETECT !== '0')
 ) : undefined
 const callDetector = new CallDetector({
@@ -475,7 +478,7 @@ async function registerGeni(hub: RunnerHub, groups: StoredGroups, list: TodoFile
     title: currentSession.meeting?.title
   } : undefined
   const media = meetingMedia = new MeetingMediaHost({
-    owner: () => geni!, live, show: showWindow, shortcut: () => getSettings().hotkeys.show || 'F8',
+    owner: () => geni!, live, show: showWindow, shortcut: () => getSettings().hotkeys.show || defaultKeys('F8'),
     reset: () => send('geni:reset', null)
   })
   const read = nativeReader(hub, () => reach, async (operation, fields) => {
@@ -709,7 +712,7 @@ const voices = new VoiceTracker((segment, voice, person) => ongoing.identifyVoic
   remembered: (voice, person) => ongoing.rememberVoice(voice, person), revoked: segment => ongoing.forgetVoiceSegment(segment)
 })
 voices.keepClips = () => getSettings().meetings.confirmNames
-const dictationTarget = new DictationTargetBridge(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'), 'dictation-windows.ps1'))
+const dictationTarget = new DictationTargetBridge(path.join(app.isPackaged ? process.resourcesPath : path.join(sourceRoot(), 'resources'), 'dictation-windows.ps1'))
 // Freeze the account, speech service and cleanup together for each recording.
 const dictationVocabulary = new DictationVocabularyStore()
 const dictationHistory = new DictationHistoryStore(accountId => send('dictation:history-changed', { accountId }))
@@ -919,8 +922,8 @@ function closeWarning(): CloseWarning {
 // Updates: the latest release, checked against the release key before anything is installed (updates.ts). A test run
 // can give a key and a release list of its own.
 const updates = new Updates({
-  current: app.getVersion(),
-  key: !app.isPackaged && process.env.TOGLE_TEST_RELEASE_KEY ? process.env.TOGLE_TEST_RELEASE_KEY : app.isPackaged ? RELEASE_KEY : '',
+  current: devBuild ? app.getVersion().split('-')[0] + '-dev' : app.getVersion(),
+  key: devBuild ? '' : !app.isPackaged && process.env.TOGLE_TEST_RELEASE_KEY ? process.env.TOGLE_TEST_RELEASE_KEY : app.isPackaged ? RELEASE_KEY : '',
   folder: path.join(app.getPath('userData'), 'updates'),
   releases: (!app.isPackaged && process.env.TOGLE_TEST_RELEASES) || undefined,
   nativeMac: app.isPackaged && process.platform === 'darwin',
@@ -1205,8 +1208,8 @@ function createWindow(): void {
     minHeight: min.height,
     frame: false,
     backgroundColor: themeColors().bg,
-    title: 'Togle',
-    icon: path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'build'), process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+    title: productName,
+    icon: path.join(app.isPackaged ? process.resourcesPath : path.join(sourceRoot(), 'build'), process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     show: false,
     webPreferences: {
       offscreen: !app.isPackaged && process.env.TOGLE_HEADLESS === '1',
@@ -1217,6 +1220,7 @@ function createWindow(): void {
       backgroundThrottling: false
     }
   })
+  if (productName !== 'Togle') win.on('page-title-updated', event => event.preventDefault())
   protection = new CaptureProtection(win)
   win.on('focus', () => dictationWindow.keepAbove())
   keepPlace(win)
@@ -1365,12 +1369,13 @@ function setupMediaAccess(): void {
 
 // Global shortcuts steal the keys from every other app, so Togle has only the design's three: Talk, Show and Task. Keys
 // picked in Settings are checked the same way (hotkeyProblem).
+const defaultKeys = (key: string) => devBuild ? 'CommandOrControl+Shift+' + key : key
 const HOTKEYS: { id: HotkeyId; keys: string; label: string; run: () => void }[] = [
-  { id: 'dictate', keys: 'F9', label: 'Talk', run: toggleDictation },
+  { id: 'dictate', keys: defaultKeys('F9'), label: 'Talk', run: toggleDictation },
   // Part of the screen, drawn on while talking: the picture and the words land together.
-  { id: 'show', keys: 'F8', label: 'Show', run: () => showShortcut(getSettings().hotkeys.show || 'F8') },
+  { id: 'show', keys: defaultKeys('F8'), label: 'Show', run: () => showShortcut(getSettings().hotkeys.show || defaultKeys('F8')) },
   // The box to start a coding agent's task in, over whatever is on screen.
-  { id: 'task', keys: 'F10', label: 'Task', run: () => taskBox.toggle() }
+  { id: 'task', keys: defaultKeys('F10'), label: 'Task', run: () => taskBox.toggle() }
 ]
 let hotkeyStatus: HotkeyInfo[] = []
 const user32 = process.platform === 'win32' ? koffi.load('user32.dll') : undefined
@@ -2442,6 +2447,19 @@ if (process.argv.includes('--togle-hook')) {
   app.exit(0)
 } else if (!app.requestSingleInstanceLock()) {
   app.quit()
+} else if (sourceNotifications && devBuild && sourceRoot() !== app.getAppPath() && !process.env.ELECTRON_RENDERER_URL) {
+  // A Windows shortcut can outlive Vite. A live build has no static renderer to open on its own.
+  app.releaseSingleInstanceLock()
+  const activation = process.argv.find(arg => arg.startsWith('togle-free-dev://notice/?'))
+  const launcher = spawn('node.exe', ['--experimental-strip-types', 'scripts/dev.mjs', 'desktop'], {
+    cwd: sourceRoot(), detached: true, windowsHide: true, stdio: 'ignore',
+    env: { ...process.env, TOGLE_DEV_ACTIVATION: activation }
+  })
+  launcher.once('error', () => {
+    dialog.showErrorBox('Togle Dev', 'Start the app with npm run dev in your Togle checkout.')
+    app.quit()
+  })
+  launcher.once('spawn', () => { launcher.unref(); app.quit() })
 } else {
   if (process.platform === 'win32') {
     app.setAppUserModelId(appUserModelId(app.isPackaged))
@@ -2459,7 +2477,7 @@ if (process.argv.includes('--togle-hook')) {
     started.ready = Date.now()
     // Electron adopts any existing activator on its shortcut. Migrate our own older installation first.
     if (windowsNotices && app.isPackaged) {
-      const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', APP_ID.endsWith('.beta') ? 'Togle Beta.lnk' : 'Togle.lnk')
+      const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', `${productName}.lnk`)
       if (existsSync(link)) try {
         const old = shell.readShortcutLink(link)
         if (old.appUserModelId === APP_ID && old.target.toLowerCase() === process.execPath.toLowerCase() && old.toastActivatorClsid?.toUpperCase() !== TOAST_ACTIVATOR) {
@@ -2742,7 +2760,7 @@ if (process.argv.includes('--togle-hook')) {
     registerHotkeys()
     if (app.isPackaged || process.env.TOGLE_HEADLESS !== '1' || process.env.TOGLE_TEST_TRAY === '1') {
       try {
-        tray = new TogleTray(path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'build'), process.platform === 'win32' ? 'icon.ico' : 'icon.png'), {
+        tray = new TogleTray(path.join(app.isPackaged ? process.resourcesPath : path.join(sourceRoot(), 'build'), process.platform === 'win32' ? 'icon.ico' : 'icon.png'), {
           open: openWindow, tasks: () => showTask(runners?.attention().find(needsYou)?.key ?? ''), settings: openDictationSettings, toggle: toggleDictation, cancel: () => dictation.cancel(), copy: () => { void copyLastDictation().catch(() => {}) },
           copyText: (text: string) => { if (testClipboard !== undefined) testClipboard = text; else clipboard.writeText(text) },
           indicator: visible => { void setVoiceBar(visible).catch(error => console.warn('[voice bar]', (error as Error).message)) },

@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sign } from '../../scripts/release-key.mjs';
+import channels from '../../scripts/channels.cjs';
 import config from '../updates/config.json' with { type: 'json' };
 import { signedManifestPart } from '../updates/protocol.mjs';
 
@@ -63,6 +64,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const keyFile = process.env.TOGLE_UPDATE_SIGNING_KEY_FILE;
   if (!channel || !exportDir || !output || !keyFile) {
     throw new Error('Set TOGLE_UPDATE_SIGNING_KEY_FILE and run npm run update:prepare -- <beta|production> <expo-export> <output> [android|ios].');
+  }
+  const branch = channels.currentBranch();
+  if (branch && (channel === 'beta' ? branch !== 'beta' : channel !== 'production' || branch !== 'main')) {
+    throw new Error('Prepare signed Togle Beta updates on beta and Togle production updates on main.');
   }
   const cert = new X509Certificate(await readFile(new URL('../updates/certificate.pem', import.meta.url)));
   const key = createPrivateKey(await readFile(keyFile));

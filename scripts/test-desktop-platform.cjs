@@ -16,7 +16,7 @@ exports.run = platform => {
   function check(name, args) {
     const log = path.join(directory,name.replaceAll(':','-')+'.log'), fd = fs.openSync(log,'w'), started = Date.now()
     console.log(`Running ${name}...`)
-    const result = spawnSync(process.execPath,args,{cwd:T.ROOT,env:{...process.env,CSC_IDENTITY_AUTO_DISCOVERY:'false'},stdio:['ignore',fd,fd],timeout:10*60_000})
+    const result = spawnSync(process.execPath,args,{cwd:T.ROOT,env:{...process.env,CSC_IDENTITY_AUTO_DISCOVERY:'false',...(name==='dist' && {TOGLE_RELEASE_CHANNEL:'dev'})},stdio:['ignore',fd,fd],timeout:10*60_000})
     fs.closeSync(fd)
     if(result.error)fs.appendFileSync(log,'\n'+result.error.message+'\n')
     const passed = result.status === 0 && !result.error
@@ -24,7 +24,7 @@ exports.run = platform => {
     console.log(`${passed?'PASS':'FAIL'} ${name} (${Math.round((Date.now()-started)/1000)}s)`)
     if(!passed)console.error(fs.readFileSync(log,'utf8').slice(-16000))
   }
-  // Package first: native helper tests use the binaries that will be shipped.
+  // Exercise native packages in Dev. Pull requests have no release settings.
   const checks = [['typecheck'],['dist','--',platform==='darwin'?'--mac':'--linux'],['test'],
     ['test:ui'],['test:native'],['test:tray'],['test:dictation:ui']]
   for(const [script,...args] of checks)check(script,[process.env.npm_execpath,'run',script,...args])

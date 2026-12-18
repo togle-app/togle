@@ -4,6 +4,12 @@ Every update is signed with Togle's release key, and Togle checks the signature 
 is kept off every server and off the computers that build Togle. Its public half is published, so anyone can check a
 download.
 
+## Promote a build
+
+Everyday testing happens on `build` with [Togle Dev](development.md). It uses Fast Refresh and SSH and has no release feed. Promote a reviewed commit to `beta` for a signed `X.Y.Z-beta.N` prerelease, then to `main` with version `X.Y.Z` for a stable release. Keep both package version files in sync. Build from the corresponding branch at the intended commit. The desktop and Linux release scripts reject a mismatched version, branch or channel.
+
+Keep the shipping Beta mobile ID `app.togle.mobile`. Provision separate store registrations, provisioning profiles and credentials for `app.togle.mobile.production` before the first production build. Android and iOS Dev use `app.togle.mobile.dev` with release updates disabled.
+
 ## Update channels
 
 Togle checks GitHub's latest public release. Togle Beta checks published `vX.Y.Z-beta.N` prereleases and selects the newest signed build available for its platform. Settings → Updates shows download progress and offers **Check for updates** and **Restart to update**. Updates install **Manually** by default. **When I quit** installs a verified update during a normal quit. **Automatically** also restarts Togle to apply a verified update after a minute of inactivity, once active calls, dictation and agent tasks are finished. [GitHub release endpoints](https://docs.github.com/en/rest/releases/releases)
@@ -12,11 +18,11 @@ In-app updates and command-line installs require `togle-update.json` and `togle-
 
 ## Togle account sign-in and the Pro waitlist
 
-Build each desktop installer and Linux host archive with `TOGLE_ACCOUNT_SUPABASE_URL` and `TOGLE_ACCOUNT_SUPABASE_KEY` set to the shared account project's HTTPS origin and publishable key or legacy anon key. These public values let the app sign in and pair using the same account. An unconfigured desktop build supports local work. Release the sign-in-capable Linux host before enforcing account sign-in for server invitations on the relay. Already paired hosts reconnect using their device keys.
+For Beta, set `TOGLE_ACCOUNT_SUPABASE_URL` and `TOGLE_ACCOUNT_SUPABASE_KEY` to the Beta account origin and its public client key. For production, provision a separate account project and relay. Set `TOGLE_PRODUCTION_ACCOUNT_URL`, `TOGLE_PRODUCTION_ACCOUNT_KEY` and `TOGLE_PRODUCTION_RELAY` for all three clients. The Linux host needs these settings for pairing. An unconfigured production desktop supports local work. The mobile build uses `TOGLE_MOBILE_UPDATE_CHANNEL=beta` or `production`. The existing [mobile release instructions](../mobile/README.md#expo-builds-and-updates) cover native builds and signed bundles.
 
 On that project, configure email OTP, allow the redirect URL `https://togle.app`, and install the shared Togle confirmation and sign-in email templates. The desktop asks for this redirect to select its code-only email. Apply the authenticated `my_pro_waitlist`, `join_pro_waitlist` and `leave_pro_waitlist` RPCs. Verify a fresh sign-in, joining, leaving and sign-out in Settings → Accounts. The account service is independent of the development courier.
 
-For a development run, point the same two variables at a local Supabase project. Loopback HTTP is accepted in development. To exercise the built app against local Supabase and Mailpit, set `TOGLE_ACCOUNT_MAILPIT_URL` as well, then run `npx --no-install electron test/account-local.cjs` from the project with its built Electron output available.
+For local development, see [Dev services and smoke checks](development.md#first-run).
 
 ## The key, once
 
@@ -77,7 +83,7 @@ used the regular install identity and keep that behavior when their install scri
 
 ## Each release
 
-1. Build from the commit at the release tag. Use `npm run dist:release -- --linux AppImage --x64` on an x64 Linux system. The release command keeps the installers, update metadata and build manifest in the output folder and removes its temporary packaging files on success or failure. Follow the [macOS distribution steps](macos.md#distribution) for Apple silicon and Intel ZIPs.
+1. Check out the release branch at the commit you intend to tag. Use `npm run dist:release -- --linux AppImage --x64` on an x64 Linux system. The release command keeps the installers, update metadata and build manifest in the output folder and removes its temporary packaging files on success or failure. Follow the [macOS distribution steps](macos.md#distribution) for Apple silicon and Intel ZIPs.
 2. On the computer that holds the key, sign every file the release offers:
 
    ```sh

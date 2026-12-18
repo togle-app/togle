@@ -850,6 +850,8 @@ test('a removed computer that is invited again has given no access, also after a
   await desktop.setControlAccess(managingId, true)
   await desktop.setTerminalAccess(managingId, true)
   assert.deepEqual(desktop.state().terminalPeers, [managingId])
+  // Membership is saved before the member socket is connected. Removal is delivered over that socket.
+  await until(() => desktop.state().connection === 'on', 'the second computer to finish connecting')
   removed.add(desktopId)
   await managing.remove(desktopId)
   await until(() => desktop.state().needsInvitation, 'the computer to be told it was removed')
@@ -887,6 +889,7 @@ async function hostWithLaptop(t) {
   const joined = () => controller.book.get(laptopId).joinedAt
   const readded = async () => {
     const before = joined()
+    await until(() => laptop.state().connection === 'on', 'the laptop to finish connecting')
     removed.add(laptopId)
     await controller.remove(laptopId)
     await until(() => laptop.state().needsInvitation, 'the laptop to be told it was removed')

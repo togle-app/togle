@@ -9,10 +9,12 @@ RELEASES="${TOGLE_INSTALL_RELEASES:-$RELEASE_SOURCE}"
 PUBLIC_KEY='__TOGLE_RELEASE_PUBLIC_KEY__'
 app_name=Togle
 app_directory=togle
+app_profile=Togle
 install_name='Togle Free'
 if [ '__TOGLE_RELEASE_INSTALL_CHANNEL__' = beta ]; then
   app_name='Togle Beta'
   app_directory=togle-beta
+  app_profile=togle-beta
   install_name='Togle Beta'
 fi
 
@@ -38,8 +40,9 @@ release_target=${RELEASE_SOURCE##*/}
 if [ "$managed_update" = 1 ]; then
   # A bundled installer is pinned to its own release for manual use. The running host selects the managed target.
   release_target=${RELEASES##*/}
-  printf '%s\n' "$release_target" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$' ||
-    die 'Choose a specific Togle Beta release to update.'
+  target_pattern='^v[0-9]+[.][0-9]+[.][0-9]+$'
+  if [ "$app_directory" = togle-beta ]; then target_pattern='^v[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$'; fi
+  printf '%s\n' "$release_target" | grep -Eq "$target_pattern" || die "Choose a specific $app_name release to update."
 fi
 
 platform=${TOGLE_INSTALL_PLATFORM:-}
@@ -59,11 +62,10 @@ if [ "$mode" = auto ]; then
   esac
 fi
 if [ "$mode" = host ]; then
-  [ "$app_directory" = togle-beta ] || die 'The Linux background host is available on the Togle Beta channel.'
   case "$platform" in
     Linux-x86_64|linux-x64) suffixes='-linux-x64-host.tar.gz' ;;
     Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes='-linux-arm64-host.tar.gz' ;;
-    *) die "Togle Beta has no terminal build for $platform." ;;
+    *) die "$app_name has no terminal build for $platform." ;;
   esac
 else
 case "$platform" in
@@ -157,7 +159,7 @@ for suffix in $suffixes; do
   if [ -n "$url" ]; then break; fi
 done
 if [ -z "$url" ]; then
-  if [ "$mode" = host ]; then die "Togle Beta $tag has no signed terminal build for $platform."; fi
+  if [ "$mode" = host ]; then die "$app_name $tag has no signed terminal build for $platform."; fi
   die "Togle Free $tag has no build for $platform with a release signature."
 fi
 name=${url##*/}
@@ -200,7 +202,7 @@ echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
 
 find_host_process() {
-  profile="${TOGLE_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/togle-beta/host}"
+  profile="${TOGLE_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/$app_profile/host}"
   install_dir=$(cd "$dir" && pwd -P) || return 1
   for process in /proc/[0-9]*; do
     [ "$process/cwd" -ef "$profile" ] || continue
@@ -252,22 +254,22 @@ if [ "$mode" = host ]; then
   case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac
   dir="$data_home/$app_directory"
   bin="$HOME/.local/bin"
-  launcher="$bin/togle-beta"
+  launcher="$bin/$app_directory"
   mkdir -p "$dir" "$bin"
   if ! mkdir "$dir/.host-install-lock" 2>/dev/null; then
-    die 'Another Togle Beta host installation is in progress.'
+    die "Another $app_name host installation is in progress."
   fi
   lock="$dir/.host-install-lock"
   if [ -e "$launcher" ] || [ -L "$launcher" ]; then
     case "$(readlink "$launcher" || true)" in
-      "$dir"/host-*/togle/togle-beta) ;;
-      *) die "The file $launcher already exists. Move it aside before installing Togle Beta." ;;
+      "$dir"/host-*/togle/"$app_directory") ;;
+      *) die "The file $launcher already exists. Move it aside before installing $app_name." ;;
     esac
   fi
   stage=$(mktemp -d "$dir/host-$version.XXXXXX")
   tar -xzf "$work/$name" -C "$stage" --no-same-owner
-  host="$stage/togle/togle-beta"
-  [ -x "$host" ] && [ -x "$stage/togle/node" ] || die 'The signed Togle Beta host is missing its launcher or runtime.'
+  host="$stage/togle/$app_directory"
+  [ -x "$host" ] && [ -x "$stage/togle/node" ] || die "The signed $app_name host is missing its launcher or runtime."
   if [ -f "$stage/togle/isolation.mjs" ]; then
     "$host" check-isolation || die 'The Linux agent sandbox is unavailable. Togle did not stop the existing host.'
   fi
@@ -277,10 +279,10 @@ if [ "$mode" = host ]; then
     find_host_process || die 'Could not identify the running Togle service. The installer left it running.'
     case "$runtime" in
       "$install_dir"/host-"$version".*/togle/node)
-        host="${runtime%/node}/togle-beta"
+        host="${runtime%/node}/$app_directory"
         ;;
       *)
-        previous_host="${runtime%/node}/togle-beta"
+        previous_host="${runtime%/node}/$app_directory"
         if [ "$managed_update" = 1 ]; then
           # The live host checks this update's ticket, permissions and all local work together before it stops.
           while :; do
@@ -318,13 +320,13 @@ if [ "$mode" = host ]; then
   fi
   if ! "$host" start; then
     if [ -n "$previous_host" ]; then "$previous_host" start >/dev/null 2>&1 || true; fi
-    die 'Togle Beta was downloaded, but its background host could not start.'
+    die "$app_name was downloaded, but its background host could not start."
   fi
-  if [ "$host" = "$stage/togle/togle-beta" ]; then stage=''; fi
+  if [ "$host" = "$stage/togle/$app_directory" ]; then stage=''; fi
   ln -sfnT "$host" "$launcher"
   rmdir "$lock"
   lock=''
-  printf 'Togle Beta is installed and running. Check it with "%s" status.\n' "$launcher"
+  printf '%s is installed and running. Check it with "%s" status.\n' "$app_name" "$launcher"
   # The install script may have arrived through a pipe. Setup reads the terminal itself.
   if [ -t 1 ] && ( : </dev/tty ) 2>/dev/null; then
     if "$launcher" ${setup_command:+"$setup_command"} </dev/tty; then exit 0; fi

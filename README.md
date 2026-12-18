@@ -151,7 +151,9 @@ On Windows, `npm run setup:whisper` sets up a development copy in `resources/whi
 
 **A key instead of a plan** (Settings → Accounts → AI plan → Use a key): Claude (Anthropic's own API), Gemini, Grok and Kimi are ready to pick; **Another service** takes the address of any OpenAI-compatible one (OpenRouter, Groq, Ollama, LM Studio). A reasoning model's thinking that comes inside the answer text (`<think>…</think>`) is left out.
 
-**A build to install.** Build on the system it's for. `npm run dist` makes what installs Togle: on Windows `dist\Togle Setup 0.1.0.exe`, on macOS a `.dmg` and a `.zip` for the build Mac's architecture, on Linux an AppImage and a `.deb`. `npm run pack` makes only the app, to try it (`dist\win-unpacked` on Windows), and checks the packaged code against a build manifest; `npm run open` opens that copy. Speech recognition isn't in any of them: Togle downloads it for the computer it's on. The app keeps its data where `npm run dev` does (`%APPDATA%\togle` on Windows). Nothing is signed yet: Windows SmartScreen warns before the first run, and macOS distribution needs Apple Developer ID signing and notarization; see [the Mac build guide](docs/macos.md).
+**Daily development.** On `build`, `npm run dev` opens Togle Dev. For the desktop, phone and a Linux test host together, run `npm run dev:all -- my-vps` after the [one-time setup](docs/development.md). Save edits to update running Dev devices. Dev uses its own profile (`%APPDATA%\togle-dev` on Windows), agent logins and pairing. Togle Beta and Togle can stay installed.
+
+**A portable build.** Run `npm run pack:dev` and then `npm run open`. The verified Windows copy lives in `dist-dev-app\win-unpacked`. For signed releases, use `beta` for Togle Beta and `main` for Togle. See [releasing](docs/releasing.md) and the [Mac build guide](docs/macos.md).
 
 ## Project layout
 

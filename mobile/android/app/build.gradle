@@ -82,6 +82,9 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 def developmentSuffix = providers.gradleProperty('togleDevelopmentSuffix').orElse('.dev').get()
+if (!(developmentSuffix in ['.dev', '.qrdev', '.terminal'])) {
+    throw new GradleException('Choose .dev, .qrdev or .terminal for togleDevelopmentSuffix.')
+}
 def updateFeed = new groovy.json.JsonSlurper().parse(file('../../updates/config.json'))
 def updateChannel = providers.environmentVariable('TOGLE_MOBILE_UPDATE_CHANNEL').orElse('beta').get()
 def updateRuntime = updateFeed.android[updateChannel]
@@ -109,16 +112,15 @@ android {
             usesCleartextTraffic: "false",
             appDisplayName: "@string/app_name",
             togleUpdatesEnabled: "false",
-            togleUpdateUrl: "${updateFeed.origin}/updates/${updateRuntime}",
-            togleUpdateRuntime: updateRuntime,
         ]
-        resValue "string", "togle_update_certificate", updateCertificate
         versionCode 60
-        versionName "0.1.0-beta.60"
+        versionName (updateChannel == 'production' ? '0.1.0' : '0.1.0-beta.60')
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            applicationIdSuffix '.dev'
+            manifestPlaceholders.appDisplayName = 'Togle Dev'
         }
         development {
             initWith debug
@@ -131,12 +133,25 @@ android {
             matchingFallbacks = ['release', 'debug']
         }
         release {
+            // The shipped Beta APK already owns app.togle.mobile. Keep its upgrade and pairing history.
+            if (updateChannel == 'production') {
+                applicationIdSuffix '.production'
+            } else {
+                manifestPlaceholders.appDisplayName = 'Togle Beta'
+            }
             manifestPlaceholders.togleUpdatesEnabled = 'true'
+            manifestPlaceholders.togleUpdateUrl = "${updateFeed.origin}/updates/${updateRuntime}"
+            manifestPlaceholders.togleUpdateRuntime = updateRuntime
+            resValue "string", "togle_update_certificate", updateCertificate
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }
     sourceSets {
+        debug {
+            manifest.srcFile 'src/development/AndroidManifest.xml'
+            res.srcDirs += 'src/development/res'
+        }
         development {
             // Recorded terminals to try the terminal view with. No other build carries them.
             assets.srcDirs += '../../modules/terminal/recordings'
@@ -146,8 +161,41 @@ android {
 
 androidComponents {
     onVariants(selector().all()) { variant ->
-        if (variant.buildType == 'development' || (variant.buildType == 'release' && updateChannel == 'beta')) {
+        if (variant.buildType in ['debug', 'development']) {
+            variant.outputs.each { it.versionName.set('0.1.0-dev') }
+        }
+        if (variant.buildType == 'release' && updateChannel == 'beta') {
             variant.sources.manifests.addStaticManifestFile('src/apkUpdates/AndroidManifest.xml')
+        }
+    }
+}
+
+// The standalone Dev APK uses the same local services as the debug app running from Metro.
+afterEvaluate {
+    tasks.named('createBundleDevelopmentJsAndAssets').configure { task ->
+        task.nodeExecutableAndArgs.set(['node', '--require', file('../../scripts/dev-bundle.cjs').absolutePath])
+        task.inputs.dir(file('../../dev-generated'))
+    }
+    ['Development', 'Release'].each { name ->
+        tasks.named("createBundle${name}JsAndAssets").configure { task ->
+            def generated = name == 'Development' ? 'dev-generated' : 'src'
+            def expected = name == 'Development' ? 'dev' : updateChannel
+            task.inputs.property('togleChannel', expected)
+            task.doLast {
+                def map = new File(task.jsIntermediateSourceMapsDir.get().asFile, 'index.android.bundle.packager.map')
+                def data = new groovy.json.JsonSlurper().parse(map)
+                def sources = [:]
+                (data.sections ? data.sections*.map : [data]).each { part ->
+                    part.sources.eachWithIndex { source, idx ->
+                        sources[source.replace('\\', '/')] = part.sourcesContent?.getAt(idx)
+                    }
+                }
+                def config = sources.find { key, value -> key.endsWith("/${generated}/config.generated.ts") }?.value
+                if (!config?.contains('"channel":"' + expected + '"') ||
+                    !sources.keySet().any { it.endsWith("/${generated}/device-client.js") }) {
+                    throw new GradleException("Wrong Togle service configuration in ${name}. Rebuild the mobile bundle.")
+                }
+            }
         }
     }
 }

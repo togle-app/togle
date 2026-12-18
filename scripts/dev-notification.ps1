@@ -1,6 +1,6 @@
 param([ValidateSet('Show','Remove')] [string] $Action, [ValidatePattern('^[a-f0-9]{16}$')] [string] $Tag)
 $ErrorActionPreference = 'Stop'
-$appId = 'io.togle.app.source'
+$appId = $env:TOGLE_DEV_APP_ID
 $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 if ($Action -eq 'Remove') { $manager::History.Remove($Tag, 'togle', $appId); return }
 $xml = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]::new()

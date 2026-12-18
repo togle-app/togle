@@ -1,12 +1,17 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { rolldown } from 'rolldown'
 import { pinnedReleaseKey } from '../../scripts/release-key.mjs'
-import { iosUpdatePlist } from './ios-update-plist.mjs'
+import { iosChannelSettings, iosUpdatePlist } from './ios-update-plist.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const core = path.join(root, 'device-core')
-const development = process.argv.includes('--development')
+const development = process.argv.includes('--development') || process.argv.includes('--dev')
+const channel = development ? 'dev' : process.env.TOGLE_MOBILE_UPDATE_CHANNEL ?? 'beta'
+if (!development && !['production', 'beta'].includes(channel)) throw new Error('Choose beta or production for TOGLE_MOBILE_UPDATE_CHANNEL.')
+const production = channel === 'production'
+const settings = development ? (await import('../../src/main/dev-config.ts')).devConfig(path.resolve(root, '..'))
+  : production ? (await import('../../src/main/dev-config.ts')).productionConfig() : undefined
 let local = false
 function address(value, secure, plain, service) {
   if (!value) return ''
@@ -20,10 +25,13 @@ function address(value, secure, plain, service) {
   }
   return service === 'account' ? url.origin : url.href
 }
-const accountUrl = address(process.env.TOGLE_ACCOUNT_SUPABASE_URL, 'https:', 'http:', 'account')
+const accountUrl = address(settings?.accountUrl ?? process.env.TOGLE_ACCOUNT_SUPABASE_URL, 'https:', 'http:', 'account')
 // Every build speaks the Cloudflare relay's protocol. A development build can name another relay that does.
-const relay = development ? address(process.env.TOGLE_MOBILE_RELAY, 'wss:', 'ws:', 'relay') : (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
-const publishableKey = (process.env.TOGLE_ACCOUNT_SUPABASE_KEY || '').trim()
+const relay = development || production ? address(settings.relay, 'wss:', 'ws:', 'relay') : (accountUrl ? 'wss://togle-courier.togle.app/v1' : '')
+const publishableKey = (settings?.key ?? process.env.TOGLE_ACCOUNT_SUPABASE_KEY ?? '').trim()
+if (channel === 'beta' && accountUrl && accountUrl !== 'https://ipqnsfzjepjhdbbpwjfu.supabase.co') {
+  throw new Error('Use the Togle Beta account project for a Beta build. Run npm run configure:dev for Dev settings.')
+}
 if (!!accountUrl !== !!publishableKey) throw new Error('Set both account settings.')
 let publicKey = /^sb_publishable_[a-zA-Z0-9_-]+$/.test(publishableKey)
 if (!publicKey && publishableKey.split('.').length === 3) {
@@ -32,7 +40,7 @@ if (!publicKey && publishableKey.split('.').length === 3) {
 if (publishableKey && !publicKey) throw new Error('Use the account publishable key.')
 
 const outputDir = process.argv.find(arg => arg.startsWith('--output-dir='))?.slice('--output-dir='.length)
-const output = outputDir ? path.resolve(outputDir) : path.join(root, 'src')
+const output = outputDir ? path.resolve(outputDir) : path.join(root, development ? 'dev-generated' : 'src')
 await mkdir(output, { recursive: true })
 const aliases = {
   '@shared': path.join(root, '../src/shared'),
@@ -57,15 +65,31 @@ const build = await rolldown({
     fallback(warning)
   }
 })
-try { await build.write({ file: path.join(output, 'device-client.js'), format: 'esm' }) }
+// Metro reloads when generated modules are written. A desktop-only edit should leave a phone session alone.
+async function writeChanged(file, contents) {
+  const before = await readFile(file, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (contents !== before) await writeFile(file, contents)
+}
+try {
+  const file = path.join(output, 'device-client.js')
+  const result = await build.generate({ file, format: 'esm' })
+  if (result.output.length !== 1 || result.output[0].type !== 'chunk') throw new Error('Expected a single mobile client bundle.')
+  await writeChanged(file, result.output[0].code)
+}
 finally { await build.close() }
-await writeFile(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ relay, accountUrl, publishableKey, local,
+await writeChanged(path.join(output, 'config.generated.ts'), 'export const config = ' + JSON.stringify({ channel, relay, accountUrl, publishableKey, local,
   releaseKey: development ? '' : pinnedReleaseKey() }) + ';\n')
 
-if (!outputDir) {
-  const channel = process.env.TOGLE_MOBILE_UPDATE_CHANNEL ?? 'beta'
+if (!outputDir && development) {
+  await writeChanged(path.join(output, 'Expo.plist'), await iosUpdatePlist('dev', false))
+} else if (!outputDir) {
   const plistDir = path.join(root, 'ios', 'Togle', 'Supporting')
-  const plist = await iosUpdatePlist(channel, !development)
+  // Simulator builds from the build branch can embed Dev JS without changing the Debug target.
+  const iosChannel = process.env.TOGLE_RELEASE_CHANNEL === 'dev' ? 'dev' : channel
+  const plist = await iosUpdatePlist(iosChannel, iosChannel !== 'dev')
   await mkdir(plistDir, { recursive: true })
   await writeFile(path.join(plistDir, 'Expo.plist'), plist)
+  await writeFile(path.join(plistDir, 'Channel.xcconfig'), iosChannelSettings(iosChannel))
 }

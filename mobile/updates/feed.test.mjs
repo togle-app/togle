@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { generate, verify } from '../../scripts/release-key.mjs';
-import { iosUpdatePlist } from '../scripts/ios-update-plist.mjs';
+import { iosChannelSettings, iosUpdatePlist } from '../scripts/ios-update-plist.mjs';
 import { prepareUpdate } from '../scripts/prepare-update.mjs';
 import config from './config.json' with { type: 'json' };
 import { boundary, contentType } from './protocol.mjs';
@@ -91,6 +91,17 @@ test('the Worker returns the signed manifest bytes and reports upstream errors',
   globalThis.fetch.mock.mockImplementation(async () => new Response(null, { status: 502 }));
   t.mock.method(console, 'error', () => {});
   assert.equal((await worker.fetch(updateRequest())).status, 503);
+});
+
+test('the iOS simulator artifact uses Dev identity and carries no release feed', async () => {
+  assert.match(iosChannelSettings('dev'), /PRODUCT_BUNDLE_IDENTIFIER = app\.togle\.mobile\.dev\n/);
+  assert.match(iosChannelSettings('dev'), /TOGLE_APP_NAME = Togle Dev/);
+  assert.match(iosChannelSettings('beta'), /PRODUCT_BUNDLE_IDENTIFIER = app\.togle\.mobile\n/);
+  assert.match(iosChannelSettings('production'), /PRODUCT_BUNDLE_IDENTIFIER = app\.togle\.mobile\.production\n/);
+  const dev = await iosUpdatePlist('dev', false);
+  assert.match(dev, /EXUpdatesEnabled<\/key>\s*<false\/>/);
+  assert.doesNotMatch(dev, /EXUpdatesURL|EXUpdatesRuntimeVersion|EXUpdatesCodeSigningCertificate/);
+  await assert.rejects(iosUpdatePlist('dev', true));
 });
 
 test('iOS build settings pin the release certificate and choose the matching feed', async () => {

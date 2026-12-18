@@ -41,7 +41,7 @@ class TogleUpdatesModule(private val context: ReactApplicationContext) : ReactCo
   private val betaTag = Regex("v[0-9]+\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+")
   private val installed = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
   private val current = installed.versionName.orEmpty()
-  private val supported = context.packageName in setOf("app.togle.mobile", "app.togle.mobile.dev") &&
+  private val supported = context.packageName == "app.togle.mobile" &&
     betaTag.matches("v$current") &&
     installed.requestedPermissions?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
   private var offer: Offer? = null

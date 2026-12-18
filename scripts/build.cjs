@@ -1,6 +1,14 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+const { channels, currentBranch, channelOn, displayVersion, releaseChannel } = require('./channels.cjs')
+const [mode = 'build', ...args] = process.argv.slice(2)
+const local = mode === 'package' && args.includes('--dir')
+if (mode === 'release' || (mode === 'package' && !local && process.env.TOGLE_RELEASE_CHANNEL !== 'dev')) {
+  process.env.TOGLE_RELEASE_CHANNEL = releaseChannel(currentBranch(), require('../package.json').version, process.env.TOGLE_RELEASE_CHANNEL)
+} else if ((local || mode === 'build') && !process.env.TOGLE_RELEASE_CHANNEL) {
+  process.env.TOGLE_RELEASE_CHANNEL = channelOn(currentBranch()) ?? 'dev'
+}
 const T = require('./build-tools.cjs')
 
 function run(name, args) {
@@ -43,14 +51,13 @@ function packageApp(args, output) {
   }
   options.push('--config.directories.output=' + output)
   if (!options.some(arg => /^--publish(?:=|$)/.test(arg))) options.push('--publish', 'never')
-  if (process.env.TOGLE_RELEASE_CHANNEL === 'beta') {
-    options.push(
-      '--config.appId=io.togle.app.beta',
-      '--config.productName=Togle Beta',
-      '--config.extraMetadata.name=togle-beta',
-      '--config.appImage.artifactName=Togle-${version}.${ext}',
-      '--config.mac.artifactName=Togle-${version}-${arch}-mac.${ext}'
-    )
+  const channel = channels[process.env.TOGLE_RELEASE_CHANNEL ?? 'stable']
+  if (channel !== channels.stable) {
+    options.push('--config.appId=' + channel.id, '--config.productName=' + channel.name, '--config.extraMetadata.name=' + channel.cli)
+  }
+  if (channel === channels.dev) options.push('--config.extraMetadata.version=' + displayVersion('dev', require('../package.json').version))
+  if (channel === channels.beta) {
+    options.push('--config.appImage.artifactName=Togle-${version}.${ext}', '--config.mac.artifactName=Togle-${version}-${arch}-mac.${ext}')
   }
   // Reuse the exact installed Electron version on this platform. This also
   // avoids a network download merely to rebuild an unchanged local runtime.
@@ -77,7 +84,6 @@ function packageApp(args, output) {
 }
 
 async function main() {
-  const [mode = 'build', ...args] = process.argv.slice(2)
   if (mode === 'clean') {
     if (args.includes('--all')) { T.assertNotRunning(path.join(T.ROOT, 'dist')); T.cleanDirectory(path.join(T.ROOT, 'dist')) }
     T.cleanDirectory(path.join(T.ROOT, 'out'))
@@ -85,6 +91,10 @@ async function main() {
   }
   if (mode === 'build') return build()
   if (mode !== 'package' && mode !== 'release') throw new Error('Unknown build command: ' + mode)
+  if (process.env.TOGLE_RELEASE_CHANNEL === 'dev' && args.some((arg, index) =>
+    ['--publish', '-p'].includes(arg) ? args[index + 1] !== 'never' : /^(?:--publish|-p)=/.test(arg) && !arg.endsWith('=never'))) {
+    throw new Error('Togle Dev is local. Use npm run dev or npm run pack:dev.')
+  }
   const output = outputDirectory(args)
   if (mode === 'release') {
     T.packageRelease(output, staging => packageApp(args, staging))

@@ -4,7 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { UpdateChannel, UpdateState } from '@shared/updates'
 import { findUpdateRelease, signedAsset, UPDATE_MANIFEST, versionOf, type ReleaseAsset } from '@shared/update-release'
-import { betaBuild } from './release-channel'
+import { betaBuild, devBuild } from './release-channel'
 
 export type { UpdateChannel, UpdatePhase, UpdateState } from '@shared/updates'
 export { newer, releaseFeed, type ReleaseAsset } from '@shared/update-release'
@@ -93,11 +93,11 @@ export class Updates {
     this.platform = options.platform ?? process.platform
     this.arch = options.arch ?? process.arch
     this.channel = options.channel ?? (betaBuild ? 'beta' : 'stable')
-    this.state = { phase: options.key.trim() && versionOf(options.current) ? 'none' : 'off' }
+    this.state = { phase: !devBuild && options.key.trim() && versionOf(options.current) ? 'none' : 'off' }
   }
 
   status(): UpdateState {
-    return { ...this.state, channel: this.channel, current: this.options.current, canInstallOnQuit: this.canSelfInstall() }
+    return { ...this.state, channel: devBuild ? 'dev' : this.channel, current: this.options.current, canInstallOnQuit: !devBuild && this.canSelfInstall() }
   }
 
   get ready(): string | undefined { return this.state.phase === 'ready' ? this.staged?.file : undefined }

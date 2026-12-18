@@ -3,7 +3,9 @@ import { createRequire } from 'node:module'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { rolldown } from 'rolldown'
+import { productionConfig } from '../src/main/dev-config.ts'
+import channels from './channels.cjs'
+import { bundleHost } from './bundle-headless.mjs'
 import { installers, pinnedReleaseKey } from './release-key.mjs'
 import { accountConfig } from '../src/main/account-config.ts'
 
@@ -12,7 +14,11 @@ const require = createRequire(import.meta.url)
 const { version } = require('../package.json')
 const [directory = 'dist', ...options] = process.argv.slice(2)
 const localTest = options.includes('--local-test')
-const account = accountConfig(process.env.TOGLE_ACCOUNT_SUPABASE_URL, process.env.TOGLE_ACCOUNT_SUPABASE_KEY, localTest)
+const channel = localTest ? 'beta' : channels.releaseChannel(channels.currentBranch(), version, process.env.TOGLE_RELEASE_CHANNEL)
+const command = channels.channels[channel].cli
+const production = channel === 'stable' ? productionConfig() : undefined
+const account = production ? accountConfig(production.accountUrl, production.key)
+  : accountConfig(process.env.TOGLE_ACCOUNT_SUPABASE_URL, process.env.TOGLE_ACCOUNT_SUPABASE_KEY, localTest)
 if (!localTest && !account) throw new Error('Set the Togle account URL and publishable key for Linux host pairing.')
 if (options.some(option => option !== '--local-test')) throw new Error('Usage: node scripts/build-headless.mjs [output] [--local-test]')
 if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)) {
@@ -25,35 +31,7 @@ const archive = path.join(output, `Togle-${version}-linux-${process.arch}-host${
 const staged = path.join(scratch, 'togle')
 try {
   await fs.mkdir(staged)
-  const build = await rolldown({
-    input: {
-      host: path.join(root, 'src/main/headless/entry.ts'),
-      cli: path.join(root, 'src/main/cli/headless.ts'),
-      isolation: path.join(root, 'src/main/headless/isolation.ts'),
-    },
-    platform: 'node',
-    external: ['node-pty', 'koffi'],
-    resolve: { alias: { '@shared': path.join(root, 'src/shared') } },
-    transform: {
-      define: {
-        __TOGLE_ACCOUNT_CONFIG__: account ? JSON.stringify(account) : 'undefined',
-        __TOGLE_RELEASE_CHANNEL__: JSON.stringify('beta'),
-        __TOGLE_HEADLESS_DEV__: JSON.stringify(localTest),
-        __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: JSON.stringify(!localTest),
-      },
-    },
-    plugins: [{
-      name: 'pure-node-host',
-      resolveId(id) {
-        if (id === 'electron' || id === 'electron/main') throw new Error('The Togle host cannot depend on Electron.')
-      },
-    }],
-  })
-  try {
-    await build.write({ dir: staged, format: 'esm', entryFileNames: '[name].mjs', chunkFileNames: 'chunks/[name]-[hash].mjs' })
-  } finally {
-    await build.close()
-  }
+  await bundleHost(staged, { account, localTest, channel, relay: production?.relay })
   const pty = path.dirname(require.resolve('node-pty/package.json'))
   const ptyOut = path.join(staged, 'node_modules/node-pty')
   await fs.mkdir(path.join(ptyOut, 'build/Release'), { recursive: true })
@@ -74,12 +52,12 @@ try {
       if (error.code !== 'ENOENT') throw error
     }
   }
-  await fs.writeFile(path.join(staged, 'togle-beta'), '#!/bin/sh\nset -eu\nroot=$(dirname "$(readlink -f "$0")")\nexec "$root/node" "$root/cli.mjs" "$@"\n', { mode: 0o755 })
+  await fs.writeFile(path.join(staged, command), '#!/bin/sh\nset -eu\nroot=$(dirname "$(readlink -f "$0")")\nexec "$root/node" "$root/cli.mjs" "$@"\n', { mode: 0o755 })
   const releaseKey = pinnedReleaseKey()
   if (releaseKey) await fs.writeFile(path.join(staged, 'install-host.sh'), installers(releaseKey, `v${version}`).sh)
   // Check the packaged native module against the runtime that ships beside it.
   execFileSync(path.join(staged, 'node'), ['-e', "require('./node_modules/node-pty')"], { cwd: staged })
-  execFileSync(path.join(staged, 'togle-beta'), ['--help'], { cwd: staged })
+  execFileSync(path.join(staged, command), ['--help'], { cwd: staged })
   await fs.mkdir(output, { recursive: true })
   execFileSync('tar', ['-czf', archive, '-C', scratch, 'togle'])
   console.log(archive)

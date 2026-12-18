@@ -23,8 +23,13 @@ test('the togle command ships beside the app and runs the program inside it as p
   assert.match(unix, /app\.asar\/out\/main\/cli\.js/)
   assert.match(read('electron-builder.yml'), /from: resources\/bin\r?\n\s+to: bin/, 'copied into the app, beside its resources')
   assert.match(read('.gitattributes'), /resources\/bin\/togle text eol=lf/, 'and kept with Unix line endings on every system')
-  // A beta build gives the command its own name (togle-beta) before this, so the name is the one it has there.
-  assert.match(read('scripts/after-pack.cjs'), /if \(target\.platform !== 'win32'\) fs\.chmodSync\(path\.join\(bin, beta \? 'togle-beta' : 'togle'\), 0o755\)/, 'and made executable on Mac and Linux')
+  const pack = read('scripts/after-pack.cjs')
+  for (const [id, command, executable] of [['io.togle.app.dev', 'togle-dev', 'Togle Dev'], ['io.togle.app.beta', 'togle-beta', 'Togle Beta']]) {
+    assert.ok(pack.includes(`'${id}': '${command}'`))
+    assert.ok(windows.includes(`"${command}"`) && windows.includes(executable + '.exe'))
+    assert.ok(unix.includes(`= ${command} ]`) && unix.includes(`name='${executable}'`))
+  }
+  assert.match(pack, /if \(target\.platform !== 'win32'\) fs\.chmodSync\(path\.join\(bin, command\), 0o755\)/, 'the selected command is executable on Mac and Linux')
 })
 
 test('from a copy of the source the command is the package\'s bin', () => {

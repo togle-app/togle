@@ -8,13 +8,13 @@ exports.default = async context => {
   const resources = target.platform === 'darwin'
     ? path.join(context.appOutDir, context.packager.appInfo.productFilename + '.app/Contents/Resources')
     : path.join(context.appOutDir, 'resources')
-  const beta = context.packager.appInfo.id === 'io.togle.app.beta'
+  const command = { 'io.togle.app.beta': 'togle-beta', 'io.togle.app.dev': 'togle-dev' }[context.packager.appInfo.id] ?? 'togle'
   const bin = path.join(resources, 'bin')
-  // Give the installed command its own name on Beta, including on Windows PATH.
-  if (beta) {
-    for (const extension of ['', '.cmd']) fs.renameSync(path.join(bin, 'togle' + extension), path.join(bin, 'togle-beta' + extension))
+  // Give each channel its own command, including on Windows PATH.
+  if (command !== 'togle') {
+    for (const extension of ['', '.cmd']) fs.renameSync(path.join(bin, 'togle' + extension), path.join(bin, command + extension))
   }
-  if (target.platform !== 'win32') fs.chmodSync(path.join(bin, beta ? 'togle-beta' : 'togle'), 0o755)
+  if (target.platform !== 'win32') fs.chmodSync(path.join(bin, command), 0o755)
   // node-pty's package stores the helper that starts every terminal on a Mac without the execute bit (scripts/allow-spawn-helper.cjs).
   if (target.platform === 'darwin') require('./allow-spawn-helper.cjs').allowSpawnHelper(path.join(resources, 'app.asar.unpacked', 'node_modules', 'node-pty'))
   T.verifyPackage(resources, context.packager.projectDir, target)

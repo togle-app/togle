@@ -4,6 +4,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 name=Togle
 if [ "${0##*/}" = togle-beta ]; then name='Togle Beta'; fi
+if [ "${0##*/}" = togle-dev ]; then name='Togle Dev'; fi
 if [ -x "$here/../../MacOS/$name" ]; then
   program="$here/../../MacOS/$name"
 elif [ -x "$here/../../${0##*/}" ]; then

@@ -6,7 +6,8 @@ const { execFileSync } = require('node:child_process')
 const ROOT = path.resolve(__dirname, '..')
 const MANIFEST = 'build-info.json'
 const OWNER = '.togle-output.json'
-const APP_ID = 'io.togle.app'
+const { channels, displayVersion } = require('./channels.cjs')
+const APP_ID = channels[process.env.TOGLE_RELEASE_CHANNEL ?? 'stable'].id
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const slash = value => value.replaceAll('\\', '/')
 const inside = (directory, file) => { const relative = path.relative(directory, file); return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) }
@@ -61,7 +62,7 @@ function writeManifest(root = ROOT, expectedSource = sourceHash(root)) {
     commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
     dirty = !!execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim()
   } catch { /* Source archives do not always include Git metadata. */ }
-  const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
+  const version = displayVersion(process.env.TOGLE_RELEASE_CHANNEL, JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version)
   const manifest = { schema: 1, appId: APP_ID, version, id: version + '-' + expectedSource.slice(0, 12), builtAt: new Date().toISOString(), commit, dirty, sourceHash: expectedSource, files: hashes, resources: extraResources(root) }
   fs.writeFileSync(path.join(out, MANIFEST), JSON.stringify(manifest, null, 2) + '\n')
   return manifest
@@ -81,14 +82,14 @@ function checkBuild(root = ROOT) {
 
 function runningApps() {
   if (process.platform === 'win32') {
-    const command = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); @(Get-CimInstance Win32_Process -Filter \"Name = 'Togle.exe' OR Name = 'Togle Beta.exe'\" | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress"
+    const command = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); @(Get-CimInstance Win32_Process -Filter \"Name = 'Togle.exe' OR Name = 'Togle Beta.exe' OR Name = 'Togle Dev.exe'\" | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress"
     const output = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }).trim()
     const items = output ? JSON.parse(output) : []
     return (Array.isArray(items) ? items : [items]).filter(item => item.ExecutablePath).map(item => ({ pid: item.ProcessId, file: item.ExecutablePath }))
   }
   return execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8' }).split('\n').flatMap(line => {
     const match = /^\s*(\d+)\s+(.+)$/.exec(line)
-    if (!match || !/(?:^|\/)togle(?: beta|-beta)?(?:\.app\/|$)/i.test(match[2])) return []
+    if (!match || !/(?:^|\/)togle(?:[ -](?:beta|dev))?(?:\.app\/|$)/i.test(match[2])) return []
     let file = match[2]
     if (process.platform === 'linux') { try { file = fs.readlinkSync('/proc/' + match[1] + '/exe') } catch { return [] } }
     return [{ pid: Number(match[1]), file }]

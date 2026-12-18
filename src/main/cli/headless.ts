@@ -12,12 +12,13 @@ import { askChannel, ChannelUnavailable } from '../channel/client'
 import { channelAddress, defaultDataFolder, readSecret } from '../channel/paths'
 import { runCli } from './togle'
 import { checkHostIsolation } from '../headless/isolation'
+import { commandName, devBuild, productName } from '../release-channel'
 import type { AccountConfig } from '../account-config'
 import { StudioAccount } from '../reach/studio-account'
 
 declare const __TOGLE_ACCOUNT_CONFIG__: AccountConfig | undefined
 
-const data = path.resolve(process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host'))
+const data = path.resolve((!devBuild && process.env.TOGLE_DATA) || path.join(defaultDataFolder(), 'host'))
 const environment = { ...process.env, TOGLE_DATA: data }
 const say = (line: string) => { process.stdout.write(line + '\n') }
 const desktopName = (name: string) => name.replace(/[\x00-\x1F\x7F]/g, '').trim() || 'your managing desktop'
@@ -31,6 +32,7 @@ type HostStatus = {
   connection?: 'on' | 'off' | 'needs-pro'
   name: string
   version?: string
+  devRevision?: string
   folder?: string
   shareSubfolders?: boolean
   shareTerminalSessions?: boolean
@@ -59,8 +61,9 @@ async function request<T>(kind: string, body: object = {}, timeoutMs = 5_000): P
 }
 
 function status(host: HostStatus) {
-  say(`Togle is running on ${host.name}.`)
-  if (host.version) say(`Host version: ${host.version}`)
+  say(`${productName} is running on ${host.name}.`)
+  if (host.version && !host.devRevision) say(`Host version: ${host.version}`)
+  if (host.devRevision) say(`Dev build: ${host.devRevision}`)
   let connection = 'waiting to pair'
   if (host.online) connection = 'connected'
   else if (host.standing === 'member') {
@@ -134,13 +137,13 @@ async function runningHost(): Promise<HostStatus> {
 }
 
 function resumeSetup(): void {
-  say('Run togle-beta setup in your terminal to finish setup.')
+  say(`Run ${commandName} setup in your terminal to finish setup.`)
 }
 
 async function joinHost(): Promise<HostStatus | undefined> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) { resumeSetup(); return }
   const config = typeof __TOGLE_ACCOUNT_CONFIG__ === 'undefined' ? undefined : __TOGLE_ACCOUNT_CONFIG__
-  if (!config) throw new Error('Account sign-in is unavailable in this build. Install the latest Togle Beta host.')
+  if (!config) throw new Error(`Account sign-in is unavailable in this build. Install the latest ${productName} host.`)
   // A server needs this sign-in while pairing. After approval it connects with its own device key.
   const account = new StudioAccount({ ...config, store: { read: async () => null, write: async () => undefined } })
   const prompt = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 })
@@ -153,11 +156,13 @@ async function joinHost(): Promise<HostStatus | undefined> {
   }
   let pairing: { invitation: string; user: string; access: string }
   try {
-    say('Sign in with the same Togle account as the device that will invite this server.')
-    const email = await ask('Togle account email: ')
+    say(`Sign in with the same ${productName} account as the device that will invite this server.`)
+    const mailbox = devBuild && config.url === 'http://127.0.0.1:55431'
+    const email = await ask(mailbox ? 'Test email used in Togle Dev: ' : 'Togle account email: ')
     if (!email) return
     await account.sendCode(email)
-    const code = await ask('Code from your email: ')
+    if (mailbox) say('Open http://127.0.0.1:55434 on your development computer to get the code.')
+    const code = await ask(mailbox ? 'Code from the Dev mailbox: ' : 'Code from your email: ')
     if (!code) return
     await account.verify(email, code)
     say('On a paired device, open Settings → Devices and show an invitation.')
@@ -198,7 +203,7 @@ async function setup(reconfigure = false): Promise<void> {
   if (initial.waitingForRecovery) return status(initial)
   if (!reconfigure && initial.standing === 'member' && !initial.needsInvitation && initial.folder) return status(initial)
   if (!initial.setupAvailable) {
-    say('The previous Togle service is still running. When its tasks are idle, run togle-beta shutdown, then togle-beta setup.')
+    say(`The previous Togle service is still running. When its tasks are idle, run ${commandName} shutdown, then ${commandName} setup.`)
     return
   }
   if (!interactive) {
@@ -278,7 +283,7 @@ async function setup(reconfigure = false): Promise<void> {
 }
 
 async function addDevice(): Promise<void> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run togle-beta add-device in a terminal to review the new device.')
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Run ${commandName} add-device in a terminal to review the new device.`)
   const interrupted = new AbortController()
   let prompt: ReturnType<typeof createInterface> | undefined
   const interrupt = () => { interrupted.abort(); prompt?.close() }
@@ -309,7 +314,7 @@ async function addDevice(): Promise<void> {
       }
       await wait(500, undefined, { signal: interrupted.signal })
     }
-    if (!interrupted.signal.aborted) say('The invitation expired. Run togle-beta add-device to try again.')
+    if (!interrupted.signal.aborted) say(`The invitation expired. Run ${commandName} add-device to try again.`)
   } catch (error) {
     if (!interrupted.signal.aborted) throw error
   } finally {
@@ -322,17 +327,33 @@ async function addDevice(): Promise<void> {
 async function main([command, ...args]: string[]) {
   if (!command) return setup()
   if (command === 'setup' && !args.length) return setup(true)
-  if (command === '--version' && !args.length) return say(version)
+  if (command === '--version' && !args.length) return say(devBuild ? `${version.split('-')[0]}-dev.${process.env.TOGLE_DEV_REVISION}` : version)
   if (command === 'check-isolation' && !args.length) return checkHostIsolation()
   if (command === 'start' && !args.length) return status(await checkIncomingHost(await runningHost()))
   if (command === 'status' && !args.length) return status(await checkIncomingHost(await request<HostStatus>('host-status')))
+  if (command === 'dev-handoff' && devBuild && !args.length) {
+    // Only a Dev host knows this request. A busy host stays up with all of its sessions intact.
+    try {
+      const result = await request<{ busy: boolean }>('host-dev-handoff')
+      if (result.busy) { process.exitCode = 75; return }
+      for (let attempt = 0; attempt < 80; attempt++) {
+        await wait(100)
+        await request('host-status', {}, 500).catch(error => { if (!changing(error)) throw error })
+      }
+      throw new Error('The old Dev host did not stop in time.')
+    } catch (error) {
+      if (!(error instanceof ChannelUnavailable)) throw error
+    }
+    return
+  }
+  if (command === 'update' && devBuild) return say('In your checkout, run npm run dev:vps -- <ssh-alias> to update this Dev host.')
   if (command === 'update' && (!args.length || (args.length === 1 && ['--check', '--when-idle'].includes(args[0])))) {
     const mode = args[0] === '--check' ? 'check' : args[0] === '--when-idle' ? 'when-idle' : 'now'
     const update = await request<HostUpdateStatus>('host-updates', { mode }, 60_000)
     if (mode === 'check') {
       say(`Host version: ${update.current}`)
       say(update.available ? `Update available: ${update.available}` : update.phase === 'failed'
-        ? 'Could not check for a signed update.' : update.canUpdate ? 'No newer signed host build is available.' : 'Use the Togle Beta installer to update this host.')
+        ? 'Could not check for a signed update.' : update.canUpdate ? 'No newer signed host build is available.' : `Use the ${productName} installer to update this host.`)
     } else say(mode === 'when-idle' ? `Togle ${update.available} will install when the host is idle.` : `Installing Togle ${update.available}.`)
     return
   }
@@ -343,7 +364,7 @@ async function main([command, ...args]: string[]) {
   }
   if (command === 'shutdown' && !args.length) {
     await request('host-shutdown')
-    say('Togle is shutting down.')
+    say(`${productName} is shutting down.`)
     return
   }
   if (command === 'pair' && !args.length) {
@@ -359,7 +380,7 @@ async function main([command, ...args]: string[]) {
     const flags = new Set(args.slice(0, -1))
     const folder = args.at(-1)!
     if (folder.startsWith('--') || [...flags].some(flag => !['--include-terminal', '--include-terminal-history', '--include-subfolders'].includes(flag))) {
-      throw new Error('Use togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder> or togle-beta share --off.')
+      throw new Error(`Use ${commandName} share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder> or ${commandName} share --off.`)
     }
     const includeSubfolders = flags.has('--include-subfolders')
     const includeTerminalHistory = flags.has('--include-terminal-history')
@@ -377,7 +398,7 @@ async function main([command, ...args]: string[]) {
   if (command === 'actions' && args.length === 1 && (args[0] === 'on' || args[0] === 'off')) {
     const on = args[0] === 'on'
     await request('host-actions', { on })
-    say(on ? 'Remote control is on. Run togle-beta control-access to see each device’s access.' : 'Shared tasks are read-only from other devices.')
+    say(on ? `Remote control is on. Run ${commandName} control-access to see each device’s access.` : 'Shared tasks are read-only from other devices.')
     return
   }
   if (['chat-access', 'control-access', 'usage-access'].includes(command) && (args.length === 0 || (args.length === 2 && ['allow', 'revoke'].includes(args[0])))) {
@@ -392,7 +413,7 @@ async function main([command, ...args]: string[]) {
       args.length ? { on: args[0] === 'allow', device: args[1] } : {})
     for (const peer of peers) say(`${peer.allowed ? 'Allowed' : 'Off'} · ${desktopName(peer.name)} · ${peer.id}`)
     if (!peers.length) say('Pair a desktop to grant remote terminal access.')
-    if (!args.length && peers.length) say('Remote Terminal gives a desktop keyboard access to shared agent terminals, including command approvals. Run togle-beta terminal-access allow [device ID] to grant it.')
+    if (!args.length && peers.length) say(`Remote Terminal gives a desktop keyboard access to shared agent terminals, including command approvals. Run ${commandName} terminal-access allow [device ID] to grant it.`)
     return
   }
   if (command === 'tasks' && !args.length) {
@@ -441,38 +462,37 @@ async function main([command, ...args]: string[]) {
     process.exitCode = 2
     process.stderr.write('Check the command and its arguments.\n')
   }
-  say(`togle-beta                        Open Togle and finish initial setup
-togle-beta setup                  Set up or change this server
-togle-beta start                  Start Togle in the background
-togle-beta status                 Check if Togle is running and paired
-togle-beta update [--check|--when-idle]
-                                   Check or install a signed host update
-togle-beta shutdown               Shut down the background host
-togle-beta pair                   Pair with your managing computer
-togle-beta add-device             Invite a device and share this host’s access
-togle-beta share <folder|--off>   Set the folder available to paired devices
-togle-beta share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
+  say(`${commandName}                        Open Togle and finish initial setup
+${commandName} setup                  Set up or change this server
+${commandName} start                  Start Togle in the background
+${commandName} status                 Check if Togle is running and paired
+${devBuild ? 'npm run dev:vps -- <ssh-alias>    Sync this host from your checkout' : `${commandName} update [--check|--when-idle]\n                                   Check or install a signed host update`}
+${commandName} shutdown               Shut down the background host
+${commandName} pair                   Pair with your managing computer
+${commandName} add-device             Invite a device and share this host’s access
+${commandName} share <folder|--off>   Set the folder available to paired devices
+${commandName} share [--include-terminal|--include-terminal-history] [--include-subfolders] <folder>
                                    Include terminal summaries or conversations and choose whether to include subfolders
-togle-beta actions on|off         Allow or pause remote actions
-togle-beta control-access         List which devices have remote control
-togle-beta control-access allow|revoke <device ID>
+${commandName} actions on|off         Allow or pause remote actions
+${commandName} control-access         List which devices have remote control
+${commandName} control-access allow|revoke <device ID>
                                    Set remote control or view-only access for a paired device
-togle-beta chat-access            List which devices can send Chat replies when remote control is on
-togle-beta chat-access allow|revoke <device ID>
+${commandName} chat-access            List which devices can send Chat replies when remote control is on
+${commandName} chat-access allow|revoke <device ID>
                                    Change Chat replies for a paired desktop or phone
-togle-beta usage-access [allow|revoke <device ID>]
+${commandName} usage-access [allow|revoke <device ID>]
                                    Manage agent usage and account limits shown on paired phones
-togle-beta terminal-access [allow|revoke] [device ID]
+${commandName} terminal-access [allow|revoke] [device ID]
                                    Manage full terminal access. Omit the ID to choose the managing desktop.
-togle-beta run codex <prompt>     Start an agent in the current folder
-togle-beta tasks                  List tasks and their IDs
-togle-beta show <task>            Read the task and its pending requests
-togle-beta answer <task> <request> allow-once|refuse
-togle-beta reply <task> <request> <answer>
-togle-beta stop <task>             Stop the current turn`)
+${commandName} run codex <prompt>     Start an agent in the current folder
+${commandName} tasks                  List tasks and their IDs
+${commandName} show <task>            Read the task and its pending requests
+${commandName} answer <task> <request> allow-once|refuse
+${commandName} reply <task> <request> <answer>
+${commandName} stop <task>             Stop the current turn`)
 }
 
 void main(process.argv.slice(2)).catch(error => {
   process.exitCode = 1
-  process.stderr.write((error instanceof ChannelUnavailable ? 'Togle is not running. Run togle-beta start.' : (error as Error).message) + '\n')
+  process.stderr.write((error instanceof ChannelUnavailable ? `Togle is not running. Run ${commandName} start.` : (error as Error).message) + '\n')
 })

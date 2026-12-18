@@ -3,7 +3,10 @@
 !ifndef TOGLE_CLI_REGISTRY_PREFIX
   !define TOGLE_CLI_REGISTRY_PREFIX ""
 !endif
-!if "${APP_ID}" == "io.togle.app.beta"
+!if "${APP_ID}" == "io.togle.app.dev"
+  !define TOGLE_CLI_PRODUCT "Togle Dev"
+  !define TOGLE_TOAST_CLSID "{381F6AD1-ED9D-4BFA-BF88-4CBEE3FD538C}"
+!else if "${APP_ID}" == "io.togle.app.beta"
   !define TOGLE_CLI_PRODUCT "Togle Beta"
   !define TOGLE_TOAST_CLSID "{F35B2FFB-B9CC-42BE-A01A-85FDEE820394}"
 !else

@@ -12,7 +12,7 @@ import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing
 import { readSecret, writeSecret } from '../storage'
 import { DEVICE_ACCESS_FILES, Reach, type ReachStore, type ReachTasks } from './reach'
 import type { StudioAccount } from './studio-account'
-import { betaBuild } from '../release-channel'
+import { betaBuild, devBuild, customRelay } from '../release-channel'
 import { hostedCloudflareRelay } from './cloudflare'
 import { logReachTiming } from './timing'
 import { OUTBOX_FILE } from '@shared/reply-outbox'
@@ -21,6 +21,7 @@ import { DEVICE_SESSION_PEERS_FILE } from '@shared/device-sessions'
 import { START_RECEIPTS_FILE } from './start-receipts'
 
 export function reachConfig(): { courier: string } | undefined {
+  if (devBuild || (app.isPackaged && customRelay)) return customRelay ? { courier: customRelay } : undefined
   if (app.isPackaged) return betaBuild ? { courier: hostedCloudflareRelay } : undefined
   try {
     const url = new URL(process.env.TOGLE_COURIER ?? '')

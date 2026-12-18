@@ -6,13 +6,14 @@ import path from 'node:path'
 import type { HostUpdateMode, HostUpdateStatus } from '@shared/updates'
 import { Updates } from '../updates'
 import { RELEASE_KEY } from '../release-key'
+import { commandName } from '../release-channel'
 
 /** Only installations laid out by Togle's signed installer can replace their launcher. */
 export async function managedHost(bundle: string): Promise<boolean> {
   const home = os.homedir()
   const data = process.env.XDG_DATA_HOME
-  const root = path.join(data && path.isAbsolute(data) ? data : path.join(home, '.local/share'), 'togle-beta')
-  const launcher = path.join(home, '.local/bin/togle-beta')
+  const root = path.join(data && path.isAbsolute(data) ? data : path.join(home, '.local/share'), commandName)
+  const launcher = path.join(home, '.local/bin', commandName)
   const isBundle = (folder: string) => path.basename(folder) === 'togle' &&
     path.dirname(path.dirname(folder)) === root && path.basename(path.dirname(folder)).startsWith('host-')
   if (!isBundle(bundle)) return false
@@ -20,7 +21,7 @@ export async function managedHost(bundle: string): Promise<boolean> {
     fs.readlink(launcher).catch(error => error.code === 'ENOENT' ? '' : undefined),
     fs.stat(path.join(bundle, 'install-host.sh')).catch(() => undefined)
   ])
-  return installer?.isFile() === true && (link === '' || (!!link && path.basename(link) === 'togle-beta' && isBundle(path.dirname(link))))
+  return installer?.isFile() === true && (link === '' || (!!link && path.basename(link) === commandName && isBundle(path.dirname(link))))
 }
 
 type Launch = (version: string, ticket: string, mode: HostUpdateMode) => ChildProcess
@@ -51,7 +52,7 @@ export class HostUpdates {
   ) {
     const folder = '' // The host checks metadata here. The bundled installer owns the downloaded files.
     this.updates = new Updates({ current, folder, key: options?.key ?? RELEASE_KEY, fetch: options?.fetch ?? fetch, changed,
-      platform: 'linux', target: 'host', channel: 'beta', downloadOnCheck: false })
+      platform: 'linux', target: 'host', channel: current.includes('-beta.') ? 'beta' : 'stable', downloadOnCheck: false })
   }
 
   status(): HostUpdateStatus {

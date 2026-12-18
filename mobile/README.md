@@ -14,11 +14,15 @@ The build uses Togle’s encrypted device connection. The phone can answer a lis
 
 The mobile client is open source under the repository’s [MIT license](../LICENSE). The hosted device relay requires a Togle account enabled for remote access. Your managing computer must approve the phone before it can see sessions or take actions. Hosted access is a Togle Pro feature and is currently available to approved beta testers.
 
+## Daily development
+
+Use [Togle Dev](../docs/development.md) on `build`. From the repository root start `npm run dev:all -- my-vps`, substituting your SSH alias or omitting it for desktop and phone only. Install once with `npm run dev:android` or, on a Mac, `npm run dev:ios`. Keep Metro running for Fast Refresh. USB Android and the iOS simulator can use the local test mailbox and relay.
+
 ## Build Android
 
 Use Node 22.13+, 24.3+, or 26+, and JDK 17. Install Android Platform Tools, Android API 37, Build Tools 37.0.0, NDK 27.1.12297006 and CMake 3.22.1. Run `npm ci` from `mobile/`.
 
-You can build the app with no service configuration. To sign in and connect to devices, set the following environment variables and run `npm run configure`.
+The Dev app reads the root `.env.dev` or the generated local service settings. Run `npm run configure:dev` from `mobile/` for a standalone Dev APK. If you are preparing a Beta release, run `npm run configure` with the following variables instead.
 
 | Variable | Value |
 | --- | --- |
@@ -33,11 +37,11 @@ Pass `-PtogleDevelopmentSuffix=.terminal` to build **Togle Terminal**, which ins
 
 Open **Terminal** to see one pane at a time. A phone with Chat and task control can watch a shared screen. To type, add a project shell or change YOLO, use **Allow Terminal and YOLO** for that phone and host on the managing computer. [Device permissions](../docs/reach.md) explains how to grant and revoke access. Full terminal output may include secrets. In Chat, sign-ins and questions still need your answer when YOLO is on.
 
-For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run an installed Togle beta on the computer, choose the isolated task folder in Settings → Devices, and turn on remote actions there. A run from source shares no folder, so it cannot show conversations, the chat composer or task controls on the phone.
+For a loopback smoke test, run `npm run dev:check` in the repository root with local services running. To try a real phone, connect over USB, approve the device in Togle Dev and share a test folder. Use a separate Dev profile for each agent you want to test.
 
 ## Build iOS
 
-Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Set the service addresses as above, then run `npm run configure` and `npm run ios` from `mobile/` to build and launch the simulator app.
+Togle uses Expo SDK 58 with an iOS 16.4 deployment target. On macOS with Xcode 26.4 or later, run `npm ci` and `bundle install` from `mobile/`, then `bundle exec pod install` from `mobile/ios/`. Return to the repository root and run `npm run dev:ios` to launch the simulator. Debug uses `app.togle.mobile.dev` and disables release updates. For a physical iPhone, follow the [Dev Wi-Fi steps](../docs/development.md#iphone).
 
 `pod install` fetches the [terminal view](modules/terminal/README.md)'s engine and symbols, 20 MB. With `TOGLE_TERMINAL_TRIAL=1` set, the build also carries recorded terminals: **Terminal** at the top of the app opens them and needs no account.
 
@@ -45,7 +49,7 @@ For a local iPhone test, connect the phone to the Mac, open `ios/Togle.xcworkspa
 
 ## Expo builds and updates
 
-Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile and Togle’s Apple Developer Program team to build for TestFlight. The `production` profile builds for Google Play and the App Store. Configure the account environment variables above for each build environment. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git. [Apple distribution membership](https://developer.apple.com/help/account/membership/programs-overview/)
+Run Expo Build commands from `mobile/` after linking the Expo project. `npx eas-cli build --platform android --profile beta` builds an APK. Use `--platform ios` with the same profile and Togle’s Apple Developer Program team to build for TestFlight. The `production` profile builds for Google Play and the App Store. Build Beta from `beta`. Build production from `main` with `TOGLE_MOBILE_UPDATE_CHANNEL=production`, `TOGLE_PRODUCTION_ACCOUNT_URL`, `TOGLE_PRODUCTION_ACCOUNT_KEY` and `TOGLE_PRODUCTION_RELAY`. Re-run `npm run configure` when switching release channels. Use Togle's existing beta Android signing key for APKs so testers can upgrade in place. Keep local signing credentials out of Git. [Apple distribution membership](https://developer.apple.com/help/account/membership/programs-overview/)
 
 Android and iOS release builds check for signed Expo updates at launch and can open while an update downloads for a later launch. The native build selects `beta` by default. The production Expo Build profile sets `TOGLE_MOBILE_UPDATE_CHANNEL=production`. Each platform and channel has its own runtime in `updates/config.json`. Change the runtime when native code or dependencies need a new app build. On iOS, `npm run configure` generates `Expo.plist` with the selected runtime and public signing certificate.
 

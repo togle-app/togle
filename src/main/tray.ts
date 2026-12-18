@@ -1,3 +1,4 @@
+import { productName } from './release-channel'
 import { Menu, nativeImage, Tray } from 'electron'
 import type { DictationState } from '@shared/dictation'
 import { orderFromProbe, paintDot } from './tray-dot'
@@ -62,12 +63,12 @@ export class TogleTray {
     const status = recording ? 'Listening to dictation' : state.phase === 'starting' ? 'Preparing dictation' : state.phase === 'finishing' ? 'Transcribing dictation' : state.phase === 'polishing' ? 'Cleaning up dictation' : state.phase === 'inserting' ? 'Entering dictated text'
       : state.phase === 'error' ? 'Dictation needs attention' : state.phase === 'ready' ? 'Dictation ready to review' : inCall ? 'Writing down a call' : 'Ready to dictate'
     const waiting = this.waiting ? `${this.waiting} task${this.waiting === 1 ? '' : 's'} waiting for you` : ''
-    this.tray!.setToolTip(`Togle · ${waiting ? `${waiting} · ` : ''}${status}${keys ? ` · ${keys}` : ''}`)
+    this.tray!.setToolTip(`${productName} · ${waiting ? `${waiting} · ` : ''}${status}${keys ? ` · ${keys}` : ''}`)
     this.tray!.setContextMenu(Menu.buildFromTemplate([
       ...(waiting ? [{ label: waiting, click: this.actions.tasks }, { type: 'separator' as const }] : []),
       { label: status, enabled: false },
       { type: 'separator' },
-      { label: inCall ? 'Open Togle · call in progress' : 'Open Togle', click: this.actions.open },
+      { label: inCall ? `Open ${productName} · call in progress` : `Open ${productName}`, click: this.actions.open },
       // The bar keeps the destination focused. Starting from a system menu cannot guarantee that.
       { label: recording ? `Finish dictation${keys ? ` (${keys})` : ''}` : keys ? `Dictate with ${keys}` : 'Click the voice bar to dictate', enabled: recording, click: this.actions.toggle },
       ...(recording || busy ? [{ label: 'Cancel dictation', enabled: state.phase !== 'inserting', click: this.actions.cancel }] : []),
@@ -77,7 +78,7 @@ export class TogleTray {
       ...(recent.length > 1 ? [{ label: 'Copy a recent dictation', submenu: recent.map(text => ({ label: recentLabel(text), click: () => this.actions.copyText(text) })) }] : []),
       { label: 'Dictation settings', click: this.actions.settings },
       { type: 'separator' },
-      { label: 'Quit Togle', click: this.actions.quit }
+      { label: `Quit ${productName}`, click: this.actions.quit }
     ]))
   }
   close(): void { this.tray?.destroy(); this.tray = undefined }

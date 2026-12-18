@@ -4,7 +4,7 @@ export type UpdatePhase = 'off' | 'none' | 'checking' | 'available' | 'downloadi
 export type UpdateChannel = 'stable' | 'beta'
 export interface UpdateState {
   phase: UpdatePhase
-  channel: UpdateChannel
+  channel: UpdateChannel | 'dev'
   current: string
   canInstallOnQuit: boolean
   version?: string

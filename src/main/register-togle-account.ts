@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron'
 import type { TogleAccountState } from '@shared/togle-account'
 import { accountConfig, type AccountConfig } from './account-config'
 import { StudioAccount, type StudioSession } from './reach/studio-account'
-import { betaBuild } from './release-channel'
+import { betaBuild, devBuild } from './release-channel'
 import { readSecret, writeSecret } from './storage'
 
 declare const __TOGLE_ACCOUNT_CONFIG__: AccountConfig | undefined
@@ -15,7 +15,7 @@ export function registerTogleAccount(handle: Handle, changed: () => void): Studi
   const devKey = process.env.TOGLE_ACCOUNT_SUPABASE_KEY || process.env.TOGLE_STUDIO_SUPABASE_KEY
   let config: AccountConfig | undefined
   let problem = 'Account sign-in is unavailable in this build. You can use Togle on this computer.'
-  try { config = !app.isPackaged && (devUrl || devKey) ? accountConfig(devUrl, devKey, true) : release }
+  try { config = !devBuild && !app.isPackaged && (devUrl || devKey) ? accountConfig(devUrl, devKey, true) : release }
   catch { problem = 'The account service settings are incomplete. Check the Togle account URL and public key.' }
   const secure = () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
   const account = config && new StudioAccount({
@@ -38,7 +38,7 @@ export function registerTogleAccount(handle: Handle, changed: () => void): Studi
     if (!secure()) return { available: false, problem: 'Unlock a system keyring to sign in to your Togle account.' }
     await account.load()
     const who = account.who()
-    return { available: true, ...(betaBuild && { beta: true }), ...(who && { user: { id: who.user, email: who.email } }) }
+    return { available: true, ...(betaBuild && { beta: true }), ...(devBuild && { dev: config?.url === 'http://127.0.0.1:55431' ? 'local' : 'team' }), ...(who && { user: { id: who.user, email: who.email } }) }
   })
   handle('togle-account:send-code', (email) => requireAccount().sendCode(typeof email === 'string' ? email : ''))
   handle('togle-account:sign-in', (email, code) => requireAccount().verify(typeof email === 'string' ? email : '', typeof code === 'string' ? code : ''))

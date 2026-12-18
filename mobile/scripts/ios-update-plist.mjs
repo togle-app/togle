@@ -5,7 +5,31 @@ function xmlText(value) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+export function iosChannelSettings(channel) {
+  const identity = {
+    dev: ['app.togle.mobile.dev', 'Togle Dev'],
+    beta: ['app.togle.mobile', 'Togle Beta'],
+    production: ['app.togle.mobile.production', 'Togle'],
+  }[channel];
+  if (!identity) throw new Error('Unknown iOS build channel.');
+  return [
+    'PRODUCT_BUNDLE_IDENTIFIER = ' + identity[0],
+    'TOGLE_MOBILE_UPDATE_CHANNEL = ' + channel,
+    'TOGLE_APP_NAME = ' + identity[1], '',
+  ].join('\n');
+}
+
 export async function iosUpdatePlist(channel, enabled) {
+  if (channel === 'dev' && !enabled) {
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>EXUpdatesEnabled</key>
+  <false/>
+</dict>
+</plist>
+`;
+  }
   if (!Object.hasOwn(config.ios, channel)) throw new Error('Choose beta or production for TOGLE_MOBILE_UPDATE_CHANNEL.');
   const runtime = config.ios[channel];
   const url = new URL(`updates/${runtime}`, config.origin).href;

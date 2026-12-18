@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { commandName } from '../release-channel'
 import type { AgentProfile } from '@shared/agent-account'
 import type { WrapRunnerCommand } from '../runners/types'
 
@@ -105,7 +106,7 @@ export async function isolatedAgents(profile: string, bundle: string, account?: 
   const claudeSockets = await privateDirectory(path.join(state, 'claude-sockets'))
   const configuredDataHome = process.env.XDG_DATA_HOME
   const dataHome = configuredDataHome && path.isAbsolute(configuredDataHome) ? configuredDataHome : path.join(home, '.local/share')
-  const installRoot = await fs.realpath(path.join(dataHome, 'togle-beta')).catch(() => null)
+  const installRoot = await fs.realpath(path.join(dataHome, commandName)).catch(() => null)
   const managed = installRoot && within(installRoot, runtime)
   const protectedBundle = managed ? installRoot : runtime
   const launcherFolder = path.join(home, '.local/bin')

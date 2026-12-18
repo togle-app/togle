@@ -2,12 +2,19 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { accountConfig } from './src/main/account-config'
+import { devConfig, productionConfig } from './src/main/dev-config'
 
 const shared = { '@shared': resolve(__dirname, 'src/shared') }
 
 export default defineConfig(({ command }) => {
-  const beta = process.env.TOGLE_RELEASE_CHANNEL === 'beta'
-  const account = accountConfig(process.env.TOGLE_ACCOUNT_SUPABASE_URL, process.env.TOGLE_ACCOUNT_SUPABASE_KEY, command === 'serve')
+  const channel = command === 'serve' ? 'dev' : process.env.TOGLE_RELEASE_CHANNEL ?? 'stable'
+  if (!['dev', 'stable', 'beta'].includes(channel)) throw new Error('Unknown TOGLE_RELEASE_CHANNEL.')
+  const beta = channel === 'beta'
+  const dev = channel === 'dev' ? devConfig(__dirname) : undefined
+  const production = channel === 'stable' && process.env.TOGLE_RELEASE_CHANNEL ? productionConfig() : undefined
+  const config = dev ?? production
+  const account = config ? accountConfig(config.accountUrl, config.key, !!dev)
+    : accountConfig(process.env.TOGLE_ACCOUNT_SUPABASE_URL, process.env.TOGLE_ACCOUNT_SUPABASE_KEY)
   if (beta && account?.url !== 'https://ipqnsfzjepjhdbbpwjfu.supabase.co') {
     throw new Error('Build Togle Beta with the hosted Togle account origin and its public key.')
   }
@@ -15,7 +22,8 @@ export default defineConfig(({ command }) => {
   main: {
     define: {
       __TOGLE_ACCOUNT_CONFIG__: JSON.stringify(account) ?? 'undefined',
-      __TOGLE_RELEASE_CHANNEL__: JSON.stringify(beta ? 'beta' : 'stable'),
+      __TOGLE_RELEASE_CHANNEL__: JSON.stringify(channel),
+      __TOGLE_CUSTOM_RELAY__: JSON.stringify(config?.relay) ?? 'undefined',
       __TOGLE_USE_HOSTED_CLOUDFLARE_RELAY__: JSON.stringify(beta && command === 'build')
     },
     resolve: { alias: shared },
@@ -38,6 +46,7 @@ export default defineConfig(({ command }) => {
     resolve: { alias: shared }
   },
   renderer: {
+    define: { __TOGLE_PRODUCT_NAME__: JSON.stringify(dev ? 'Togle Dev' : beta ? 'Togle Beta' : 'Togle') },
     resolve: { alias: shared },
     plugins: [react()],
     // Minified, the window's script is a third the size: it's read and compiled sooner as Togle starts.

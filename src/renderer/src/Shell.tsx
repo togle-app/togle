@@ -55,6 +55,9 @@ function placeBefore(): View {
 const placeScrolls = new Map<View, number>()
 /** What the person does with a place once it is shown: they take over its scrolling from the moment they do any of it. */
 const TAKES_OVER = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
+declare const __TOGLE_PRODUCT_NAME__: string
+const productName = typeof __TOGLE_PRODUCT_NAME__ === 'undefined' ? 'Togle' : __TOGLE_PRODUCT_NAME__
+
 const PLACES: { id: View; label: string; icon: string; title: string }[] = [
   { id: 'todo', label: 'Tasks', icon: 'todo', title: 'What needs you today' },
   { id: 'agents', label: 'Agents', icon: 'tasks', title: 'Every agent task on this computer' },
@@ -67,6 +70,7 @@ const PLACES: { id: View; label: string; icon: string; title: string }[] = [
  * Meetings, and the title bar says so from anywhere.
  */
 export function Shell() {
+  useEffect(() => { document.title = productName }, [])
   const [settings, setSettings] = useState<SettingsData | null>(null)
   const [auth, setAuth] = useState<AuthStatus>({ signedIn: false })
   const [stt, setStt] = useState<SttStatus>({ state: 'starting' } as SttStatus)
@@ -334,7 +338,7 @@ export function Shell() {
       <header className="titlebar">
         {/* Its mark and its name, quiet. A call going on shows on Meetings in the rail. */}
         <div className="title">
-          <span className="brand"><BrandMark /><span className="brand-name">Togle</span></span>
+          <span className="brand"><BrandMark /><span className="brand-name">{productName}</span></span>
         </div>
         <GeniButton />
         <WindowButtons closeTitle="Close to tray · Togle keeps running" closeLabel="Close to tray" onClose={() => api.close()} />

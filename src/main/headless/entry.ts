@@ -7,6 +7,7 @@ import { channelAddress, defaultDataFolder, loadSecret } from '../channel/paths'
 import { MAX_LINE } from '../channel/protocol'
 import { listTasks, startTask } from '../channel/register'
 import { ChannelServer } from '../channel/server'
+import { betaBuild, devBuild, customRelay } from '../release-channel'
 import { hostedCloudflareRelay } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend } from '../runners/claude'
@@ -29,7 +30,11 @@ declare const __TOGLE_HEADLESS_DEV__: boolean
 const localTest = typeof __TOGLE_HEADLESS_DEV__ !== 'undefined' && __TOGLE_HEADLESS_DEV__
 
 function relay(): string {
-  if (!localTest) return hostedCloudflareRelay
+  if (!localTest) {
+    if (betaBuild) return hostedCloudflareRelay
+    if (!customRelay) throw new Error('Configure the host relay before building.')
+    return customRelay
+  }
   const override = process.env.TOGLE_HEADLESS_RELAY
   if (!override) throw new Error('Set the loopback relay for this local test build.')
   const url = new URL(override)
@@ -66,6 +71,7 @@ function statusOf(host: Reach) {
   return {
     name: state.me?.name ?? os.hostname(),
     version,
+    ...(devBuild && { devRevision: process.env.TOGLE_DEV_REVISION }),
     standing: state.standing,
     link: state.link,
     online: state.link === 'member' && state.connection === 'on',
@@ -95,7 +101,7 @@ async function serve(shutdown: AbortController): Promise<void> {
   const { signal } = shutdown
   if (process.platform !== 'linux') throw new Error('This Togle service runs on Linux.')
   process.umask(0o077)
-  const dataFolder = process.env.TOGLE_DATA || path.join(defaultDataFolder(), 'host')
+  const dataFolder = (!devBuild && process.env.TOGLE_DATA) || path.join(defaultDataFolder(), 'host')
   if (!path.isAbsolute(dataFolder)) throw new Error('Togle needs an absolute path for its data folder.')
   const courier = relay()
   const storage = await hostStorage(dataFolder)
@@ -120,9 +126,10 @@ async function serve(shutdown: AbortController): Promise<void> {
     finally { workInFlight-- }
   }
   const bundle = import.meta.dirname
-  const canInstall = !localTest && await managedHost(bundle)
+  const canInstall = !devBuild && !localTest && await managedHost(bundle)
+  const idle = () => ready && !restoring && !signal.aborted && workInFlight === 0 && hub?.idleForRestart() === true
   const updates = new HostUpdates(version, canInstall ? launchHostInstaller(bundle, dataFolder) : undefined,
-    () => ready && !restoring && !signal.aborted && workInFlight === 0 && hub?.idleForRestart() === true,
+    idle,
     () => reach?.publishHostUpdates())
   let checkUpdates: ReturnType<typeof setInterval> | undefined
   let firstUpdateCheck: ReturnType<typeof setTimeout> | undefined
@@ -158,6 +165,16 @@ async function serve(shutdown: AbortController): Promise<void> {
         updates.request(state.available, mode, () => !signal.aborted)
         return updates.status()
       },
+      ...(devBuild && {
+        'host-dev-handoff': async (_body, call) => {
+          // Reserve the idle host in the same turn as the check. Do not interrupt pairing either.
+          const state = reach?.state()
+          if (!idle() || state?.joiningInvitation || (state?.adding && !['added', 'failed'].includes(state.adding.stage))) return { busy: true }
+          ready = false
+          call.signal.addEventListener('abort', () => shutdown.abort(), { once: true })
+          return { busy: false }
+        }
+      }),
       'host-update-handoff': async (body, call) => {
         running()
         const { ticket, version: requested } = request(body)
@@ -389,7 +406,7 @@ async function serve(shutdown: AbortController): Promise<void> {
     const host: Reach = reach = new Reach({
       courier,
       timing: logReachTiming,
-      name: () => os.hostname().slice(0, 60),
+      name: () => devBuild ? `${os.hostname().slice(0, 54)} · Dev` : os.hostname().slice(0, 60),
       store: storage,
       kind: 'server',
       attachmentFolder: dataFolder,

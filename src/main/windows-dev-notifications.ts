@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { APP_ID, appUserModelId } from './app-id'
+import { APP_ID, appUserModelId, sourceRoot } from './app-id'
+import { devBuild } from './release-channel'
 
 const run = promisify(execFile)
 const protocol = 'togle-free-dev'
@@ -17,8 +18,8 @@ export function registerDevNotifications(): void {
   mkdirSync(programs, { recursive: true })
   const root = app.getAppPath()
   const userData = '--user-data-dir=' + app.getPath('userData')
-  const shortcut = path.join(programs, 'Togle (Development).lnk')
-  const details = { target: process.execPath, args: `"${root}" "${userData}"`, cwd: root, icon: path.join(root, 'build', 'icon.ico'), iconIndex: 0, appUserModelId: sourceId, toastActivatorClsid: '{965C78C6-7CA2-4D14-A2EC-FE98371F4477}' }
+  const shortcut = path.join(programs, devBuild ? 'Togle Dev (live).lnk' : 'Togle (Development).lnk')
+  const details = { target: process.execPath, args: `"${root}" "${userData}"`, cwd: root, icon: path.join(sourceRoot(), 'build', 'icon.ico'), iconIndex: 0, appUserModelId: sourceId, toastActivatorClsid: '{965C78C6-7CA2-4D14-A2EC-FE98371F4477}' }
   if (!shell.writeShortcutLink(shortcut, existsSync(shortcut) ? 'update' : 'create', details)) throw new Error('Could not register the Togle development shortcut.')
   if (!app.setAsDefaultProtocolClient(protocol, process.execPath, [root, userData])) throw new Error('Could not register Togle development notification clicks.')
   const legacy = path.join(programs, 'Electron.lnk')
@@ -38,9 +39,9 @@ export class DevNotification extends EventEmitter {
   private shown = false
   constructor(private readonly id: string, private readonly xml: string) { super() }
   private change(action: 'Show' | 'Remove'): Promise<void> {
-    const script = path.join(app.getAppPath(), 'scripts', 'dev-notification.ps1')
+    const script = path.join(sourceRoot(), 'scripts', 'dev-notification.ps1')
     const done = (changes.get(this.id) ?? Promise.resolve()).catch(() => {}).then(() => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, action, this.id], {
-      windowsHide: true, timeout: 10000, env: { ...process.env, TOGLE_DEV_TOAST_XML: this.xml }
+      windowsHide: true, timeout: 10000, env: { ...process.env, TOGLE_DEV_TOAST_XML: this.xml, TOGLE_DEV_APP_ID: sourceId }
     })).then(() => {})
     changes.set(this.id, done)
     const clear = (): void => { if (changes.get(this.id) === done) changes.delete(this.id) }

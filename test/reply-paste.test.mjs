@@ -119,8 +119,9 @@ test('a program that is not Claude Code is typed to as one line, also when it as
   const backend = new T.TerminalBackend({ runner: 'term-fake', name: 'Fake', command: `"${process.execPath}" "${agent}" --asks-for-paste` }, (chunk) => told.push(chunk))
   try {
     const task = await backend.start({ folder: scratch(), prompt: 'Start' })
+    // A quiet ConPTY can precede the child starting when the rest of the test suite is busy.
+    await until(() => task.read().text.includes('\x1b[?2004h'), 'the agent to request bracketed paste')
     await task.settled(300, 10_000)
-    assert.ok(task.read().text.includes('\x1b[?2004h'), 'it asked for pastes')
     await task.submit(long)
     await until(() => plain(task.read().text).includes('heard: Paragraph 1:'), 'the reply to be heard')
     await new Promise((resolve) => setTimeout(resolve, 300))

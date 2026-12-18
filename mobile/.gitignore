@@ -54,6 +54,8 @@ yarn-error.log
 
 # Bundle artifact
 *.jsbundle
+/dev-generated/
+/ios/Togle/Supporting/Channel.xcconfig
 /src/config.generated.ts
 /src/device-client.js
 /ios/Togle/Supporting/Expo.plist

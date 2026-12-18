@@ -10,11 +10,12 @@
     "lint": "eslint App.tsx src/*.tsx src/geni/*.tsx src/account.ts",
     "start": "expo start",
     "test": "jest",
-    "configure": "node scripts/configure.mjs",
+    "configure": "node --experimental-strip-types scripts/configure.mjs",
+    "configure:dev": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/configure.mjs --dev",
     "update:prepare": "node scripts/prepare-update.mjs",
     "update:test": "node --test updates/feed.test.mjs",
     "typecheck": "tsc --noEmit",
-    "postinstall": "node scripts/configure.mjs"
+    "postinstall": "npm run configure && npm run configure:dev"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

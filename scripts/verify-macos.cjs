@@ -4,7 +4,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 /** Inspect the actual bundle, including the runtime architecture (not just its output directory name). */
-function verifyMacPackage(bundle, arch = process.arch, appId = process.env.TOGLE_RELEASE_CHANNEL === 'beta' ? 'io.togle.app.beta' : 'io.togle.app') {
+function verifyMacPackage(bundle, arch = process.arch, appId = require('./build-tools.cjs').APP_ID) {
   const cpu = { arm64: 'arm64', x64: 'x86_64' }[arch]
   assert.ok(cpu, 'Verify arm64 and x64 packages separately.')
   const contents = path.join(bundle, 'Contents')

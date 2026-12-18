@@ -245,9 +245,20 @@ test('install.sh installs only what the release key signed', { skip: !shell && '
     assert.notEqual(result.code, 0)
     assert.match(result.out, /does not match Togle's release key, so nothing was installed/)
   } finally { forged.close() }
-  const connector = await run(shell, [script, '--connector'], {})
-  assert.notEqual(connector.code, 0)
-  assert.match(connector.out, /background host is available on the Togle Beta channel/)
+  const host = 'Togle-0.2.0-linux-x64-host.tar.gz'
+  const stable = await serve(key, { [host]: Buffer.from('signed production host') })
+  try {
+    const connector = await run(shell, [script, '--headless'], {
+      TOGLE_INSTALL_RELEASES: stable.url, TOGLE_INSTALL_DRY_RUN: '1', TOGLE_INSTALL_PLATFORM: 'linux-x64'
+    })
+    assert.equal(connector.code, 0, connector.out)
+    assert.ok(connector.out.includes('Checked, not installed: ' + host))
+    const wrong = await run(shell, [script, '--managed-update'], {
+      TOGLE_INSTALL_RELEASES: stable.url + '/v0.2.0-beta.1', TOGLE_INSTALL_PLATFORM: 'linux-x64'
+    })
+    assert.notEqual(wrong.code, 0)
+    assert.match(wrong.out, /Choose a specific Togle release to update/)
+  } finally { stable.close() }
 })
 
 for (const installer of [
@@ -340,18 +351,20 @@ test('the Linux installer retries a partial download and installs Beta alongside
   assert.deepEqual(await run(launch, [], {}), { code: 0, out: 'app started\n' })
 })
 
-test('the Linux Beta installer starts a signed host and offers to pair in a terminal', {
+for (const beta of [true, false]) test(`the Linux ${beta ? 'Beta' : 'stable'} installer starts a signed host and offers to pair in a terminal`, {
   skip: !shell || process.platform !== 'linux'
 }, async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'togle-host-install-'))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))
-  const tag = 'v0.2.0-beta.1'
+  const tag = beta ? 'v0.2.0-beta.1' : 'v0.2.0'
+  const binary = beta ? 'togle-beta' : 'togle'
+  const flags = beta ? [] : ['--headless']
   const script = path.join(home, 'install.sh')
   fs.writeFileSync(script, installers(pub, tag).sh)
   const staging = path.join(home, 'togle')
   fs.mkdirSync(staging)
   fs.writeFileSync(path.join(staging, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-  fs.writeFileSync(path.join(staging, 'togle-beta'), [
+  fs.writeFileSync(path.join(staging, binary), [
     '#!/bin/sh',
     'printf "%s\\n" "${1:-setup}" >> "$HOME/calls"',
     'if [ "${TOGLE_TEST_UNKNOWN_HOST:-}" = 1 ] && [ "${1:-}" = status ]; then echo "Togle is running."; fi',
@@ -362,7 +375,7 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
   const tar = spawnSync('tar', ['-czf', '-', '-C', home, 'togle'])
   assert.equal(tar.status, 0, tar.stderr.toString())
   const desktop = { 'Togle-0.2.0-beta.1.AppImage': Buffer.from('desktop') }
-  const file = 'Togle-0.2.0-beta.1-linux-x64-host.tar.gz'
+  const file = `Togle-${tag.slice(1)}-linux-x64-host.tar.gz`
   const missing = await serve(key, desktop, tag)
   t.after(() => missing.close())
   const tampered = await serve(other.key, { ...desktop, [file]: tar.stdout }, tag)
@@ -373,7 +386,7 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
     HOME: home, XDG_DATA_HOME: path.join(home, 'user data'),
     TOGLE_INSTALL_PLATFORM: 'linux-x64', DISPLAY: '', WAYLAND_DISPLAY: ''
   }
-  const command = (url) => run(shell, [script], { ...env, TOGLE_INSTALL_RELEASES: url })
+  const command = (url) => run(shell, [script, ...flags], { ...env, TOGLE_INSTALL_RELEASES: url })
   const unavailable = await command(missing.url)
   assert.equal(unavailable.code, 1)
   assert.match(unavailable.out, /no signed terminal build/)
@@ -388,16 +401,16 @@ test('the Linux Beta installer starts a signed host and offers to pair in a term
   assert.doesNotMatch(installed.out, /connect\/#/)
   assert.doesNotMatch(installed.out, /applications menu/)
   assert.equal(fs.readFileSync(path.join(home, 'calls'), 'utf8'), 'status\nstart\n')
-  const launcher = path.join(home, '.local/bin/togle-beta')
+  const launcher = path.join(home, '.local/bin', binary)
   assert.equal((await run(launcher, ['status'], env)).code, 0)
   const current = fs.readlinkSync(launcher)
-  const blocked = await run(shell, [script], { ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_UNKNOWN_HOST: '1' })
+  const blocked = await run(shell, [script, ...flags], { ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_UNKNOWN_HOST: '1' })
   assert.equal(blocked.code, 1)
   assert.match(blocked.out, /Could not identify the running Togle service/)
   assert.equal(fs.readlinkSync(launcher), current)
   assert.doesNotMatch(fs.readFileSync(path.join(home, 'calls'), 'utf8'), /shutdown/)
 
-  const interactive = await run('script', ['-qefc', 'cat "$TOGLE_TEST_INSTALL_SCRIPT" | sh', '/dev/null'], {
+  const interactive = await run('script', ['-qefc', 'cat "$TOGLE_TEST_INSTALL_SCRIPT" | sh -s -- ' + flags.join(' '), '/dev/null'], {
     ...env, TOGLE_INSTALL_RELEASES: signed.url, TOGLE_TEST_INSTALL_SCRIPT: script
   })
   assert.equal(interactive.code, 0, interactive.out)

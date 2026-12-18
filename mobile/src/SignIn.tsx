@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { account } from './account';
+import { config } from './config.generated';
 import { Appear } from './motion';
 import {
   Block,
@@ -73,6 +74,7 @@ export function SignIn() {
     stepped.current = true;
   }, []);
   const address = email.trim();
+  const devMailbox = config.accountUrl === 'http://127.0.0.1:55431';
   // The card sits a little down the page and takes more room inside on a tablet.
   const card = {
     marginTop: Math.round(Math.min(70, Math.max(8, height * 0.06))),
@@ -175,10 +177,10 @@ export function SignIn() {
             style={styles.card}
           >
             <Text accessibilityRole="header" style={[s.h1, styles.heading]}>
-              {sent ? 'Check your email' : 'Sign in to your Togle account'}
+              {sent ? (devMailbox ? 'Check your Dev mailbox' : 'Check your email') : 'Sign in to your Togle account'}
             </Text>
             <Text style={s.secondary}>
-              {sent
+              {devMailbox ? 'Use the same test email on all Dev devices. Find the code at http://127.0.0.1:55434 on your development computer.' : sent
                 ? busy === 'send'
                   ? 'Requesting a code for ' + address + '…'
                   : 'Enter the sign-in code sent to ' + address + '.'
