@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import type { AgentProfile } from '@shared/agent-account'
 import type { WrapRunnerCommand } from '../runners/types'
 
 const bubblewrap = '/usr/bin/bwrap'
@@ -56,12 +57,23 @@ function exists(file: string): Promise<boolean> {
 }
 
 /** Reveal agent state and received attachments inside the sandbox while masking the host profile. */
-export async function isolatedAgents(profile: string, bundle: string): Promise<AgentIsolation> {
+export async function isolatedAgents(profile: string, bundle: string, account?: AgentProfile): Promise<AgentIsolation> {
   await systemBubblewrap()
   const [data, runtime, home] = await Promise.all([fs.realpath(profile), fs.realpath(bundle), fs.realpath(os.homedir())])
   if (within(data, home) || within(data, runtime)) throw new Error('Togle needs a dedicated private folder for its host profile.')
   const agents = await privateDirectory(path.join(data, 'agents'))
-  const state = await privateDirectory(path.join(agents, 'linux'))
+  // Additional accounts get only their own provider directory under the
+  // masked host profile. Never bind a caller-selected directory or symlink.
+  if (account) {
+    const expected = path.join(data, 'profiles', account.id, 'config')
+    if (!/^(?:codex|claude)-p-[a-f0-9]{20}$/.test(account.id) || !account.id.startsWith(account.agent + '-p-') ||
+        account.directory !== expected || await fs.realpath(expected) !== expected) throw new Error('Invalid server agent profile.')
+    await privateDirectory(expected)
+  }
+  // Existing agent state includes the default daemon's sockets. Only the
+  // read-only installation directory needs to be shared with other profiles.
+  const sharedRoot = account ? await privateDirectory(path.join(agents, 'agent-programs')) : agents
+  const state = await privateDirectory(path.join(account ? path.dirname(account.directory) : agents, 'linux'))
   const temporary = await privateDirectory(path.join(state, 'tmp'))
   const agentRuntime = await privateDirectory(path.join(state, 'runtime'))
   const attachments = await privateDirectory(path.join(data, 'received-attachments'))
@@ -74,13 +86,15 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
     return resolved
   }
   const claudeDirectory = process.env.CLAUDE_CONFIG_DIR
-  const [codexHome, claudeHome] = await Promise.all([
+  const [defaultCodex, defaultClaude] = await Promise.all([
     providerHome(process.env.CODEX_HOME || path.join(home, '.codex')),
     providerHome(claudeDirectory || path.join(home, '.claude'))
   ])
+  const codexHome = account?.agent === 'codex' ? account.directory : defaultCodex
+  const claudeHome = account?.agent === 'claude' ? account.directory : defaultClaude
   // Setting an override changes where Claude saves account settings and folder approvals.
   // Keep an existing override-only profile from older Togle hosts usable.
-  const useClaudeDirectory = !!claudeDirectory || (!await exists(path.join(home, '.claude.json')) &&
+  const useClaudeDirectory = account?.agent === 'claude' || !!claudeDirectory || (!await exists(path.join(home, '.claude.json')) &&
     await exists(path.join(claudeHome, '.claude.json')))
   // Keep the user's provider credentials and saved sessions. Give managed Codex a different daemon socket and runtime files.
   const control = await privateDirectory(path.join(state, 'codex-control'))
@@ -96,16 +110,28 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
   const protectedBundle = managed ? installRoot : runtime
   const launcherFolder = path.join(home, '.local/bin')
   const launcher = managed ? ['--ro-bind-try', launcherFolder, launcherFolder] : []
-  const [profileInfo, agentsInfo, hostNamespace] = await Promise.all([fs.stat(data), fs.stat(agents), fs.stat('/proc/self/ns/user')])
+  const [profileInfo, agentsInfo, hostNamespace] = await Promise.all([fs.stat(data), fs.stat(sharedRoot), fs.stat('/proc/self/ns/user')])
   const uid = process.getuid?.()
   const sandboxTemp = `/tmp/togle-agent-${createHash('sha256').update(data).digest('hex').slice(0, 16)}`
   const sandboxRuntime = `/run/user/${uid}`
+  const runtimeInfo = await fs.stat(agentRuntime)
+  const extra: string[] = []
+  if (account) {
+    extra.push('--bind', account.directory, account.directory)
+    // A provider must not find its default login if it ignores its override.
+    const homes = new Set([defaultCodex, defaultClaude, path.join(home, '.codex'), path.join(home, '.claude')])
+    for (const base of homes) {
+      if (!within(base, home) && !within(base, data) && !within(base, runtime) && await exists(base)) extra.push('--tmpfs', base)
+    }
+    const oldClaude = path.join(home, '.claude.json')
+    if (await exists(oldClaude)) extra.push('--ro-bind', '/dev/null', oldClaude)
+  }
   const resolver = await fs.realpath('/etc/resolv.conf').catch(() => null)
   const dns = resolver?.startsWith('/run/') ? ['--ro-bind', resolver, resolver] : []
 
   const args = [...namespace, '--bind', '/', '/', ...hostProcesses, '--dev', '/dev', '--tmpfs', '/run',
     '--bind', agentRuntime, sandboxRuntime, ...dns,
-    '--ro-bind', protectedBundle, protectedBundle, ...launcher, '--tmpfs', data, '--ro-bind', agents, agents, '--ro-bind', attachments, attachments,
+    '--ro-bind', protectedBundle, protectedBundle, ...launcher, '--tmpfs', data, '--ro-bind', sharedRoot, sharedRoot, '--ro-bind', attachments, attachments, ...extra,
     '--bind', temporary, sandboxTemp, '--bind', sockets, `/tmp/codex-daemon-${uid}`,
     '--bind', control, path.join(codexHome, 'app-server-control'), '--bind', daemon, path.join(codexHome, 'app-server-daemon'),
     // Claude's Linux supervisor uses a socket under /tmp even when TMPDIR is set.
@@ -122,9 +148,13 @@ export async function isolatedAgents(profile: string, bundle: string): Promise<A
       if (!Number.isSafeInteger(pid) || pid < 2) return false
       try {
         const proc = `/proc/${pid}`
-        const [view, shared, user] = await Promise.all([fs.stat(proc + '/root' + data), fs.stat(proc + '/root' + agents), fs.stat(proc + '/ns/user')])
+        const [view, shared, user, ownRuntime] = await Promise.all([
+          fs.stat(proc + '/root' + data), fs.stat(proc + '/root' + sharedRoot),
+          fs.stat(proc + '/ns/user'), fs.stat(proc + '/root' + sandboxRuntime)
+        ])
         return user.ino !== hostNamespace.ino && (view.dev !== profileInfo.dev || view.ino !== profileInfo.ino) &&
-          shared.dev === agentsInfo.dev && shared.ino === agentsInfo.ino
+          shared.dev === agentsInfo.dev && shared.ino === agentsInfo.ino &&
+          ownRuntime.dev === runtimeInfo.dev && ownRuntime.ino === runtimeInfo.ino
       } catch { return false }
     }
   }

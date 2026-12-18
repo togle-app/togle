@@ -72,6 +72,87 @@ test('Linux agents can use workspaces and attachments while the existing device 
   assert.match(stdout, /terminal ready/)
 })
 
+test('two server profiles use the same workspace but keep logins and daemon ownership separate', {
+  skip: process.platform !== 'linux' || !process.getuid?.(), timeout: 35_000
+}, async t => {
+  const { checkHostIsolation, isolatedAgents } = await import('./.build/headless-isolation.mjs')
+  try { await checkHostIsolation() }
+  catch (error) {
+    if (process.env.TOGLE_TEST_ISOLATION === '1') throw error
+    t.skip(error.message)
+    return
+  }
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'togle-accounts-')))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const home = path.join(root, 'home')
+  const profile = path.join(home, '.config/togle-beta/host')
+  const bundle = path.join(root, 'bundle')
+  const workspace = path.join(home, 'project')
+  const program = path.join(profile, 'agents/agent-programs/codex')
+  const defaults = [path.join(home, '.codex/auth.json'), path.join(home, '.claude/.credentials.json'),
+    path.join(home, '.claude.json'), path.join(profile, 'agents/linux/codex-daemon/state'), path.join(profile, 'reach-identity.json')]
+  const accounts = ['codex', 'codex', 'claude'].map((agent, i) => {
+    const id = agent + '-p-' + String(i + 1).repeat(20)
+    return { id, agent, name: 'Account ' + i, directory: path.join(profile, 'profiles', id, 'config') }
+  })
+  const previous = ['HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].map(name => [name, process.env[name]])
+  t.after(() => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  process.env.HOME = home
+  delete process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  const markers = accounts.map(account => path.join(account.directory, 'session'))
+  for (const directory of [bundle, workspace, ...[...defaults, ...markers, program].map(file => path.dirname(file))]) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  }
+  for (const file of defaults) await fs.writeFile(file, 'original')
+  await fs.writeFile(program, 'shared binary')
+  for (const [i, file] of markers.entries()) await fs.writeFile(file, accounts[i].id)
+  await assert.rejects(isolatedAgents(profile, bundle, { ...accounts[0], directory: accounts[1].directory }), /Invalid server/)
+  const native = await isolatedAgents(profile, bundle)
+  const sandboxes = await Promise.all(accounts.map(account => isolatedAgents(profile, bundle, account)))
+  const script = `
+    import assert from 'node:assert/strict'
+    import fs from 'node:fs/promises'
+    import path from 'node:path'
+    const { agent, id, hidden, program } = JSON.parse(process.argv[1])
+    const dir = agent === 'codex' ? process.env.CODEX_HOME : process.env.CLAUDE_CONFIG_DIR
+    assert.equal(await fs.readFile(path.join(dir, 'session'), 'utf8'), id)
+    for (const file of hidden) {
+      const data = await fs.readFile(file, 'utf8').catch(() => '')
+      assert.equal(data, '', file)
+    }
+    assert.equal(await fs.readFile(program, 'utf8'), 'shared binary')
+    await assert.rejects(fs.appendFile(program, 'changed'))
+    await fs.writeFile(path.join(dir, 'login'), id)
+    await fs.appendFile('results', id + '\\n')
+    console.log(process.pid)
+    process.stdin.resume()
+  `
+  for (const [i, account] of accounts.entries()) {
+    const hidden = [...defaults, ...markers.filter((_, j) => i !== j)]
+    const args = [process.execPath, '--input-type=module', '-e', script, JSON.stringify({ ...account, program, hidden })]
+    const [executable, ...command] = sandboxes[i].wrapCommand(args)
+    const child = spawn(executable, command, { cwd: workspace })
+    t.after(() => { if (child.exitCode === null) child.kill() })
+    let stderr = ''
+    child.stderr.setEncoding('utf8').on('data', data => { stderr += data })
+    const closed = once(child, 'close')
+    const lines = createInterface({ input: child.stdout })
+    const pid = await Promise.race([once(lines, 'line').then(([line]) => Number(line)), closed.then(() => assert.fail(stderr))])
+    for (const [j, isolation] of [...sandboxes, native].entries()) assert.equal(await isolation.ownsProcess(pid), i === j)
+    child.stdin.end()
+    assert.deepEqual(await closed, [0, null])
+    assert.equal(await fs.readFile(path.join(account.directory, 'login'), 'utf8'), account.id)
+  }
+  assert.deepEqual((await fs.readFile(path.join(workspace, 'results'), 'utf8')).trim().split('\n'), accounts.map(a => a.id))
+  for (const file of defaults) assert.equal(await fs.readFile(file, 'utf8'), 'original')
+})
+
 test('Linux isolation preserves the Claude configuration that holds existing folder approvals', {
   skip: process.platform !== 'linux' || !process.getuid?.(), timeout: 15_000
 }, async t => {

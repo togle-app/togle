@@ -88,10 +88,13 @@ export class ServerCodexLogin {
     }
     if (!validAuthCode(reply.code)) return false
     clearTimeout(attempt.timer)
-    attempt.timer = setTimeout(() => this.finish(attempt, 'failed'), 40_000)
+    attempt.timer = setTimeout(() => this.finish(attempt, 'expired'), 40_000)
     attempt.timer.unref()
     const confirmed = new Promise<boolean>(resolve => { browser.answer = resolve })
-    void browser.submit(reply.code).catch(() => this.finish(attempt, 'failed'))
+    // The CLI may close its listener as soon as it stores the account.
+    // A lost HTTP response must not overrule the login notification or
+    // cause the one-time code to be submitted again.
+    void browser.submit(reply.code).catch(() => undefined)
     return confirmed
   }
 

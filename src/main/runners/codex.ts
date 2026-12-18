@@ -1,4 +1,5 @@
 import { accountOf } from './account'
+import { managedProgram } from './agent-programs'
 import { CodexAccountLogin } from './codex-login'
 // Codex on this computer. Togle runs each task as a thread on Codex's shared server (its "daemon", see codex-daemon.ts) and
 // opens the thread's screen when someone looks at it: Codex's own terminal program, `codex --remote unix:// resume <thread>`, in
@@ -49,6 +50,8 @@ export interface CodexOptions {
   /** What starts Codex, before the word `app-server`. Found on this computer when left out. */
   command?: string[]
   wrapCommand?: WrapRunnerCommand
+  /** Notify Togle when the CLI signs in, switches accounts, or signs out. */
+  accountChanged?: () => void
   env?: NodeJS.ProcessEnv
   /** Togle's version, told to Codex. */
   version?: string
@@ -98,7 +101,7 @@ export async function findCodex(wrapCommand?: WrapRunnerCommand): Promise<string
   if (forced && (await exists(forced))) return forced
   if (process.platform !== 'win32') {
     const [program, ...args] = wrapCommand?.(['which', 'codex']) ?? ['which', 'codex']
-    return (await run(program, args).catch(() => '')).split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null
+    return (await run(program, args).catch(() => '')).split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? managedProgram('codex')
   }
   // npm puts a codex.cmd shim by the real program, and the real program is what Node can start.
   const shim = await firstLine('where', 'codex.cmd')
@@ -107,7 +110,7 @@ export async function findCodex(wrapCommand?: WrapRunnerCommand): Promise<string
     const exe = path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'node_modules', '@openai', native.pkg, 'vendor', native.triple, 'bin', 'codex.exe')
     if (await exists(exe)) return exe
   }
-  return firstLine('where', 'codex.exe')
+  return await firstLine('where', 'codex.exe') ?? managedProgram('codex')
 }
 
 const policy = (asks: boolean | undefined): Record<string, unknown> => (asks ? { approvalPolicy: 'untrusted', sandbox: 'workspace-write' } : {})
@@ -267,6 +270,15 @@ class CodexTask extends TaskBase implements ScreenSide {
     if (!pty) {
       this.closed = 'Togle cannot open a terminal on this computer.'
       throw new Error(`${this.closed} The task goes on: ${this.line} opens it in your own terminal.`)
+    }
+    // A terminal opened just after /logout can beat the next task report.
+    // Don't start the CLI's separate, unreachable localhost login on a VPS.
+    if (checkAccess && this.server.context.accountChanged) {
+      const status = rec(await this.server.peer.request('account/read', { refreshToken: false }, 5000))
+      if (status.account === null && status.requiresOpenaiAuth === true) {
+        this.server.context.accountChanged()
+        throw new Error('Sign in with ChatGPT in Togle to open this terminal.')
+      }
     }
     checkAccess?.()
     this.closed = undefined
@@ -546,6 +558,7 @@ class CodexTask extends TaskBase implements ScreenSide {
 interface ServerContext {
   command: string[]
   env: NodeJS.ProcessEnv
+  accountChanged?: () => void
   /** Where what a screen prints goes, for the window. */
   told: (chunk: TerminalChunk) => void
   /** The process the shared server runs as, when one does. */
@@ -647,6 +660,7 @@ class CodexServer {
 
   private notified(method: string, params: Record<string, unknown>): void {
     if (method === 'account/login/completed') return this.login.completed(params)
+    if (method === 'account/updated') return this.context.accountChanged?.()
     const event = codexNotification(method, params)
     if (!event) return
     const task = this.tasks.get(event.threadId)
@@ -776,6 +790,7 @@ export class CodexBackend implements Backend {
       return {
         command: this.options.wrapCommand?.(command) ?? command,
         env: this.options.env ?? process.env,
+        accountChanged: this.options.accountChanged,
         told: this.options.told,
         serverPid: this.options.serverPid ?? daemonPid,
         look: () => this.look()

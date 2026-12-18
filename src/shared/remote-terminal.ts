@@ -1,6 +1,7 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
 export type RemoteTerminalRequest =
   | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string; size?: TerminalSize; outputReceipts?: true; screenCompression?: true }
+  | { op: 'open'; setup: 'hermes'; token: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true; screenCompression?: true }
   | { op: 'open'; review: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true; screenCompression?: true }
   | { op: 'read'; lease: string; from: number }
   | { op: 'watch'; lease: string; from: number }
@@ -62,6 +63,8 @@ export function terminalRequest(value: unknown): value is RemoteTerminalRequest 
   if (given.op === 'open') {
     if ((given.outputReceipts !== undefined && given.outputReceipts !== true) ||
         (given.screenCompression !== undefined && given.screenCompression !== true)) return false
+    if ('setup' in given) return given.setup === 'hermes' && typeof given.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(given.token) &&
+      given.task === undefined && given.review === undefined && given.cursor === undefined && given.resume === undefined && given.size === undefined
     if ('review' in given) return typeof given.review === 'string' && /^(?:[a-f0-9]{24}|[A-Za-z0-9_-]{43})$/.test(given.review) &&
       given.task === undefined && given.cursor === undefined && given.resume === undefined && given.size === undefined
     const cursor = given.cursor as Partial<TerminalCursor> | null | undefined

@@ -149,7 +149,27 @@ test('the VPS binds each response to its owner, grant, profile, attempt and OAut
   assert.equal(hostLogin.result('owner', attempt.token).state, 'failed')
 })
 
-test('paired browser sign-in opens on the desktop, confirms with the VPS and leaves no challenge in reports or storage', async t => {
+test('a dropped CLI response cannot override a later provider confirmation or resend the code', async () => {
+  const host = new ServerCodexLogin(() => {})
+  const attempt = start()
+  const finished = Promise.withResolvers()
+  const received = []
+  await host.request('owner', attempt, async () => ({
+    authUrl: challenge(), completed: finished.promise,
+    async submit(value) { received.push(value); throw new Error('ECONNRESET') }
+  }), () => true)
+  const reply = { ...attempt, state, code }
+  const confirmation = host.callback('owner', reply)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(host.result('owner', attempt.token), undefined)
+  assert.equal(await host.callback('owner', reply), false)
+  finished.resolve(true)
+  assert.equal(await confirmation, true)
+  assert.deepEqual(received, [code])
+  assert.equal(host.result('owner', attempt.token).state, 'connected')
+})
+
+for (const kind of ['server', 'computer']) test(`paired browser sign-in confirms with the ${kind} without leaving a challenge in reports or storage`, async t => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'togle-codex-browser-')))
   t.after(() => rm(folder, { recursive: true, force: true }))
   const { device, add } = await cloudflareWorld(t)
@@ -168,11 +188,11 @@ test('paired browser sign-in opens on the desktop, confirms with the VPS and lea
     }
   })
   const owner = await device('Desktop', 'computer', {
-    account: signedIn('test-login'), openCodexBrowser: async url => { opened.push(url) }
+    account: signedIn('test-login'), openAgentBrowser: async url => { opened.push(url) }
   })
   await owner.connectAccount()
   const store = memoryStore()
-  const server = await device('VPS', 'server', { store, tasks })
+  const server = await device('VPS', kind, { store, tasks })
   await add(owner, server)
   const desktop = owner.state().me.device
   const id = server.state().me.device
@@ -222,11 +242,19 @@ test('paired browser sign-in opens on the desktop, confirms with the VPS and lea
   await until(() => received.length, 'the single authorization response on the server')
   await assert.rejects(visit(), { code: 'ECONNREFUSED' })
   assert.deepEqual(received, [code])
+  // The account update can arrive before account/login/completed. The UI
+  // unmounts here because the profile is now connected. It must not cancel
+  // the already submitted callback or turn its browser response into failure.
   login = { state: 'observed', tag: 'd'.repeat(32) }
+  server.tasksChanged()
+  await until(() => report()?.start?.agents[0]?.login?.tag === login.tag, 'profile before acknowledgement')
+  await owner.remoteCodexLogin(id, { ...next, action: 'cancel', dismiss: true })
+  assert.equal(attempts[3].signal.aborted, false)
   attempts[3].finished.resolve(true)
   const { status, body, headers } = await page
   assert.equal(status, 200)
   assert.match(body, /Signed in to Codex/)
+  assert.match(body, /connected on <b>VPS<\/b>/)
   assert.equal(headers['cache-control'], 'no-store')
   assert.equal(headers['referrer-policy'], 'no-referrer')
   await until(() => report().start.codexLoginResult?.id === next.id, 'confirmed account')
@@ -238,4 +266,15 @@ test('paired browser sign-in opens on the desktop, confirms with the VPS and lea
       assert.ok(!json.includes(secret), 'sensitive fixture data must not be retained')
   }
   assert.deepEqual(tasks.done, [])
+})
+
+test('a lost acknowledgement after an approval gives a status check, never a false refusal or success', async t => {
+  const desktop = new DesktopCodexLogin()
+  t.after(() => desktop.close())
+  await desktop.start('owner', start(), () => true, async () => challenge(), async () => {},
+    async () => { throw new Error('No confirmation from the server') }, '<unsafe host>')
+  const { body } = await visit({ state, code })
+  assert.match(body, /Check sign-in in Togle/)
+  assert.doesNotMatch(body, /didn’t finish|Signed in to Codex|<unsafe host>|No confirmation/)
+  for (const privateValue of [code, state]) assert.ok(!body.includes(privateValue))
 })

@@ -56,6 +56,8 @@ import { registerTodo } from './todo-register'
 import { RunnerProfiles, type ProfileData } from './runners/profiles'
 import { connectTeamService } from './runners/team-connector'
 import { loginToProfile } from './runners/profile-login'
+import { useAgentPrograms } from './runners/agent-programs'
+import { agentSetup, installedAgents } from './runners/agent-setup'
 import { canStoreSecrets, readSecret, writeSecretSync } from './storage'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
@@ -111,7 +113,6 @@ import { myTodoItems, type CallOffer, type TodoOffer } from '@shared/call-todo'
 import { FIRST_NAMES } from './names'
 import { CallTitles } from './call-titles'
 import { externalUrl, localFilePath } from '@shared/links'
-import { CODEX_DEVICE_PAGE } from '@shared/codex-login'
 import { MeetingNotes } from './meeting-notes'
 import type { MeetingNoteTemplate } from '@shared/types'
 import { CaptureProtection } from './capture-protection'
@@ -250,7 +251,7 @@ let todo: TodoFile | null = null
 // What Togle answers to the programs that talk to it: a hook of Claude Code asking about a command.
 let localChannel: ChannelServer | null = null
 // The box to start a task in, opened by its key from any app.
-const taskBox = new TaskBoxWindow(undefined, () => void runners?.closeFolderReview().catch(() => undefined))
+const taskBox = new TaskBoxWindow(undefined, () => void runners?.closeDraftTerminal().catch(() => undefined))
 const callNotice = new CallNoticeWindow()
 // Once, ever: one of Togle's keys was pressed in a code editor that uses it too. Change keys, or keep them.
 const keysNotice = new CornerNoticeWindow<KeysOffer>(__dirname, { surface: 'keysnotice', title: 'Togle keys', slot: 1 })
@@ -2200,7 +2201,7 @@ function registerIpc(): void {
     const target = externalUrl(url)
     if (!target) return
     const open = () => shell.openExternal(target)
-    const visit = target === CODEX_DEVICE_PAGE && taskBox.owns(event.sender) ? taskBox.visitVerificationPage(open) : open()
+    const visit = taskBox.owns(event.sender) ? taskBox.visitVerificationPage(open) : open()
     void visit.catch(() => undefined)
   })
   ipcMain.handle('shell:show-chat-file', async (event, href: unknown) => {
@@ -2568,19 +2569,25 @@ if (process.argv.includes('--togle-hook')) {
     } catch {
       console.warn('[Geni] Could not open encrypted agent profiles. Manual controls remain available.')
     }
+    const programs = standIns ? undefined : useAgentPrograms(app.getPath('userData'))
     runners = registerRunners({
-      profiles,
-      loginProfile: loginToProfile,
+      programs, profiles,
+      loginProfile: (profile, done) => taskBox.window?.isFocused()
+        ? taskBox.visitVerificationPage(() => loginToProfile(profile, done)) : loginToProfile(profile, done),
       backends: standIns,
       pilotInputTool: !app.isPackaged && process.env.TOGLE_GENUINE_QUESTION_SMOKE === '1',
       // What Claude Code's tasks need to go on while Togle is closed: its address, each task's settings and the list of tasks.
       keep: path.join(app.getPath('userData'), 'claude'),
       // The same for Codex, and for Hermes the names of its sessions: a folder of each one's name in Togle's own.
       keepIn: app.getPath('userData'),
-      handle: (channel, listener) => ipcMain.handle(channel, (_event, ...args) => listener(...args)),
+      handle: (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
+        if (['runners:install', 'runners:setup-hermes', 'runners:rename-profile'].includes(channel) && (!taskBox.isOpen || !taskBox.owns(event.sender) || event.senderFrame !== event.sender.mainFrame))
+          throw new Error('Set up an agent from New task.')
+        return listener(...args)
+      }),
       send,
       titles: runnerTitles,
-      folderReviewOutput: chunk => {
+      draftTerminalOutput: chunk => {
         const box = taskBox.window
         if (taskBox.isOpen && box && !box.isDestroyed()) box.webContents.send('runners:terminal-data', chunk)
       },
@@ -2632,11 +2639,11 @@ if (process.argv.includes('--togle-hook')) {
     // A development courier can use the same signed-in account to connect this computer.
     const hubForReach = runners
     reach = registerReach({
-      openCodexBrowser: url => taskBox.window?.isFocused()
+      openAgentBrowser: url => taskBox.window?.isFocused()
         ? taskBox.visitVerificationPage(() => shell.openExternal(url))
         : shell.openExternal(url),
       handle: (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
-        const signIn = channel === 'reach:codex-login' && (taskBox.isOpen || args[1]?.action === 'cancel')
+        const signIn = (channel === 'reach:codex-login' || channel === 'reach:agent-setup') && (taskBox.isOpen || args[1]?.action === 'cancel')
         const fromTaskBox = (channel === 'reach:remote-tasks' || channel === 'reach:terminal' || signIn) && taskBox.owns(event.sender)
         if ((!fromTaskBox && (!win || event.sender !== win.webContents)) || event.senderFrame !== event.sender.mainFrame)
           throw new Error('Open Devices in Togle to manage remote access.')
@@ -2658,7 +2665,12 @@ if (process.argv.includes('--togle-hook')) {
           }
         },
         list: view => hubForReach.list(view),
-        status: () => hubForReach.status(),
+        status: () => installedAgents(hubForReach),
+        ...(programs ? {
+          agentSetup: agentSetup(hubForReach, programs, profiles),
+          codexBrowserLogin: true,
+          codexLogin: (runner, signal, method) => hubForReach.codexLogin(runner, signal, method)
+        } : {}),
         checkSessionAccount: (key, expected) => hubForReach.checkSessionAccount(key, expected),
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
         reviewFolder: (folder, checkAccess, runner) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess, runner),

@@ -24,6 +24,9 @@ export function profileAgent(runner: string): string {
   return /^(claude|codex)-p-[a-f0-9]{20}$/.test(runner) ? runner.split('-')[0] : runner
 }
 export const isProfile = (runner: string): boolean => profileAgent(runner) !== runner
+export const validProfileName = (name: unknown): name is string => typeof name === 'string' && !!name.trim() &&
+  name.length <= 50 && !/[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069]/.test(name)
+
 /** A display label for the new configuration, never a provider identity. */
 export function nextAccountName(profiles: readonly AgentProfile[], agent: ProfileAgent) {
   const names = new Set(profiles.filter(row => row.agent === agent).map(row => row.name.toLowerCase()))

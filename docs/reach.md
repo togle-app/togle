@@ -57,11 +57,26 @@ On a managing computer with Chat and task access to a second computer, choose **
 
 Build a host archive on its target Linux architecture with `npm run build:linux-host`. Use an installed Node distribution with its license at `../LICENSE` relative to the Node binary, or set `TOGLE_NODE_LICENSE` to the distribution's license file. Sign the archive alongside the desktop installers with the offline release key. The `--local-test` build has a separate artifact name and accepts a loopback test relay.
 
+### Set up agents on a device
+
+In **New task**, choose where you want the work to run. If this computer is your only device, Togle selects it for you. If you open the task box from a particular device, it starts there.
+
+For setup on a paired computer or Linux server, use Beta 62 or later on both devices. Use the managing desktop with **Allow control** and **Terminal** access to a shared project. The agent menu shows accounts on the selected device.
+
+- **Already signed in?** Pick a profile marked **Ready** and choose your project folder.
+- **No agent installed?** Choose **Install Claude Code** or **Install Codex** where available. Togle downloads the native package, checks its SHA-512 digest and installs it for Togle on that device. Follow the sign-in prompt.
+- **Need a second account?** Open the agent menu and choose **+ Add Codex account** or **+ Add Claude Code account**. Sign in to the new profile and use **Rename account…** to give it a name such as Work or Personal. Both profiles can use the same project folder. Each keeps its own sign-in.
+- **Already using Hermes?** Choose **Set up Hermes** in the agent menu to select a provider and model, then choose **Back to draft**.
+
+Complete **Sign in with ChatGPT** or **Sign in with Claude** in your desktop browser. If Claude gives you a one-time code, paste it into the Claude sign-in prompt in Togle. The CLI stores the credentials on the device you chose. Your draft waits for you to review and send it.
+
 ### Sign in to Codex on a server
 
 On the managing desktop, open **New task** and select the server and **Codex**. If Codex is signed out, choose **Sign in with ChatGPT**. The same button appears in a conversation that stopped at sign-in or above the remote Codex terminal. Browser sign-in needs Togle Beta 60 or later on both devices and Terminal access to the shared project.
 
 **Already have a saved session?** With Beta 61 or later on both devices, open the conversation under the server in **Agents**. Even if it only shows **Failed** and an empty history, you can choose **Sign in with ChatGPT** there. After sign-in, choose **Continue** to open the same saved conversation in Chat and Terminal. Togle leaves the last message for you to review. This requires the managing desktop, shared conversation history, Chat replies and Terminal access. An active turn or a different account prevents reopening. If Codex cannot load the saved conversation, **New Codex task** opens a separate draft on the same server.
+
+With Beta 62, if you sign out during an existing conversation, use **Sign in with ChatGPT** in either Chat or Terminal. If the browser says **Check sign-in in Togle**, return to the conversation. Togle checks the profile on the server before you continue.
 
 1. Check the server and profile in Togle. If Codex already shows a browser link in Terminal, press **Esc** to cancel that attempt first.
 2. Choose the ChatGPT account you want Codex to use on that server in your desktop browser. The server needs no browser or SSH forwarding.

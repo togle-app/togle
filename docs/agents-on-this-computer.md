@@ -1,6 +1,6 @@
 # Coding agents on this computer
 
-Togle lists the tasks of the coding agents on your computer (Claude Code, Codex and Hermes) in one place, and lets you answer what they ask. Each task opens as the agent's own screen: the program you know, in a terminal of Togle's own, with its keys and commands as in your terminal. The work does not live in the screen: a Claude Code task is one of its own background sessions, a Codex task is a thread on Codex's shared server, and a Hermes task is a session in Hermes's gateway. So a task goes on when you close its screen or quit Togle. Togle never reads their sign-ins.
+Togle lists the tasks of the coding agents on your computer (Claude Code, Codex and Hermes) in one place, and lets you answer what they ask. Each task opens as the agent's own screen: the program you know, in a terminal of Togle's own, with its keys and commands as in your terminal. The work does not live in the screen: a Claude Code task is one of its own background sessions, a Codex task is a thread on Codex's shared server, and a Hermes task is a session in Hermes's gateway. So a task goes on when you close its screen or quit Togle. Togle checks sign-in status through each supported CLI. The CLI stores the credentials.
 
 ## Agents
 
@@ -61,7 +61,9 @@ On macOS and Linux, a small window in the corner shows the task, the full comman
 
 ## Task box
 
-**F10** opens a small box over whatever you are doing. Choose **Existing task** to continue a conversation in its project, or **New task** to pick an agent and a folder. Type or dictate the instructions, then press Enter. **Esc** or a click elsewhere hides the box. F10 brings back your draft and destination. You can change the shortcut in **Settings → Keys**.
+**F10** opens a small box over whatever you are doing. Choose **Existing task** to continue a conversation in its project, or **New task** to pick a device, an agent profile and a folder. Type or dictate the instructions, then press Enter. **Esc** or a click elsewhere hides the box. F10 brings back your draft and destination. You can change the shortcut in **Settings → Keys**.
+
+If this is your only device, Togle selects it automatically. Open the agent menu to choose a ready profile, add a separate Codex or Claude Code account, or configure an installed copy of Hermes. If there are no agents, you can install Codex or Claude Code directly from the task box on supported systems. See [Set up agents on a device](reach.md#set-up-agents-on-a-device).
 
 **Give to an agent** offers existing conversations and a new task on both To-do and saved meetings. On To-do, the box opens with the item's words. Pick a conversation by its title, agent and folder, review the message, then press **Send**. Togle links the item to that conversation. **×** on the to-do chip removes the link from the draft. **New task** in Agents and `togle run claude` open the box with **New task** selected.
 

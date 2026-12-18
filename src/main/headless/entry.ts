@@ -11,6 +11,11 @@ import { hostedCloudflareRelay } from '../reach/cloudflare'
 import { Reach } from '../reach/reach'
 import { ClaudeBackend } from '../runners/claude'
 import { CodexBackend } from '../runners/codex'
+import { RunnerProfiles, type ProfileData } from '../runners/profiles'
+import { profileEnv, profiled } from '../runners/profiled'
+import { useAgentPrograms } from '../runners/agent-programs'
+import type { AgentProfile } from '@shared/agent-account'
+import { agentSetup, installedAgents } from '../runners/agent-setup'
 import { daemonPid } from '../runners/codex-daemon'
 import { HermesBackend } from '../runners/hermes'
 import { RunnerHub } from '../runners/hub'
@@ -344,18 +349,42 @@ async function serve(shutdown: AbortController): Promise<void> {
     const groups = await hostTaskGroups(storage)
     const keep = path.join(dataFolder, 'agents')
     const told = () => undefined
+    const programs = useAgentPrograms(keep)
+    const profileRoot = await fs.realpath(dataFolder)
+    const profiles = new RunnerProfiles(profileRoot, await storage.read<ProfileData>('agent-profiles'),
+      value => storage.write('agent-profiles', value))
+    const profileBackend = async (profile: AgentProfile) => {
+      const isolation = await isolatedAgents(profileRoot, bundle, profile)
+      await checkHostIsolation(isolation.wrapCommand)
+      const options = { ...isolation, env: profileEnv(profile), told, keep: path.join(keep, 'profiles', profile.id, 'state') }
+      return profiled(profile.agent === 'codex' ? new CodexBackend({ ...options, version,
+        accountChanged: () => { void hub?.readAccount(profile.id, true).catch(() => undefined) },
+        serverPid: () => daemonPid(isolation.ownsProcess) }) : new ClaudeBackend({ ...options, jobsFolder: isolation.claudeJobs }), profile)
+    }
+    const savedBackends = await Promise.allSettled(profiles.list.map(profileBackend))
+    if (savedBackends.some(item => item.status === 'rejected')) {
+      console.error('Togle could not open an isolated agent profile. Check its configuration folder and permissions.')
+    }
     const hostHub = hub = new RunnerHub({
       ...taskRecords,
       backends: [
         new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex'), wrapCommand,
+          accountChanged: () => { void hub?.readAccount('codex', true).catch(() => undefined) },
           serverPid: () => daemonPid(ownsProcess) }),
         new ClaudeBackend({ told, keep: path.join(keep, 'claude'), wrapCommand, ownsProcess, jobsFolder: claudeJobs }),
-        new HermesBackend({ told, keep: path.join(keep, 'hermes'), wrapCommand })
+        new HermesBackend({ told, keep: path.join(keep, 'hermes'), wrapCommand }),
+        ...savedBackends.flatMap(item => item.status === 'fulfilled' ? [item.value] : [])
       ],
       changed: () => reach?.tasksChanged(),
       limitsChanged: () => undefined,
       widenPath: () => widenSearchPath(wrapCommand)
     })
+    profiles.register(async (profile, add, allowed) => {
+      if (!add) return hostHub.removeBackend(profile.id)
+      const backend = await profileBackend(profile)
+      if (!allowed() || signal.aborted) throw new Error('Access changed.')
+      hostHub.addBackend(backend, true)
+    }, id => hostHub.canRemoveProfile(id))
     const host: Reach = reach = new Reach({
       courier,
       timing: logReachTiming,
@@ -366,13 +395,8 @@ async function serve(shutdown: AbortController): Promise<void> {
       hostUpdates: updates,
       tasks: {
         groups,
-        status: async () => {
-          const agents = await hostHub.status()
-          // Preflight Codex before the first task. Other agents and non-ChatGPT
-          // configurations keep their normal start behaviour.
-          return Promise.all(agents.map(async agent => agent.installed && agent.runner === 'codex'
-            ? { ...agent, login: await hostHub.readAccount(agent.runner) } : agent))
-        },
+        status: () => installedAgents(hostHub),
+        agentSetup: agentSetup(hostHub, programs, profiles, work),
         codexBrowserLogin: true,
         codexLogin: (runner, signal, method) => work(() => hostHub.codexLogin(runner, signal, method)),
         checkSessionAccount: (key, expected) => hostHub.checkSessionAccount(key, expected),

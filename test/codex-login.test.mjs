@@ -131,6 +131,29 @@ test('only the initiating desktop and profile can cancel a challenge, which also
   assert.equal(changed, 1)
 })
 
+test('provider approval waits for the requested account to become available and respects cancellation', async t => {
+  for (const runner of ['claude', 'codex']) {
+    let checks = 0
+    const backend = {
+      runner, name: runner, async close() {},
+      account: async () => ++checks === 1 ? { state: 'signed-out' } : { state: 'observed', tag: 'a'.repeat(32) },
+      [runner + 'Login']: async () => ({ completed: Promise.resolve(true) })
+    }
+    const hub = new RunnerHub({ backends: [backend], changed() {} })
+    t.after(() => hub.dispose())
+    const cancel = new AbortController()
+    const begin = () => hub[runner + 'Login'](runner, cancel.signal)
+    assert.equal(await (await begin()).completed, true)
+    assert.equal(checks, 2)
+    checks = 0
+    const second = await begin()
+    await new Promise(resolve => setImmediate(resolve))
+    cancel.abort()
+    assert.equal(await second.completed, false)
+    assert.equal(checks, 1)
+  }
+})
+
 test('device login in an isolated Codex profile leaves the other profile signed out', async t => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'togle-profile-login-'))
   const profiles = ['Work', 'Personal'].map((name, i) => ({

@@ -1,10 +1,11 @@
-import { loginLabel, profileAgent } from '@shared/agent-account'
+import { profileAgent, validProfileName, type ProfileAgent } from '@shared/agent-account'
+import { readyFirst, setupAgent, setupProviders } from '@shared/agent-setup'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
-import { CodexSignIn } from './CodexSignIn'
+import { AgentSignIn, canSignIn, HermesSetup } from './AgentSignIn'
 import { Icon } from './Icon'
 import { Menu, type MenuItem } from './Menu'
-import { CLAUDE_FOLDER_TRUST_REQUIRED, asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type TaskBoxOpen, type TaskView } from '@shared/runner'
+import { KNOWN_AGENTS, CLAUDE_FOLDER_TRUST_REQUIRED, asksEveryTime, taskHandoffProblem, type RunnerKind, type RunnerStatus, type SignInChoice, type StartRequest, type TaskBoxOpen, type TaskView } from '@shared/runner'
 import type { TodoRef } from '@shared/todo'
 import { remoteChildFolder, type RemoteAssignment, type RemoteFolders, type RemoteStartCheck } from '@shared/reach'
 import { useHotkeys } from './hotkeys'
@@ -44,14 +45,37 @@ const baseName = (folder: string): string => folder.replace(/[\\/]+$/, '').split
 const parentName = (folder: string): string => baseName(folder.replace(/[\\/]+$/, '').split(/[\\/]/).slice(0, -1).join('/'))
 
 /** Give work to a conversation, or start a task with an agent in a chosen folder. */
+/** A successful browser step should be visible when the user returns. */
+function SignInConfirmation({ name, where, signedOut, connected }: {
+  name: string; where: string; signedOut: boolean; connected: boolean
+}) {
+  const pending = useRef(false)
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    if (signedOut) pending.current = true
+    if (!connected) { setShow(false); return }
+    if (!pending.current) return
+    pending.current = false
+    setShow(true)
+    const timer = setTimeout(() => setShow(false), 10_000)
+    return () => clearTimeout(timer)
+  }, [signedOut, connected])
+  return show && connected ? <p className="taskbox-context taskbox-connected" role="status">
+    <Icon name="check" size={14} /> Signed in to {name} on {where}.
+  </p> : null
+}
+
 export function TaskBox() {
   const [installed, setInstalled] = useState<RunnerStatus[]>([])
-  // Some agent was taken off Togle's lists: with none left, the way back is Settings, not an install.
-  const [anyRemoved, setAnyRemoved] = useState(false)
+  const [removed, setRemoved] = useState<string[]>([])
+  const [setupStatus, setSetupStatus] = useState('')
+  const [rename, setRename] = useState<{ runner: string; name: string; device: string; token?: string }>()
+  const [chooseTarget, setChooseTarget] = useState(true)
   const [tasks, setTasks] = useState<TaskView[]>([])
   const [tasksLoaded, setTasksLoaded] = useState(false)
   const [tasksProblem, setTasksProblem] = useState('')
-  const devices = useAssignmentDevices()
+  const [devicesLoaded, setDevicesLoaded] = useState(false)
+  const devices = useAssignmentDevices(setDevicesLoaded)
   const [deviceId, setDeviceId] = useState('')
   const [groupId, setGroupId] = useState('')
   const [fromGroup, setFromGroup] = useState(false)
@@ -69,7 +93,11 @@ export function TaskBox() {
   const offer = device?.start
   const remoteGroups = device?.groups?.filter(group => group.startIn) ?? []
   const remoteGroup = remoteGroups.find(group => group.id === groupId)
-  const remoteAgent = remoteRunner ? offer?.agents.find(agent => agent.runner === remoteRunner) : offer?.agents[0]
+  const remoteAgent = remoteRunner ? offer?.agents.find(agent => agent.runner === remoteRunner) : readyFirst(offer?.agents ?? [])[0]
+  // Keep the chosen profile stable as other agents finish loading or sign in.
+  useEffect(() => {
+    if (deviceId && !remoteRunner && remoteAgent) setRemoteRunner(remoteAgent.runner)
+  }, [deviceId, remoteRunner, remoteAgent])
   const [destination, setDestination] = useState<'new' | 'existing' | 'auto'>('new')
   const [recipient, setRecipient] = useState('')
   const [sentNotice, setSentNotice] = useState('')
@@ -81,6 +109,7 @@ export function TaskBox() {
   const recipients = useMemo(() => [...tasks].sort((a, b) => Number(!!taskHandoffProblem(a)) - Number(!!taskHandoffProblem(b)) || b.updatedAt - a.updatedAt), [tasks])
   const existing = (remote && !!device && !offer) || destination === 'existing' || (destination === 'auto' && (remote
     ? !offer || sharedTasks.length > 0 : !tasksLoaded || recipients.some(task => !taskHandoffProblem(task))))
+  const pickDevice = !existing && !remote && chooseTarget && (!devicesLoaded || devices.some(peer => canAssign(peer) && peer.start))
   const selected = existing && !remote ? tasks.find(task => task.key === recipient) : undefined
   const sharedTask = existing && remote ? sharedTasks.find(task => task.key === recipient) : undefined
   // Keep the person's choice separate from a temporary folder preference.
@@ -114,7 +143,7 @@ export function TaskBox() {
   const checkToken = pendingHost?.online && pendingHost.start?.startReceipts ? pendingHost.start.token : undefined
   const [error, setError] = useState('')
   const [trustFolder, setTrustFolder] = useState('')
-  const [review, setReview] = useState<{ key: string; device?: string }>()
+  const [review, setReview] = useState<{ key: string; device?: string; hermes?: true }>()
   const localReview = useRef<string | undefined>(undefined)
   const [loaded, setLoaded] = useState(false)
   // An agent that would not start the task until the person signs in: the ways it offered, for that agent, and the one in progress.
@@ -189,10 +218,10 @@ export function TaskBox() {
     loadTasks()
     void api.taskGroups().then(setArrangement, () => undefined)
     try {
-      const found = await api.runnerStatus()
-      const here = (Array.isArray(found) ? found : []).filter((status) => status.installed)
+      const found = await api.runnerStatus(undefined, true)
+      const here = readyFirst((Array.isArray(found) ? found : []).filter((status) => status.installed))
       setInstalled(here)
-      setAnyRemoved((Array.isArray(found) ? found : []).some((status) => status.removed))
+      setRemoved((Array.isArray(found) ? found : []).filter(status => status.removed).map(status => status.runner))
       // The agent last used if it is still there, else the first one.
       setRunner((current) => (current && here.some((status) => status.runner === current) ? current : here[0]?.runner))
     } catch {
@@ -206,6 +235,7 @@ export function TaskBox() {
     let shownEvent = false
     const apply = (shown: TaskBoxOpen | null): void => {
       setSentNotice('')
+      setRename(undefined)
       if (!shown) return // F10 reopens the draft, including its recipient.
       const next = JSON.stringify(shown)
       if (next !== source.current) {
@@ -213,9 +243,11 @@ export function TaskBox() {
         else if (shown.prompt) setText(shown.prompt)
         setManualFolder(undefined)
         source.current = next
+        setChooseTarget(!(shown.device || shown.runner || shown.folder || shown.group || shown.remoteCall))
         setRecipient('')
         setDestination(shown.newTask ? 'new' : shown.todo || shown.attach || shown.remoteCall ? 'auto' : 'new')
         setSignIns(null)
+        setDeviceId(shown.device ?? '')
         setRemoteRunner(shown.device ? shown.runner || '' : '')
         setSuggestedTitle(shown.title || '')
         setAskBeforeChanges(!!shown.asks)
@@ -226,7 +258,6 @@ export function TaskBox() {
       }
       setAttach(shown.attach ?? null)
       setTodo(shown.todo ?? null)
-      setDeviceId(shown.device ?? '')
       setGroupId(shown.group ?? '')
       setFromGroup(!!shown.group)
       setRemoteCall(shown.remoteCall)
@@ -263,17 +294,20 @@ export function TaskBox() {
   const match = preferred?.folder === folder && preferred.family === family ? preferred : undefined
   const runner = resolveAccount ? match?.runner : chosenRunner
   const localAgent = installed.find(item => item.runner === runner)
-  const needsLogin = !remote && !existing && installed.some(item => item.profile && !item.login?.tag)
+  const needsLogin = !remote && !existing && !pickDevice && installed.some(item => item.login?.state === 'signed-out' || (item.profile && !item.login?.tag))
+  const localSignIn = needsLogin && localAgent && setupAgent(profileAgent(localAgent.runner)) &&
+    (localAgent.login?.state === 'signed-out' || !!localAgent.signingIn || (!!localAgent.profile && !localAgent.login))
   useEffect(() => {
     if (!needsLogin) return
     let current = true
-    const refresh = () => { void api.runnerStatus(folder).then(found => {
+    const refresh = () => { void api.runnerStatus(folder, true).then(found => {
       if (current) setInstalled(found.filter(agent => agent.installed))
     }, () => {}) }
     const stop = api.onRunnersChanged(refresh)
+    const refreshWhileSigningIn = localAgent?.signingIn ? setInterval(refresh, 2000) : undefined
     window.addEventListener('focus', refresh)
-    return () => { current = false; stop(); window.removeEventListener('focus', refresh) }
-  }, [needsLogin, folder])
+    return () => { current = false; clearInterval(refreshWhileSigningIn); stop(); window.removeEventListener('focus', refresh) }
+  }, [needsLogin, folder, localAgent?.signingIn])
   useEffect(() => {
     if (manualFolder === '' && folder) setManualFolder(folder)
     if (!resolveAccount || !family) { setPreferred(undefined); return }
@@ -295,6 +329,8 @@ export function TaskBox() {
 
   const changeDevice = (id: string): void => {
     setDeviceId(id)
+    setChooseTarget(false)
+    setSetupStatus('')
     setRecipient('')
     setGroupId('')
     setRemoteRunner('')
@@ -308,8 +344,8 @@ export function TaskBox() {
   const label = (path: string): string => (options.filter((other) => baseName(other) === baseName(path)).length > 1 ? `${baseName(path)} (in ${parentName(path)})` : baseName(path))
   const staleFolder = !!remoteFolder && (offer?.token !== remoteFolder.token || offer.browseFolders !== true)
   const canAttach = !remote || (existing ? device?.attachments === true : device?.fileActions === true)
-  const remoteSignIn = !existing && device?.role === 'server' && device.online && offer?.codexDeviceLogin &&
-    remoteAgent?.login?.state === 'signed-out' && profileAgent(remoteAgent.runner) === 'codex'
+  const remoteSignedOut = !existing && remoteAgent?.login?.state === 'signed-out'
+  const remoteSignIn = remoteSignedOut && canSignIn(device, remoteAgent?.runner)
   // The one-time code and help text can change the height without a new draft.
   useLayoutEffect(() => {
     const box = form.current
@@ -319,9 +355,8 @@ export function TaskBox() {
     return () => resize.disconnect()
   }, [remoteSignIn, listEnds])
   const ready = remote
-    ? device?.online === true && !remoteSignIn && !attach && (canAttach || !attached.pictures.length) && (existing ? !!sharedTask : !!remoteAgent && !!offer && !staleFolder && (!groupId || !!remoteGroup))
-    : existing ? !!selected && !taskHandoffProblem(selected) : !!localAgent && !!folder &&
-      !(localAgent.profile && localAgent.login?.state === 'signed-out')
+    ? device?.online === true && device.canAct !== false && !device.updateRequired && !remoteSignedOut && !attach && (canAttach || !attached.pictures.length) && (existing ? !!sharedTask : !!remoteAgent && !!offer && !staleFolder && (!groupId || !!remoteGroup))
+    : existing ? !!selected && !taskHandoffProblem(selected) : !pickDevice && !!localAgent && !!folder && !localSignIn
   const changeDestination = (next: 'new' | 'existing'): void => {
     setDestination(next)
     resetBrowser()
@@ -340,6 +375,8 @@ export function TaskBox() {
     ...(todo ? { todo } : {}), ...(attach || askBeforeChanges ? { asks: true } : {}), ...(groupId ? { group: groupId } : {}) })
   const finishSend = (todoProblem?: string, openTask?: string): void => {
     source.current = ''
+    setChooseTarget(true)
+    setSetupStatus('')
     setManualFolder(undefined)
     setSuggestedTitle('')
     setAskBeforeChanges(false)
@@ -456,7 +493,7 @@ export function TaskBox() {
     try {
       key = await api.reviewClaudeFolder(localStart(runner, prompt))
       if (source.current !== reviewingFrom || !showing.current) {
-        await api.closeFolderReview(key)
+        await api.closeDraftTerminal(key)
         return
       }
       localReview.current = key
@@ -481,6 +518,29 @@ export function TaskBox() {
     }
   }
 
+  const setupHermes = async (): Promise<void> => {
+    if (busy || existing || pickDevice) return
+    setError('')
+    if (remote) {
+      if (!device?.online || !offer?.setup?.hermes) return
+      setRemoteRunner('hermes')
+      setReview({ key: offer.token, device: device.device, hermes: true })
+      return
+    }
+    setRunner('hermes')
+    setManualFolder(folder)
+    const origin = source.current
+    setBusy(true)
+    try {
+      const key = await api.setupHermes()
+      if (source.current !== origin || !showing.current) return await api.closeDraftTerminal(key)
+      localReview.current = key
+      setReview({ key, hermes: true })
+    } catch (failure) {
+      if (source.current === origin) setError(errorText(failure))
+    } finally { setBusy(false) }
+  }
+
   const finishReview = async (startTask: boolean): Promise<void> => {
     if (!review || busy) return
     const reviewingFrom = source.current
@@ -488,11 +548,11 @@ export function TaskBox() {
     try {
       if (!review.device) {
         localReview.current = undefined
-        await api.closeFolderReview(review.key)
+        await api.closeDraftTerminal(review.key)
       }
       if (source.current !== reviewingFrom) return
       setReview(undefined)
-      if (startTask && review.device) await start()
+      if (startTask && review.device && !review.hermes) await start()
     } catch (caught) {
       setError(errorText(caught))
     } finally {
@@ -605,15 +665,37 @@ export function TaskBox() {
     ...(options.length ? ['divider' as const] : []),
     { label: 'Choose…', onSelect: () => void choose() }
   ]
-  const agents = remote ? offer?.agents ?? [] : installed
+  const agents = remote ? readyFirst(offer?.agents ?? []) : readyFirst(installed)
   const pickedAgent = remote ? remoteAgent : localAgent
-  const account = async (agent: RunnerStatus) => {
+  const renameAccount = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!rename || busy || !validProfileName(rename.name)) return
     const origin = source.current
     setBusy(true)
     setError('')
     try {
-      const id = await api.signInAgent(agent.runner, { profile: agent.profile ? 'resume' : 'add' })
-      const found = (await api.runnerStatus(folder)).filter(status => status.installed)
+      const name = rename.name.trim()
+      if (rename.device) {
+        if (!device?.online || device.device !== rename.device || !rename.token || rename.token !== offer?.token)
+          throw new Error('Choose the device again.')
+        await api.reachAgentSetup(rename.device, { action: 'rename', id: crypto.randomUUID(), token: rename.token, runner: rename.runner, name })
+      } else {
+        await api.renameAgentProfile(rename.runner, name)
+        const rows = await api.runnerStatus(folder, true)
+        if (origin === source.current) setInstalled(readyFirst(rows.filter(agent => agent.installed)))
+      }
+      if (origin === source.current) setRename(undefined)
+    } catch (failure) {
+      if (origin === source.current) setError(errorText(failure))
+    } finally { setBusy(false) }
+  }
+  const account = async (agent: RunnerStatus, add = false) => {
+    const origin = source.current
+    setBusy(true)
+    setError('')
+    try {
+      const id = await api.signInAgent(agent.runner, { profile: add ? 'add' : agent.profile ? 'resume' : 'default' })
+      const found = (await api.runnerStatus(folder, true)).filter(status => status.installed)
       if (origin !== source.current) return
       setInstalled(found)
       if (id && found.some(status => status.runner === id)) {
@@ -625,26 +707,79 @@ export function TaskBox() {
       if (origin === source.current) setError(errorText(failure))
     } finally { setBusy(false) }
   }
+  const where = device?.name ?? 'this computer'
+  const installable = remote ? offer?.setup?.install ?? [] : loaded
+    ? setupProviders.filter(provider => !removed.includes(provider) && !installed.some(item => item.runner === provider)) : []
+  const setup = async (action: 'install' | 'add' | 'restore', provider: ProfileAgent) => {
+    if (busy) return
+    const origin = source.current
+    const name = KNOWN_AGENTS[provider]
+    setError('')
+    setBusy(true)
+    setSetupStatus(action === 'install' ? `Installing ${name} on ${where}…` :
+      action === 'restore' ? `Restoring ${name}…` : `Adding a ${name} account on ${where}…`)
+    try {
+      if (remote) {
+        if (!device || !offer || action === 'restore') throw new Error('Select the device again.')
+        const id = await api.reachAgentSetup(device.device, {
+          action, id: crypto.randomUUID(), token: offer.token, runner: provider
+        })
+        if (origin !== source.current) return
+        if (!id) throw new Error('Check the agent list and try again.')
+        setRemoteRunner(id)
+        lastRemote.current = undefined
+      } else {
+        if (action === 'restore') await api.restoreCodingAgent(provider)
+        else if (action === 'install') await api.installAgent(provider)
+        else return
+        const found = await api.runnerStatus(folder, true)
+        if (origin !== source.current) return
+        setInstalled(readyFirst(found.filter(s => s.installed)))
+        setRemoved(found.filter(s => s.removed).map(s => s.runner))
+        setManualFolder(folder)
+        setRunner(provider)
+      }
+      setSignIns(null)
+    } catch (failure) {
+      if (origin === source.current) setError(errorText(failure))
+    } finally { setBusy(false); setSetupStatus('') }
+  }
   const agentItems: MenuItem[] = agents.map(agent => ({
     label: <AgentMark runner={agent.runner} name={agent.name} />, checked: agent.runner === pickedAgent?.runner,
-    note: agent.profile ? loginLabel(agent.login) : agents.some(other => other.profile && profileAgent(other.runner) === agent.runner) ? 'Default account' : undefined,
+    note: agent.login?.state === 'signed-out' ? 'Sign in' : agent.login?.tag ? 'Ready'
+      : agents.some(other => other.profile && profileAgent(other.runner) === agent.runner) ? 'Default account' : undefined,
     onSelect: () => {
       if (remote) setRemoteRunner(agent.runner)
       else { setManualFolder(folder); setRunner(agent.runner) }
       setError('')
     }
   }))
-  if (!remote && loaded) {
-    const providers = installed.filter(a => a.runner === 'claude' || a.runner === 'codex')
-    if (providers.length) agentItems.push('divider', ...providers.map(agent => ({
-      label: `+ Add ${agent.name} account`, onSelect: () => void account(agent)
-    })))
+  if (pickedAgent?.profile && (!remote || offer?.setup?.rename)) {
+    const { runner, profile } = pickedAgent
+    agentItems.push('divider', { label: 'Rename account…', onSelect: () => {
+      setError('')
+      setRename({ runner, name: profile, device: deviceId, token: offer?.token })
+    } })
   }
+  const providers = remote ? offer?.setup?.profiles ?? []
+    : setupProviders.filter(provider => installed.some(a => a.runner === provider))
+  if (providers.length) agentItems.push('divider', ...providers.map(provider => ({
+    label: `+ Add ${KNOWN_AGENTS[provider]} account`, onSelect: () => remote
+      ? void setup('add', provider) : void account(installed.find(a => a.runner === provider)!, true)
+  })))
+  if (agents.some(item => item.runner === 'hermes') && (!remote || offer?.setup?.hermes)) {
+    if (!providers.length) agentItems.push('divider')
+    agentItems.push({ label: 'Set up Hermes', note: 'Choose a model provider', onSelect: () => void setupHermes() })
+  }
+  const restore = !remote ? removed.filter(setupAgent) : []
+  if (agents.length && (installable.length || restore.length)) agentItems.push('divider',
+    ...installable.map(provider => ({ label: 'Install ' + KNOWN_AGENTS[provider], onSelect: () => void setup('install', provider) })),
+    ...restore.map(provider => ({ label: 'Show ' + KNOWN_AGENTS[provider], onSelect: () => void setup('restore', provider) })))
   const currentRecipient = remote ? sharedTask : selected
   const recipientWhere = sharedTask ? [sharedTask.agent, sharedTask.folder]
     : selected ? [agentOf(selected), selected.folder || 'Everyday', taskHandoffProblem(selected)] : []
   const sendAction = existing || !!todo || !!attach || !!remoteCall
-  const sendingTask = busy && !folderDraft
+  const sendingTask = busy && !folderDraft && !setupStatus
   if (pendingStart) {
     const name = pendingHost?.name ?? 'the host'
     return (
@@ -661,6 +796,27 @@ export function TaskBox() {
       </form>
     )
   }
+  if (rename) return (
+    <form ref={form} className="taskbox" aria-label="Rename account" onSubmit={event => void renameAccount(event)}
+      onKeyDown={event => { if (event.key === 'Escape' && !busy) { setRename(undefined); setError('') } }}>
+      <label className="taskbox-context" htmlFor="profile-name">{KNOWN_AGENTS[profileAgent(rename.runner)]} account name on {where}</label>
+      <div className="taskbox-folder-field">
+        <input id="profile-name" autoFocus required maxLength={50} placeholder="Work or Personal" value={rename.name}
+          readOnly={busy} onFocus={event => event.currentTarget.select()}
+          onChange={event => setRename({ ...rename, name: event.target.value })} />
+        <button type="button" className="small" disabled={busy} onClick={() => { setRename(undefined); setError('') }}>Cancel</button>
+        <button className="small primary" disabled={busy || !validProfileName(rename.name)}>Save</button>
+      </div>
+      {error && <p className="taskbox-error" role="alert">{error}</p>}
+    </form>
+  )
+  if (review?.hermes) return (
+    <form onSubmit={event => event.preventDefault()} ref={form} className="taskbox" role="group" aria-label="Hermes provider setup">
+      <HermesSetup terminal={review.key} device={review.device} where={where} online={!remote || !!device?.online}
+        close={() => void finishReview(false)} />
+      {error && <p className="taskbox-error" role="alert">{error}</p>}
+    </form>
+  )
   if (review) return (
     <form ref={form} className="taskbox" aria-label="Review Claude Code folder trust" onSubmit={event => { event.preventDefault(); void finishReview(true) }}>
       <FolderTrustReview reviewKey={review.key} folder={folderLabel ?? 'this folder'} folderPath={review.device ? relativeLocation(folderStart) : folder}
@@ -678,10 +834,10 @@ export function TaskBox() {
     <form ref={form} className="taskbox" {...fileDrop(files => canAttach ? attachFiles(files) : setError('Update this device to send attachments.'))} onSubmit={(event) => void start(event)} onKeyDown={(event) => event.key === 'Escape' && !event.defaultPrevented && !busy && api.closeTaskBox()} aria-label="Give work to an agent">
       {(devices.length > 0 || remote) && <div className="taskbox-device">
         <Menu className="pick-chip" ariaLabel="Device" title="Where the agent runs" choice disabled={busy || !!signingIn}
-          label={<><Icon name="monitor" size={14} /><span className="cut">{device?.name ?? (remoteCall || deviceId ? 'Choose a device' : 'This computer')}</span><Icon name="chevron" size={12} /></>}
+          label={<><Icon name="monitor" size={14} /><span className="cut">{device?.name ?? (pickDevice || remoteCall || deviceId ? 'Choose a device' : 'This computer')}</span><Icon name="chevron" size={12} /></>}
           items={[
-            ...(!remoteCall ? [{ label: 'This computer', checked: !deviceId, onSelect: () => changeDevice('') }] : []),
-            ...devices.map(peer => ({ label: peer.name, note: !peer.online ? 'Offline' : peer.canAct === false ? 'View only' : canAssign(peer) ? undefined : 'No available agents',
+            ...(!remoteCall ? [{ label: 'This computer', checked: !pickDevice && !deviceId, onSelect: () => changeDevice('') }] : []),
+            ...devices.map(peer => ({ label: peer.name, note: !peer.online ? 'Offline' : peer.updateRequired ? 'Update required' : peer.canAct === false ? 'View only' : canAssign(peer) ? undefined : 'No available agents',
               disabled: !canAssign(peer), checked: peer.device === deviceId, onSelect: () => changeDevice(peer.device) })),
             ...(!devices.length && remoteCall ? [{ label: 'No devices available', disabled: true, onSelect: () => undefined }] : [])
           ]} />
@@ -691,19 +847,22 @@ export function TaskBox() {
         <button type="button" className={existing ? '' : 'on'} aria-pressed={!existing} disabled={busy || !!signingIn || (remote && !offer)}
           title={remote && !offer ? 'Starting tasks on another device requires Terminal access.' : undefined} onClick={() => changeDestination('new')}>New task</button>
       </div>
-      {!remote && !existing && loaded && !installed.length ? (
-        <p className="taskbox-none">{anyRemoved ? 'No agent is on Togle’s lists. Add one back in Settings.' : 'No coding agent found. Install Claude Code, Codex or Hermes, and Togle finds it.'}</p>
-      ) : (
-        <>
-          {existing ? <div className="taskbox-pick taskbox-recipient">
+          {pickDevice ? <div className="taskbox-pick"><small>{devicesLoaded ? 'Choose where to run this task.' : 'Checking devices…'}</small></div>
+          : !existing && !agents.length && (installable.length > 0 || restore.length > 0) ?
+            <div className="taskbox-pick taskbox-installs">
+              {installable.map(id => <button key={id} type="button" className="small pick-chip" disabled={busy}
+                onClick={() => void setup('install', id)}>Install {KNOWN_AGENTS[id]}</button>)}
+              {restore.map(id => <button key={id} type="button" className="small pick-chip" disabled={busy}
+                onClick={() => void setup('restore', id)}>Show {KNOWN_AGENTS[id]}</button>)}
+            </div> : existing ? <div className="taskbox-pick taskbox-recipient">
             <Menu className="pick-chip" ariaLabel="Existing task" title={currentRecipient?.title || 'Choose an existing task'} choice
               disabled={busy || remote && (!device?.online || !recipientItems.length)} onOpen={remote ? undefined : loadTasks}
               label={<><span className="cut">{currentRecipient?.title || 'Choose a task'}</span><Icon name="chevron" size={12} /></>}
               items={recipientItems.length ? recipientItems : [{ label: tasksProblem || (remote || tasksLoaded ? 'No existing tasks yet' : 'Looking for tasks…'), disabled: true, onSelect: () => undefined }]} />
             {currentRecipient && <small title={currentRecipient.folder}>{recipientWhere.filter(Boolean).join(' · ')}</small>}
           </div> : <div className="taskbox-pick">
-            <Menu className="pick-chip" ariaLabel="Agent" title="The agent that does it" disabled={busy || remote && (!device?.online || !offer)}
-              label={pickedAgent ? <AgentMark runner={pickedAgent.runner} name={pickedAgent.name} /> :
+            <Menu className="pick-chip" ariaLabel="Agent" title="Choose an agent or add an account" disabled={busy || remote && (!device?.online || !offer)}
+              label={pickedAgent ? <><AgentMark runner={pickedAgent.runner} name={pickedAgent.name} /><Icon name="chevron" size={12} /></> :
                 resolveAccount ? match ? 'Choose account' : 'Checking account…' : 'Pick an agent'}
               items={remote || loaded ? agentItems : [{ label: 'Looking for agents…', disabled: true, onSelect: () => undefined }]} />
             <Menu className="pick-chip" ariaLabel="Folder" title={remote ? relativeLocation(remoteFolder?.path ?? remoteGroup?.startFolder ?? '') : folder || 'The folder it works in'}
@@ -802,14 +961,21 @@ export function TaskBox() {
               <button type="button" className="pick-chip" disabled={busy} onClick={() => void reviewTrust()}>Review folder</button>
             </div>
           )}
-          {remoteSignIn && <CodexSignIn device={device} runner={remoteAgent.runner} taskBox />}
-          {needsLogin && pickedAgent?.profile && !pickedAgent.login?.tag && (
+          {setupStatus && <p className="taskbox-context" role="status">{setupStatus}</p>}
+          {!existing && !pickDevice && pickedAgent && <SignInConfirmation key={(deviceId || 'local') + ':' + pickedAgent.runner}
+            name={pickedAgent.name} where={where} signedOut={pickedAgent.login?.state === 'signed-out'} connected={!!pickedAgent.login?.tag} />}
+          {remoteSignedOut && !remoteSignIn && device?.online && <p className="taskbox-context" role="status">
+            Sign in to {remoteAgent.name} on {where} or choose a different account.
+          </p>}
+          {remoteSignIn && device && remoteAgent && <AgentSignIn device={device} runner={remoteAgent.runner} taskBox />}
+          {localSignIn && pickedAgent && (
             <div className="taskbox-signin">
-              <p className="hint" role="status">Finish signing in to {pickedAgent.name} before starting work.</p>
-              <button type="button" className="pick-chip" disabled={busy} onClick={() => {
-                const agent = installed.find(status => status.runner === runner)
-                if (agent) void account(agent)
-              }}>Sign in</button>
+              <p className="hint" role="status">{localAgent?.signingIn
+                ? <>Finish signing in to {pickedAgent.name} in your browser.</>
+                : <>{pickedAgent.name} is signed out on this computer.</>}</p>
+              {!localAgent?.signingIn && <button type="button" className="small primary" disabled={busy} onClick={() => {
+                if (localAgent) void account(localAgent)
+              }}>{family === 'codex' ? 'Sign in with ChatGPT' : 'Sign in with Claude'}</button>}
             </div>
           )}
           {!remote && !existing && signIns && signIns.runner === runner && (
@@ -821,8 +987,6 @@ export function TaskBox() {
               ))}
             </div>
           )}
-        </>
-      )}
     </form>
   )
 }

@@ -1,4 +1,7 @@
 import { profileAgent } from '@shared/agent-account'
+import { setupRequest, setupAgent, validSetupOffer, validSetupSelection, setupTimeout, type AgentSetupRequest } from '@shared/agent-setup'
+import { ServerAgentSetup, type SetupActions } from './agent-setup'
+import { claudeAuthorization } from '../runners/claude-login'
 import { codexLoginRequest, codexLoginResult, validDeviceCode, type CodexLoginRequest } from '@shared/codex-login'
 import { ServerCodexLogin, type CodexCallbackReply } from './codex-login'
 import { DesktopCodexLogin } from './codex-browser'
@@ -85,6 +88,7 @@ export interface ReachStore {
 export interface ReachTasks {
   list(view?: 'managed'): Promise<TaskView[]>
   status?(): Promise<RunnerStatus[]>
+  agentSetup?: SetupActions
   codexBrowserLogin?: true
   codexLogin?(runner: string, signal: AbortSignal, method: 'browser' | 'device'): Promise<import('../runners/codex-login').CodexChallenge>
   checkSessionAccount?(key: string, expected?: string): Promise<void>
@@ -111,7 +115,7 @@ export interface ReachTasks {
 }
 
 export interface ReachOptions {
-  openCodexBrowser?(url: string): Promise<void>
+  openAgentBrowser?(url: string): Promise<void>
   approveDeviceChange?: (operation: 'enable' | 'recover' | 'save') => Promise<void>
   courier: string
   deviceSessions?: false
@@ -139,7 +143,8 @@ type PairingAccount = { who(): { user: string } | undefined; token(): Promise<st
 type AttachmentData = string | Buffer
 type CodexLoginAction = { what: 'codex-login' } & CodexLoginRequest
 type CodexCallbackAction = { what: 'codex-login-callback' } & CodexCallbackReply
-type DeviceAction = CodexLoginAction | CodexCallbackAction | RemoteAct | RemoteStart | CheckStart | UpdateHost | SetHostPhoneAccess | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
+type AgentSetupAction = { what: 'agent-setup' } & AgentSetupRequest
+type DeviceAction = AgentSetupAction | CodexLoginAction | CodexCallbackAction | RemoteAct | RemoteStart | CheckStart | UpdateHost | SetHostPhoneAccess | RemoteGroupAction | RemoteFolderRead | RemoteFolderCreate | AttachmentAction<AttachmentData>
 type Note = DeviceNote<BookData, DeviceAction, ActResult>
 
 /** An act counts only this soon after it was made, and only once. */
@@ -178,6 +183,8 @@ function unavailablePhoneReceipt(): never {
   throw new Error('This computer could not verify the message receipt. Check the conversation before sending again.')
 }
 type ActResult = {
+  setupRunner?: string
+  claudeAuthUrl?: string
   codexCode?: string
   codexAuthUrl?: string
   delivery?: PhoneDelivery
@@ -255,7 +262,8 @@ function startOfferValid(offer: RemoteStartOffer | undefined): offer is RemoteSt
     (offer.codexDeviceLogin === undefined || offer.codexDeviceLogin === true) &&
     (offer.codexBrowserLogin === undefined || offer.codexBrowserLogin === true && offer.codexDeviceLogin === true) &&
     (offer.codexLoginResult === undefined || offer.codexDeviceLogin === true && codexLoginResult(offer.codexLoginResult, offer.token)) &&
-    Array.isArray(offer.agents) && offer.agents.length > 0 && offer.agents.length <= 40 &&
+    (offer.setup === undefined || validSetupOffer(offer.setup)) &&
+    Array.isArray(offer.agents) && (offer.agents.length > 0 || !!offer.setup?.install.length) && offer.agents.length <= 40 &&
     offer.agents.every(agent => agent && typeof agent.runner === 'string' && /^[\w.-]{1,100}$/.test(agent.runner) &&
       typeof agent.name === 'string' && agent.name.length <= 120 && (agent.login === undefined || isAgentLogin(agent.login)) &&
       (agent.profile === undefined || typeof agent.profile === 'string' && agent.profile.length <= 100))
@@ -358,6 +366,7 @@ export class Reach extends EventEmitter<{
   private readonly seen = new Map<string, number>()
   private savingReceipts: Promise<void> = Promise.resolve()
   private savingSharing: Promise<void> = Promise.resolve()
+  private readonly agentSetup = new ServerAgentSetup(() => this.tasksChanged())
   private readonly browserLogin = new DesktopCodexLogin()
   private readonly codexLogin = new ServerCodexLogin(() => this.tasksChanged())
   private readonly actionReceipts = new ActionReceipts()
@@ -1931,21 +1940,64 @@ export class Reach extends EventEmitter<{
     if (startedTaskKey(startedTask)) return startedTask
   }
 
+  async remoteAgentSetup(device: string, request: AgentSetupRequest): Promise<string | undefined> {
+    const unavailable = 'Agent setup is unavailable on this device.'
+    if (!setupRequest(request)) throw new Error(unavailable)
+    const { action, id, token, runner } = request
+    const live = () => {
+      const host = this.remote.get(device)
+      return this.terminalLink(device) && host?.canAct === true && !host.updateRequired &&
+        host.start?.token === token && host.start.setup
+        ? host.start : undefined
+    }
+    const start = live()
+    if (!start?.setup) throw new Error(unavailable)
+    if (request.action === 'rename') {
+      if (!start.setup.rename || !start.agents.some(a => a.runner === runner && a.profile)) throw new Error(unavailable)
+      await this.requestAct(device, { what: 'agent-setup', action: 'rename', name: request.name, id, token, runner })
+      return
+    }
+    if (action === 'install' || action === 'add') {
+      const agents = action === 'install' ? start.setup.install : start.setup.profiles
+      if (!setupAgent(runner) || !agents.includes(runner)) throw new Error(unavailable)
+      const { setupRunner } = await this.requestAct(device, { what: 'agent-setup', action, id, token, runner })
+      if (!live() || !validSetupSelection(request, setupRunner)) throw new Error(unavailable)
+      return setupRunner
+    }
+    if (!start.setup.claude || !start.agents.some(a => a.runner === runner)) throw new Error(unavailable)
+    if (action === 'submit' || action === 'cancel') {
+      await this.requestAct(device, { what: 'agent-setup', action, id, token, runner,
+        ...(request.action === 'submit' ? { code: request.code } : {}) } as AgentSetupAction)
+      return
+    }
+    const open = this.options.openAgentBrowser
+    if (!open || !start.agents.some(a => a.runner === runner && a.login?.state === 'signed-out')) throw new Error(unavailable)
+    try {
+      const { claudeAuthUrl } = await this.requestAct(device, { what: 'agent-setup', action: 'sign-in', id, token, runner })
+      if (!live()?.setup?.claude || !claudeAuthorization(claudeAuthUrl)) throw new Error()
+      await open(claudeAuthUrl)
+    } catch {
+      if (live()) await this.requestAct(device, { what: 'agent-setup', action: 'cancel', id, token, runner }).catch(() => undefined)
+      throw new Error('Could not open Claude Code sign-in.')
+    }
+  }
+
   async remoteCodexLogin(device: string, request: CodexLoginRequest): Promise<string | undefined> {
     const offer = this.remote.get(device)?.start
     const unavailable = 'Codex sign-in is unavailable on this host.'
     if (!codexLoginRequest(request)) throw new Error(unavailable)
     const { action, id, token, runner } = request
+    if (action === 'cancel' && request.dismiss && this.browserLogin.confirming(device, request)) return
     if (action === 'cancel') this.browserLogin.close(device, request)
     const allowed = () => {
       const start = this.remote.get(device)?.start
-      return this.terminalLink(device) && this.book?.trusted(device, this.now)?.role === 'server' &&
+      return this.terminalLink(device) && this.remote.get(device)?.canAct === true &&
         !!start?.codexDeviceLogin && start.token === token && start.agents.some(agent => agent.runner === runner) &&
         (action !== 'browser' || !!start.codexBrowserLogin)
     }
     if (!offer || !allowed()) throw new Error(unavailable)
     if (action === 'browser') {
-      const open = this.options.openCodexBrowser
+      const open = this.options.openAgentBrowser
       if (!open) throw new Error(unavailable)
       let requested = false
       try {
@@ -1956,7 +2008,7 @@ export class Reach extends EventEmitter<{
         }, open, async reply => {
           if (!allowed()) throw new Error(unavailable)
           await this.requestAct(device, { what: 'codex-login-callback', ...reply })
-        })
+        }, this.book?.trusted(device, this.now)?.name)
       } catch {
         if (requested && allowed()) await this.requestAct(device, {
           what: 'codex-login', action: 'cancel', id, token, runner
@@ -2011,7 +2063,8 @@ export class Reach extends EventEmitter<{
     const n = randomBytes(12).toString('base64url')
     const startToken = act.what === 'start-task' || act.what === 'check-start' ? act.token : undefined
     const answered = new Promise<ActResult>((resolve, reject) => {
-      const timeout = act.what === 'start-task' ? 150_000 : act.what === 'take-over' ||
+      const timeout = act.what === 'agent-setup' ? (act.action === 'install' ? setupTimeout : 60_000)
+        : act.what === 'start-task' ? 150_000 : act.what === 'take-over' ||
         act.what === 'codex-login' || act.what === 'codex-login-callback' ? 60_000 : 15_000
       const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), timeout)
       timer.unref?.()
@@ -2193,6 +2246,7 @@ export class Reach extends EventEmitter<{
   }
 
   private checkTerminals(): void {
+    this.agentSetup.check()
     this.codexLogin.check()
     this.browserLogin.check()
     this.terminalHost.check()
@@ -2200,6 +2254,7 @@ export class Reach extends EventEmitter<{
   }
 
   private closeTerminals(): void {
+    this.agentSetup.close()
     this.codexLogin.close()
     this.browserLogin.close()
     this.terminalHost.close()
@@ -2216,7 +2271,9 @@ export class Reach extends EventEmitter<{
     if (!terminalRequest(request) || !this.terminalLink(device)) throw new Error('The remote terminal is unavailable.')
     if (request.op === 'open') {
       const host = this.remote.get(device)
-      if ('review' in request) {
+      if ('setup' in request) {
+        if (!host?.start?.setup?.hermes || host.start.token !== request.token || !host.canAct || host.updateRequired) throw new Error('Hermes setup is unavailable.')
+      } else if ('review' in request) {
         const offered = attachmentId(request.review) ? host?.start?.reviewClaudeFolder
           : host?.tasks.some(task => task.handoff?.reviewClaudeFolder && task.handoff.token === request.review)
         if (!offered) throw new Error('This host cannot review this folder from Togle.')
@@ -2313,11 +2370,14 @@ export class Reach extends EventEmitter<{
     const agents = status.filter(agent => agent.installed && /^[\w.-]{1,100}$/.test(agent.runner))
       .slice(0, 40).map(({ runner, name, profile, login }) => ({ runner, name: hideSecrets(name).slice(0, 120),
         ...(profile ? { profile: hideSecrets(profile).slice(0, 100) } : {}), ...(login ? { login } : {}) }))
-    const canLogin = !!tasks.codexLogin && this.options.kind === 'server' && this.access.mayManageHost(device) &&
+    const canLogin = !!tasks.codexLogin && this.access.mayManageHost(device) &&
       agents.some(agent => profileAgent(agent.runner) === 'codex')
     const result = canLogin && this.codexLogin.result(device, token)
-    if (agents.length && this.access.mayUseTerminal(device) && this.startToken(device, folder) === token)
+    const setup = tasks.agentSetup && this.access.mayManageHost(device)
+      ? this.agentSetup.offer(device, token, status, tasks.agentSetup) : undefined
+    if ((agents.length || setup?.install.length) && this.access.mayUseTerminal(device) && this.startToken(device, folder) === token)
       return { token, workspace: createHash('sha256').update(JSON.stringify([device, folder])).digest('hex'), folder: hideSecrets(path.basename(folder) || 'Shared project').slice(0, 180), agents, startReceipts: true,
+        ...(setup ? { setup } : {}),
         ...(canLogin ? { codexDeviceLogin: true } : {}),
         ...(canLogin && tasks.codexBrowserLogin ? { codexBrowserLogin: true } : {}),
         ...(result ? { codexLoginResult: result } : {}),
@@ -2546,6 +2606,16 @@ export class Reach extends EventEmitter<{
         if (!requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)) throw new Error(REQUEST_TIME_ERROR)
         if (!verified) throw new Error('Could not verify this desktop’s connection.')
         if (!canOpen()) throw new Error('Terminal access ended on the host.')
+        if ('setup' in request) {
+          const setup = this.options.tasks?.agentSetup?.hermes
+          const root = this.access.sharingFolder()
+          const allowed = () => canOpen() && this.access.mayManageHost(pass.device) &&
+            this.access.mayControl(pass.device) && !!root && this.startToken(pass.device, root) === request.token
+          const checkAccess = () => { if (!allowed()) throw new Error('Hermes setup is unavailable.') }
+          if (!setup || !allowed() || !(await this.startOffer(pass.device))?.setup?.hermes) throw new Error('Hermes setup is unavailable.')
+          checkAccess()
+          return { terminal: await setup(checkAccess), allowed }
+        }
         if ('review' in request) {
           const review = this.folderReviews.get(`${pass.device}:${request.review}`)
           const openReview = this.options.tasks?.reviewFolder
@@ -2576,7 +2646,8 @@ export class Reach extends EventEmitter<{
         throw new Error('Terminal access ended on the host.')
       }
       if (request.resume === undefined) {
-        this.recordActivity(pass, 'review' in request ? 'Opened remote Terminal for folder review' : 'Opened remote Terminal')
+        this.recordActivity(pass, 'setup' in request ? 'Opened the Hermes provider picker' :
+          'review' in request ? 'Opened remote Terminal for folder review' : 'Opened remote Terminal')
         this.emit('changed')
       }
       await respond({ frame })
@@ -3034,6 +3105,7 @@ export class Reach extends EventEmitter<{
   }
 
   private resetTaskPeer(device: string, reconnecting = false): void {
+    this.agentSetup.close(device)
     this.codexLogin.close(device)
     this.browserLogin.close(device)
     this.geni.close(device)
@@ -3055,6 +3127,7 @@ export class Reach extends EventEmitter<{
   }
 
   private resetTaskPeers(reconnecting = false): void {
+    this.agentSetup.close()
     this.codexLogin.close()
     this.browserLogin.close()
     this.geni.close()
@@ -3656,7 +3729,7 @@ export class Reach extends EventEmitter<{
         const waiter = this.asked.get(note.n)
         if (!waiter || waiter.pass.device !== pass.device) return
         this.takeActionReply(note.n)
-        if (note.ok) waiter.resolve({ codexCode: note.codexCode, codexAuthUrl: note.codexAuthUrl,
+        if (note.ok) waiter.resolve({ setupRunner: note.setupRunner, claudeAuthUrl: note.claudeAuthUrl, codexCode: note.codexCode, codexAuthUrl: note.codexAuthUrl,
           delivery: note.delivery, startedTask: note.startedTask, folders: note.folders,
           createdFolder: note.createdFolder, picture: note.picture, paths: note.paths, attachmentTransfer: note.attachmentTransfer,
           attachmentBinary: note.attachmentBinary, largeAttachmentChunks: note.largeAttachmentChunks })
@@ -4012,12 +4085,47 @@ export class Reach extends EventEmitter<{
       if (this.seen.has(`${pass.device}:${note.n}`)) return
       return answer(false, REQUEST_TIME_ERROR)
     }
+    if (act?.what === 'agent-setup') {
+      const actions = this.options.tasks?.agentSetup
+      const root = this.access.sharingFolder()
+      const unavailable = 'Agent setup is unavailable on this device.'
+      if (!root || !actions || !setupRequest(act) || pass.role !== 'computer')
+        return answer(false, unavailable)
+      const allowed = () => this.access.mayManageHost(pass.device) && this.access.mayUseTerminal(pass.device) &&
+        this.access.mayControl(pass.device) && this.access.sharingFolder() === root && this.startToken(pass.device, root) === act.token
+      try {
+        if (!allowed() || !await this.canDispatch(pass, note) || !allowed()) return answer(false, unavailable)
+        if (act.action !== 'submit' && act.action !== 'cancel') {
+          const offer = await this.startOffer(pass.device)
+          if (!offer?.setup || offer.token !== act.token || !allowed()) return answer(false, unavailable)
+          if (act.action === 'install' || act.action === 'add') {
+            const supported = act.action === 'install' ? offer.setup.install : offer.setup.profiles
+            if (!setupAgent(act.runner) || !supported.includes(act.runner)) return answer(false, unavailable)
+          } else if (act.action === 'rename') {
+            if (!offer.setup.rename || !offer.agents.some(a => a.runner === act.runner && a.profile)) return answer(false, unavailable)
+          } else if (!offer.setup.claude || !offer.agents.some(a => a.runner === act.runner && a.login?.state === 'signed-out')) {
+            return answer(false, unavailable)
+          }
+        }
+        const result = await this.agentSetup.request(pass.device, act, actions, allowed)
+        if (!allowed()) return answer(false, unavailable)
+        if (act.action === 'install' || act.action === 'add') this.recordActivity(pass,
+          (act.action === 'install' ? 'Installed ' : 'Added a profile for ') + (act.runner === 'codex' ? 'Codex' : 'Claude Code'))
+        if (act.action === 'rename') this.recordActivity(pass, 'Renamed an agent profile')
+        if (act.action === 'sign-in') this.recordActivity(pass, 'Requested Claude Code sign-in')
+        return answer(true, undefined, result)
+      } catch {
+        return answer(false, act.action === 'install' ? 'The agent could not be installed. Check network access and disk space on that device.'
+          : act.action === 'rename' ? 'Choose a different name for this account.'
+          : act.action === 'add' ? 'The device could not add an account. Check the profile list.' : unavailable)
+      }
+    }
     if (act?.what === 'codex-login' || act?.what === 'codex-login-callback') {
       const launch = this.options.tasks?.codexLogin
       const root = this.access.sharingFolder()
       const unavailable = 'Codex sign-in is unavailable on this host.'
       const identity = act.what === 'codex-login' ? act : { id: act.id, token: act.token, runner: act.runner, action: 'browser' }
-      if (!root || !launch || !codexLoginRequest(identity) || this.options.kind !== 'server' || pass.role !== 'computer')
+      if (!root || !launch || !codexLoginRequest(identity) || pass.role !== 'computer')
         return answer(false, unavailable)
       const allowed = () => this.access.mayManageHost(pass.device) && this.access.mayUseTerminal(pass.device) &&
         this.access.sharingFolder() === root && this.startToken(pass.device, root) === act.token

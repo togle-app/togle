@@ -10,7 +10,7 @@ type Props = { device: DeviceTasks; runner: string; taskBox?: boolean }
 /** Keep the challenge confined to the view which explicitly requested it. */
 export function CodexSignIn({ device, runner, taskBox }: Props) {
   const offer = device.start
-  if (!offer?.codexDeviceLogin || !device.online || device.role !== 'server') return null
+  if (!offer?.codexDeviceLogin || !device.online || device.role === 'phone') return null
   return <SignInPrompt key={[device.device, offer.token, runner].join(':')} device={device}
     token={offer.token} runner={runner} taskBox={taskBox} />
 }
@@ -26,11 +26,11 @@ function SignInPrompt({ device, runner, token, taskBox }: Props & { token: strin
   const target = device.device
   const result = device.start?.codexLoginResult
 
-  const stop = useCallback((cancel: boolean) => {
+  const stop = useCallback((cancel: boolean, dismiss = false) => {
     const request = active.current
     if (!request) return
     active.current = undefined
-    if (cancel) cancelling.current = api.reachCodexLogin(target, { ...request, action: 'cancel' }).then(() => undefined, () => undefined)
+    if (cancel) cancelling.current = api.reachCodexLogin(target, { ...request, action: 'cancel', ...(dismiss ? { dismiss: true } : {}) }).then(() => undefined, () => undefined)
   }, [target])
   const clear = useCallback((cancel: boolean, message = '') => {
     stop(cancel)
@@ -40,8 +40,10 @@ function SignInPrompt({ device, runner, token, taskBox }: Props & { token: strin
     setError(message)
   }, [stop])
 
-  useLayoutEffect(() => () => stop(true), [stop])
-  useEffect(() => taskBox ? api.onTaskBoxHidden(() => clear(true)) : undefined, [taskBox, clear])
+  // A fresh profile can arrive before the browser acknowledgement. Let the
+  // main process finish an already submitted approval when this view goes away.
+  useLayoutEffect(() => () => stop(true, true), [stop])
+  useEffect(() => taskBox ? api.onTaskBoxHidden(() => { stop(true, true); clear(false) }) : undefined, [taskBox, clear, stop])
   useEffect(() => {
     if (!waiting) return
     const timer = setTimeout(() => clear(true, 'Sign-in expired. Try again.'), CODEX_LOGIN_MS)
@@ -71,7 +73,7 @@ function SignInPrompt({ device, runner, token, taskBox }: Props & { token: strin
       setCode(value)
     } catch {
       if (active.current === request) clear(true, action === 'browser' ? 'Couldn’t open browser sign-in.'
-        : 'Couldn’t start sign-in. Make sure Codex is up to date on the server. ' + help)
+        : 'Couldn’t start sign-in. Make sure Codex is up to date on that device. ' + help)
     }
   }
 

@@ -139,7 +139,7 @@ const api: TogleApi = {
 
 
 
-  runnerStatus: folder => ipcRenderer.invoke('runners:status', folder),
+  runnerStatus: (folder, preflight) => ipcRenderer.invoke('runners:status', folder, preflight),
   runnerUsage: (runner, sessionId) => ipcRenderer.invoke('runners:usage', runner, sessionId),
   runnerLimits: runner => ipcRenderer.invoke('runners:limits', runner),
   onRunnerLimitsChanged: cb => subscribe('runners:limits-changed', cb),
@@ -163,9 +163,10 @@ const api: TogleApi = {
   runnerTasks: () => ipcRenderer.invoke('runners:list'),
   runnerDetail: key => ipcRenderer.invoke('runners:detail', key),
   startRunnerTask: request => ipcRenderer.invoke('runners:start', request),
+  setupHermes: () => ipcRenderer.invoke('runners:setup-hermes'),
   reviewClaudeFolder: request => ipcRenderer.invoke('runners:review-claude-folder', request),
   reviewedClaudeStart: key => ipcRenderer.invoke('runners:reviewed-claude-start', key),
-  closeFolderReview: key => ipcRenderer.invoke('runners:close-folder-review', key),
+  closeDraftTerminal: key => ipcRenderer.invoke('runners:close-draft-terminal', key),
   openRunnerTask: key => ipcRenderer.invoke('runners:open', key),
   takeOverRunnerTask: key => ipcRenderer.invoke('runners:take-over', key),
   sendToRunnerTask: (key, text) => ipcRenderer.invoke('runners:send', key, text),
@@ -200,6 +201,9 @@ const api: TogleApi = {
   reachRemoteTasks: () => ipcRenderer.invoke('reach:remote-tasks'),
   reachDeviceNotifications: (device, on) => ipcRenderer.invoke('reach:device-notifications', device, on),
   reachCodexLogin: (device, request) => ipcRenderer.invoke('reach:codex-login', device, request),
+  reachAgentSetup: (device, request) => ipcRenderer.invoke('reach:agent-setup', device, request),
+  renameAgentProfile: (runner, name) => ipcRenderer.invoke('runners:rename-profile', runner, name),
+  installAgent: agent => ipcRenderer.invoke('runners:install', agent),
   reachChangeGroup: (device, change) => ipcRenderer.invoke('reach:change-group', device, change),
   reachSession: (device, task, older, since) => ipcRenderer.invoke('reach:session', device, task, older, since),
   reachFollowChat: (token, device, task, recent) => ipcRenderer.invoke('reach:follow-chat', token, device, task, recent),

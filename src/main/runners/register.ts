@@ -1,6 +1,9 @@
 // What the window can ask of the agents' tasks: each a message from the window to the hub, and one back when
 // something changed (the window then asks again for what it shows).
 import path from 'node:path'
+import { setupAgent } from '@shared/agent-setup'
+import type { AgentPrograms } from './agent-programs'
+import { installAgent } from './agent-setup'
 import { splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
 import { readAttachmentPicture } from '../reach/attachments'
@@ -42,6 +45,7 @@ export function addedBackend(agent: AddedAgent, version: string, told?: (chunk: 
 }
 
 export interface RunnerDeps {
+  programs?: AgentPrograms
   profiles?: RunnerProfiles
   loginProfile?: (profile: AgentProfile, complete: () => void) => Promise<void>
   /** Enable Codex's input tool for threads in the private phone smoke test. */
@@ -49,7 +53,7 @@ export interface RunnerDeps {
   /** `ipcMain.handle`, without the event the window's message came with. */
   handle(channel: string, listener: (...args: unknown[]) => unknown): void
   send(channel: string, payload: unknown): void
-  folderReviewOutput?(chunk: TerminalChunk): void
+  draftTerminalOutput?(chunk: TerminalChunk): void
   titles: TitleStore
   /** Which tasks Togle started, for the agents that cannot list their own. */
   records?: RecordStore
@@ -103,11 +107,12 @@ function word(value: unknown, what: string): string {
 export function registerRunners(deps: RunnerDeps): RunnerHub {
   // What a terminal of Togle's own prints goes to the window as it comes.
   const told = (chunk: TerminalChunk): void => deps.send('runners:terminal-data', chunk)
+  const accountChanged = (runner: string) => () => { void hub.readAccount(runner, true).catch(() => undefined) }
   const profileBackend = (p: AgentProfile): Backend => {
     const options = { env: profileEnv(p), told: profileOutput(p.id, told),
       keep: deps.keepIn && path.join(deps.keepIn, 'profiles', p.id, 'state') }
     return profiled(p.agent === 'claude' ? new ClaudeBackend(options) :
-      new CodexBackend({ ...options, isolated: true, version: deps.version }), p)
+      new CodexBackend({ ...options, isolated: true, version: deps.version, accountChanged: accountChanged(p.id) }), p)
   }
   const claude = () => {
     const backend = new ClaudeBackend({ told, ...(deps.keep ? { keep: deps.keep } : {}) })
@@ -116,7 +121,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   // The agents Togle finds by itself, one by its id: what is started again when one is added back.
   const known = (runner: string): Backend | undefined =>
     runner === 'codex'
-      ? new CodexBackend({ version: deps.version, told, pilotInputTool: deps.pilotInputTool, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'codex') } : {}) })
+      ? new CodexBackend({ version: deps.version, told, accountChanged: accountChanged('codex'), pilotInputTool: deps.pilotInputTool, ...(deps.keepIn ? { keep: path.join(deps.keepIn, 'codex') } : {}) })
       : runner === 'claude'
         ? claude()
         : runner === 'hermes'
@@ -166,6 +171,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   void hub.restore()
   const { handle } = deps
   // What Togle works with, and the agents it finds that were taken off its lists, so that Settings can add them back.
+  const signingIn = new Set<string>()
   const statusOf = async (folder?: string): Promise<RunnerStatus[]> => {
     const added = deps.added?.() ?? []
     // An added agent says its command, so that its Edit form can show it.
@@ -185,7 +191,26 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
       ...hidden().filter((runner) => runner in KNOWN_AGENTS && !hub.has(runner)).map((runner): RunnerStatus => ({ runner, name: KNOWN_AGENTS[runner], installed: false, removed: true }))
     ]
   }
-  handle('runners:status', folder => statusOf(typeof folder === 'string' ? folder : undefined))
+  handle('runners:status', async (folder, preflight) => {
+    const rows = await statusOf(typeof folder === 'string' ? folder : undefined)
+    if (preflight !== true) return rows
+    return Promise.all(rows.map(async row => {
+      if (row.installed && setupAgent(profileAgent(row.runner))) {
+        const login = await hub.readAccount(row.runner)
+        return { ...row, login, ...(signingIn.has(row.runner) ? { signingIn: true as const } : {}) }
+      }
+      return row
+    }))
+  })
+  handle('runners:rename-profile', async (runner, name) => {
+    if (!deps.profiles || typeof runner !== 'string' || !isProfile(runner) || typeof name !== 'string') throw new Error('Choose an agent profile.')
+    await deps.profiles.rename(runner, name)
+    await hub.rescanAgents()
+  })
+  handle('runners:install', async agent => {
+    if (!deps.programs || !setupAgent(agent)) throw new Error('Choose an available agent.')
+    await installAgent(hub, deps.programs, agent)
+  })
   handle('runners:limits', runner => hub.limits(word(runner, 'The agent')))
   handle('runners:usage', (runner, sessionId) => {
     if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 512)) throw new Error('Invalid session ID.')
@@ -260,9 +285,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:end-commands', (key) => hub.endCommands(word(key, 'The task')))
   handle('runners:close', (key) => hub.close(word(key, 'The task')))
   handle('runners:pick-folder', () => deps.pickFolder())
-  handle('runners:review-claude-folder', request => hub.reviewClaudeFolder(startRequest(request), deps.folderReviewOutput))
+  handle('runners:setup-hermes', () => hub.openHermesSetup(deps.draftTerminalOutput ?? (() => {})))
+  handle('runners:review-claude-folder', request => hub.reviewClaudeFolder(startRequest(request), deps.draftTerminalOutput))
   handle('runners:reviewed-claude-start', key => hub.reviewedClaudeStart(word(key, 'The review')))
-  handle('runners:close-folder-review', key => hub.closeFolderReview(word(key, 'The review')))
+  handle('runners:close-draft-terminal', key => hub.closeDraftTerminal(word(key, 'The review')))
   // A task in a terminal of Togle's own: what it printed, the keys the person types, its size, and its words typed in.
   handle('runners:terminal-read', (key) => hub.terminalRead(word(key, 'The task')))
   handle('runners:terminal-write', (key, data) => {
@@ -300,17 +326,29 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     // An agent-provided sign-in method is always just a string.
     if (method && typeof method === 'object' && 'profile' in method) {
       const { profiles, loginProfile } = deps
-      if (!profiles || !loginProfile) throw new Error('Account settings are unavailable on this computer.')
-      const profile = method.profile === 'add' && (runner === 'claude' || runner === 'codex')
+      if (!loginProfile || (!profiles && method.profile !== 'default')) throw new Error('Account settings are unavailable on this computer.')
+      const profile = method.profile === 'default' && setupAgent(runner) && (await hub.readAccount(runner, true)).state === 'signed-out'
+        ? { id: runner, agent: runner, name: '', directory: '' }
+        : method.profile === 'add' && profiles && (runner === 'claude' || runner === 'codex')
         ? await profiles.add(runner, nextAccountName(profiles.list, runner))
-        : method.profile === 'resume' && profiles.list.find(p => p.id === runner)
+        : method.profile === 'resume' && profiles?.list.find(p => p.id === runner)
       if (!profile) throw new Error('Choose a Claude Code or Codex account.')
-      await loginProfile(profile, () => {
-        void hub.readAccount(profile.id, true).catch(() => {}).finally(() => {
-          deps.send('runners:changed', null)
-          deps.changed?.()
+      if (signingIn.has(profile.id)) return profile.id
+      if (method.profile === 'resume' && (await hub.readAccount(profile.id, true)).state !== 'signed-out')
+        throw new Error('Check the selected profile before signing in again.')
+      signingIn.add(profile.id)
+      try {
+        await loginProfile(profile, () => {
+          void hub.readAccount(profile.id, true).catch(() => {}).finally(() => {
+            signingIn.delete(profile.id)
+            deps.send('runners:changed', null)
+            deps.changed?.()
+          })
         })
-      })
+      } catch (error) {
+        signingIn.delete(profile.id)
+        throw error
+      }
       return profile.id
     }
     if (typeof method !== 'string' || !method) throw new Error('Pick a way to sign in.')

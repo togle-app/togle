@@ -23,6 +23,10 @@ module.exports = function install(fixture) {
   let confirmQueuedReply = () => {}
   let setRemoteTask = () => {}
   let finishCodexLogin = () => {}
+  const localSetup = fixture.localSignedOut ? [
+    { runner:'claude', name:'Claude Code', installed:true, login:{state:'signed-out'} }
+  ] : []
+  let finishLocalSignIn = () => {}
   let releaseRemoteReply = () => {}
   let releaseEarlierHistory = () => {}
   let holdTerminalResponse = () => {}
@@ -424,7 +428,19 @@ module.exports = function install(fixture) {
   const removedKnown = new Set()
   // (`fixture.agentsFound`: a scenario that has none by default, given them: a call with an agent to start for it.)
   const knownAgents = () => (['tasks', 'geni', 'confirm-names'].includes(fixture.scenario) || fixture.agentsFound ? [{ runner: 'claude', name: 'Claude Code', installed: true, version: '2.1.322' }, { runner: 'codex', name: 'Codex', installed: true, version: '0.166.0' }, { runner: 'hermes', name: 'Hermes', installed: !!fixture.hermesMeters }] : []).map(agent => removedKnown.has(agent.runner) ? { runner: agent.runner, name: agent.name, installed: false, removed: true } : agent)
-  api.runnerStatus = async folder => [...knownAgents(), ...clone(addedAgents)].map(agent =>
+  api.renameAgentProfile = async (runner, name) => {
+    record('renameAgentProfile', [runner, name])
+    const selected = addedAgents.find(row => row.runner === runner && row.profile)
+    if (!selected) throw new Error('Wrong profile')
+    selected.name = selected.name.split(' · ')[0] + ' · ' + name
+    selected.profile = name
+  }
+  api.installAgent = async runner => {
+    record('installAgent', [runner])
+    if (!fixture.emptyLocal) throw new Error('Unexpected install')
+    localSetup.push({ runner, name: runner === 'claude' ? 'Claude Code' : 'Codex', installed: true, login: { state: 'signed-out' } })
+  }
+  api.runnerStatus = async folder => [...(fixture.emptyLocal ? clone(localSetup) : knownAgents()), ...clone(addedAgents)].map(agent =>
     folder && fixture.preferred?.[folder.split(/[\\/]/).at(-1)] === agent.runner ? {...agent, preferred:true} : agent)
   api.attachmentPath = file => webUtils.getPathForFile(file)
   api.showChatFile = async href => { record('showChatFile', [href]); return !href.endsWith('/missing.log') }
@@ -574,6 +590,72 @@ module.exports = function install(fixture) {
       pending: [], updatedAt: Date.now(), handoff: { kind: 'saved', token: 'r'.repeat(43), reviewClaudeFolder: true }
     })
     const reachChanged = () => emit('onReachChanged')
+    if (fixture.agentSetup) {
+      const host = remote[0]
+      const ready = { runner: 'codex-p-' + 'f'.repeat(20), name: 'Codex · Work', profile: 'Work', login: { state:'verified', tag:'b'.repeat(32) } }
+      const original = { runner: 'codex', name: 'Codex', login: { state:'signed-out' } }
+      const claude = { runner: 'claude', name: 'Claude Code', login: { state:'signed-out' } }
+      host.start = { token: 'j'.repeat(43), folder: 'workspace', agents: [], setup: { install: ['claude','codex'], profiles: [] } }
+      if (fixture.agentSetup === 'hermes') {
+        host.start.agents = [{ runner: 'hermes', name: 'Hermes' }]
+        host.start.setup.hermes = true
+      }
+      if (fixture.agentSetup === 'profiles') {
+        host.start.agents = [original, ready]
+        host.start.codexDeviceLogin = host.start.codexBrowserLogin = true
+        host.start.setup = { install: ['claude'], profiles: ['codex'], rename: true }
+      }
+      if (fixture.agentSetup === 'claude-session') {
+        host.start.agents = [claude]
+        host.start.setup = { install:['codex'], profiles:['claude'], claude:true }
+        Object.assign(host.tasks[0], {key:'claude:apply', agent:'Claude Code', state:'idle', pending:[], line:'', accountChanged:true, canSend:false, remoteTerminal:true })
+      }
+      api.reachCodexLogin = async (device, request) => {
+        record('reachCodexLogin', [device, request])
+        if (request.action !== 'browser') return
+        finishCodexLogin = state => {
+          host.start.codexLoginResult = { id:request.id, runner:request.runner, state }
+          if (state === 'connected') host.start.agents.find(a => a.runner === request.runner).login = { state:'verified', tag:'e'.repeat(32) }
+          reachChanged()
+        }
+      }
+      api.reachAgentSetup = async (device, request) => {
+        const {code,...safe} = request
+        record('reachAgentSetup', [device, safe])
+        if (device !== 'srv' || request.token !== host.start.token) throw new Error('Wrong device or grant')
+        const {runner,action,id} = request
+        if (action === 'install') {
+          if (fixture.agentSetup === 'retry' && !host.retry) { host.retry = true; throw new Error('Installation didn’t finish.') }
+          host.start.agents.push(runner === 'claude' ? claude : original)
+          host.start.setup.profiles.push(runner)
+          host.start.setup.install = host.start.setup.install.filter(item=>item!==runner)
+          if (runner === 'claude') host.start.setup.claude = true
+          else host.start.codexDeviceLogin = host.start.codexBrowserLogin = true
+          reachChanged()
+          return runner
+        }
+        if (action === 'add') {
+          const other = runner + '-p-' + 'd'.repeat(20)
+          host.start.agents.push({runner:other,name:'Codex · Account 3',profile:'Account 3',login:{state:'signed-out'}})
+          reachChanged()
+          return other
+        }
+        if (action === 'rename') {
+          const target = host.start.agents.find(item => item.runner === runner && item.profile)
+          if (!target) throw new Error('Wrong profile')
+          Object.assign(target, { name: 'Codex · ' + request.name, profile: request.name })
+          reachChanged()
+          return
+        }
+        if (action === 'submit') {
+          if (code !== 'temporary-code') throw new Error('Invalid code')
+          claude.login = { state:'observed', tag:'a'.repeat(32) }
+          host.start.setup.result = { runner, id, state:'connected' }
+          if (fixture.agentSetup === 'claude-session') Object.assign(host.tasks[0], {accountChanged:undefined,canSend:true})
+          reachChanged()
+        }
+      }
+    }
     if (fixture.remoteCodexLogin) {
       const host = remote[0]
       const task = host.tasks[0]
@@ -583,10 +665,13 @@ module.exports = function install(fixture) {
       Object.assign(task, { state: 'failed', pending: [], line: 'Codex is signed out.', remoteTerminal: true })
       if (fixture.remoteCodexLogin !== 'legacy') {
         host.start.codexDeviceLogin = true
-        if (['browser', 'blocked', 'history', 'history-unavailable'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
+        if (['browser', 'blocked', 'history', 'history-unavailable', 'logged-out'].includes(fixture.remoteCodexLogin)) host.start.codexBrowserLogin = true
         task.signedOut = true
       }
       const history = String(fixture.remoteCodexLogin).startsWith('history')
+      if (fixture.remoteCodexLogin === 'logged-out') Object.assign(task, {
+        state: 'idle', mine: true, line: '', signedOut: undefined, accountChanged: true, canSend: false, origin: 'a'.repeat(32)
+      })
       if (history) Object.assign(task, { mine: false, canRead: true, remoteTerminal: undefined, line: '', signedOut: undefined })
       let browserBlocked = fixture.remoteCodexLogin === 'blocked'
       api.reachCodexLogin = async (device, request) => {
@@ -602,7 +687,7 @@ module.exports = function install(fixture) {
             agent.login = { state: 'observed', tag: 'a'.repeat(32) }
             if (history) task.handoff = { kind: 'saved', token: 'c'.repeat(43), needsTerminal: true }
             else if (fixture.remoteCodexLogin === 'switch') Object.assign(task, { accountChanged: true, origin: 'd'.repeat(32) })
-            else Object.assign(task, { state: 'idle', signedOut: undefined, line: '', canSend: true, origin: agent.login.tag })
+            else Object.assign(task, { state: 'idle', signedOut: undefined, accountChanged: undefined, line: '', canSend: true, origin: agent.login.tag })
           }
           reachChanged()
         }
@@ -744,6 +829,7 @@ module.exports = function install(fixture) {
       }
       if (request.op === 'open') {
         if (request.resume) terminalLease = 'r'.repeat(22)
+        if (request.setup === 'hermes') output = 'Choose a model provider'
         if ((fixture.remoteFolderSetup || fixture.savedFolderReview) && request.review) output = 'Trust this folder? Press y to approve.'
         const from = request.cursor?.stream === terminalStream ? request.cursor.from : undefined
         return { lease: terminalLease, stream: terminalStream, read: true, pipelined: true, ...(fixture.liveTerminal ? { streaming: true } : {}),
@@ -1007,6 +1093,16 @@ module.exports = function install(fixture) {
   api.agentSignInChoices = async runner => (signIn && signIn.runner === runner ? clone(signIn.choices) : [])
   api.signInAgent = async (runner, method) => {
     record('signInAgent', [runner, method])
+    if (method?.profile === 'default' && fixture.emptyLocal) {
+      const agent = localSetup.find(a => a.runner === runner)
+      agent.signingIn = true
+      finishLocalSignIn = () => {
+        agent.login = { state:'observed', tag:'f'.repeat(32) }
+        delete agent.signingIn
+        runnerChanged()
+      }
+      return runner
+    }
     if (method?.profile === 'add') {
       const id = runner + '-p-' + 'a'.repeat(20)
       const name = knownAgents().find(agent => agent.runner === runner).name
@@ -1176,6 +1272,13 @@ module.exports = function install(fixture) {
     }
   }
   api.terminalResize = async (key, cols, rows) => { record('terminalResize', [key, cols, rows]) }
+  api.setupHermes = async () => {
+    record('setupHermes', [])
+    const text = 'Choose a model provider'
+    const key = 'hermes:setup-123'
+    terminals.set(key, { text, end: text.length })
+    return key
+  }
   api.reviewClaudeFolder = async request => {
     record('reviewClaudeFolder', [request])
     reviewStart = { ...Promise.withResolvers(), request }
@@ -1184,8 +1287,8 @@ module.exports = function install(fixture) {
     return folderReviewKey
   }
   api.reviewedClaudeStart = async () => reviewStart.promise
-  api.closeFolderReview = async key => {
-    record('closeFolderReview', [key])
+  api.closeDraftTerminal = async key => {
+    record('closeDraftTerminal', [key])
     terminals.delete(key)
     reviewStart?.reject(new Error('Closed folder review'))
     reviewStart = undefined
@@ -1307,6 +1410,7 @@ module.exports = function install(fixture) {
     confirmQueuedReply: delivery => confirmQueuedReply(delivery),
     setRemoteTask: (key, change) => setRemoteTask(key, change),
     finishCodexLogin: state => finishCodexLogin(state),
+    finishLocalSignIn: () => finishLocalSignIn(),
     pushRemoteChat: (token, report) => emit('onReachChatUpdate', { token, event: { report } }),
     releaseRemoteReply: (error, delivery) => releaseRemoteReply(error, delivery),
     releaseEarlierHistory: () => releaseEarlierHistory(),

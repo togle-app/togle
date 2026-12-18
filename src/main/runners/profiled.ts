@@ -46,8 +46,9 @@ export function profiled(backend: Backend, profile: AgentProfile): Backend {
     return result
   }
   return {
-    runner: id, name: profile.name ? KNOWN_AGENTS[agent] + ' · ' + profile.name : backend.name,
-    profile: profile.name || undefined,
+    runner: id,
+    get name() { return profile.name ? KNOWN_AGENTS[agent] + ' · ' + profile.name : backend.name },
+    get profile() { return profile.name || undefined },
     profileCommand: profile.name ? line => profileCommand(profile, line) : undefined,
     screens: backend.screens,
     detect: () => run(() => backend.detect()),
@@ -72,6 +73,7 @@ export function profiled(backend: Backend, profile: AgentProfile): Backend {
     usage: backend.usage && (key => run(() => backend.usage!(key))),
     account: backend.account && (folder => run(() => backend.account!(folder))),
     codexLogin: backend.codexLogin && ((signal, method) => run(() => backend.codexLogin!(signal, method))),
+    claudeLogin: backend.claudeLogin && (signal => run(() => backend.claudeLogin!(signal))),
     history: backend.history && ((key, all, before) => run(() => backend.history!(key, all, before))),
     step: backend.step && ((key, more) => run(() => backend.step!(key, more))),
     modelOf: backend.modelOf && (key => run(() => backend.modelOf!(key))),

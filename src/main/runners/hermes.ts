@@ -735,6 +735,20 @@ export class HermesBackend implements Backend {
     return this.resolved
   }
 
+  /** Show Hermes's model picker before starting a session. Never pass task
+   * text, run a shell, or send its output to the normal task stream. */
+  async setupHermes(output: (chunk: TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle> {
+    const [pty, context] = await Promise.all([loadPty(), this.context()])
+    if (!pty || this.closed) throw new Error('The Hermes provider picker is unavailable.')
+    const [program, ...prefix] = context.command
+    const args = [...prefix, 'model', '--no-browser']
+    const home = os.homedir()
+    checkAccess?.()
+    const terminal = openTerminal(pty, program, args, home, screenEnv(context.env))
+    return new TerminalTask(this.runner, 'setup-' + randomBytes(12).toString('hex'), 'Choose a provider', home,
+      'Hermes', terminal, undefined, output, () => {})
+  }
+
   async detect(): Promise<Detected> {
     const command = this.options.command?.length ? this.options.command : [await findHermes(this.options.wrapCommand)].filter((found): found is string => !!found)
     if (!command.length) return { installed: false }

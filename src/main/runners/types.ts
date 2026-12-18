@@ -153,6 +153,7 @@ export interface Backend {
   /** Official account status for this specific installation, when available. */
   account?(folder?: string): Promise<import('@shared/agent-account').AgentLogin>
   codexLogin?(signal: AbortSignal, method: 'browser' | 'device'): Promise<import('./codex-login').CodexChallenge>
+  claudeLogin?(signal: AbortSignal): Promise<import('./claude-login').ClaudeChallenge>
   usage?(sessionId?: string): Promise<import('@shared/runner-usage').RunnerUsage>
   limits?(): Promise<import('@shared/runner-usage').UsageWindow[]>
   readonly runner: RunnerKind
@@ -167,6 +168,7 @@ export interface Backend {
   list(): Promise<TaskInfo[]>
   start(options: StartOptions): Promise<TaskHandle>
   /** Opens the agent's own folder trust prompt for a start that needs approval. */
+  setupHermes?(output: (chunk: import('./terminal').TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle>
   reviewFolder?(folder: string, output?: (chunk: import('./terminal').TerminalChunk) => void, checkAccess?: () => void): Promise<TaskHandle>
   /** Picks up a task that was started earlier, here or in the agent's own app. */
   resume(id: string, options?: ResumeOptions): Promise<TaskHandle>

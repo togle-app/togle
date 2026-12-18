@@ -6,6 +6,7 @@ import { isProfile, profileAgent, changedLogin } from '@shared/agent-account'
 import { promises as fs } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { GENI_YOLO_MS } from '@shared/geni'
 import { chatReply } from '@shared/chat'
 import type { AgentSetupIssue } from '@shared/runner'
@@ -165,7 +166,7 @@ const order = (a: TaskView, b: TaskView): number => rank(a) - rank(b) || b.updat
 
 export class RunnerHub {
   private readonly signins: RunnerSignins
-  private folderReview?: { task?: TaskHandle; started?: Promise<TaskView> }
+  private draftTerminal?: { task?: TaskHandle; started?: Promise<TaskView> }
   private readonly usageReadings = new WeakMap<Backend, Map<string | undefined, Reading<RunnerUsage>>>()
   private readonly limitReadings = new WeakMap<Backend, UsageWindow[]>()
   private readonly measuredLimits = new WeakMap<Backend, number>()
@@ -207,15 +208,15 @@ export class RunnerHub {
           this.endLease(owned.key)
           continue
         }
-        // Codex can also finish sign-in in its own terminal. Only release an
+        // An agent can also finish sign-in in its own terminal. Only release an
         // idle failed turn after observing the original account or a first
         // sign-in on that profile. Never replay the message.
-        if (!backend.codexLogin || !login?.tag || this.disposed || !this.options.backends.includes(backend) ||
+        if ((!backend.codexLogin && !backend.claudeLogin) || !login?.tag || this.disposed || !this.options.backends.includes(backend) ||
             (prior?.state !== 'signed-out' && !this.signins.origin(owned.key)) ||
             owned.handle.state !== 'idle' || owned.crash || !owned.fault || !isSignedOut(owned.fault)) continue
         this.signins.bind(owned.key, login)
         owned.fault = owned.problem = undefined
-        this.log(owned, 'note', 'Signed in to Codex. Review your last message before sending it again.')
+        this.log(owned, 'note', `Signed in to ${this.nameOf(backend.runner)}. Review your last message before sending it again.`)
       }
       this.fresh()
     }, options.accounts)
@@ -252,6 +253,45 @@ export class RunnerHub {
     return this.signins.read(this.backend(runner), fresh)
   }
 
+  // A provider may acknowledge approval just before its account becomes
+  // visible. Keep the confirmation tied to the same registered backend.
+  private async confirmLogin(backend: Backend, signal: AbortSignal): Promise<boolean> {
+    const active = () => !signal.aborted && !this.disposed && this.options.backends.includes(backend)
+    for (const wait of [0, 250, 750, 1500]) {
+      if (wait) await delay(wait, undefined, { signal }).catch(() => undefined)
+      if (!active()) return false
+      if ((await this.signins.read(backend, true)).tag) return active()
+    }
+    return false
+  }
+
+  async claudeLogin(runner: string, signal: AbortSignal) {
+    const backend = this.backend(runner)
+    const active = () => !signal.aborted && !this.disposed && this.options.backends.includes(backend)
+    if (!active() || profileAgent(runner) !== 'claude' || !backend.claudeLogin || !backend.account)
+      throw new Error('Claude Code sign-in is unavailable for this profile.')
+    this.loginsInFlight++
+    try {
+      const login = await backend.claudeLogin(signal)
+      return {
+        ...login,
+        completed: login.completed.then(ok => ok && this.confirmLogin(backend, signal))
+          .finally(() => { this.loginsInFlight-- })
+      }
+    } catch {
+      this.loginsInFlight--
+      if (active()) await this.signins.read(backend, true)
+      throw new Error('Could not open Claude Code sign-in.')
+    }
+  }
+
+  async rescanAgents(): Promise<RunnerStatus[]> {
+    this.agentsChanged()
+    const rows = await this.status()
+    this.fresh()
+    return rows
+  }
+
   async codexLogin(runner: string, signal: AbortSignal, method: 'browser' | 'device' = 'device') {
     const backend = this.backend(runner)
     if (this.disposed || profileAgent(runner) !== 'codex' || !backend.codexLogin || !backend.account || signal.aborted)
@@ -264,13 +304,8 @@ export class RunnerHub {
     this.loginsInFlight++
     return {
       ...login,
-      completed: login.completed.then(async ok => {
-        if (!ok || signal.aborted || this.disposed || !this.options.backends.includes(backend)) return false
-        // Refresh the host's account binding before allowing another turn.
-        // A previously bound conversation must still match its original login.
-        const account = await this.signins.read(backend, true)
-        return !!account.tag && !signal.aborted && !this.disposed && this.options.backends.includes(backend)
-      }).finally(() => { this.loginsInFlight-- })
+      completed: login.completed.then(ok => ok && this.confirmLogin(backend, signal))
+        .finally(() => { this.loginsInFlight-- })
     }
   }
 
@@ -464,7 +499,7 @@ export class RunnerHub {
   }
 
   canRemoveProfile(id: string): boolean {
-    return !this.folderReview && ![...this.resuming.keys(), ...this.terminalLeases.keys()].some(key => key.startsWith(id + ':')) &&
+    return !this.draftTerminal && ![...this.resuming.keys(), ...this.terminalLeases.keys()].some(key => key.startsWith(id + ':')) &&
       [...this.owned.values()].every(({ handle, running, held }) => handle.runner !== id ||
         handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
@@ -555,39 +590,65 @@ export class RunnerHub {
     return view
   }
 
+  async openHermesSetup(output: Parameters<NonNullable<Backend['setupHermes']>>[0]): Promise<string> {
+    const backend = this.backend('hermes')
+    if (!backend.setupHermes || this.disposed || this.draftTerminal) throw new Error('Hermes setup is unavailable.')
+    const pending: NonNullable<RunnerHub['draftTerminal']> = {}
+    this.draftTerminal = pending
+    try {
+      const task = await backend.setupHermes(output)
+      if (!task.id || !task.terminal || this.disposed || this.draftTerminal !== pending) {
+        await task.close()
+        throw new Error('Hermes setup was closed.')
+      }
+      pending.task = task
+      return keyOf(task.runner, task.id)
+    } catch (error) {
+      if (this.draftTerminal === pending) this.draftTerminal = undefined
+      throw error
+    }
+  }
+
+  async remoteHermesSetup(checkAccess: () => void): Promise<HostedTerminal> {
+    const backend = this.backend('hermes')
+    if (!backend.setupHermes || this.disposed) throw new Error('Hermes setup is unavailable.')
+    const task = await backend.setupHermes(() => {}, checkAccess)
+    return this.hostSetupTerminal(task)
+  }
+
   async reviewClaudeFolder(request: StartRequest, output?: Parameters<NonNullable<Backend['reviewFolder']>>[1]): Promise<string> {
-    if (profileAgent(request.runner) !== 'claude' || !this.backend(request.runner).reviewFolder || this.disposed || this.folderReview) throw new Error('The folder review is unavailable.')
-    const pending: NonNullable<RunnerHub['folderReview']> = {}
+    if (profileAgent(request.runner) !== 'claude' || !this.backend(request.runner).reviewFolder || this.disposed || this.draftTerminal) throw new Error('The folder review is unavailable.')
+    const pending: NonNullable<RunnerHub['draftTerminal']> = {}
     let opened!: (key: string) => void
     let failed!: (error: unknown) => void
     const ready = new Promise<string>((resolve, reject) => { opened = resolve; failed = reject })
-    this.folderReview = pending
+    this.draftTerminal = pending
     pending.started = this.start(request, undefined, { output, opened: task => {
-      if (!task.id || this.disposed || this.folderReview !== pending) throw new Error('The folder review was closed.')
+      if (!task.id || this.disposed || this.draftTerminal !== pending) throw new Error('The folder review was closed.')
       pending.task = task
       opened(keyOf(task.runner, task.id))
     } })
     void pending.started.catch(error => {
       failed(error)
-      if (!pending.task && this.folderReview === pending) this.folderReview = undefined
+      if (!pending.task && this.draftTerminal === pending) this.draftTerminal = undefined
     })
     return ready
   }
 
   async reviewedClaudeStart(key: string): Promise<TaskView> {
-    const review = this.folderReview
+    const review = this.draftTerminal
     if (!review?.task?.id || keyOf(review.task.runner, review.task.id) !== key || !review.started) throw new Error('The folder review was closed.')
     try {
       return await review.started
     } finally {
-      if (this.folderReview === review) this.folderReview = undefined
+      if (this.draftTerminal === review) this.draftTerminal = undefined
     }
   }
 
-  async closeFolderReview(key?: string): Promise<void> {
-    const task = this.folderReview?.task
+  async closeDraftTerminal(key?: string): Promise<void> {
+    const task = this.draftTerminal?.task
     if (key && (!task?.id || keyOf(task.runner, task.id) !== key)) return
-    this.folderReview = undefined
+    this.draftTerminal = undefined
     await task?.close()
   }
 
@@ -596,11 +657,17 @@ export class RunnerHub {
     const backend = this.backend(runner)
     if (!backend.reviewFolder || this.disposed) throw new Error('The folder review is unavailable.')
     const task = await backend.reviewFolder(folder, undefined, checkAccess)
+    return this.hostSetupTerminal(task)
+  }
+
+  private async hostSetupTerminal(task: TaskHandle): Promise<HostedTerminal> {
     const terminal = task.terminal
     if (!terminal || this.disposed) {
       await task.close()
-      throw new Error('The folder review is unavailable.')
+      throw new Error('The setup terminal is unavailable.')
     }
+    let closed = false
+    this.loginsInFlight++
     return {
       active: () => !this.disposed && task.terminal === terminal && task.state !== 'stopped' && task.state !== 'failed',
       read: () => terminal.read(),
@@ -608,7 +675,11 @@ export class RunnerHub {
       ...(terminal.onOutput ? { onOutput: listener => terminal.onOutput!(listener) } : {}),
       write: data => terminal.write(data),
       resize: (cols, rows) => terminal.resize(cols, rows),
-      close: () => { void task.close().catch(() => undefined) }
+      close: () => {
+        if (closed) return
+        closed = true
+        void task.close().catch(() => undefined).finally(() => { this.loginsInFlight-- })
+      }
     }
   }
 
@@ -1164,7 +1235,10 @@ export class RunnerHub {
     try {
       const opened = !!handle.terminal
       if (!opened && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup))
-        await handle.screen?.show(undefined, size)
+        await handle.screen?.show(() => {
+          if (this.disposed || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned)
+            throw new Error('This terminal is unavailable.')
+        }, size)
       const terminal = handle.terminal
       if (!terminal || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned || handle.folder !== folder)
         throw new Error('This agent has no open terminal.')
@@ -1240,7 +1314,7 @@ export class RunnerHub {
   }
 
   private terminalOf(key: string): NonNullable<TaskHandle['terminal']> {
-    const review = this.folderReview?.task
+    const review = this.draftTerminal?.task
     if (review?.id && review.terminal && keyOf(review.runner, review.id) === key) return review.terminal
     const side = this.mine(key).handle.terminal
     if (!side) throw new Error('That task does not run in a terminal.')
@@ -1383,7 +1457,7 @@ export class RunnerHub {
 
   /** Restart only when there is no running work, remote keyboard or reply held in memory. */
   idleForRestart(): boolean {
-    if (this.disposed || this.loginsInFlight || this.folderReview || this.resuming.size || this.terminalLeases.size) return false
+    if (this.disposed || this.loginsInFlight || this.draftTerminal || this.resuming.size || this.terminalLeases.size) return false
     return [...this.owned.values()].every(({ handle, running, held }) =>
       handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
@@ -1416,7 +1490,7 @@ export class RunnerHub {
 
   private async shutDown(): Promise<void> {
     this.disposed = true
-    await this.closeFolderReview().catch(() => undefined)
+    await this.closeDraftTerminal().catch(() => undefined)
     clearInterval(this.limitTimer)
     for (const key of this.leases.keys()) this.forgetLease(key)
     if (this.timer) clearTimeout(this.timer)

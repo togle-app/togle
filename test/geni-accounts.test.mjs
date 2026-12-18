@@ -12,6 +12,47 @@ const claude = orgId => accountOf('claude', { loggedIn: true, authMethod: 'claud
   orgId, accountUuid: 'user-1', email: 'same@example.com' })
 const windows = left => [{ label: 'Weekly', usedPercent: 100 - left }]
 
+test('renaming a profile keeps its running backend and folder binding', async () => {
+  let disk
+  const profiles = new RunnerProfiles(folder, null, data => { disk = structuredClone(data) })
+  profiles.register(async () => {})
+  const added = await profiles.add('codex', 'Account 2')
+  const other = await profiles.add('codex', 'Personal')
+  const backend = profiled({ runner: 'codex' }, added)
+  const { directory, id } = added
+  profiles.setDefault(folder, 'codex', id)
+  await profiles.rename(id, 'Work')
+  assert.equal(backend.name, 'Codex · Work')
+  assert.equal(backend.profile, 'Work')
+  assert.equal(backend.runner, id)
+  assert.equal(added.directory, directory)
+  assert.equal(profiles.preferred(folder, 'codex'), id)
+  await assert.rejects(profiles.rename(id, 'personal'), /taken/)
+  await assert.rejects(profiles.rename(other.id, 'Bad\nlabel'))
+  await assert.rejects(profiles.rename('codex', 'Default'))
+  const restored = new RunnerProfiles(folder, disk, () => {})
+  assert.deepEqual(restored.list.map(p => p.name), ['Work', 'Personal'])
+})
+
+test('agent profiles roll back if the device grant changes or registration fails', async () => {
+  let disk
+  let allowed = true
+  const profiles = new RunnerProfiles(folder, null, async next => {
+    disk = structuredClone(next)
+    if (next.profiles.length === 2) allowed = false
+  })
+  let added = 0
+  profiles.register(async () => { added++ })
+  const first = await profiles.add('codex', 'Original')
+  await assert.rejects(profiles.add('codex', 'Second', undefined, () => allowed), /Access changed/)
+  assert.equal(added, 1)
+  assert.deepEqual(profiles.list, [first])
+  assert.deepEqual(disk.profiles, [first])
+  profiles.register(async () => { throw new Error('Could not open sandbox') })
+  await assert.rejects(profiles.add('claude', 'Second'), /sandbox/)
+  assert.deepEqual(new RunnerProfiles(folder, disk, () => {}).list, [first])
+})
+
 test('only approved non-secret status fields can establish an account, including the organization', () => {
   assert.notEqual(claude('work').tag, claude('personal').tag)
   assert.equal(claude('work').state, 'verified')

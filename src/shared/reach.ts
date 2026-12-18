@@ -165,6 +165,7 @@ export interface RemoteStartOffer {
   codexDeviceLogin?: true
   codexBrowserLogin?: true
   codexLoginResult?: import('./codex-login').CodexLoginResult
+  setup?: import('./agent-setup').AgentSetupOffer
   startReceipts?: true
 }
 

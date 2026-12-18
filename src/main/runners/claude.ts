@@ -1,4 +1,6 @@
 import { accountOf } from './account'
+import { claudeLogin } from './claude-login'
+import { managedProgram } from './agent-programs'
 // Claude Code on this computer. Togle runs each task as one of Claude Code's own background sessions (`claude --bg`) and
 // opens its screen when someone looks at it (`claude attach`, in a terminal of Togle's own): the person has the program
 // they know, with its keys, its commands and its questions, and the task goes on when the screen is closed and when Togle
@@ -145,7 +147,7 @@ export async function findClaude(wrapCommand?: WrapRunnerCommand): Promise<strin
   const words = [process.platform === 'win32' ? 'where' : 'which', 'claude']
   const [program, ...args] = wrapCommand?.(words) ?? words
   const found = (await exec(program, args, {})).out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  if (process.platform !== 'win32') return found[0] ?? null
+  if (process.platform !== 'win32') return found[0] ?? managedProgram('claude')
   const exe = found.find((file) => /\.exe$/i.test(file))
   if (exe) return exe
   // npm's claude.cmd shim: Node cannot start it without a shell, so the program it starts is used.
@@ -153,7 +155,7 @@ export async function findClaude(wrapCommand?: WrapRunnerCommand): Promise<strin
     const native = path.join(path.dirname(file), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
     if (await exists(native)) return native
   }
-  return null
+  return managedProgram('claude')
 }
 
 /** A task Togle ran and that goes on without it: what is needed to hear it and to open it again. */
@@ -274,6 +276,11 @@ export class ClaudeBackend implements Backend {
     })
     const row = rec(JSON.parse(result.out))
     return accountOf('claude', result.ok || row.loggedIn === false ? row : undefined)
+  }
+
+  async claudeLogin(signal: AbortSignal) {
+    if (signal.aborted || (await this.account()).state !== 'signed-out') throw new Error('Check the selected Claude Code account.')
+    return claudeLogin(await this.command(), claudeEnv(this.options.env ?? process.env), signal)
   }
 
   private async billing(cwd?: string): Promise<'subscription' | 'api' | 'signed-out' | 'unknown'> {

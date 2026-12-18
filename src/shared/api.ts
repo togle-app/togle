@@ -179,7 +179,7 @@ export interface TogleApi {
 
 
   /** The coding agents on this PC (Codex, Claude Code), and whether each is installed. */
-  runnerStatus(folder?: string): Promise<RunnerStatus[]>
+  runnerStatus(folder?: string, preflight?: boolean): Promise<RunnerStatus[]>
   runnerUsage(runner: string, sessionId?: string): Promise<import('./runner-usage').RunnerUsage>
   runnerLimits(runner: string): Promise<import('./runner-usage').UsageWindow[]>
   onRunnerLimitsChanged(cb: (event: { runner: string; windows: import('./runner-usage').UsageWindow[] }) => void): Unsubscribe
@@ -193,7 +193,7 @@ export interface TogleApi {
   /** The ways to sign in to an agent that would not start a task until the person does, as it offered them (none when it did not ask). */
   agentSignInChoices(runner: string): Promise<SignInChoice[]>
   /** Signs in to an agent one of those ways: the agent does it itself, in its own page, and this answers when the person is done there. */
-  signInAgent(runner: string, method: string | { profile: 'add' | 'resume' }): Promise<void | string>
+  signInAgent(runner: string, method: string | { profile: 'add' | 'resume' | 'default' }): Promise<void | string>
   /**
    * Changes the command of an agent that was added, and nothing else (its name and how it runs stay). Its tasks that run stop.
    * Answers with every agent as it is now.
@@ -232,9 +232,10 @@ export interface TogleApi {
   runnerDetail(key: string): Promise<TaskDetail>
   /** Starts a task. It asks before every command and edit. */
   startRunnerTask(request: StartRequest): Promise<TaskView>
+  setupHermes(): Promise<string>
   reviewClaudeFolder(request: StartRequest): Promise<string>
   reviewedClaudeStart(key: string): Promise<TaskView>
-  closeFolderReview(key: string): Promise<void>
+  closeDraftTerminal(key: string): Promise<void>
   /** Sends to this conversation and links the originating to-do after delivery is accepted. */
   giveToRunnerTask(key: string, text: string, item?: TodoRef): Promise<{ todoProblem?: string }>
   /** Continues a task that was started earlier, so it can be answered and replied to here. */
@@ -304,6 +305,9 @@ export interface TogleApi {
   reachRemoteTasks(): Promise<import('./reach').DeviceTasks[]>
   reachDeviceNotifications(device: string, on: boolean): Promise<void>
   reachCodexLogin(device: string, request: import('./codex-login').CodexLoginRequest): Promise<string | undefined>
+  reachAgentSetup(device: string, request: import('./agent-setup').AgentSetupRequest): Promise<string | undefined>
+  renameAgentProfile(runner: string, name: string): Promise<void>
+  installAgent(agent: import('./agent-account').ProfileAgent): Promise<void>
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
   /** Recent conversation shared by an opted-in computer. */
   reachSession(device: string, task: string, older?: import('./phone-report').HistoryCursor,

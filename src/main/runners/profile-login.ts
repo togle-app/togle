@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import type { AgentProfile } from '@shared/agent-account'
+import { isProfile, type AgentProfile } from '@shared/agent-account'
 import { findClaude } from './claude'
 import { findCodex } from './codex'
 import { profileEnv } from './profiled'
@@ -12,7 +12,7 @@ export async function loginToProfile(profile: AgentProfile, complete: () => void
   const file = await (claude ? findClaude() : findCodex())
   if (!file) throw new Error('Install the agent on this computer first.')
   const child = spawn(file, claude ? ['auth', 'login'] : ['login'], {
-    cwd: tmpdir(), env: profileEnv(profile), windowsHide: true, stdio: 'ignore', timeout: 180_000
+    cwd: tmpdir(), env: isProfile(profile.id) ? profileEnv(profile) : process.env, windowsHide: true, stdio: 'ignore', timeout: 180_000
   })
   await new Promise<void>((resolve, reject) => {
     child.once('error', () => reject(new Error('Could not open sign-in. Try again from the agent.')))

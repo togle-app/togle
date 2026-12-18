@@ -167,6 +167,7 @@ export interface TaskInfo {
 /** The agents Togle can work with, and whether each is on this computer. */
 export interface RunnerStatus {
   login?: AgentLogin
+  signingIn?: true
   profile?: string
   preferred?: boolean
   runner: RunnerKind
