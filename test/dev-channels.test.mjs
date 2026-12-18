@@ -92,7 +92,8 @@ test('desktop and CLI agree on the profile, with an independent Dev session and 
             import { APP_ID, TOAST_ACTIVATOR } from './app-id'
             import { defaultDataFolder } from './channel/paths'
             import { productName, commandName } from './release-channel'
-            console.log(JSON.stringify({ ...app.paths, id: APP_ID, productName, commandName, activator: TOAST_ACTIVATOR,
+            import { desktopProduct } from '../shared/product'
+            console.log(JSON.stringify({ ...app.paths, desktopProduct, id: APP_ID, productName, commandName, activator: TOAST_ACTIVATOR,
               folder: defaultDataFolder(process.env, process.env.APPDATA, 'win32'),
               homes: [process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR, process.env.HERMES_HOME],
               token: process.env.OPENAI_API_KEY }))`
@@ -106,6 +107,14 @@ test('desktop and CLI agree on the profile, with an independent Dev session and 
     assert.equal(info.id, id)
     assert.equal(info.productName, name)
     assert.equal(info.commandName, cli)
+    assert.match(info.desktopProduct.deviceUpdate, new RegExp(name))
+    assert.match(info.desktopProduct.serverUpdate, new RegExp(name))
+    assert.equal(info.desktopProduct.serverLink, {
+      dev: 'https://github.com/togle-app/togle/blob/build/docs/development.md#daily-controls',
+      beta: 'https://github.com/togle-app/togle/releases',
+      stable: 'https://github.com/togle-app/togle/releases/latest'
+    }[channel])
+    if (channel !== 'beta') assert.doesNotMatch(JSON.stringify(info.desktopProduct), /beta/i)
     assert.equal(path.normalize(info.userData), info.folder)
     ids.add(info.id)
     profiles.add(path.basename(info.folder).toLowerCase())

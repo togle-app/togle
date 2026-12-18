@@ -252,10 +252,8 @@ export interface DeviceTasks {
   at: number
 }
 
-export const LINUX_BETA_RELEASES = 'https://github.com/togle-app/togle/releases'
-
-export function deviceUpdateInstructions(role: DeviceKind): string {
-  return role === 'server' ? 'Install the latest Togle Beta on this server to reconnect.' : 'Update Togle on this device to reconnect.'
+export function deviceUpdateInstructions(role: DeviceKind, product: { serverUpdate: string; deviceUpdate: string }): string {
+  return role === 'server' ? product.serverUpdate : product.deviceUpdate
 }
 
 /** What another device may ask a computer to do with one of its tasks. */

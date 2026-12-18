@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { deviceUpdateInstructions, LINUX_BETA_RELEASES, type ReachDevice, type ReachState } from '@shared/reach'
+import { deviceUpdateInstructions, type ReachDevice, type ReachState } from '@shared/reach'
+import { desktopProduct } from '@shared/product'
 import { Field, FormOver, openedInView, Row, Section, useOneOpen } from './Rows'
 import { Choice } from './Choice'
 import { keepAnswer, keptAnswer } from './kept'
@@ -260,7 +261,7 @@ function Member({ reach, busy, run }: PartProps) {
                   onChange={on => void run(`control-${device.device}`, () => api.reachControlAccess(device.device, on))} />
               )}
               {device.role === 'server' && device.updateRequired &&
-                <button type="button" className="quiet-action" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
+                <button type="button" className="quiet-action" onClick={() => api.openExternal(desktopProduct.serverLink)}>{desktopProduct.serverLabel}</button>}
               {device.role === 'server' && device.notifications !== undefined &&
                 <DeviceNotifications device={device} busy={busy} run={run} inline />}
               {hasOptions ? (
@@ -425,7 +426,7 @@ function ReconnectDevices({ busy, run }: Pick<PartProps, 'busy' | 'run'>) {
 const encryptionNote = (device: ReachDevice): string => device.olderEncryption ? ' · Update Togle on it for stronger encryption' : ''
 
 function deviceNote(device: ReachDevice, terminal = false): string {
-  if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role)}`
+  if (device.updateRequired) return `Update required. ${deviceUpdateInstructions(device.role, desktopProduct)}`
   const access = device.remoteControl === false ? ' · View only'
     : terminal ? (device.chatReplies === false ? ' · Chat replies off · Terminal allowed' : ' · Terminal allowed')
     : device.remoteControl && device.chatReplies === false ? ' · Task controls only' : ''

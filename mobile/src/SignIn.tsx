@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
   Keyboard,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { DEV_GUIDE } from '../../src/shared/product';
 import { account } from './account';
 import { config } from './config.generated';
 import { Appear } from './motion';
@@ -75,8 +77,18 @@ export function SignIn() {
   }, []);
   const address = email.trim();
   const development = config.channel === 'dev';
+  const needsSetup = development && !account;
   const devMailbox = config.accountUrl === 'http://127.0.0.1:55431';
+  function heading() {
+    if (needsSetup) return 'Set up Togle Dev';
+    if (sent) return devMailbox ? 'Check your Dev mailbox' : 'Check your email';
+    return development ? 'Sign in to Togle Dev' : 'Sign in to your Togle account';
+  }
+
   function instructions() {
+    if (needsSetup) {
+      return 'To sign in, configure a local or team Dev account service on your computer, then rebuild this app.';
+    }
     if (sent) {
       if (devMailbox) return 'Find your code at http://127.0.0.1:55434 on your computer. After signing in, open Agents to pair this phone.';
       return busy === 'send'
@@ -190,9 +202,7 @@ export function SignIn() {
             style={styles.card}
           >
             <Text accessibilityRole="header" style={[s.h1, styles.heading]}>
-              {sent
-                ? devMailbox ? 'Check your Dev mailbox' : 'Check your email'
-                : development ? 'Sign in to Togle Dev' : 'Sign in to your Togle account'}
+              {heading()}
             </Text>
             <Text style={s.secondary}>{instructions()}</Text>
             {account ? (
@@ -277,6 +287,19 @@ export function SignIn() {
                   </View>
                 )}
               </View>
+            ) : needsSetup ? (
+              <>
+                <Button
+                  title="Open setup guide"
+                  primary
+                  onPress={() =>
+                    Linking.openURL(DEV_GUIDE + '#first-run').catch(() =>
+                      setError('Open docs/development.md in your Togle checkout.'),
+                    )
+                  }
+                />
+                <ErrorMessage message={error} />
+              </>
             ) : (
               <Text style={s.secondary}>
                 Togle account sign-in is unavailable in this build.

@@ -21,9 +21,11 @@ npm --prefix mobile ci
 
 Choose the service setup available to you.
 
-- **Local team checkout.** With the internal relay repository available as a sibling named `togle-private`, run `npm --prefix ../togle-private/courier/cloudflare ci` once. The first `dev:all` starts the local database, account service, test mailbox and relay. Docker downloads the images once.
+- **Local team checkout.** Check out `build` in the internal relay repository alongside this checkout, in a folder named `togle-private`. Run `npm --prefix ../togle-private/courier/cloudflare ci` once. The first `dev:all` starts the local database, account service, test mailbox and relay. Docker downloads the images once.
 - **Hosted Dev.** For a team endpoint, put `TOGLE_DEV_ACCOUNT_URL`, `TOGLE_DEV_ACCOUNT_KEY` and `TOGLE_DEV_RELAY` in the ignored root `.env.dev`. Use the Dev account project's HTTPS origin, its public client key, and the team's dedicated `wss://…togle.app/v1` endpoint. The apps embed these values. Never use a service role, database password or signing key. This option skips Docker.
-- **Local UI only.** A public checkout can run the desktop and phone UI without an account service. Pairing needs Dev services.
+- **Local UI only.** A public checkout can run the desktop without an account service. Phone sign-in and pairing need Dev services.
+
+If the phone shows **Set up Togle Dev**, that build has no account service configured. Choose local or hosted Dev above and start `npm run dev:all`. Leave it running. In another terminal, run `npm run dev:android` for Android or `npm run dev:ios` on a Mac for the iPhone simulator. This replaces a downloaded simulator build with one connected to your checkout. For a physical iPhone, follow the [iPhone steps](#iphone).
 
 On the VPS, use a regular Linux user with a working SSH key, Node 22.12 or newer, npm, tar, flock, sha256sum, bubblewrap and support for unprivileged user namespaces. Building the native terminal module can require Python, make, a C++ compiler and Node headers. Ensure `~/.local/bin` is on PATH. Check that `ssh my-vps node --version` works without an interactive shell. The first sync installs the native dependency from the lockfile. Later syncs reuse it.
 

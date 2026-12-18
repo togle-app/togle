@@ -46,7 +46,7 @@ export default defineConfig(({ command }) => {
     resolve: { alias: shared }
   },
   renderer: {
-    define: { __TOGLE_PRODUCT_NAME__: JSON.stringify(dev ? 'Togle Dev' : beta ? 'Togle Beta' : 'Togle') },
+    define: { __TOGLE_RELEASE_CHANNEL__: JSON.stringify(channel) },
     resolve: { alias: shared },
     plugins: [react()],
     // Minified, the window's script is a third the size: it's read and compiled sooner as Togle starts.

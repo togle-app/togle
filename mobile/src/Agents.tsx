@@ -9,7 +9,8 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { deviceUpdateInstructions, LINUX_BETA_RELEASES } from '../../src/shared/reach';
+import { deviceUpdateInstructions } from '../../src/shared/reach';
+import { mobileProduct } from './brand';
 import { CHAT_PREVIEW_WAIT_MS } from '../../src/shared/reach-time';
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '../../src/shared/session-filters';
 import { sessionStatus } from '../../src/shared/session-status';
@@ -473,6 +474,7 @@ function DeviceCard({
     }, CHAT_PREVIEW_WAIT_MS);
     pendingPreview.current = { key, timer };
   };
+  const product = mobileProduct();
   const server = device.role === 'server';
   const noSessions = server
     ? device.phoneReports ? 'No recent sessions shared.' : 'Finish setup in the server terminal to share a project folder.'
@@ -602,7 +604,7 @@ function DeviceCard({
         ) : loadMore ? null : (
           <Text style={[s.secondary, s.divider, styles.none]}>
             {device.updateRequired
-              ? deviceUpdateInstructions(device.role)
+              ? deviceUpdateInstructions(device.role, product)
               : device.tasksPending
               ? 'Loading shared sessions…'
               : device.online
@@ -621,9 +623,9 @@ function DeviceCard({
         <Text
           accessibilityRole="link"
           style={[s.secondary, styles.none, { color: colors.accent }]}
-          onPress={() => Linking.openURL(LINUX_BETA_RELEASES).catch(() => undefined)}
+          onPress={() => Linking.openURL(product.serverLink).catch(() => undefined)}
         >
-          Linux beta releases
+          {product.serverLabel}
         </Text>
       )}
     </View>

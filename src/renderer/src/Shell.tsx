@@ -1,4 +1,5 @@
 import { destination } from '@shared/geni-destination'
+import { desktopProduct } from '@shared/product'
 import { lazy, Suspense } from 'react'
 import { GeniButton, GeniPanel } from './geni/Geni'
 import { GeniContext, useDesktopGeni, type StartOptions } from './geni/desktop'
@@ -55,8 +56,7 @@ function placeBefore(): View {
 const placeScrolls = new Map<View, number>()
 /** What the person does with a place once it is shown: they take over its scrolling from the moment they do any of it. */
 const TAKES_OVER = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
-declare const __TOGLE_PRODUCT_NAME__: string
-const productName = typeof __TOGLE_PRODUCT_NAME__ === 'undefined' ? 'Togle' : __TOGLE_PRODUCT_NAME__
+const productName = desktopProduct.name
 
 const PLACES: { id: View; label: string; icon: string; title: string }[] = [
   { id: 'todo', label: 'Tasks', icon: 'todo', title: 'What needs you today' },

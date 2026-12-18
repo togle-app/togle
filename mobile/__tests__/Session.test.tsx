@@ -13,6 +13,7 @@ import Renderer from 'react-test-renderer';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
+import { config } from '../src/config.generated';
 import { ChatDock, type ChatDraft } from '../src/ChatDock';
 import type { Device, Request, Task } from '../src/device-client';
 import { Spin } from '../src/motion';
@@ -577,6 +578,26 @@ describe('a session this phone cannot answer or write to', () => {
       expect(words()).toContain('Phone replies are off');
       expect(words()).toContain('On Work laptop, open Settings → Devices. Under this phone, select Build server and turn Allow control off and back on to include Chat.');
     } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test.each([
+    ['dev', 'togle-dev'],
+    ['beta', 'togle-beta'],
+    ['production', 'togle'],
+  ])('server permission help names the %s command', async (channel, command) => {
+    const setting = jest.replaceProperty(config, 'channel', channel);
+    const working: Task = { ...task, state: 'working' };
+    const { tree, words } = await open({
+      host: { ...host, role: 'server', canAct: false, phoneAccessViaManager: undefined, tasks: [working] },
+      task: working,
+      canReply: false,
+    });
+    try {
+      expect(words()).toContainEqual(expect.stringContaining('with ' + command + ' setup.'));
+    } finally {
+      setting.restore();
       await Renderer.act(() => tree.unmount());
     }
   });

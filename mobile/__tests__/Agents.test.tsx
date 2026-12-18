@@ -2,6 +2,7 @@ import React from 'react';
 import { Linking, Text, TextInput } from 'react-native';
 import Renderer from 'react-test-renderer';
 import { Agents } from '../src/Agents';
+import { config } from '../src/config.generated';
 import type { Device, Task } from '../src/device-client';
 import type { PhoneReport } from '../src/phone-report';
 import type { LoadReport } from '../src/ReportUsage';
@@ -258,6 +259,27 @@ test('going offline leaves the device visible even with a session filter selecte
       .props.accessibilityState.selected,
   ).toBe(true);
   await Renderer.act(() => tree.unmount());
+});
+
+test.each([
+  ['dev', 'Dev sync guide', 'https://github.com/togle-app/togle/blob/build/docs/development.md#daily-controls'],
+  ['production', 'Latest Linux release', 'https://github.com/togle-app/togle/releases/latest'],
+])('%s servers never send a user to Beta during an upgrade', async (channel, label, url) => {
+  const setting = jest.replaceProperty(config, 'channel', channel);
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  const server: Device = { ...device([]), device: 'server', name: 'Older server',
+    role: 'server', online: false, canAct: false, updateRequired: true };
+  const { tree, words, press } = await show([server]);
+  try {
+    expect(words().flat()).toContain(label);
+    expect(words().flat().join(' ')).not.toMatch(/beta/i);
+    await press(label);
+    expect(open).toHaveBeenCalledWith(url);
+  } finally {
+    open.mockRestore();
+    setting.restore();
+    await Renderer.act(() => tree.unmount());
+  }
 });
 
 test('an older host keeps its upgrade notice visible in a filtered list', async () => {

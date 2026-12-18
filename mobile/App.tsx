@@ -20,7 +20,7 @@ import {
 } from './src/account';
 import { Appear, Motion } from './src/motion';
 import { SignIn } from './src/SignIn';
-import { appName } from './src/brand';
+import { mobileProduct } from './src/brand';
 import { recordedTerminals } from './src/terminal';
 import {
   Block,
@@ -238,7 +238,7 @@ function Togle() {
     >
       <View style={s.topRow}>
         <Image source={logo} style={s.logo} />
-        <Text style={s.wordmark} numberOfLines={1}>{appName()}</Text>
+        <Text style={s.wordmark} numberOfLines={1}>{mobileProduct().name}</Text>
       </View>
       <View style={styles.headerControls}>
         {TerminalTrial ? <Button title="Terminal" link onPress={() => setShowTerminal(true)} /> : null}

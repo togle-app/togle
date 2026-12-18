@@ -6,7 +6,8 @@ import { AgentSignIn, canSignIn } from './AgentSignIn'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { approvalConfirmation, approvalTitle, canReviewApproval, connectorTitle, type ApprovalChoice } from '@shared/remote-approval'
-import { canReopenChat, desktopHandoff, deviceUpdateInstructions, LINUX_BETA_RELEASES, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { canReopenChat, desktopHandoff, deviceUpdateInstructions, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
+import { desktopProduct } from '@shared/product'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
@@ -2562,8 +2563,8 @@ function RemoteDeviceGroups({ device, now, selected, connected, filtering, canLo
         {!isFolded && <>
         {!filtering && <SharedAgentUsageList device={device.device} available={device.agentUsage === true} online={reachable} now={now} />}
         {device.updateRequired && <p className="empty">
-          {deviceUpdateInstructions(device.role)}{' '}
-          {device.role === 'server' && <button type="button" className="link" onClick={() => api.openExternal(LINUX_BETA_RELEASES)}>Linux beta releases</button>}
+          {deviceUpdateInstructions(device.role, desktopProduct)}{' '}
+          {device.role === 'server' && <button type="button" className="link" onClick={() => api.openExternal(desktopProduct.serverLink)}>{desktopProduct.serverLabel}</button>}
         </p>}
         {filtering ? !!device.tasks.length && <div className="task-list" role="list">{device.tasks.map(task => row(task, true))}</div>
         : groups.length ? <div className="task-groups">
@@ -2905,7 +2906,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
         {reachable && <TaskBackgroundHints task={task} />}
         {!task.background && <LinkTask source={{kind:'session',id:remoteKey(device.device,task.key)}} create={false}/>}
         {task.updatedAt > 0 && <span className="hint task-updated" title={new Date(task.updatedAt).toLocaleString()}>Updated {ago(task.updatedAt, now)}</span>}
-        {!reachable && <span className="hint remote-connection" role="status">{device.updateRequired ? deviceUpdateInstructions(device.role) : connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
+        {!reachable && <span className="hint remote-connection" role="status">{device.updateRequired ? deviceUpdateInstructions(device.role, desktopProduct) : connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
         <TaskSessionControls task={task} blocked={!canAct || !!busy} terminal={showTerminal}
           onYolo={(enabled, token) => perform({ what: 'set-yolo', task: task.key, enabled, token })}
           onView={canUseTerminal || (!task.background && !task.setup) ? terminal => setView(terminal ? 'terminal' : 'chat') : undefined} />

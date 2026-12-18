@@ -11,6 +11,7 @@ import {
 import Renderer from 'react-test-renderer';
 import App from '../App';
 import { account, readPlan } from '../src/account';
+import { config } from '../src/config.generated';
 import { createPhoneClient } from '../src/device-client';
 import { motion } from '../src/motion';
 import { SignIn, signInProblem } from '../src/SignIn';
@@ -45,7 +46,7 @@ jest.mock('../src/account', () => {
   };
 });
 jest.mock('../src/config.generated', () => ({
-  config: { relay: 'ws://test.invalid/v1' },
+  config: { channel: 'production', accountUrl: '', relay: 'ws://test.invalid/v1' },
 }));
 jest.mock('../src/device-client', () => ({ createPhoneClient: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => {
@@ -117,6 +118,34 @@ test('sign-in problems are told in plain words', () => {
   expect(signInProblem(undefined, 'verify')).toBe(
     'Sign-in did not finish. Try again.',
   );
+});
+
+test('a configured Dev build sends the test address to the local mailbox', async () => {
+  const channel = jest.replaceProperty(config, 'channel', 'dev');
+  const url = jest.replaceProperty(config, 'accountUrl', 'http://127.0.0.1:55431');
+  const send = jest.mocked(account!.auth.signInWithOtp);
+  send.mockReset().mockResolvedValueOnce({ error: null } as never);
+  let tree!: Renderer.ReactTestRenderer;
+  try {
+    await Renderer.act(() => {
+      tree = Renderer.create(<SignIn />);
+    });
+    const text = () => tree.root.findAllByType(Text).map(node => node.props.children).join(' ');
+    expect(text()).toContain('Sign in to Togle Dev');
+    expect(text()).not.toContain('Open setup guide');
+    const email = tree.root.findAllByType(TextInput).find(node => node.props.testID === 'account-email')!;
+    await Renderer.act(async () => email.props.onChangeText('dev@example.com'));
+    const button = tree.root.findAllByType(Button).find(node => node.props.title === 'Email me a code')!;
+    await Renderer.act(async () => button.props.onPress());
+    expect(send).toHaveBeenCalledWith({ email: 'dev@example.com' });
+    expect(text()).toContain('Check your Dev mailbox');
+    expect(text()).toContain('http://127.0.0.1:55434');
+  } finally {
+    send.mockReset();
+    channel.restore();
+    url.restore();
+    await Renderer.act(() => tree.unmount());
+  }
 });
 
 test('the sign-in page tells a failed code in plain words, not as the account service wrote it', async () => {

@@ -1713,7 +1713,12 @@ async function checkReach(T, agent) {
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy strong'), ['Apply the staging plan', 'Write the nightly report'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on build-server"] .task-copy > span'), ['Codex · waiting for you', 'Hermes · working'])
   assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .task-project-where'), ['Update required'])
-  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), ['Update Togle on this device to reconnect.'])
+  const upgradeHelp = {
+    'Togle Dev': 'Run the same Togle Dev build on both devices to reconnect.',
+    'Togle Beta': 'Update Togle Beta on this device to reconnect.',
+    Togle: 'Update Togle on this device to reconnect.'
+  }
+  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), [upgradeHelp[await ui.evaluate('document.title')]])
   await ui.click('.device-fold', 'MacBookOnline')
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-mac').hidden"), true)
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-srv').hidden"), false)

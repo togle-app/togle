@@ -17,6 +17,7 @@ import { connectorSignIn, declineOnly, signInChoices } from '../../src/shared/co
 import { cleanQuote, replyWords } from '../../src/shared/quote';
 import { approvalConfirmation, type ApprovalChoice } from '../../src/shared/remote-approval';
 import { ApprovalCard, useApproval } from './Approval';
+import { mobileProduct } from './brand';
 import {
   ChatDock,
   ChatQueue,
@@ -145,7 +146,7 @@ function SessionInfo({ host, details, updatedAt }: {
         <SessionUpdated at={updatedAt} />
         {!host.online && (
           <Text style={[s.meta, styles.offline]}>
-            {host.updateRequired ? deviceUpdateInstructions(host.role) : host.name + ' is offline.'}
+            {host.updateRequired ? deviceUpdateInstructions(host.role, mobileProduct()) : host.name + ' is offline.'}
           </Text>
         )}
         {details && (
@@ -188,7 +189,7 @@ function replyPermissionHelp(host: Device): string {
     return `On ${name}, open Settings → Devices. Under this phone, select ${host.name} and ${action}.`;
   }
   if (host.role === 'server') {
-    return `Check remote control on ${host.name} with togle-beta setup. Then check this phone in Settings → Devices on the managing computer.`;
+    return `Check remote control on ${host.name} with ${mobileProduct().command} setup. Then check this phone in Settings → Devices on the managing computer.`;
   }
   return `On ${host.name}, open Togle → Settings → Devices and ${action} for this phone.`;
 }
