@@ -15,6 +15,7 @@ const windows = (provider, usedPercent) => [{ provider, label: 'Weekly', usedPer
 module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   let ui, live
   const comparing = Promise.withResolvers()
+  let pendingPicture
   const prompt = 'Get updates from Codex and tell me what to do next.'
   const calls = [], changes = [], images = [], clips = [], chunks = []
   const sessions = [
@@ -45,7 +46,15 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     reset() {}, releaseExpired() {}, refreshUsage: async () => {}, refreshLogins: async () => {},
     evidence: async s => ({ id: s.id, version: s.version, text: sessions.find(row=>row.id===s.id).line, kind: 'agent', at: s.at }),
     thread: async s => ({ rows: [{ kind: 'agent', text: s.line, at: s.at }] }),
-    decide: async (d, _, check) => { check(); changes.push(d); return 'Sent.' }
+    decide: async (d, _, check) => {
+      check()
+      changes.push(d)
+      if (d.action === 'send' && d.id === 'claude:s2') {
+        sessions[1] = {...sessions[1], version:key(), line:'The pricing copy is in review.'}
+      }
+      return 'Sent.'
+    },
+    meetingReply: async (s, text) => text === 'Who is checking pricing?' ? s.line : undefined
   }
   const provider = { id: 'ui', supportsTools: true, stream: async (input, options) => {
     calls.push(input)
@@ -135,6 +144,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
   ipcMain.handle('test:geni-media', (_, request) => {
     if (request.op === 'screens') return { screens }
     if (request.op === 'monitor') return { monitor: screens.find(s => s.id === request.screen) }
+    if (request.op === 'picture' && pendingPicture) return pendingPicture.promise
     if (request.op === 'picture') return { picture: { preview, id: key(), screen: 'Studio Display', at: Date.now() } }
     if (request.op === 'send') { images.push(request); return { message: 'Screenshot sent' } }
     if (request.op === 'record') return { recording: key() }
@@ -158,6 +168,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     nativeTheme.themeSource = 'dark'
     ui = await open(T, agent, 'geni', 1050, 836)
     const click = label => ui.click('.g-panel button, .workspace-action button, .todo button, .g-trigger, .g-live-tools button, .g-dialog button, .g-after button', label)
+    const more = () => ui.click('.g-live-options > button','More meeting controls')
     const text = label => ui.wait('document.body.innerText.includes(' + JSON.stringify(label) + ')')
     const fill = words => ui.fill('.g-composer textarea', words)
     const ask = async words => {
@@ -496,9 +507,13 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     assert.doesNotMatch(calls.at(-1).user,/The two plans|A new result appeared/)
     assert.equal(changes.length,1,'preparation never sends a message to the agent')
     await checkLayout('prep')
+    sessions[1] = {...sessions[1],state:'idle',status:'Idle'}
     await area('Start notes')
     await ui.wait('!!document.querySelector(".meeting-consent")')
     await ui.wait("document.querySelector('.meeting-consent [aria-label=\"Include Add the status column\"]')?.checked")
+    assert.equal(await ui.evaluate("!!document.querySelector('.g-screen-options')"),false)
+    await ui.click('.meeting-consent-options summary','Screen and reply options')
+    await ui.wait("!!document.querySelector('.g-screen-options')")
     await click('Studio Display')
     await click('Suggest reply')
     await checkLayout('consent')
@@ -508,11 +523,26 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     const turn = { id: 'one', speaker: 'them', text: 'Are we ready to ship?', at: Date.now() }
     await ui.emit('onTranscript', turn)
     await ui.wait("document.querySelector('.g-reply textarea')?.value.startsWith('We can ship')")
-    await text('Live meeting')
+    await text('Geni · Live')
+    assert.equal(await ui.evaluate("!!document.querySelector('.live-call .call-agents,.g-live-menu')"),false)
+    assert.equal(await ui.evaluate("document.querySelector('.g-before-call')?.open"),false)
+    assert.match(await ui.evaluate("document.querySelector('.g-live-intro').innerText"),/Are we ready to ship/)
+    assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.g-live-intro button')].map(b=>b.textContent)"), ['What should I say?', 'Catch me up'])
     await text('Private · reply-test')
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-reply').length"), 1)
     assert.equal(await ui.evaluate("document.querySelectorAll('.g-composer').length"), 1)
+    const unobscured = selector => ui.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)})
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })()`)
     await checkLayout('live')
+    assert.ok(await unobscured('.live-head button:last-of-type'))
+    assert.ok(await unobscured('.g-live-options > button'))
+    await more()
+    await checkLayout('live-more')
+    assert.ok(await unobscured('.g-live-menu button:last-child'))
+    await more()
     ui.window.setContentSize(418, 468)
     await ui.paint()
     await ui.evaluate("document.querySelector('.g-scroll').scrollTo(0, 9999)")
@@ -525,6 +555,7 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await text('Next suggestion')
     assert.equal(await ui.evaluate("document.querySelector('.g-reply textarea').value"), 'Let me check.')
     await click('Next suggestion')
+    await more()
     await click('Screenshot')
     await click('Full screen')
     await text('Suggested reply')
@@ -532,9 +563,33 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     assert.equal(images.length, 0)
     await click('Attach to question')
     await ui.wait("!!document.querySelector('.g-attached')")
-    await ask('What is on this display?')
+    const privateNote = 'What is on this display?'
+    const previousCalls = calls.length
+    await fill(privateNote)
+    await click('Check with an agent')
+    await dialog('Check with Rebuild the pricing page')
+    await ui.wait("document.querySelector('.g-composer textarea').getAttribute('aria-label')==='Question for agent'")
+    assert.equal(await ui.evaluate("document.querySelector('.g-composer textarea').value"),'')
+    await fill('A cancelled question')
+    await click('Back to Geni')
+    assert.equal(await ui.evaluate("document.querySelector('.g-composer textarea').value"),privateNote)
+    assert.equal(changes.length,1)
+    await click('Check with an agent')
+    await dialog('Check with Rebuild the pricing page')
+    await fill('Who is checking pricing?')
+    await checkLayout('agent-question')
+    await click('Send question')
+    await text('Use with Geni')
+    assert.equal(calls.length,previousCalls)
+    assert.equal(changes.length,2)
+    assert.equal(changes.at(-1).id,'claude:s2')
+    assert.equal(changes.at(-1).text,'Who is checking pricing?')
+    assert.equal(await ui.evaluate("document.querySelector('.g-composer textarea').value"),privateNote)
+    assert.ok(await ui.evaluate("!!document.querySelector('.g-attached')"))
+    await click('Send to Geni')
     await ui.wait("!document.querySelector('.g-attached')")
     assert.equal(images.length, 0)
+    await more()
     await click('Record audio')
     await click('Everyone agreed · Record')
     await ui.wait("!!document.querySelector('[aria-label=\"Stop recording\"]')")
@@ -543,8 +598,11 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await ui.wait("window.togleUITest.calls().some(c=>c.name==='meetingMedia'&&c.args[0].op==='stop')")
     assert.equal(setups.at(-1).screen, '2')
     assert.equal(setups.at(-1).replies, true)
+    await more()
     await click('Suggest reply')
-    await ui.wait("document.querySelector('.g-live-tools button:last-child').getAttribute('aria-pressed') === 'false'")
+    await more()
+    await ui.wait("document.querySelector('.g-live-menu button[aria-pressed]')?.getAttribute('aria-pressed') === 'false'")
+    await more()
     assert.equal(setups.at(-1).replies, false)
     assert.equal(setups.at(-1).screen, '2')
     await ui.click('.live-head button', 'Stop')
@@ -601,12 +659,30 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     await ui.wait("document.querySelector('.live-call').innerText.includes('Friday')")
     assert.equal((await ui.calls('geni')).filter(([q])=>q.request?.change?.op==='enable-live').length,approved)
     assert.equal(await ui.evaluate("!!document.querySelector('.g-live-tools button[aria-label=\"Screenshot\"]')"),false)
-    await click('Enable Geni')
+    await click('Enable Geni live')
     await text('Use Geni for live answers')
     await click('Everyone agreed · Enable Geni')
-    await ui.wait("!!document.querySelector('.g-meeting-actions')")
+    await ui.wait("!!document.querySelector('.g-call-context')")
+    pendingPicture = Promise.withResolvers()
+    const previousPictures = (await ui.calls('meetingMedia')).filter(([q])=>q.op==='picture').length
+    await ui.emit('onMeetingPicture')
+    await ui.wait("window.togleUITest.calls().filter(c=>c.name==='meetingMedia' && c.args[0].op==='picture').length>"+previousPictures)
+    await ui.click('.g-call-context summary','Live transcript only')
+    await click('Turn off Geni live')
+    await ui.wait("!document.querySelector('.g-live-toggle') && !document.querySelector('.g-panel:not([hidden])')")
+    assert.equal((await ui.calls('geni')).filter(([q])=>q.request?.change?.op==='disable-live').length,1)
+    await ui.emit('onTranscript', { ...turn, id: 'four', text: 'Notes continue after disabling.', at: Date.now() })
+    await ui.wait("document.querySelector('.live-call').innerText.includes('Notes continue after disabling')")
+    await click('Enable Geni live')
+    await text('Use Geni for live answers')
+    await click('Everyone agreed · Enable Geni')
+    await ui.wait("!!document.querySelector('.g-call-context')")
+    pendingPicture.resolve({picture:{preview,id:key(),screen:'Old capture',at:Date.now()}})
+    await ui.paint()
+    assert.equal(await ui.evaluate("!!document.querySelector('.g-picture, .g-attached')"),false)
     assert.doesNotMatch(await ui.evaluate("document.querySelector('.g-panel').innerText"), /Studio Display|We can ship|Decide whether/)
-    await click('Add sources')
+    await ui.click('.g-call-context summary','Live transcript only')
+    await click('Edit sources')
     await text('Live sources')
     await dialog('Check the release notes')
     await dialog('Use selected sources')
@@ -616,9 +692,16 @@ module.exports = async function testGeni({ T, agent, open, confirmNotes }) {
     assert.doesNotMatch(calls.at(-1).user, /The migration is ready|The two plans are ready/)
     assert.deepEqual(await ui.calls('giveCall'), [])
     assert.deepEqual(await ui.calls('setCallAgents'), [])
+    await click('Check with an agent')
+    await dialog('Check with Rebuild the pricing page')
+    await fill('Private question that must not follow the call')
+    const beforeStop = changes.length
     await ui.click('.live-head button', 'Stop')
     await ui.wait("document.body.innerText.includes('Meeting history is off')")
     if (await ui.evaluate("!document.querySelector('.g-panel:not([hidden])')")) await click('Follow up with Geni')
+    await ui.wait("document.querySelector('.g-composer textarea')?.getAttribute('aria-label')==='Ask Geni a question'")
+    assert.equal(await ui.evaluate("document.querySelector('.g-composer textarea').value"),'')
+    assert.equal(changes.length,beforeStop)
     await ask('/meetings')
     await text('View transcript')
     await checkLayout('temporary')

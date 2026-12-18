@@ -342,6 +342,8 @@ export type GeniProposal =
   | { kind: 'native'; operation: string; fields: Record<string, string | number | boolean> }
 
 export interface GeniMessage {
+  /** Labels from the active local conversation. Never persisted or supplied by a model. */
+  quickReplies?: string[]
   /** Only the adjacent unanswered local question can confirm an operation. */
   confirmSchedule?: 'Schedule' | 'Save changes' | 'Remove'
   openWork?: string
@@ -379,6 +381,8 @@ export interface GeniPrompt {
   /** Explicit preparation refresh. */
   brief?: boolean
   answerTo?: string
+  /** The current local question that offered this exact reply. */
+  choiceOf?: string
   screen?: import('./geni-navigation').GeniPlace | 'chat'
   id: string
   text: string
@@ -443,6 +447,7 @@ export type GeniOwnerCommand =
   | GeniDesktopCommand
   | import('./geni-space').SpaceChange
   | { op: 'enable-live'; call: string }
+  | { op: 'disable-live'; call: string }
   | { op: 'meeting-setup'; call: string; replies: boolean; screen?: string }
   | { op: 'profile-add'; agent: ProfileAgent; name: string; directory?: string }
   | { op: 'profile-remove' | 'profile-signin'; id: string }

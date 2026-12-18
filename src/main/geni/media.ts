@@ -125,6 +125,7 @@ export class MeetingMediaHost {
         if (!request.screen) return {}
         this.options.owner().requireActive(request.epoch)
         const display = (await this.screens(false)).find(d => d.id === request.screen)
+        requireThat(generation === this.generation, 'Selection cancelled.')
         requireThat(display, 'Choose a connected display.')
         await this.frame(display, 260)
         this.current(request.call)
@@ -138,6 +139,7 @@ export class MeetingMediaHost {
         const generation = this.generation
         const screenId = request.screen || this.selected
         const display = (await this.screens(false)).find(d => d.id === screenId)
+        if (generation !== this.generation) return {}
         requireThat(display || request.area && !screenId, 'Select a screen to capture.')
         requireThat(!this.selecting, 'Finish the current screenshot first.')
         let bytes: Buffer | null

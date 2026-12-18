@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { CallAgentsRow } from '../CallAgents'
 import { assistantName } from '@shared/geni-presence'
 import { geniDate, geniError, geniTarget, geniTaskName, type GeniSession } from '@shared/geni'
 import type { MeetingClip, MeetingPicture, MeetingScreen } from '@shared/geni-media'
@@ -308,33 +309,70 @@ export function LiveTools() {
   const seconds = Math.max(0, Math.floor((now - call.recordingSince) / 1000))
   const enabled = status === 'online' && !!state.live && state.live === call.callKey
   const panel = open && state.mode === 'meeting' && client.page.page === 'home' && enabled
+  const [more, setMore] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const options = useRef<HTMLDivElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  useEffect(() => { setSharing(false); setMore(false) }, [enabled])
+  useEffect(() => {
+    if (!more) return
+    const dismiss = (event: Event) => {
+      if (!options.current?.contains(event.target as Node)) setMore(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [more])
+  const record = <button aria-pressed={recording} aria-label={recording ? 'Stop recording' : 'Record audio'}
+    disabled={call.savingClip} className="g-record" onClick={() => recording ? void call.endClip() : setDialog('record')}>
+    <Icon name={recording ? 'stop' : 'record'} size={14} />{call.savingClip ? 'Working…' :
+      recording ? 'Stop · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : 'Record audio'}
+  </button>
   return <>
     <div className="g-live-tools" role="group" aria-label="Meeting controls">
-      <button aria-pressed={recording} aria-label={recording ? 'Stop recording' : 'Record audio'} disabled={call.savingClip}
-        className="g-record" onClick={() => recording ? void call.endClip() : setDialog('record')}>
-        <Icon name={recording ? 'stop' : 'record'} size={14} />{call.savingClip ? 'Working…' :
-          recording ? 'Stop · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : 'Record audio'}
-      </button>
-      {enabled ? <>
-      <button aria-expanded={panel} onClick={() => {
+      {enabled ? <button className="g-live-toggle" aria-expanded={panel} onClick={() => {
         if (!panel) client.mode('meeting')
         setOpen(!panel)
-      }}><Icon name="sparkle" size={14}/>Geni live</button>
-      <button aria-pressed={!!monitor} disabled={!enabled && !monitor} onClick={() => setDialog('monitor')}
-        title={monitor ? 'Screen visible to Geni on request · ' + monitor.name : 'Choose a screen for Geni'}>
-        <Icon name="monitor" size={14} /><span>{monitor?.name || 'Screen off'}</span></button>
-      <button onClick={() => setDialog('capture')} disabled={!enabled} title="Review a screenshot to send">
-        <Icon name="camera" size={14} />Screenshot</button>
-      <button aria-pressed={auto} disabled={!enabled} onClick={() => setReplies(!auto)}
-        title="Automatically draft a private response to questions on this call">
-        <Icon name="sparkle" size={14} />Suggest reply</button>
-      </> : status === 'online' ? <button onClick={() => confirm(true)}>Enable Geni</button> :
-        <button onClick={() => show()} title="Taking notes · Geni live is off">{view?.paused ? 'Geni is paused' : 'Set up Geni'}</button>}
+      }}><Icon name="sparkle" size={14}/>Geni live</button> : <>
+        <small>{view?.paused ? 'Geni is paused' : 'Taking notes · Geni live is off'}</small>
+        {status === 'online' ? <button onClick={() => confirm(true)}>Enable Geni live</button> :
+          <button onClick={() => show()}>{view?.paused ? 'Open Geni' : 'Set up Geni'}</button>}
+      </>}
+      {(recording || call.savingClip) && record}
+      {enabled && monitor && <button aria-pressed="true" onClick={() => setDialog('monitor')}
+        title={'Screen visible to Geni on request · ' + monitor.name}>
+        <Icon name="monitor" size={14} /><span>{monitor.name}</span></button>}
+      {sharing && !enabled && <button onClick={() => setSharing(false)}>Close sharing</button>}
+      <div className="g-live-options" ref={options} onKeyDown={event => {
+        if (event.key !== 'Escape' || !more) return
+        event.preventDefault()
+        setMore(false)
+        toggle.current?.focus()
+      }}>
+        <button ref={toggle} aria-label="More meeting controls" title="More meeting controls" aria-expanded={more}
+          onClick={() => setMore(!more)}><Icon name="more" size={16}/></button>
+        {more && <div className="g-live-menu" role="group" aria-label="Additional meeting controls"
+          onClick={e => { if ((e.target as Element).closest('button')) setMore(false) }}>
+          {!recording && !call.savingClip && record}
+          {enabled ? <>
+            <button onClick={() => setDialog('monitor')}><Icon name="monitor" size={14}/>{monitor ? 'Change screen' : 'Choose screen'}</button>
+            <button onClick={() => setDialog('capture')}><Icon name="camera" size={14}/>Screenshot</button>
+            <button aria-pressed={auto} onClick={() => setReplies(!auto)}
+              title="Automatically draft a private response to questions on this call">
+              <Icon name="sparkle" size={14}/>Suggest reply{auto && <Icon name="check" size={14}/>}</button>
+          </> : call.callKey && <button onClick={() => setSharing(!sharing)}>
+            <Icon name="agents" size={14}/>{sharing ? 'Close sharing' : 'Share transcript with agents'}</button>}
+        </div>}
+      </div>
     </div>
+    {!enabled && sharing && call.callKey && <CallAgentsRow call={call.callKey} live />}
     {consent && !enabled && <MeetingConsent ongoing event={linked?.id} onClose={() => confirm(false)}
       onStart={plan => {confirm(false);void enableLive(plan)}}/>}
     {!!problem && <div className="g-note g-line" role="status">{problem}<ToolButton icon="close" title="Dismiss message" onClick={() => setProblem('')} /></div>}
-    {auto && !panel && <SuggestedReply />}
+    {enabled && auto && !panel && <SuggestedReply />}
   </>
 }
 

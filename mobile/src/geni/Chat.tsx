@@ -32,6 +32,11 @@ export function MessageActions({ message }: { message: GeniMessage }) {
       })}
       <Chip label={message.calendar.label} onPress={() => client.openCalendar(message.calendar!.route)}/>
     </View>}
+    {!view.paused && !!message.quickReplies?.length && client.get().messages.slice(-1)[0]?.id === message.id && !client.get().pending &&
+      <View style={g.wrap}>
+        {message.quickReplies.map(label =>
+          <Chip key={label} label={label} onPress={() => void client.chooseReply(message,label)} />)}
+      </View>}
     {!view.paused && !!message.confirmSchedule && client.get().messages.slice(-1)[0]?.id === message.id && !client.get().pending &&
       <View style={g.wrap}>
         <Chip label={message.confirmSchedule} onPress={() => void client.answerSchedule(message,true)} />

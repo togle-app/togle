@@ -29,6 +29,11 @@ type Pending = {id:string;epoch:string;until:number;members:Member[]}
 export class LimitsChat {
   private pending?: Pending
   clear() { this.pending = undefined }
+  options(id:string,phone:string|undefined,epoch:string,now:number) {
+    const pending = this.pending
+    if (phone || pending?.id !== id || pending.epoch !== epoch || pending.until <= now) return
+    return [{label:'Yes, shared',value:'shared'},{label:'No, separate',value:'separate'},{label:'I’m not sure',value:'I’m not sure'}]
+  }
   async reply(text:string,last:string|undefined,view:GeniSnapshot,phone:string|undefined,
     account:string,store:GeniStore,check:Check,current:()=>Promise<GeniSnapshot>) {
     const words = text.toLowerCase().replace(/[.!?]+$/,'').trim()

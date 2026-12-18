@@ -131,7 +131,11 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     if (manual) remember({ replies: enabled })
     if (!enabled) { setReply(undefined); setNext(undefined) }
   }, [client, remember])
+  // A capture IPC reply can arrive after consent was revoked, even if
+  // the same call has already been enabled again.
+  const mediaGeneration = useRef(0)
   const reset = useCallback(() => {
+    ++mediaGeneration.current
     choices.current = { replies: false, screen: undefined }
     setReplies(false, false)
     setMonitor(undefined)
@@ -143,30 +147,36 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
   const setScreen = useCallback(async (screen?: string) => {
     const { call, view } = interaction.current
     if (!call.listening || !view || client.get().live !== call.callKey) return
+    const generation = mediaGeneration.current
+    const current = () => generation === mediaGeneration.current && client.get().live === call.callKey
     setProblem('')
     try {
       const result = await api.meetingMedia({ op: 'monitor', call: call.callKey, screen, epoch: view.epoch })
       const latest = interaction.current
-      if (call.callKey === latest.call.callKey && latest.call.listening && view.epoch === latest.view?.epoch) {
+      if (current() && call.callKey === latest.call.callKey && latest.call.listening && view.epoch === latest.view?.epoch) {
         setMonitor(result.monitor)
         remember({ screen: result.monitor?.id })
       }
-    } catch (error) { setMonitor(undefined); setProblem(geniError(error)) }
+    } catch (error) {
+      if (current()) { setMonitor(undefined); setProblem(geniError(error)) }
+    }
   }, [remember, client])
   const capture = useCallback(async (area: boolean, screen?: string) => {
     const { call, nav } = interaction.current
     if (!call.listening || client.get().live !== call.callKey) return
+    const generation = mediaGeneration.current
+    const current = () => generation === mediaGeneration.current && client.get().live === call.callKey
     setDialog(undefined)
     nav.showLive()
     setProblem('')
     try {
       const result = await api.meetingMedia({ op: 'picture', call: call.callKey, area, screen })
-      if (result.picture && call.callKey === interaction.current.call.callKey && interaction.current.call.listening) {
+      if (current() && result.picture && call.callKey === interaction.current.call.callKey && interaction.current.call.listening) {
         setAttached(undefined)
         setPicture(result.picture)
         setDialog('picture')
       }
-    } catch (error) { setProblem(geniError(error)) }
+    } catch (error) { if (current()) setProblem(geniError(error)) }
   }, [client])
   const discard = useCallback(() => {
     const id = (attached ?? picture)?.id
@@ -192,6 +202,24 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     ]
     return () => { for (const off of subs) off() }
   }, [client, reset, capture])
+
+  const disableLive = useCallback(async () => {
+    const { call, view } = interaction.current
+    const id = client.get().live
+    if (!view || !id || id !== call.callKey) return
+    client.stop()
+    client.cancelPrivateReply()
+    try {
+      await api.geni({op:'change',request:{id:geniRequestId(),epoch:view.epoch,change:{op:'disable-live',call:id}}})
+      if (interaction.current.call.callKey !== id || interaction.current.view?.epoch !== view.epoch) return
+      // A native reset may also arrive before the IPC reply.
+      if (client.get().live === id) client.endLive()
+      reset()
+      setOpen(false)
+    } catch (error) {
+      if (interaction.current.call.callKey === id) client.error(geniError(error))
+    }
+  }, [client, reset])
 
   const enableLive = useCallback(async (plan: StartOptions) => {
     const { call, view, status } = interaction.current
@@ -322,7 +350,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     editReply: (text: string) => setReply(value => value && { ...value, text, edited: true }),
     dismissReply: () => { setReply(next); setNext(undefined) },
     picture, attached, discard, capture, attach, dialog, setDialog, monitor, setScreen, problem, setProblem,
-    enableLive,
+    enableLive, disableLive,
     plan: (plan: StartOptions) => { selected.current = plan }
   }
 }

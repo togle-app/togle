@@ -44,6 +44,9 @@ const chat = (m: Row) => fields(m, 'id text') && (m.role === 'assistant' || m.ro
     opt(m.calendar.route,'event day filter') && (m.calendar.route.version === undefined || num(m.calendar.route.version)) &&
     (m.calendar.route.draft === undefined || draft(m.calendar.route.draft))) &&
   opt(m, 'goalId serviceRun inbox openWork') &&
+  (m.quickReplies === undefined || Array.isArray(m.quickReplies) && m.quickReplies.length <= 8 &&
+    m.quickReplies.every(value => typeof value === 'string' && value.length > 0 && value.length <= 100) &&
+    new Set(m.quickReplies).size === m.quickReplies.length) &&
   (m.confirmSchedule === undefined || ['Schedule','Save changes','Remove'].includes(String(m.confirmSchedule))) &&
   (m.author === undefined || validAssistantName(m.author)) && (m.work === undefined || row(m.work) && work(m.work)) &&
   (m.progress === undefined || row(m.progress) && str(m.progress.query) && opt(m.progress, 'session') && num(m.progress.total) &&

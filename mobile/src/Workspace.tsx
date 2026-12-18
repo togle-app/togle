@@ -135,7 +135,7 @@ export function Workspace({
 }) {
   const { s, colors } = useTheme();
   const insets = useInsets();
-  const [tab, setTab] = useState<Tab>('Agents');
+  const [tab, setTab] = useState<Tab>('Tasks');
   const [desktop, setDesktop] = useState<DesktopLink>();
   const work = React.useSyncExternalStore(desktop?.client.subscribe ?? (() => () => {}), () => desktop?.client.page);
   const target = work && destination(work);
@@ -819,7 +819,7 @@ export function Workspace({
           <PhoneWork {...tools} />
         </Pane>}
         <Pane active={tab === 'Ask Geni'} full>
-          <GeniTab onLink={setDesktop} showJobs={tab === 'Tasks' || tab === 'Meetings' || tab === 'Inbox' || detail || activeSession} key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
+          <GeniTab onLink={setDesktop} workTab={tab === 'Tasks' || tab === 'Meetings' || tab === 'Inbox' || detail || activeSession ? tab : undefined} key={userId} userId={userId} active={tab === 'Ask Geni'} devices={devices}
             connection={tab === 'Ask Geni' ? notice : null} pairing={showPaste || !!phone?.invitation || !!pairingAction}
             openAccount={openAccount} openSettings={openSettings}
             phone={connected && !phone?.needsInvitation ? chatClient ?? undefined : undefined} onStatus={badge} selectedName={geniName} onName={setGeniName}

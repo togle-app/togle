@@ -86,6 +86,7 @@ async function workspace(second = false) {
         sources:['session'],
       }]};
       case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
+        ...(value.prompt.text === 'Check my email' ? {quickReplies:['Work','Personal','Both']} : {}),
         ...(value.prompt.text === 'What is at risk?' ? {proposals:[{kind:'open' as const,id:'session'}]} : {}),
         ...(value.prompt.text === 'Where can I check my jobs?' ? {ui:{action:'open' as const,screen:'calls' as const}} : {}),
         ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
@@ -176,6 +177,36 @@ test('unconfigured AI gives a local desktop action and offers an already connect
     expect(field('Ask Geni a question')).toBeDefined();
     expect(query.mock.calls.every(([,q]) => ['snapshot','history'].includes(q.op))).toBe(true);
   } finally {await dispose();}
+});
+
+test('Tasks defers chat history and opening Ask Geni reads it once from the selected desktop',async () => {
+  const {views,labels,press,query,dispose} = await workspace();
+  try {
+    expect(query.mock.calls.map(([,command])=>command.op)).toEqual(['snapshot']);
+    views.work.paused = true;
+    await press('Ask Geni');
+    expect(query.mock.calls.filter(([,q])=>q.op==='history').map(([device])=>device)).toEqual(['work']);
+    expect(labels().join(' ')).toContain('An earlier agent reply');
+  } finally { await dispose(); }
+});
+
+test('only the last question offers profile replies, keeping an unsent message private',async () => {
+  const {query,button,press,field,change,writes,dispose} = await workspace();
+  try {
+    await press('Ask Geni');
+    await change('Ask Geni a question','Check my email');
+    await press('Send to Geni');
+    const first = query.mock.calls.map(([,command])=>command).find(command=>command.op==='ask');
+    if (first?.op!=='ask') throw Error('Missing first question');
+    expect(button('Both')).toBeDefined();
+    await change('Ask Geni a question','Unsent question');
+    await press('Personal');
+    const last = query.mock.calls.map(([,command])=>command).filter(command=>command.op==='ask').at(-1);
+    expect(last).toMatchObject({prompt:{choiceOf:'a-'+first.prompt.id,text:'Personal'}});
+    expect(button('Both')).toBeUndefined();
+    expect(field('Ask Geni a question')?.props.value).toBe('Unsent question');
+    expect(writes()).toHaveLength(0);
+  } finally { await dispose(); }
 });
 
 test('a private Inbox thread, unsent text, related work and manual schedule run use the selected desktop',async () => {
@@ -290,6 +321,8 @@ test('choose a model and schedule selected desktop to-dos directly from chat', a
 test('Geni owns the tab header and hosts the existing invitation flow without duplicating it', async () => {
   const { phone, emit, labels, press, field, button, query, dispose } = await workspace();
   try {
+    expect(query.mock.calls.map(([,request]) => request.op)).toEqual(['snapshot']);
+    query.mockClear();
     await Renderer.act(async () => emit({standing: 'removed', link: 'off', needsInvitation: true, devices: []}));
     expect(labels()).toContain('Togle app bar');
     await press('Ask Geni');
@@ -407,6 +440,8 @@ test('tracks the named assistant and the active and configured models of the sel
 test('Ask Geni has a tab, preserves context across Agents and discards it across managers and lost grants', async () => {
   const { query, button, press, field, change, dispose, emit, phone } = await workspace(true);
   try {
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
+    await press('Agents');
     expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
     expect(button('Agent usage')).toBeDefined();
     expect(query).not.toHaveBeenCalled();
@@ -654,6 +689,9 @@ test('schedules a weekday call on the reviewed worker and moves a finding into l
 test('shows the selected desktop’s count without opening a chat and removes it when access is lost', async () => {
   const {button, phone, query, emit, dispose} = await workspace();
   try {
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
+    expect(query.mock.calls.map(([,request]) => request.op)).toEqual(['snapshot']);
+    query.mockClear();
     expect(button('Add device')).toBeDefined();
     const host = phone.devices[0];
     await Renderer.act(async () => {

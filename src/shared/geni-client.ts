@@ -54,7 +54,7 @@ export interface GeniUI {
 }
 
 type Dispatch = (query: GeniQuery) => Promise<GeniResponse>
-type LivePrompt = Pick<GeniPrompt, 'checkAgent' | 'brief' | 'answerTo' | 'image' | 'intent' | 'turn' | 'session' | 'skill' | 'goalId'>
+type LivePrompt = Pick<GeniPrompt, 'checkAgent' | 'brief' | 'answerTo' | 'choiceOf' | 'image' | 'intent' | 'turn' | 'session' | 'skill' | 'goalId'>
 const home: GeniPage = { page: 'home' }
 
 export function shortcutItems(state: GeniUI, search = ''): GeniShortcutItem[] {
@@ -105,12 +105,13 @@ export class GeniClient {
   private forceRefresh = false
   private disposed = false
   private historyRead = 0
+  private deferredChat = false
   private loadingHistory?: number
   private toast?: ReturnType<typeof setTimeout>
   private request?: { thread: string; pending: Pending }
   private liveEvent?: string
   private suggestion?: { id: string; epoch: string }
-  constructor(private readonly dispatch: Dispatch) {}
+  constructor(private readonly dispatch: Dispatch, private readonly readingChat?: () => boolean) {}
 
   // Only the foreground client may navigate, never a phone controlling its host window.
   private navigate?: (place: NativePlace | 'session', id?: string) => void
@@ -354,7 +355,8 @@ export class GeniClient {
           ...(reset ? { messages: [], acceptedChecks:undefined, selected: this.state.live || this.state.after ? [] : undefined, pending: undefined, draft: this.state.mode === 'agents' ? this.drafts.get('agents') ?? '' : '', stack: keepPage ? this.state.stack : [home] } : {}) })
         if (this.state.event && !view.events.some(e => e.id === this.state.event) && !this.state.live)
           this.setThread({ event: undefined })
-        if (!previous || reset || view.historyVersion !== previous.historyVersion || view.goal?.id !== previous.goal?.id) void this.loadHistory()
+        if (!previous || reset || view.historyVersion !== previous.historyVersion || view.goal?.id !== previous.goal?.id ||
+            (this.deferredChat && this.state.mode === 'agents' && this.readingChat?.())) void this.loadHistory()
       } catch (error) {
         if (this.disposed) return
         const message = geniError(error)
@@ -481,6 +483,10 @@ export class GeniClient {
     const id = ++this.historyRead
     if (this.disposed) return
     const { mode, event, live, after, view } = this.state
+    if (mode === 'agents') {
+      this.deferredChat = this.readingChat?.() === false
+      if (this.deferredChat) return
+    }
     const call = mode === 'meeting' ? live ?? after : undefined
     if (call && (!view?.context || !event || !view.events.some(e => e.id === event && e.call === call))) return
     this.loadingHistory = id
@@ -577,7 +583,7 @@ export class GeniClient {
       ...(mode === 'meeting' ? { live, after, event: live ? this.liveEvent : event,
         selected: (live || after) && !details.checkAgent ? this.callSources() : undefined,
         acceptedChecks: (live || after) && !details.checkAgent ? this.includedChecks() : undefined } : {}) }
-    const restore = !details.checkAgent && this.state.draft.trim() === text.trim()
+    const restore = !details.checkAgent && !details.choiceOf && this.state.draft.trim() === text.trim()
     if (restore) this.setDraft('')
     this.request = { thread, pending: { id: prompt.id, text, answer: '' } }
     const stack = foreground || this.page.page === 'meeting-list' ? this.state.stack : [home]
@@ -626,6 +632,7 @@ export class GeniClient {
         else this.drafts.set(thread, text)
       }
       this.error(error)
+      if (details.choiceOf && this.thread === thread && !this.disposed) void this.loadHistory()
     } finally {
       if (this.request?.pending.id === prompt.id) {
         this.request = undefined
@@ -692,6 +699,11 @@ export class GeniClient {
     const action = this.state.view?.memory?.habits.find(h => h.id === habit.id)?.action
     if (action?.kind === 'call') this.push({ page: 'delegate', call: action.call, edit: action.edit })
     if (action?.kind === 'skill') this.push({ page: 'skill', name: action.name, instructions: action.instructions })
+  }
+  chooseReply = (row:GeniMessage, label:string) => {
+    const last = this.state.messages.at(-1)
+    if (last?.id !== row.id || !last.quickReplies?.includes(label) || this.state.pending || this.state.mode !== 'agents') return
+    return this.ask(label,{choiceOf:row.id})
   }
   answerSchedule = (row:GeniMessage, confirm:boolean) => {
     if (this.state.messages.at(-1)?.id !== row.id || !row.confirmSchedule || this.state.pending || this.state.mode !== 'agents') return

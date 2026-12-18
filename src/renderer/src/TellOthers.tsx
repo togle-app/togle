@@ -46,6 +46,7 @@ export function MeetingConsent({ onClose, onStart, event, ongoing = false }: {
   const { status, view, call } = useGeni()
   const [copied, setCopied] = useState(false)
   const [screen, setScreen] = useState<string>()
+  const [advanced, setAdvanced] = useState(false)
   const [selected, select] = useState(event || '')
   const item = view?.events.find(row => row.id === selected)
   const [version, setVersion] = useState(item?.version)
@@ -104,9 +105,14 @@ export function MeetingConsent({ onClose, onStart, event, ongoing = false }: {
           </details>}
           {(sourceIds(item).length > options.length || item?.brief?.stale) &&
             <small role="status">A source changed. Review it before adding it to this call.</small>}
-          <ScreenPicker value={screen} usual={usual?.screen} onChange={setScreen} />
-          {screen && <small>Screen questions use {view.connection.routes?.vision?.name ?? view.connection.name}.</small>}
-          <Toggle title="Suggest reply" detail={(usual?.replies && override === undefined ? 'On for your last two meetings. ' : '') + 'Draft privately after questions using ' + ((screen ? view.connection.routes?.vision : view.connection.routes?.quick)?.name || view.connection.name) + '.'} checked={replies} onChange={setReplies} />
+          <details className="meeting-consent-options" open={advanced} onToggle={e => setAdvanced(e.currentTarget.open)}>
+            <summary>Screen and reply options{screen && ' · Screen selected'}{replies && ' · Suggestions on'}</summary>
+            {advanced && <>
+              <ScreenPicker value={screen} usual={usual?.screen} onChange={setScreen} />
+              {screen && <small>Screen questions use {view.connection.routes?.vision?.name ?? view.connection.name}.</small>}
+              <Toggle title="Suggest reply" detail={(usual?.replies && override === undefined ? 'On for your last two meetings. ' : '') + 'Draft privately after questions using ' + ((screen ? view.connection.routes?.vision : view.connection.routes?.quick)?.name || view.connection.name) + '.'} checked={replies} onChange={setReplies} />
+            </>}
+          </details>
         </>}
       </> : <p className="hint">Notes only. Connect AI to Geni for live answers.</p>}
       {expired && <p role="alert">This invitation changed. Reopen it to confirm the latest details.</p>}

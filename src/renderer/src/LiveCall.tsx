@@ -7,7 +7,6 @@ import { intoCall } from './CallTranscript'
 import { colorOf, initialOf } from './voices'
 import type { CaptureInputs } from './audio/capture'
 import { TellOthers } from './TellOthers'
-import { CallAgentsRow } from './CallAgents'
 import { BackToMeetings, MeetingPeople } from './MeetingControls'
 
 const api = window.togle
@@ -106,10 +105,9 @@ export function LiveCall({ title, since, transcript, flags, inputs, callKey, lev
           <button onClick={onReconnect}>Reconnect audio</button>
         </div>
       )}
-      <LiveTools />
+      <LiveTools key={callKey} />
       {!flags.toldOthers && <TellOthers onTold={() => api.setToldOthers(true)} />}
       <MeetingPeople callId={callKey} transcript={transcript} showYou />
-      {callKey && <CallAgentsRow call={callKey} live />}
       <div className={`live-lines${!transcript.length && !partials.length ? ' waiting' : ''}`} ref={lines} onScroll={(event) => { const box = event.currentTarget; atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40 }}>
         {!transcript.length && !partials.length && <p className="hint">Listening… The words appear as people speak.</p>}
         {transcript.map((line, index) => <LiveLine key={line.id} line={line} since={since} marked={marked.has(line.id)} continues={joins[index]} />)}

@@ -9,6 +9,28 @@ import { setupSkill, skillByName } from './skills'
 import { newId, type Check } from './workspace'
 
 type Selection = Pick<GeniWorker, 'id' | 'scope'>
+type Reply = {label:string; value:string}
+const reply = (label:string, value=label):Reply => ({label,value})
+const newProfiles = [reply('New Codex'),reply('New Claude')]
+const existingProfiles = reply('Use existing profiles','I already use multiple accounts')
+const connectOptions = [...newProfiles,existingProfiles]
+const cancel = reply('Cancel')
+
+// A profile label is a display hint, not an identifier. The option number
+// resolves against the original ordered list of grants, never a fresh list.
+function profileOptions(workers:(GeniWorker | undefined)[]):Reply[] {
+  if (workers.length > 6) return []
+  const labels = workers.map(w => w && (w.profile || w.account || w.name).replace(/\s+/g,' ').trim())
+  return workers.flatMap((worker,index) => {
+    const label = labels[index]
+    if (!worker || !label) return []
+    const unique = !/^(both|cancel)$/i.test(label) && labels.every((other,i) =>
+      i === index || other?.toLowerCase() !== label.toLowerCase())
+    const title = unique ? label : (index+1)+'. '+geniWorkerName(worker)
+    return [reply(title.length <= 96 ? title : title.slice(0,95)+'…',String(index+1))]
+  })
+}
+
 type ScheduleEdit = {id:string; version:number}
 type Operation = 'run' | 'remove' | 'schedule' | 'talk'
 type Plan = {
@@ -92,7 +114,11 @@ function request(words: string, view: GeniSnapshot): Request | undefined {
 // A reply can authorize only the last unanswered question on the same device
 // and epoch. The model, custom skills and service output never enter this path.
 export class TeamChat {
-  private pending?: { id: string; phone?: string; epoch: string; until: number; plan: Plan }
+  private pending?: { id: string; phone?: string; epoch: string; until: number; plan: Plan; options?: Reply[] }
+  options(id:string,phone:string|undefined,epoch:string,now:number) {
+    const pending = this.pending
+    return pending?.id === id && pending.phone === phone && pending.epoch === epoch && pending.until > now ? pending.options : undefined
+  }
   clear() { this.pending = undefined }
 
   async reply(text: string, last: string | undefined, view: GeniSnapshot, phone: string | undefined, actions: Actions): Promise<GeniMessage | undefined> {
@@ -106,11 +132,12 @@ export class TeamChat {
     }
     const intent = request(words,view)
     const id = newId()
-    const say = (text: string, plan?: Plan, place?: GeniMessage['place'], run?: string): GeniMessage => {
+    const say = (text: string, plan?: Plan, place?: GeniMessage['place'], run?: string, options?:Reply[]): GeniMessage => {
       actions.check()
-      if (plan) this.pending = { id, phone, epoch:view.epoch, until:view.now + 15 * 60000, plan }
+      if (plan) this.pending = { id, phone, epoch:view.epoch, until:view.now + 15 * 60000, plan, options }
       return {id, at:view.now, role:'assistant', author:assistantName(view), text, place, serviceRun:run, work:{kind:'local',at:view.now}}
     }
+    const offer = (text:string, plan:Plan, options:Reply[], place?:GeniMessage['place']) => say(text,plan,place,undefined,options)
     const waiting = waitingForUser(view)
     if ((!last && waiting.length && /^(?:yes|sure|review(?: them| it)?|show me)$/.test(words)) ||
         /^what(?: is|.s) waiting for me$/.test(words)) {
@@ -123,8 +150,8 @@ export class TeamChat {
     if (follow?.retry && /^(?:retry|try again|check again|refresh)$/.test(words))
       return this.reply(follow.retry,undefined,await actions.snapshot(),phone,actions)
     if (follow && /^(?:i )?(?:do not|don.t) have (?:one|an? (?:cli |agent )?(?:profile|account))$/.test(words))
-      return say('On your preferred device, open Agents → New task to install a CLI. You can also reply “new Codex” or “new Claude” to connect a separate sign-in on '+view.host+'.',
-        {...follow,connecting:true,profile:undefined,choices:undefined})
+      return offer('On your preferred device, open Agents → New task to install a CLI. You can also reply “new Codex” or “new Claude” to connect a separate sign-in on '+view.host+'.',
+        {...follow,connecting:true,profile:undefined,choices:undefined},newProfiles)
     if (follow && /(?:already use|have) (?:several|multiple|different|two) (?:accounts|profiles|sign-ins)/.test(words))
       return say('Select the existing CLI configuration folder for each account in Agent accounts. Then tell me which profile to use.',
         {...follow,existing:true},'existingProfile')
@@ -160,9 +187,9 @@ export class TeamChat {
           /\b(?:work|personal)\b/.test(words) && !choose) {
         const requested = /\b(work|personal)\b/.exec(words)![1]
         const provider = eligible(view,intent.roles).filter(w => [w.account,w.profile,w.name.split(' · ')[1]].some(s => s?.toLowerCase() === requested))
-        if (!provider.length && !phone) return say('I don’t see a '+requested+' profile for '+teamSkills[intent.roles[0]].name+
+        if (!provider.length && !phone) return offer('I don’t see a '+requested+' profile for '+teamSkills[intent.roles[0]].name+
           '. Link an existing CLI folder or say “new Codex” or “new Claude”. Your other profiles stay signed in.',
-          {roles:intent.roles,auto:false,existing:true,connecting:true,retry:text})
+          {roles:intent.roles,auto:false,existing:true,connecting:true,retry:text}, connectOptions)
         if (provider.length === 1 && !phone) suggested = provider[0]
       }
       if (!direct && !suggested && members.length) {
@@ -170,18 +197,20 @@ export class TeamChat {
           const w = saved.find(w => w.id === m.worker)
           return (i+1) + '. ' + (w ? geniWorkerName(w) : 'Profile unavailable')
         })
-        const both = operation === 'run' && members.length === 2 && members.every(m => m.billing === 'subscription')
-        return say('Which ' + teamSkills[members[0].role].name + ' agent?\n\n' + list.join('\n') +
+        const both = operation === 'run' && members.length === 2 && members.every(m => m.billing === 'subscription' && teamWorker(view,m))
+        const options = profileOptions(members.map(m => teamWorker(view,m)))
+        if (both) options.push(reply('Both'))
+        return offer('Which ' + teamSkills[members[0].role].name + ' agent?\n\n' + list.join('\n') +
           '\n\nReply with the profile or number' + (both ? ', or say “both”' : '') + '.',
-          {roles:[],auto:false,existing:false,choose:{action:operation,members:members.map(m => m.id),words:choose ? choose.words : words}})
+          {roles:[],auto:false,existing:false,choose:{action:operation,members:members.map(m => m.id),words:choose ? choose.words : words}}, options)
       }
       if (!direct && intent && !members.length && !phone) {
         const profiles = eligible(view,intent.roles)
         const role = teamSkills[intent.roles[0]].name
         const next = {roles:intent.roles,auto:false,existing:true,connecting:true,retry:text}
-        if (!profiles.length) return say('I need a CLI profile to check '+role+'. Reply “new Codex” or “new Claude”, or tell me if you already use multiple accounts.',next)
-        if (profiles.every(w => w.login?.state === 'unknown')) return say('I couldn’t check the existing sign-ins on '+view.host+
-          '. Reply “retry” to check again. You don’t need a new sign-in.',next)
+        if (!profiles.length) return offer('I need a CLI profile to check '+role+'. Reply “new Codex” or “new Claude”, or tell me if you already use multiple accounts.',next,[...connectOptions,reply('I don’t have one')])
+        if (profiles.every(w => w.login?.state === 'unknown')) return offer('I couldn’t check the existing sign-ins on '+view.host+
+          '. Reply “retry” to check again. You don’t need a new sign-in.',next,[reply('Try again')])
         if (profiles.length === 1 && unqualified && profiles[0].login?.tag) {
           suggested = profiles[0]
         }
@@ -223,7 +252,7 @@ export class TeamChat {
           ' (' + view.zone + ')? This uses its subscription.', {roles:[], auto:true,existing:true,schedule:{id:member.id,when:+when,edit}})
       }
       if (member.billing === 'api' && (!yes || direct))
-        return say('Run one ' + name + ' check with ' + geniWorkerName(w) + '? API charges may apply.', {roles:[],auto:false,existing:true,run:member.id})
+        return offer('Run one ' + name + ' check with ' + geniWorkerName(w) + '? API charges may apply.', {roles:[],auto:false,existing:true,run:member.id},[reply('Run once','yes'),cancel])
       const result = await actions.run(member.id)
       return say(geniWorkerName(w)+' · '+result.message, {roles:[],auto:false,existing:true,recent:member.role}, undefined, result.id)
     }
@@ -263,11 +292,11 @@ export class TeamChat {
       const id = await actions.connect(provider as ProfileAgent)
       plan.profile = {id}
       plan.connecting = true
-      return say('I opened a separate ' + provider + ' sign-in. Finish there and reply “done”.',plan)
+      return offer('I opened a separate ' + provider + ' sign-in. Finish there and reply “done”.',plan,[reply('Done'),cancel])
     }
     if (!plan.roles.length && !plan.profile && !chosen) {
       plan.connecting = true
-      return say('Which isolated profile should I connect? Reply “new Claude” or “new Codex”, or name an existing profile. ' + setupSkill('profile').connection,plan,'accounts')
+      return offer('Which isolated profile should I connect? Reply “new Claude” or “new Codex”, or name an existing profile. ' + setupSkill('profile').connection,plan,connectOptions,'accounts')
     }
     if (plan.connecting && plan.profile && yes) view = await actions.snapshot()
     const selected = chosen ?? (plan.profile && eligible(view,plan.roles).find(w => w.id === plan.profile!.id))
@@ -277,8 +306,8 @@ export class TeamChat {
       if (plan.connecting && plan.profile) return say('Add the new profile to this workspace in Settings → Agents, then reply “done”.',plan,'accounts')
       plan.choices = workers.map(({id,scope}) => ({id,scope}))
       const list = workers.map((w,i) => (i+1)+'. '+geniWorkerName(w)+(w.account ? ' · '+w.account : '')).join('\n')
-      return say('Which profile should handle ' + roleNames(plan.roles) + '?'+(list ? '\n\n'+list+'\n\nReply with a number or name. ' : ' ') +
-        'You can also say “new Codex” or “new Claude”.',plan)
+      return offer('Which profile should handle ' + roleNames(plan.roles) + '?'+(list ? '\n\n'+list+'\n\nReply with a number or name. ' : ' ') +
+        'You can also say “new Codex” or “new Claude”.',plan,workers.length ? profileOptions(workers) : connectOptions)
     }
     const label = geniWorkerName(selected)
     const wasChosen = plan.profile?.id === selected.id && !!plan.profile.scope
@@ -289,7 +318,8 @@ export class TeamChat {
       ['codex','claude'].includes(profileAgent(selected.runner)))
       return say(label + ' needs a sign-in. ' + setupSkill('profile').connection, {...plan,connecting:true,profile:{id:selected.id}},'accounts')
     if (!plan.roles.length) return say(label + ' is available. ' + setupSkill('team').connection,{...plan,connecting:false})
-    if (!billing) return say('Does ' + label + ' use a subscription or API + MCP? Keep credentials in the CLI.',plan)
+    if (!billing) return offer('Does ' + label + ' use a subscription or API + MCP? Keep credentials in the CLI.',
+      plan,[reply('Subscription'),reply('API + MCP'),cancel])
     plan.billing = billing
     plan.connecting = false
     const managed = !plan.existing && selected.device === GENI_LOCAL && isProfile(selected.runner)
@@ -305,10 +335,11 @@ export class TeamChat {
     }
     if (!plan.auto && !(yes && wasChosen)) {
       const help = plan.roles.map(r => setupSkill(r).connection).join('\n')
-      return say('Use ' + label + ' for ' + roles + ' (' + (billing === 'api' ? 'API + MCP, billed per check' : 'subscription') + ').\n\n' +
+      return offer('Use ' + label + ' for ' + roles + ' (' + (billing === 'api' ? 'API + MCP, billed per check' : 'subscription') + ').\n\n' +
         help + (!selected.folder && selected.device === GENI_LOCAL ? '\nI’ll prepare a separate work folder for this profile.' : '') +
         '\n\nReply “done” when connected' + (managed ? ' or “auto” to register ' + plan.roles.map(r=>teamSkills[r].service).join(', ') + ' MCP' :
-          ' or “auto” to use this profile’s existing connection') + '. No check runs during setup.',plan)
+          ' or “auto” to use this profile’s existing connection') + '. No check runs during setup.',plan,
+        [reply('Done'),reply('Auto'),cancel])
     }
     const results: string[] = []
     for (const role of plan.roles) {

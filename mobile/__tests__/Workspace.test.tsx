@@ -206,6 +206,8 @@ test('refreshes an open usage group every three minutes and hides it when report
           node.props.accessibilityLabel === label &&
           typeof node.props.onPress === 'function',
       )[0];
+    expect(button('Tasks').props.accessibilityState.selected).toBe(true);
+    await Renderer.act(async () => button('Agents').props.onPress());
     // Usage is read when its list is open.
     const usageReads = () =>
       readReport.mock.calls.filter(([, query]) => query.kind === 'usage')

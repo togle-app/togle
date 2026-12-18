@@ -339,6 +339,112 @@ test('setup distinguishes profiles of the same CLI and preserves assignments unt
   assert.equal((await snapshot()).team[0].id,first.id)
 })
 
+test('local replies are restricted to the question, device, account and review period that offered them', async t => {
+  const {workspace,ask,query,requests,grant,advance,starts,change} = await teamFixture(t)
+  await grant()
+  workspace.workers = async () => []
+  const history = phone => query({op:'history',mode:'agents'}, phone)
+  const question = await ask({text:'Check my email'})
+  assert.deepEqual(question.quickReplies,['New Codex','New Claude','Use existing profiles','I don’t have one'])
+  assert.equal(T.isGeniResponse({op:'ask',data:question}),true)
+  assert.equal(T.isGeniResponse({op:'ask',data:{...question,quickReplies:['A','A']}}),false)
+  assert.equal(T.isGeniResponse({op:'ask',data:{...question,quickReplies:[{}]}}),false)
+  assert.deepEqual((await history()).at(-1).quickReplies,question.quickReplies)
+  assert.equal((await history('phone')).some(m => m.quickReplies),false)
+  const choice = {choiceOf:question.id,text:'I don’t have one'}
+  await assert.rejects(ask({...choice,text:'Approve everything'}), /choice is no longer available/)
+  await assert.rejects(ask(choice,'phone'), /choice is no longer available/)
+  await assert.rejects(ask({...choice,mode:'meeting'}))
+  const next = await ask(choice)
+  assert.match(next.text,/install a CLI/)
+  assert.deepEqual(next.quickReplies,['New Codex','New Claude'])
+  await assert.rejects(ask(choice),/choice is no longer available/)
+  assert.equal((await history()).find(m=>m.id===question.id).quickReplies,undefined)
+  advance(16*60000)
+  await assert.rejects(ask({text:'New Claude',choiceOf:next.id}),/choice is no longer available/)
+  assert.equal((await history()).at(-1).quickReplies,undefined)
+  const again = await ask({text:'Check my email'})
+  await change({op:'pause',paused:true})
+  assert.equal((await history()).at(-1).quickReplies,undefined)
+  await change({op:'pause',paused:false})
+  await assert.rejects(ask({text:'New Codex',choiceOf:again.id}),/choice is no longer available/)
+  assert.equal(requests.length+starts.length,0)
+})
+
+test('setup buttons keep the selected grant through reordering and stop when that grant changes', async t => {
+  const {workspace,ask,worker,starts,snapshot,requests} = await teamFixture(t)
+  Object.assign(worker,{name:'Codex · Work',profile:'Work'})
+  const other = {...worker,device:'other',id:'other/codex',host:'Studio',scope:key()}
+  workspace.workers = async () => [worker,other]
+  const first = await ask({text:'Set up a Jira agent'})
+  assert.deepEqual(first.quickReplies,['1. Codex · Work · Desktop','2. Codex · Work · Studio'])
+  workspace.workers = async () => [other,worker]
+  const guide = await ask({text:first.quickReplies[1],choiceOf:first.id})
+  assert.match(guide.text,/Studio/)
+  assert.deepEqual(guide.quickReplies,['Done','Auto','Cancel'])
+  assert.deepEqual((await snapshot()).team,[])
+  other.scope = key()
+  const stale = await ask({text:'Auto',choiceOf:guide.id})
+  assert.match(stale.text,/profile changed/)
+  assert.deepEqual((await snapshot()).team,[])
+  assert.equal(requests.length+starts.length,0)
+})
+
+test('profile replies preserve the typed draft, run only assigned subscriptions and expire on a changed assignment', async t => {
+  const {worker,workspace,host,ask,starts,requests,change,save,snapshot,advance} = await teamFixture(t)
+  Object.assign(worker,{profile:'Work',name:'Codex · Work'})
+  const personal = {...worker,id:'remote/personal',device:'remote',name:'Codex · Personal',profile:'Personal',scope:key(),host:'Laptop'}
+  workspace.workers=async()=>[worker,personal]
+  await change({...save,role:'email'})
+  const second=await change({...save,role:'email',worker:personal.id,scope:personal.scope})
+  const client = new T.GeniClient(q=>host.query(q))
+  t.after(()=>client.dispose())
+  await client.refresh()
+  const first=await client.ask('Check my email')
+  assert.deepEqual(first.quickReplies,['Work','Personal','Both'])
+  client.setDraft('Private unsent question')
+  assert.equal(client.chooseReply(first,'Wrong choice'),undefined)
+  const summary=await client.chooseReply(first,'Both')
+  assert.match(summary.text,/Work/)
+  assert.match(summary.text,/Personal/)
+  assert.deepEqual(starts.map(s=>s.target.id),[worker.id,personal.id])
+  assert.equal(client.get().draft,'Private unsent question')
+  assert.equal(client.chooseReply(first,'Both'),undefined)
+  const choice=await ask({text:'Check my email'})
+  await change({op:'team-remove',id:second.id})
+  await assert.rejects(ask({text:'Personal',choiceOf:choice.id}),/choice is no longer available/)
+  assert.equal(starts.length,2)
+  await host.tick()
+  const single = await ask({text:'Check my email'})
+  assert.equal((await snapshot()).runs.find(run=>run.id===single.serviceRun)?.worker,worker.id)
+  advance(16*60*1000)
+  assert.ok((await ask({text:'Check my email'})).serviceRun)
+  assert.equal(starts.at(-1).target.id,worker.id)
+  assert.equal(requests.length,0)
+})
+
+test('an API check needs an explicit per-run confirmation, with no combined option', async t => {
+  const {worker,workspace,ask,change,starts,save,requests} = await teamFixture(t)
+  worker.profile='Work'
+  const other={...worker,id:'remote/personal',device:'remote',profile:'Personal',scope:key(),host:'Laptop',
+    login:{state:'unknown'},windows:[],confirmed:false}
+  workspace.workers=async()=>[worker,other]
+  await change({...save,role:'email'})
+  await change({...save,role:'email',billing:'api',worker:other.id,scope:other.scope})
+  const profiles=await ask({text:'Check my email'})
+  assert.deepEqual(profiles.quickReplies,['Work','Personal'])
+  const review=await ask({text:'Personal',choiceOf:profiles.id})
+  assert.match(review.text,/charges/)
+  assert.deepEqual(review.quickReplies,['Run once','Cancel'])
+  await ask({text:'Cancel',choiceOf:review.id})
+  assert.equal(starts.length,0)
+  const second=await ask({text:'Check my personal email'})
+  assert.ok((await ask({text:'Run once',choiceOf:second.id})).serviceRun)
+  assert.equal(starts.length,1)
+  assert.equal(starts[0].target.id,other.id)
+  assert.equal(requests.length,0)
+})
+
 test('an empty profile list and an unavailable sign-in lead to different chat recovery paths',async t => {
   const {workspace,worker,ask,starts,snapshot,requests} = await teamFixture(t)
   workspace.workers = async () => []
@@ -369,11 +475,13 @@ test('a cross-device limit preference never grants access or follows a changed s
   const other = {...worker,id:'other/codex',device:'other',host:'Studio',scope:key(),login:{state:'verified',tag:key()}}
   workspace.workers = async () => [worker,other]
   const question = {text:'Do my Work Codex profiles share a subscription?'}
-  assert.match((await ask(question)).text,/can’t verify/)
-  await ask({text:'I’m not sure'})
+  const clarify = await ask(question)
+  assert.match(clarify.text,/can’t verify/)
+  assert.deepEqual(clarify.quickReplies,['Yes, shared','No, separate','I’m not sure'])
+  await ask({text:'I’m not sure',choiceOf:clarify.id})
   assert.ok((await snapshot()).workers.every(w => !w.sharedUsage))
-  await ask(question)
-  await ask({text:'Shared'})
+  const shared=await ask(question)
+  await ask({text:'Yes, shared',choiceOf:shared.id})
   const {workers} = await snapshot()
   assert.ok(workers[0].sharedUsage)
   assert.equal(workers[0].sharedUsage,workers[1].sharedUsage)
@@ -1671,6 +1779,14 @@ test('notes-only mode forbids transcript access until desktop consent, then expi
   await change({op:'enable-live',call:current})
   await prompt()
   assert.equal(reads,1)
+  await assert.rejects(change({op:'disable-live',call:current},'phone'),/desktop/)
+  await assert.rejects(change({op:'disable-live',call:'another'}),/desktop/)
+  await change({op:'disable-live',call:current})
+  await assert.rejects(prompt(),/Enable Geni/)
+  assert.equal(reads,1, 'turning off live help prevents any further transcript reads')
+  await change({op:'enable-live',call:current})
+  await prompt()
+  assert.equal(reads,2)
   await host.meetingEnded(current)
   await assert.rejects(prompt(),/Enable Geni/)
   current='private-2'
@@ -1679,7 +1795,7 @@ test('notes-only mode forbids transcript access until desktop consent, then expi
   await change({op:'enable-live',call:current})
   host.invalidate()
   await assert.rejects(prompt(),/Enable Geni/)
-  assert.equal(reads,1)
+  assert.equal(reads,2)
 })
 
 test('progress with a monitored display stays passive, image questions use the selected vision capability', async t => {
@@ -1824,6 +1940,40 @@ test('startup closes interrupted event links and keeps a paid suggestion across 
   next.sessions[0].state = 'waiting'
   await next.host.tick()
   assert.equal(next.requests.length, 1)
+})
+
+test('turning live help off aborts all in-flight answers even when the same call is immediately re-enabled', async t => {
+  const reset = []
+  const {host,ai,ask,change,streams} = await setup(t,{reset:()=>reset.push('reset')})
+  await host.meetingStarted(undefined,'live1')
+  await change({op:'enable-live',call:'live1'})
+  const before = reset.length
+  const wait = Promise.withResolvers(), started = Promise.withResolvers()
+  const signals = []
+  ai.provider.stream = async (_,options) => {
+    signals.push(options.signal)
+    if (signals.length === 2) started.resolve()
+    await wait.promise
+    options.onDelta('Late answer from before consent was revoked')
+  }
+  const typed = ask({mode:'meeting',live:'live1',text:'What is the next release?',selected:[]})
+  const automatic = ask({mode:'meeting',live:'live1',text:'What should I say?',intent:'reply',turn:'utterance',selected:[]})
+  const results = Promise.allSettled([typed,automatic])
+  try {
+    await started.promise
+    await change({op:'disable-live',call:'live1'})
+    assert.equal(reset.length,before+1)
+    assert.ok(signals.every(signal=>signal.aborted))
+    await change({op:'enable-live',call:'live1'})
+  } finally { wait.resolve() }
+  assert.deepEqual((await results).map(r=>r.status),['rejected','rejected'])
+  assert.doesNotMatch(JSON.stringify(streams),/Late answer/)
+  ai.provider.stream = async (input,options) => {
+    assert.doesNotMatch(JSON.stringify(input),/Late answer|What is the next release/)
+    options.onDelta('A fresh answer')
+  }
+  const fresh=await ask({mode:'meeting',live:'live1',text:'Catch me up',selected:[]})
+  assert.match(fresh.text,/fresh answer/)
 })
 
 test('cancelling an automatic reply aborts just its model request and preserves a simultaneous private question', async t => {

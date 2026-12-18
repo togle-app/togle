@@ -230,6 +230,9 @@ async function checkCall(T, agent) {
   await ui.capture('live-call')
 
   // Agents on the call: connect a running agent task, and Send what was said so far to the ticked ones.
+  assert.deepEqual(await texts(ui, '.live-call .call-agents .lab'), [], 'sharing is opt-in while taking notes')
+  await ui.click('.g-live-options > button','More meeting controls')
+  await ui.click('.g-live-menu button','Share transcript with agents')
   assert.deepEqual(await texts(ui, '.live-call .call-agents .lab'), ['Agents'])
   assert.equal(await ui.evaluate("document.querySelectorAll('.meetings .call-agents').length"), 0, 'the list of calls is not behind the live call')
   await ui.evaluate("window.togleUITest.terminalTask({ key: 'claude:s9', runner: 'claude', title: 'Rebuild the pricing page', folder: 'C:\\\\work\\\\website', state: 'idle', screen: true }, '')")
@@ -293,6 +296,8 @@ async function checkCall(T, agent) {
   await ui.wait("!!document.querySelector('.tasks')")
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait('!!' + LIVE)
+  await ui.click('.g-live-options > button','More meeting controls')
+  await ui.click('.g-live-menu button','Share transcript with agents')
   assert.equal(await ui.evaluate("document.querySelector('.agent-chip input').checked"), false, 'the agent left unticked is still unticked')
   assert.equal(await ui.evaluate("document.querySelector('.call-ask input').value"), 'What did Marta say about the deadline?', 'and the question is still in its box')
   await ui.fill('.call-ask input', '')
@@ -1454,8 +1459,9 @@ app.whenReady().then(async () => {
     const store = new T.AgentStore(async () => '')
     await store.load()
     const agent = store.list()[0]
-    if (process.argv.includes('--geni')) {
-      await require('./geni-ui.cjs')({ T, agent, open, confirmNotes })
+    if (process.argv.includes('--geni') || process.argv.includes('--geni-setup')) {
+      await require('./geni-start.cjs')({ T, agent, open })
+      if (process.argv.includes('--geni')) await require('./geni-ui.cjs')({ T, agent, open, confirmNotes })
       clearTimeout(timeout)
       app.exit(0)
       return

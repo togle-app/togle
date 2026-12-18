@@ -602,11 +602,21 @@ export class GeniHost {
     }
   }
 
+  // Buttons exist only on the most recent unanswered question, for the
+  // client that received it. The saved chat contains plain messages only.
+  private replies(message:GeniMessage,phone?:string):GeniMessage {
+    if (this.store.data.pausedAt || message.role !== 'assistant') return message
+    const choices = this.teamChat.options(message.id,phone,this.epoch,this.now()) ??
+      this.limitsChat.options(message.id,phone,this.epoch,this.now())
+    return choices?.length ? {...message,quickReplies:choices.map(choice => choice.label)} : message
+  }
+
   private history(key: string, phone?: string): GeniMessage[] {
     // A desktop can switch sign-ins while a phone is connected. Only a
     // transcript created under this connection can go to its model.
     const messages = this.store.data.chats[this.account + '/' + key] ?? []
     return messages.slice(-MAX_HISTORY).map(message => {
+      if (message === messages.at(-1)) message = this.replies(message,phone)
       if (message.confirmSchedule && (message !== messages.at(-1) || this.store.data.pausedAt ||
         !this.scheduleChat.review(message.id,phone,this.epoch,this.now()))) message = {...message,confirmSchedule:undefined}
       return this.store.data.pausedAt || message.epoch && message.epoch !== this.epoch ||
@@ -835,18 +845,24 @@ export class GeniHost {
       const skillReads = prompt.skill ? new Set<string>() : undefined
       const skillVersion = view.skills.find(s => s.id === prompt.skill)?.version
       const direct = prompt.mode === 'agents' && !prompt.intent && !prompt.skill && !prompt.session
-      const calendar = calendarChat(prompt,view,event)
-      const schedule = !calendar && direct && await this.scheduleChat.reply(prompt,history.at(-1)?.id,view,phone,{
+      const choice = prompt.choiceOf
+      const teamReply = choice && this.teamChat.options(choice,phone,epoch,this.now())?.find(o => o.label === prompt.text)
+      const limitsReply = choice && this.limitsChat.options(choice,phone,epoch,this.now())?.find(o => o.label === prompt.text)
+      const expiredChoice = 'That choice is no longer available. Ask again to see the current options.'
+      if (choice) requireThat(direct && (teamReply || limitsReply) && history.at(-1)?.id === choice &&
+        this.history(thread,phone).at(-1)?.id === choice, expiredChoice)
+      const calendar = !choice && calendarChat(prompt,view,event)
+      const schedule = !choice && !calendar && direct && await this.scheduleChat.reply(prompt,history.at(-1)?.id,view,phone,{
         check, change: command => {
           check()
           requireThat(this.history(thread,phone).at(-1)?.id === history.at(-1)?.id,'That review changed. Open Scheduled and check the latest time.')
           return this.change(command,prompt.id,phone,check)
         }
       })
-      const limits = !calendar && !schedule && direct && await this.limitsChat.reply(prompt.text,history.at(-1)?.id,view,phone,
+      const limits = !teamReply && !calendar && !schedule && direct && await this.limitsChat.reply(limitsReply ? limitsReply.value : prompt.text,history.at(-1)?.id,view,phone,
         account,this.store,check,() => this.snapshot(phone))
-      const local = calendar || schedule || limits || direct &&
-        await this.teamChat.reply(prompt.text, history.at(-1)?.id, view, phone, {
+      const local = calendar || schedule || limits || !limitsReply && direct &&
+        await this.teamChat.reply(teamReply ? teamReply.value : prompt.text, history.at(-1)?.id, view, phone, {
           check,
           snapshot: async () => {
             check()
@@ -879,6 +895,7 @@ export class GeniHost {
             return geniWorkerId('local', profile.id)
           }
         })
+      if (choice) requireThat(local,expiredChoice)
       const result = local || await answer({
         onWork: work => { check(); turn.work = work; this.changed() },
         skillReads, preferredReads: preferredReads(this.store.data, account, prompt, view.now),
@@ -925,7 +942,7 @@ export class GeniHost {
       }
       check()
       completed = true
-      return result
+      return this.replies(result,phone)
     } finally {
       clearTimeout(timeout)
       this.turns.delete(prompt.id)
@@ -969,10 +986,19 @@ export class GeniHost {
       }
       return { message: 'Stopped.' }
     }
-    if (c.op === 'enable-live') {
+    if (c.op === 'enable-live' || c.op === 'disable-live') {
       this.guard(epoch,phone)()
       requireThat(!phone && this.options.focused?.() !== false && this.options.currentCall() === c.call &&
         this.ownsCall(c.call), 'Confirm live help on the desktop that started this call.')
+      if (c.op === 'disable-live') {
+        // Revoke access before cancelling work. Recording and notes belong
+        // to the ongoing call and continue independently of live AI.
+        this.liveAccess = undefined
+        for (const turn of this.turns.values()) if (turn.thread === 'live/' + c.call) turn.controller.abort()
+        this.options.reset?.()
+        this.changed()
+        return { message:'Live help off. Notes continue.' }
+      }
       this.liveAccess = c.call
       return { message:'Live help enabled.' }
     }
@@ -1006,7 +1032,7 @@ export class GeniHost {
     }
   }
 
-  private async change(c: Exclude<GeniWrite['change'], {op:'enable-live'}>, request: string, phone: string | undefined, accepted: Check): Promise<GeniResult> {
+  private async change(c: Exclude<GeniWrite['change'], {op:'enable-live'|'disable-live'}>, request: string, phone: string | undefined, accepted: Check): Promise<GeniResult> {
     const running = this.guard(this.epoch, phone)
     const tools = this.guard(this.epoch, phone, true, true)
     const active = () => { accepted(); running() }

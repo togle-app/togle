@@ -6,15 +6,14 @@ import { progressRows } from '@shared/geni-logic'
 import { proposalLabel } from '@shared/geni-review'
 import { places } from '@shared/geni-navigation'
 import { calendarLabel, clock } from '@shared/calendar'
-import { meetingSources, sourceCount, type MeetingSource } from '@shared/meeting-sources'
+import { authorizedSources, meetingSources, sourceCount, sourceFilterFor, type SourceFilter, type MeetingSource } from '@shared/meeting-sources'
 import { SourcesSheet } from '../MeetingSources'
-import { Sheet } from '../Calendar'
 import { serviceReport } from '@shared/geni-team'
 import { Icon } from '../Icon'
 import { greeting } from '@shared/work'
 import { useAccounts, useKeyConnectionsRead } from '../Accounts'
 import { Markdown } from '../Markdown'
-import { useGeni } from './desktop'
+import { isQuestion, useGeni } from './desktop'
 import { Copy, GeniMark, Links, ToolButton } from './Common'
 import { SuggestedReply } from './Live'
 
@@ -66,6 +65,11 @@ function ChatRow({ row }: { row: GeniMessage }) {
       })}
       <button type="button" className="link" onClick={() => client.openCalendar(row.calendar!.route)}>{row.calendar.label}</button>
     </div>}
+    {!readOnly && !!row.quickReplies?.length && state.messages.at(-1)?.id === row.id && !state.pending &&
+      <div className="g-actions g-quick-replies">
+        {row.quickReplies.map(label => <button key={label} type="button" className="small"
+          onClick={() => void client.chooseReply(row,label)}>{label}</button>)}
+      </div>}
     {!readOnly && row.confirmSchedule && state.messages.at(-1)?.id === row.id && !state.pending &&
       <div className="g-actions">
         <button type="button" className="primary small" onClick={() => void client.answerSchedule(row,true)}>{row.confirmSchedule}</button>
@@ -90,11 +94,37 @@ function ChatRow({ row }: { row: GeniMessage }) {
   </article>
 }
 
-function Conversation() {
+function LiveIntro({before}: {before: GeniMessage[]}) {
+  const { call, client, state, view } = useGeni()
+  const name = assistantName(view)
+  const last = call.transcript.findLast(line => line.speaker === 'them' && isQuestion(line.text))
+  const quick = (text: string, intent: 'reply'|'recap') => client.ask(text, {intent})
+  return <>
+    {!!before.length && <details className="g-before-call">
+      <summary>Before the meeting</summary>
+      {before.map(row => <article key={row.id} className={'g-message' + (row.role === 'user' ? ' mine' : '')}>
+        <b>{row.role === 'user' ? 'You' : row.author || name}</b>
+        <div className="g-body g-response"><Markdown text={row.text}/></div>
+      </article>)}
+    </details>}
+    <article className="g-message g-live-intro">
+      <div className="g-line"><b>{name}</b><small>Private · {view?.connection.name}</small></div>
+      <p className="g-body" aria-live="polite">{last ? (last.voiceName || 'Someone')+' asked “'+last.text+'”' : 'I’m ready for a live question.'}</p>
+      <div className="g-actions">
+        <button disabled={!!state.pending} onClick={() => void quick('What should I say?', 'reply')}>What should I say?</button>
+        <button disabled={!!state.pending} onClick={() => void quick('Catch me up', 'recap')}>Catch me up</button>
+      </div>
+    </article>
+  </>
+}
+
+function Conversation({live=false}: {live?:boolean}) {
   const { state } = useGeni()
-  if (!state.messages.length && !state.pending) return null
-  return <div className="g-thread" aria-label="Conversation">
-    {state.messages.map(m => <ChatRow key={m.id} row={m} />)}
+  if (!live && !state.messages.length && !state.pending) return null
+  const rows = live ? state.messages.filter(m => m.phase === 'live') : state.messages
+  return <div className="g-thread" role="log" aria-label={live ? 'Meeting conversation' : 'Conversation'}>
+    {live && <LiveIntro before={state.messages.filter(m => !m.phase)} />}
+    {rows.map(m => <ChatRow key={m.id} row={m} />)}
     {state.pending && <>
       <article className="g-message mine"><p className="g-body">{state.pending.text}</p></article>
       {state.pending.answer && <article className="g-message"><div role="status" className="g-body g-response">
@@ -104,62 +134,64 @@ function Conversation() {
   </div>
 }
 
-/** This question goes to one agent. Keep it separate from the private draft,
- * screenshots and transcript, even if the user opens and cancels the picker. */
-function MeetingActions({live}: {live:boolean}) {
-  const { view, client, state, open } = useGeni()
-  const [sheet,setSheet] = useState<'sources' | 'check'>()
-  const [recipient,pick] = useState<MeetingSource>()
-  const [text,type] = useState('')
+function CallContext({live, edit}: {live: boolean; edit(): void}) {
+  const { client, state, view, disableLive } = useGeni()
+  const [stopping, stop] = useState(false)
   const event = view?.events.find(e => e.id === state.event)
-  const count = client.callSources()?.length ?? 0
-  const busy = !!state.pending
-  const close = () => {setSheet(undefined); pick(undefined); type('')}
-  useEffect(() => {if (!open) close()},[open])
-  const current = recipient && view && meetingSources(view,event).find(s =>
-    s.id === recipient.id && s.version === recipient.version && s.canAsk)
-  const submit = () => {
-    if (!live || !current || busy || !text.trim()) return
-    const request = client.ask(text, {checkAgent:{id:current.id,version:current.version}})
-    close()
-    void request
-  }
-  return <div className="g-meeting-actions">
-    <button type="button" disabled={busy} onClick={()=>setSheet('sources')}>
-      <Icon name="paperclip" size={13}/>{count ? sourceCount(count) : 'Add sources'}</button>
-    {live && <button type="button" disabled={busy} onClick={()=>setSheet('check')}>Check with an agent</button>}
-    {sheet && <SourcesSheet live row={event} done={close} close={close} checkWith={sheet==='check' ? item => {
-      setSheet(undefined); pick(item)
-    } : undefined}/>}
-    {live && recipient && <Sheet className="agent-question" title={'Ask '+recipient.title} close={close}>
-      <form onSubmit={e=>{e.preventDefault();submit()}}>
-        <small>{recipient.detail}</small>
-        <textarea autoFocus rows={4} aria-label="Question for agent" maxLength={2000} value={text}
-          placeholder="What do you want to check?" onChange={e=>type(e.target.value)}/>
-        <p>Only this question goes to the agent. It will appear in that agent’s chat.</p>
-        {!current && <p role="alert">The agent changed or is busy. Choose an available agent again.</p>}
-        <footer><button type="button" onClick={close}>Cancel</button>
-          <button type="submit" className="primary" disabled={!current || busy || !text.trim()}>Send question</button></footer>
-      </form>
-    </Sheet>}
+  const selected = authorizedSources(meetingSources(view!,event),client.callSources() ?? [])
+  const name = assistantName(view)
+  if (!live) return <div className="g-meeting-actions">
+    <button type="button" disabled={!!state.pending} onClick={edit}>
+      <Icon name="paperclip" size={13}/>{selected.length ? sourceCount(selected.length) : 'Add sources'}
+    </button>
   </div>
+  return <details className="g-call-context">
+    <summary>{selected.length ? 'Live transcript + '+sourceCount(selected.length) : 'Live transcript only'}</summary>
+    <div className="g-actions">
+      <button type="button" disabled={!!state.pending} onClick={edit}>Edit sources</button>
+      <button type="button" className="link" disabled={stopping} onClick={() => {
+        stop(true)
+        void disableLive().finally(() => stop(false))
+      }}>Turn off {name} live</button>
+    </div>
+    {selected.map(s => {
+      const check = state.messages.find(m => state.acceptedChecks?.includes(m.id) &&
+        m.checked?.id === s.id && m.checked.version === s.version)
+      return <p key={s.id}><b>{s.title}</b> · {check?.text ?? s.summary}</p>
+    })}
+  </details>
 }
 
 function Composer() {
-  const { state, open, client, attached, discard, setDialog } = useGeni()
+  const { state, open, client, attached, discard } = useGeni()
   const field = useRef<HTMLTextAreaElement>(null)
   const [index, choose] = useState(0)
   const [forced, force] = useState(false)
   const [hidden, hide] = useState(false)
-  const text = state.draft
+  const [picker, showPicker] = useState<SourceFilter | 'check'>()
+  const [recipient, pick] = useState<MeetingSource>()
+  const [question, typeQuestion] = useState('')
   const live = state.mode === 'meeting' && !!state.live
   const after = state.mode === 'meeting' && !!state.after
-  const image = live && attached ? attached.id : undefined
-  const menu = !hidden && (forced || /^\/[^\s/]*$/.test(text)) && !state.pending
+  const row = state.view?.events.find(e => e.id === state.event)
+  const directory = live ? meetingSources(state.view!,row) : []
+  const current = recipient && directory.find(s => s.id === recipient.id && s.version === recipient.version && s.canAsk)
+  const name = assistantName(state.view)
+  const image = live && attached && !recipient ? attached.id : undefined
+  const text = recipient ? question : state.draft
+  const menu = !recipient && !hidden && (forced || /^\/[^\s/]*$/.test(text)) && !state.pending
+  const closePicker = () => { showPicker(undefined); field.current?.focus({preventScroll:true}) }
+  const backToGeni = () => { pick(undefined); typeQuestion('') }
+  useEffect(() => {
+    if (!open) {
+      showPicker(undefined)
+      backToGeni()
+    }
+  },[open])
   const list = menu ? shortcutItems(state, text.startsWith('/') ? text : '') : []
   const active = Math.min(index, list.length - 1)
-  const placeholder = image ? 'Ask about this screenshot…' : state.mode === 'agents' ? 'Ask ' + assistantName(state.view) + ' or type / for skills' :
-    live ? 'Ask about the discussion…' : after ? 'Ask about decisions and next steps…' : state.event ? 'Prepare for this meeting…' : 'Ask ' + assistantName(state.view) + ' or type / for skills'
+  const placeholder = recipient ? 'Question for ' + recipient.title + '…' : image ? 'Ask about this screenshot…' : state.mode === 'agents' ? 'Ask ' + assistantName(state.view) + ' or type / for skills' :
+    live ? 'Ask ' + name + ' about this call…' : after ? 'Ask about decisions and next steps…' : state.event ? 'Prepare for this meeting…' : 'Ask ' + assistantName(state.view) + ' or type / for skills'
   useLayoutEffect(() => {
     const area = field.current
     if (area && open) {
@@ -171,13 +203,23 @@ function Composer() {
     if (menu) document.getElementById('g-option-' + active)?.scrollIntoView({ block: 'nearest' })
   }, [active, menu])
   useEffect(() => {
-    if (open) field.current?.focus({preventScroll:true})
-  },[open])
+    if (open && !picker) field.current?.focus({preventScroll:true})
+  },[open, recipient, picker])
   function submit(value = text) {
     hide(false)
     force(false)
     choose(0)
     if (!value.trim() || state.pending) return
+    if (recipient) {
+      // An unavailable agent must never turn an agent question into a
+      // prompt for Geni. Only the typed words go to the selected version.
+      if (!live || !current) return
+      void client.ask(value, {checkAgent:{id:current.id,version:current.version}})
+      backToGeni()
+      return
+    }
+    const filter = live && !image && sourceFilterFor(value)
+    if (filter) { client.setDraft(''); showPicker(filter); return }
     const request = client.run(value, image ? { image } : {})
     if (request && image) void request.then(reply => { if (reply) discard() })
     field.current?.focus()
@@ -186,7 +228,9 @@ function Composer() {
     if (!list[i]) return
     submit('/' + list[i].key)
   }
-  return <div className="g-composer" onBlur={e => {
+  return <>
+  {(live || after) && <CallContext live={live} edit={() => showPicker('all')} />}
+  <div className={'g-composer' + (live ? ' g-live-composer' : '')} onBlur={e => {
     if (!e.currentTarget.contains(e.relatedTarget)) { force(false); hide(true) }
   }}>
     {menu && <div className="g-menu" role="listbox" id="geni-skills" aria-label="Skills">
@@ -198,22 +242,36 @@ function Composer() {
         client.push({ page: 'skill', name: text.slice(1) })
       }}>Create a skill for {text}</button>}
     </div>}
-    {(live || after) && <MeetingActions live={live} />}
+    {live && <div className="g-live-route">
+      <button type="button" disabled={!!state.pending || !directory.some(s => s.canAsk)} className="g-route-select"
+        onClick={() => showPicker('check')} aria-label="Check with an agent" aria-haspopup="dialog"
+        title={directory.some(s => s.canAsk) ? 'Check once with an agent' : 'No agent is ready for questions'}>
+        <Icon name={recipient ? 'agents' : 'sparkle'} size={14}/><span>{recipient?.title ?? name + ' live'}</span>
+        <Icon name="chevron" size={13}/>
+      </button>
+      {recipient && <>
+        <button type="button" className="link" onClick={backToGeni}>Back to {name}</button>
+        {current ? <small>Only this question goes to {current.title} · {current.detail}.</small> :
+          <small role="alert">This agent changed or is busy. Choose an available agent again.</small>}
+      </>}
+    </div>}
     {image && attached && <div className="g-attached g-line">
       <img src={attached.preview} alt="Screenshot ready to attach" /><b className="g-grow">{attached.screen}</b>
       <ToolButton icon="close" title="Remove screenshot" onClick={discard} />
     </div>}
     <div className="g-compose-line">
-      <ToolButton icon="slash" title="Skills" pressed={!!menu} onClick={() => {
+      {!live && <ToolButton icon="slash" title="Skills" pressed={!!menu} onClick={() => {
         hide(!!menu); force(!menu); choose(0); field.current?.focus()
-      }} />
-      <textarea ref={field} rows={1} aria-label={'Ask ' + assistantName(state.view) + ' a question'} placeholder={placeholder}
+      }} />}
+      <textarea ref={field} rows={1} aria-label={recipient ? 'Question for agent' : 'Ask ' + name + ' a question'} placeholder={placeholder}
       aria-controls={menu ? 'geni-skills' : undefined} aria-activedescendant={menu && active >= 0 ? 'g-option-' + active : undefined}
-      value={text} maxLength={GENI_TEXT_LIMIT} onChange={e => {
-        client.setDraft(e.target.value)
+      value={text} maxLength={recipient ? 2000 : GENI_TEXT_LIMIT} onChange={e => {
+        if (recipient) typeQuestion(e.target.value)
+        else client.setDraft(e.target.value)
         choose(0); force(false); hide(false)
       }} onKeyDown={e => {
         if (e.nativeEvent.isComposing) return
+        if (recipient && e.key === 'Escape') { e.preventDefault(); backToGeni(); return }
         if (menu && e.key === 'Escape') { e.preventDefault(); hide(true); force(false); return }
         if (menu && list.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
           e.preventDefault()
@@ -224,12 +282,18 @@ function Composer() {
           else submit()
         }
       }} />
-      {live && !image && <ToolButton icon="camera" title="Attach a screenshot" onClick={() => setDialog('capture')} />}
       {state.pending ? <ToolButton icon="stop" title="Stop answer" onClick={client.stop} /> :
-        <button className="g-send" aria-label={'Send to ' + assistantName(state.view)} disabled={!text.trim()} onClick={() => submit()}><Icon name="arrowUp" /></button>}
+        <button className="g-send" aria-label={recipient ? 'Send question' : 'Send to ' + name} disabled={!text.trim() || !!recipient && !current} onClick={() => submit()}><Icon name="arrowUp" /></button>}
     </div>
-    {(live || after) && <small className="g-private">Private · Only you</small>}
+    {after && <small className="g-private">Private · Only you</small>}
   </div>
+  {picker && <SourcesSheet live row={row} close={closePicker} done={closePicker}
+    initialFilter={picker === 'check' ? 'all' : picker} checkWith={picker === 'check' ? item => {
+      if (recipient?.id !== item.id || recipient.version !== item.version) typeQuestion('')
+      pick(item)
+      closePicker()
+    } : undefined} />}
+  </>
 }
 
 /** A missing AI connection is a local chat message. Never ask the model, or
@@ -319,9 +383,12 @@ export function Panel() {
   const { open, state, client, status, view, setOpen, auto, now, nav } = useGeni()
   const name = assistantName(view)
   const display = state.offline ? 'offline' : status
+  const live = display === 'online' && state.mode === 'meeting' && !!state.live
+  const meetingTitle = live && (view?.events.find(e => e.id === state.event)?.title || 'Quick meeting')
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
-  const thread = state.mode === 'agents' ? 'agents' : 'meeting/' + (state.live ?? state.after ?? state.event ?? '')
+  const thread = state.mode === 'agents' ? 'agents' : state.live ? 'live/' + state.live :
+    state.after ? 'after/' + state.after : 'meeting/' + (state.event ?? '')
   const last = state.messages.at(-1)
   const report = view?.runs.find(r => r.id === last?.serviceRun)
   useLayoutEffect(() => { following.current = true }, [thread, open, state.pending?.id])
@@ -331,16 +398,16 @@ export function Panel() {
   }, [thread, last?.id, state.pending, report?.status, open])
   const current = view?.spaces?.find(s => s.current)
   const context = state.mode === 'meeting' ? state.live ? 'Live meeting' : state.after ? 'Meeting notes' : 'Meetings' : current?.name
-  return <aside className="g-panel" aria-label={'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
+  return <aside className={'g-panel' + (live ? ' g-live-panel' : '')} aria-label={live ? name + ' live' : 'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
     if (!nav.guided && e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) { e.preventDefault(); setOpen(false) }
   }}>
     <header className="g-head">
       <GeniMark state={display} />
       <div className="g-identity g-grow">
-        <b>Ask {name}</b>
-        <small>{[context,view?.host,now?.model].filter(Boolean).join(' · ')}</small>
+        <b>{live ? name + ' · Live' : 'Ask ' + name}</b>
+        <small>{meetingTitle || [context,view?.host,now?.model].filter(Boolean).join(' · ')}</small>
       </div>
-      {state.mode === 'meeting' && <button className="link" onClick={() => client.mode('agents')}>General chat</button>}
+      {!live && state.mode === 'meeting' && <button className="link" onClick={() => client.mode('agents')}>General chat</button>}
       <ToolButton title={'Close ' + name} icon="close" onClick={() => setOpen(false)} />
     </header>
     <div className="g-scroll" ref={scroller} onScroll={e => {
@@ -349,14 +416,10 @@ export function Panel() {
     }}>
       {view?.note && <p className="g-note">{view.note}</p>}
       {display !== 'online' ? <Offline /> : <>
-        {state.mode === 'meeting' && state.live && !state.messages.length && !state.pending && <div className="g-actions">
-          <button onClick={() => void client.run('/reply')}>What should I say?</button>
-          <button onClick={() => void client.run('/recap')}>Catch me up</button>
-        </div>}
         {!state.messages.length && !state.pending && !state.live && <p className="g-chat-greeting">{state.mode === 'meeting'
           ? 'What would you like to know about this meeting?'
           : greeting(view)}</p>}
-        <Conversation />
+        <Conversation live={live} />
         {state.pending && !state.pending.answer && <small role="status">{now?.active.length ? [now.headline,now.caption].join(' · ') : 'Working…'}</small>}
         {open && auto && state.live && state.mode === 'meeting' && <SuggestedReply />}
       </>}

@@ -202,7 +202,8 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
       return
     }
     case 'space-archive': case 'space-restore': return requireThat(id(c.id) && id(c.revision))
-    case 'enable-live': return requireThat(word(c.call))
+    case 'enable-live':
+    case 'disable-live': return requireThat(word(c.call))
     case 'meeting-setup': return requireThat(word(c.call) && bool(c.replies) && optional(c.screen, v => word(v, 100)))
     case 'profile-add':
       return requireThat((c.agent === 'claude' || c.agent === 'codex') && word(c.name, 50) &&
@@ -251,6 +252,8 @@ export function checkQuery(value: unknown, owner: boolean): asserts value is Gen
       requireThat(id(query.epoch) && object(p) && id(p.id) && (p.mode === 'agents' || p.mode === 'meeting') && prose(p.text) &&
         (p.screen === undefined || p.screen === 'chat' || isPlace(p.screen)) && optional(p.skill, id) && optional(p.event, id) && optional(p.session, word) &&
         (p.intent === undefined || ['reply', 'recap', 'impact', 'draft', 'updates', 'goal'].includes(p.intent)))
+      if (p.choiceOf !== undefined) requireThat(id(p.choiceOf) && p.mode === 'agents' && p.text.length <= 100 &&
+        !p.skill && !p.session && !p.intent && !p.context && !p.answerTo && !p.additional && !p.selected)
       if (p.answerTo !== undefined) requireThat(id(p.answerTo) && p.mode === 'agents' && !p.skill && !p.session &&
         !p.intent && /^(Confirm|Cancel)$/.test(p.text))
       if (p.intent === 'goal') requireThat(p.mode === 'agents' && id(p.goalId) && !p.skill && !p.session)

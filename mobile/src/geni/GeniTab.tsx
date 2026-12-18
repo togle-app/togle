@@ -22,7 +22,7 @@ import { useWork } from '../Work';
 type Props = Omit<PhoneActions, 'open'> & {
   userId: string;
   active: boolean;
-  showJobs?: boolean;
+  workTab?: string;
   onLink?(value?: DesktopLink): void;
   connection?: React.ReactNode;
   pairing?: boolean;
@@ -68,8 +68,8 @@ export function GeniTab(props: Props) {
   const only = available.length === 1 ? available[0].device : undefined;
 
   useEffect(() => {
-    if (active || props.showJobs) enter(true);
-  }, [active, props.showJobs]);
+    if (active || props.workTab) enter(true);
+  }, [active, props.workTab]);
   useEffect(() => {
     if (!phone?.queryGeni && !entered) return;
     if (selected !== undefined) return;
@@ -83,11 +83,11 @@ export function GeniTab(props: Props) {
   // First use on an unambiguous desktop. Once chosen, never silently transfer
   // a private request or draft to a different manager, even after disconnect.
   useEffect(() => {
-    if ((active || props.showJobs) && selected === '' && only && phone?.queryGeni && !chooser) {
+    if ((active || props.workTab) && selected === '' && only && phone?.queryGeni && !chooser) {
       select(only);
       store.write(preference, only).catch(() => warn('Couldn’t save your desktop preference.'));
     }
-  }, [active, props.showJobs, chooser, only, phone, selected, store]);
+  }, [active, props.workTab, chooser, only, phone, selected, store]);
 
   const host = phone?.queryGeni && available.find(device => device.device === selected);
   const picking = !host || chooser;
@@ -115,7 +115,9 @@ export function GeniTab(props: Props) {
     store.write(preference, device).catch(() => warn('Couldn’t save your desktop preference.'));
   };
 
-  if (!entered && !active && !props.showJobs) return null;
+  // Tasks needs the selected desktop client. The picker and its offline
+  // animation belong only to the visible chat, even while the phone pairs.
+  if (!active && (!host || !entered && !props.workTab)) return null;
   if (selected === undefined) return <ActivityIndicator style={s.grow} />;
   return (
     <View style={[s.fill, {backgroundColor: colors.surface}]}>
@@ -126,7 +128,7 @@ export function GeniTab(props: Props) {
             selectHost={choose} choose={() => { Keyboard.dismiss(); showChooser(true); }} />
         </View>
       )}
-      {picking && (
+      {active && picking && (
         <View ref={keyboard.ref} onLayout={keyboard.onLayout} style={[s.grow, styles.column, {paddingBottom: keyboard.space}]}>
           <View style={[styles.head, {paddingHorizontal: gutter}]}>
             <View style={styles.title}>
@@ -182,13 +184,15 @@ export function GeniTab(props: Props) {
   );
 }
 
-function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, onName, openSession, agents, todo, addTodo, choose, selectHost, openSettings }:
+function Connected({ phone, devices, host, active, workTab, onLink, onStatus, onName, openSession, agents, todo, addTodo, choose, selectHost, openSettings }:
   Props & {host: Device; phone: PhoneClient; choose(): void; selectHost(device:string):void}) {
   const { colors, s } = useTheme();
   const gutter = Math.max(18, useGutter());
   const keyboard = useKeyboardSpace();
   const device = host.device;
-  const client = useMemo(() => new GeniClient(query => phone.queryGeni!(device, query)), [phone, device]);
+  const readingChat = useRef(active);
+  React.useLayoutEffect(() => { readingChat.current = active; }, [active]);
+  const client = useMemo(() => new GeniClient(query => phone.queryGeni!(device, query), () => readingChat.current), [phone, device]);
   const work = useWork();
   const state = useSyncExternalStore(client.subscribe, client.get);
   const { view, error, notice, mode, event } = state;
@@ -196,7 +200,7 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
   const revision = host.geni?.revision;
   const [seeking, seek] = useState<{row: GeniSession; source: string; page: GeniPage}>();
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const first = useRef(true);
+  const currentSurface = useRef<{client: GeniClient; tab: string} | undefined>(undefined);
   const page = client.page;
   const home = page.page === 'home';
   const current = view?.spaces?.find(item => item.current);
@@ -225,9 +229,12 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
   }, [active, client, showBack, agents]);
 
   useEffect(() => {
-    if (!active && !showJobs) { first.current = true; return; }
-    if (first.current) {
-      first.current = false;
+    const tab = active ? 'chat' : workTab;
+    if (!tab) { currentSurface.current = undefined; return; }
+    // Refresh on entry, even when switching between two tabs that both
+    // show data from the same desktop. Only Ask Geni needs general history.
+    if (currentSurface.current?.client !== client || currentSurface.current.tab !== tab) {
+      currentSurface.current = {client, tab};
       client.refresh();
       return;
     }
@@ -235,7 +242,7 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
     // for the foreground tab and coalesce rapid changes.
     const timer = setTimeout(() => { client.refresh(); }, 240);
     return () => clearTimeout(timer);
-  }, [active, showJobs, client, revision]);
+  }, [active, workTab, client, revision]);
   useEffect(() => active ? client.watchProgress() : undefined, [client, active]);
   useEffect(() => client.attach(), [client]);
   useEffect(() => {
@@ -292,7 +299,7 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
   const requested = useRef<{search: typeof seeking; count: number} | undefined>(undefined);
   useEffect(() => {
     if (!seeking) { requested.current = undefined; return; }
-    if ((!active && !showJobs && home) || page !== seeking.page || !view?.enabled || view.paused) {
+    if ((!active && !workTab && home) || page !== seeking.page || !view?.enabled || view.paused) {
       seek(undefined);
       return;
     }
@@ -315,7 +322,7 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
     phone.loadMoreSessions(origin.device).catch(reason => {
       if (requested.current === request) { seek(undefined); client.error(reason); }
     });
-  }, [active, showJobs, home, client, openSession, origin, page, phone, seeking, view?.enabled, view?.paused]);
+  }, [active, workTab, home, client, openSession, origin, page, phone, seeking, view?.enabled, view?.paused]);
   useEffect(() => {
     if (!seeking) return;
     const timer = setTimeout(() => {
