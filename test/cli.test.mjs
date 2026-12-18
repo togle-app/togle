@@ -74,8 +74,7 @@ class Backend {
   }
   async close() {}
 }
-const togle = async (hubOptions = {}) => {
-  const dataFolder = scratch()
+const togle = async (hubOptions = {}, dataFolder = scratch()) => {
   const backend = new Backend()
   const hub = new T.RunnerHub({ backends: [backend], changed() {}, ...hubOptions })
   const opened = []
@@ -335,7 +334,15 @@ test('the command works as the program it is built into, started as plain Node b
   const built = path.resolve(import.meta.dirname, '..', 'out', 'main', 'cli.js')
   if (!existsSync(built)) return // not built: `npm run build` makes it
   const electron = (await import('node:module')).createRequire(import.meta.url)('electron')
-  const running = await togle()
+  // Dev ignores TOGLE_DATA. Give the built command a private home on every OS so it can only reach the fixture.
+  function isolatedHome() {
+    const home = scratch()
+    const config = process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : home
+    return { ...process.env, ELECTRON_RUN_AS_NODE: '1', HOME: home, USERPROFILE: home,
+      APPDATA: home, XDG_CONFIG_HOME: home, TOGLE_DATA: path.join(config, 'togle-dev') }
+  }
+  const env = isolatedHome()
+  const running = await togle({}, env.TOGLE_DATA)
   // Started without blocking this process: the Togle it talks to is in this process too.
   const exec = (args, { env, input, cwd } = {}) =>
     new Promise((resolve, reject) => {
@@ -350,7 +357,6 @@ test('the command works as the program it is built into, started as plain Node b
       child.stdin.end()
     })
   try {
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1', TOGLE_DATA: running.dataFolder }
     const started = await exec(['run', '--title', 'From a terminal', 'Add', 'a', 'test'], { env, cwd: scratch() })
     assert.equal(started.status, 0, started.stderr)
     assert.match(started.stdout, /^Started in Togle: From a terminal \(Claude Code, /)
@@ -364,7 +370,7 @@ test('the command works as the program it is built into, started as plain Node b
     const listed = await exec(['tasks'], { env })
     assert.equal(listed.status, 0, listed.stderr)
     assert.match(listed.stdout, /From a terminal/)
-    const off = await exec(['tasks'], { env: { ...env, TOGLE_DATA: scratch() } })
+    const off = await exec(['tasks'], { env: isolatedHome() })
     assert.equal(off.status, 1)
     assert.match(off.stderr, /Togle is not running/)
     const wrong = await exec(['fly'], { env })

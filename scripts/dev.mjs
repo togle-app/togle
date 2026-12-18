@@ -63,7 +63,8 @@ function desktop() {
 
 function services(command) {
   if (!existsSync(backend)) throw Error('Set your team’s Dev service in .env.dev, or check out the team relay beside this repo.')
-  return run(node, [backend, command === 'stop' ? 'stop' : path.join(root, 'dist-dev/services.env')])
+  const mode = command === 'stop' || command === 'accounts' ? command : path.join(root, 'dist-dev/services.env')
+  return run(node, [backend, mode])
 }
 
 function reversePorts(config) {
@@ -128,11 +129,32 @@ async function watchHost(target, ports) {
   }
 }
 
-async function ready() {
+async function responds(path, status) {
   try {
-    const res = await fetch('http://127.0.0.1:18787/v1', { signal: AbortSignal.timeout(750) })
-    return res.status === 426 && existsSync('dist-dev/services.env')
+    const res = await fetch('http://127.0.0.1:' + path, { signal: AbortSignal.timeout(1000), redirect: 'error' })
+    // Read the small health response to completion so workerd can reuse the local connection.
+    await res.text()
+    return res.status === status
   } catch { return false }
+}
+
+async function localServices(jobs) {
+  const relayReady = () => existsSync('dist-dev/services.env') && responds('18787/v1', 426)
+  const accountsReady = () => responds('55431/auth/v1/health', 200)
+  if (await relayReady()) {
+    // A separately running Worker can outlive Docker Desktop and the local account containers.
+    if (!(await accountsReady())) await services('accounts')
+    return
+  }
+  const local = services()
+  jobs.push(local)
+  const wait = async () => {
+    while (!stop.signal.aborted) {
+      if (await relayReady() && await accountsReady()) return
+      await delay(500)
+    }
+  }
+  await Promise.race([local, wait()])
 }
 
 async function main() {
@@ -158,16 +180,8 @@ async function main() {
   if (args.includes('--lan') && (!devConfig(root).relay || devConfig(root).local)) {
     throw Error('Use your team’s TLS Dev services in .env.dev for a physical iPhone on Wi-Fi. Android over USB and the iOS simulator can use local services.')
   }
-  if (action === 'all' && (target || existsSync(backend)) && !existsSync('.env.dev') && !process.env.TOGLE_DEV_RELAY && !(await ready())) {
-    const local = services()
-    jobs.push(local)
-    const wait = async () => {
-      while (!stop.signal.aborted) {
-        if (await ready()) return
-        await delay(500)
-      }
-    }
-    await Promise.race([local, wait()])
+  if (action === 'all' && (target || existsSync(backend)) && !existsSync('.env.dev') && !process.env.TOGLE_DEV_RELAY) {
+    await localServices(jobs)
     if (stop.signal.aborted) return
   }
   const config = devConfig(root)

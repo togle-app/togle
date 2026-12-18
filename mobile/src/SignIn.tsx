@@ -74,7 +74,20 @@ export function SignIn() {
     stepped.current = true;
   }, []);
   const address = email.trim();
+  const development = config.channel === 'dev';
   const devMailbox = config.accountUrl === 'http://127.0.0.1:55431';
+  function instructions() {
+    if (sent) {
+      if (devMailbox) return 'Find your code at http://127.0.0.1:55434 on your computer. After signing in, open Agents to pair this phone.';
+      return busy === 'send'
+        ? 'Requesting a code for ' + address + '…'
+        : 'Enter the sign-in code sent to ' + address + '.';
+    }
+    if (devMailbox) return 'Use the same test email on all Dev devices. Your code goes to the Dev mailbox on your computer.';
+    if (development) return 'Use the same test email on all Dev devices. After signing in, open Agents to pair this phone.';
+    return 'Use your computer’s Togle account. With Togle Pro, you can pair this phone to see your agents.';
+  }
+
   // The card sits a little down the page and takes more room inside on a tablet.
   const card = {
     marginTop: Math.round(Math.min(70, Math.max(8, height * 0.06))),
@@ -177,15 +190,11 @@ export function SignIn() {
             style={styles.card}
           >
             <Text accessibilityRole="header" style={[s.h1, styles.heading]}>
-              {sent ? (devMailbox ? 'Check your Dev mailbox' : 'Check your email') : 'Sign in to your Togle account'}
+              {sent
+                ? devMailbox ? 'Check your Dev mailbox' : 'Check your email'
+                : development ? 'Sign in to Togle Dev' : 'Sign in to your Togle account'}
             </Text>
-            <Text style={s.secondary}>
-              {devMailbox ? 'Use the same test email on all Dev devices. Find the code at http://127.0.0.1:55434 on your development computer.' : sent
-                ? busy === 'send'
-                  ? 'Requesting a code for ' + address + '…'
-                  : 'Enter the sign-in code sent to ' + address + '.'
-                : 'Use your computer’s Togle account. With Togle Pro, you can pair this phone to see your agents.'}
-            </Text>
+            <Text style={s.secondary}>{instructions()}</Text>
             {account ? (
               <View style={styles.fields}>
                 <View style={styles.field}>

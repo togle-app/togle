@@ -12,7 +12,7 @@ If you only need the desktop, use `npm run dev`. Omit the SSH alias from `dev:al
 
 ## First run
 
-Use Node 24 and npm. Install Git, OpenSSH and tar. Start Docker with Compose for local account and device testing. Each developer should use a separate checkout and their own Linux account on a test VPS.
+Use Node 24 and npm. Install Git, OpenSSH and tar. Install Docker with Compose for local account and device testing. Togle Dev starts Docker Desktop on Windows and macOS when needed. On Linux, start the Docker engine. Each developer should use a separate checkout and their own Linux account on a test VPS.
 
 ```sh
 npm ci
@@ -32,7 +32,7 @@ On the VPS, use a regular Linux user with a working SSH key, Node 22.12 or newer
 1. Start `npm run dev:all -- my-vps`. Wait for the Dev window and the host status.
 2. In **Togle Dev → Settings → Accounts**, sign in with a test address such as `dev@example.com`. With local services, open the [Dev mailbox](http://127.0.0.1:55434) on the development computer for each code. Use the same test address on each Dev device.
 3. In **Settings → Devices**, enable access and choose **Add a device → Show invitation**. In another terminal, run `ssh -t my-vps togle-dev setup`. Paste the invitation and approve the host on the desktop. Choose a test folder and the permissions you want.
-4. Open a fresh invitation for your phone. Sign in there, scan the QR code or paste the invitation, then approve the phone on the desktop.
+4. Open a fresh invitation for your phone. Sign in on the phone, open **Agents → Connect this phone**, then scan the QR code or paste the invitation. Approve the phone on the desktop.
 
 Pairing persists through restarts. CLI accounts used by Dev start in separate config directories. Sign in to your test agent profiles in Dev. Using the same project directory in different environments still gives them access to the same files.
 
@@ -60,6 +60,7 @@ For a physical iPhone, configure the team's HTTPS/WSS Dev endpoints first. Start
 | Watch the host without starting the UI | `npm run dev:watch -- my-vps` |
 | Start Metro by itself | `npm run dev:mobile` |
 | Run just the local services | `npm run dev:services` |
+| Restore sign-in if Docker was closed during testing | `npm run dev:services -- accounts` |
 | Package a portable Dev desktop | `npm run pack:dev` |
 
 The VPS watcher retries when the host is busy and reconnects after an SSH interruption. Local mode forwards the account and relay ports (55431 and 18787) over SSH and USB. Keep just one tunnel to that VPS active. A one-off sync with local services needs a separate `npm run dev:tunnel -- my-vps` for pairing or remote sessions. The database and mailbox stay on the development computer.
