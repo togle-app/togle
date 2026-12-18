@@ -1,0 +1,120 @@
+/* Task list. Keep low-contrast dividers and marks so the request itself leads. */
+.todo[aria-label=Tasks] {
+  --task-fill: color-mix(in srgb, var(--ink) 5%, var(--surface));
+  --task-hover: color-mix(in srgb, var(--ink) 9%, var(--surface));
+  --task-muted: color-mix(in srgb, var(--ink) 63%, var(--surface));
+  container-type: inline-size;
+  gap: 0;
+  min-width: 0;
+  color: var(--ink);
+  font: 14px/1.45 var(--font-body);
+}
+.todo .todo-head {
+  display:flex; align-items:center; justify-content:space-between;
+  min-height:32px; padding:0 2px 11px; border-bottom:1px solid var(--line);
+}
+.todo .todo-head h2 { font: 550 14px/1.5 var(--font-body); letter-spacing:0; }
+.todo .todo-head .quiet-action { font-size:12px; color:var(--task-muted); }
+.todo .jobs-bar { gap:3px; margin:10px 0 16px; }
+.todo .jobs-bar [role=tablist] { margin-right:auto; }
+.todo .jobs-bar .task-filter { width:30px; height:30px; padding:0; }
+.todo .jobs-bar .filtered { background:var(--togle-soft); color:var(--togle); }
+.todo .task-filter-active { align-self:flex-start; display:inline-flex; align-items:center; gap:7px; margin:0 0 12px; color:var(--togle); background:var(--togle-soft); border:none; }
+.todo .todo-add, .todo .jobs-search {
+  box-sizing:border-box; border:1px solid var(--line); background:var(--surface);
+  gap:0; border-radius:8px; min-height:36px; font-size:14px; margin:0 0 13px;
+}
+.todo .todo-add { padding:0 4px; }
+.todo .todo-add:focus-within { border-color:var(--togle); }
+.todo .todo-add input { font:inherit; padding:6px 7px; box-shadow:none; outline:0; }
+.todo .todo-add input::placeholder { color:var(--task-muted); }
+.todo .todo-add button {
+  display:inline-grid; place-items:center; width:29px; min-height:28px; padding:0;
+  border:none; border-radius:6px; color:var(--task-muted); background:transparent;
+}
+.todo .todo-add button:hover:not(:disabled), .todo .todo-add button.open { color:var(--ink); background:var(--task-fill); }
+.todo .todo-add button[type=submit]:enabled { color:var(--togle); background:var(--togle-soft); }
+.todo .todo-add button[type=submit]:enabled:hover { color:var(--on-togle,white); background:var(--togle); }
+.todo .task-section { margin-bottom:21px; gap:6px; min-width:0; }
+.todo .task-section > [hidden] { display:none !important; }
+.todo .task-section > [role=list] { gap:0; }
+.todo .task-section h3 { margin:0; font:inherit; }
+.todo .task-section h3 button {
+  display:inline-flex; align-items:center; gap:6px; min-height:26px; padding:2px 8px;
+  border:none; border-radius:6px; background:none; color:var(--ink); font:500 14px/1.45 var(--font-body);
+}
+.todo .task-section h3 button:hover { background:var(--task-fill); }
+.todo .task-count, .todo .task-section h3 svg, .todo .task-age { color:var(--task-muted); font-weight:400; }
+.todo .task-section h3 button[aria-expanded=false] svg { transform:rotate(-90deg); }
+.todo .task-section .todo-row {
+  line-height:1.4; gap:5px 12px; border:none; border-radius:7px; padding:7px 10px;
+  background:transparent; min-width:0; min-height:40px;
+}
+.todo .task-section .todo-row:hover, .todo .task-section .todo-row:focus-within { background:var(--task-fill); }
+.todo .task-section .todo-row > :is(svg,.state-mark,.todo-box) {
+  align-self:flex-start; flex:none; margin-top:3px; width:16px; height:16px; color:var(--task-muted);
+}
+.todo .task-section .state-mark[data-mark=waiting]::before { display:none; }
+.todo .task-section .state-mark[data-mark=waiting]::after {
+  box-sizing:border-box; width:16px; height:16px; background:transparent;
+  border:1.6px solid var(--wait); border-top-color:var(--line);
+}
+.todo .task-section .todo-box { border:1.4px solid var(--task-muted); border-radius:50%; background:none; }
+.todo .task-section .need .todo-box { border-color:var(--wait); border-top-color:var(--line); }
+.todo .task-section .need .todo-line { max-width:100%; }
+/* Give the Open/Reply preview a second line. Commands that can be
+   approved here always show in full, however many lines they need. */
+.todo .task-section .need:not(.allows) .todo-line {
+  white-space:normal; overflow-wrap:anywhere; display:-webkit-box;
+  -webkit-box-orient:vertical; -webkit-line-clamp:2;
+}
+.todo .task-section .todo-box:hover { border-color:var(--togle); }
+.todo .task-section .todo-box[aria-checked=true]::before {
+  content:''; display:block; box-sizing:border-box; width:8px; height:5px; margin:-1px auto 0;
+  transform:rotate(-45deg); border-left:1.4px solid currentColor; border-bottom:1.4px solid currentColor;
+}
+.todo .todo-grow { gap:1px; }
+.todo .todo-grow b, .todo .todo-offer, .todo .todo-text { font:400 14px/1.42 var(--font-body); }
+.todo .todo-grow small, .todo .task-age { font:400 13px/1.4 var(--font-body); color:var(--task-muted); }
+.todo .task-age { flex:none; font-size:12px; font-variant-numeric:tabular-nums; }
+.todo .task-needs { color:var(--wait); font-weight:500; }
+.todo .todo-saved-copy { align-items:flex-start; }
+.todo .todo-saved-copy .todo-text, .todo .todo-saved-copy .todo-edit { flex:none; width:100%; }
+.todo .done .todo-saved-copy .todo-text { text-decoration:none; color:var(--task-muted); }
+.todo .todo-saved-copy .todo-chip {
+  align-self:flex-start; max-width:100%; white-space:normal; overflow-wrap:anywhere; font:12px/1.5 var(--font-body);
+  padding:0; gap:5px; border:0; background:none; color:var(--task-muted);
+}
+.todo .todo-saved-copy .todo-chip:hover:not(:disabled) { color:var(--togle); text-decoration:underline; }
+.todo .task-section .todo-row button.small {
+  font-size:12px; min-height:25px; padding:3px 8px; border:0; border-radius:6px;
+  background:var(--task-fill); color:var(--ink); box-shadow:none;
+}
+.todo .task-section .todo-row button.small:hover:not(:disabled) { background:var(--task-hover); }
+.todo .todo-actions { gap:5px; }
+.todo .task-section .todo-row .todo-remove { width:24px; min-height:24px; padding:2px; }
+@media (hover:hover) {
+  .todo .todo-item:not(:hover):not(:focus-within) .todo-remove { opacity:0; }
+}
+.todo .task-suggestion .todo-grow .link { align-self:flex-start; text-align:left; color:var(--task-muted); font-size:13px; }
+.todo .task-section .work-related { margin:0 0 6px 38px; }
+.todo .task-confirm { margin-bottom:10px; }
+@container (max-width: 470px) {
+  .todo .task-section .todo-row { padding-inline:6px; gap:6px 9px; }
+  .todo .todo-row.need .todo-grow { flex-basis:calc(100% - 64px); }
+  .todo .todo-row.need .task-age { order:1; }
+  .todo .todo-item .todo-row.need .todo-grow { flex-basis:calc(100% - 100px); }
+  .todo .todo-item .need .todo-remove { order:1; }
+  .todo .todo-row.need .todo-actions { order:2; flex-basis:100%; padding-left:25px; }
+  .todo .todo-saved-copy { flex-basis:90px; }
+  .todo .jobs-bar [role=tablist] button { padding-inline:7px; }
+}
+@container (max-width: 324px) {
+  .todo .jobs-bar, .todo .jobs-bar [role=tablist] { gap:0; font-size:13px; }
+  .todo .jobs-bar [role=tablist] button { padding-inline:5px; }
+  .todo .jobs-bar :is(.task-filter,button[aria-label*="earch"]) { width:25px; }
+  .todo .task-section h3 button { padding-inline:4px; }
+}
+@container (max-width: 252px) {
+  .todo .jobs-bar { flex-wrap:wrap; }
+}

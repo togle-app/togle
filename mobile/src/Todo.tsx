@@ -11,12 +11,13 @@ import {
   View,
 } from 'react-native';
 import { deviceStore } from './account';
-import { TaskViews, SharedTasks } from './TaskViews';
-import type { Device, Request, Task } from './device-client';
-import { AgentMark, agentName, Icon } from './icons';
-import { Button, ErrorMessage, Sheet, usePageTitle, useTheme } from './ui';
+import {taskAge, type TaskRow} from '../../src/shared/task-list';
+import {useTaskFeed} from './TaskViews';
+import {TaskEntry, TaskList, waitingHint, type WaitingItem} from './TaskList';
+import type { Device, Task } from './device-client';
+import { agentName, Icon } from './icons';
+import { Button, ErrorMessage, Sheet, useTheme } from './ui';
 
-export type WaitingQuestion = { host: Device; task: Task; request: Request };
 type Item = { id: string; title: string; done: boolean };
 const storageKey = 'personal-todos-v1';
 
@@ -29,7 +30,6 @@ function isItem(value: unknown): value is Item {
 export type TodoActions = { add(title: string): boolean };
 
 export function Todo({
-  schedules,
   actions,
   userId,
   waiting,
@@ -37,12 +37,13 @@ export function Todo({
 }: {
   userId: string;
   actions?: React.Ref<TodoActions>;
-  schedules?: React.ReactNode;
-  waiting: WaitingQuestion[];
+  waiting: WaitingItem[];
   onOpen(host: Device, task: Task): void;
 }) {
   const { s, colors } = useTheme();
-  const heading = usePageTitle();
+  const feed = useTaskFeed(waiting,onOpen);
+  const [added,setAdded] = useState(0);
+  const [options,showOptions] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const narrow = width / fontScale < 360;
   const store = useMemo(() => deviceStore(userId), [userId]);
@@ -122,6 +123,7 @@ export function Todo({
     const id =
       Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     change(list => [{ id, title, done: false }, ...list]);
+    setAdded(n=>n+1);
     return true;
   }
 
@@ -147,102 +149,58 @@ export function Todo({
     closeMenu();
   }
 
-  const ordered = [...(items ?? [])].sort(
-    (a, b) => Number(a.done) - Number(b.done),
-  );
-  return (
-    <>
-      <View style={styles.heading}>
-        <Text accessibilityRole="header" style={heading}>
-          Tasks
-        </Text>
-        <Text style={s.subtitle}>
-          {new Intl.DateTimeFormat(undefined, {
-            weekday: 'long',
-            month: 'long',
-            day: 'numeric',
-          }).format(new Date())}
-        </Text>
-      </View>
-      <TaskViews schedules={schedules}>
-      <View style={styles.add}>
-        <TextInput
-          accessibilityLabel="Add a task"
-          testID="todo-draft"
-          maxLength={240}
-          style={[s.field, styles.addField, s.grow]}
-          placeholder="Add a task"
-          placeholderTextColor={colors.muted}
-          value={draft}
-          onChangeText={value => {
-            draftText.current = value;
-            setDraft(value);
-          }}
-          returnKeyType="done"
-          onSubmitEditing={add}
-        />
-        <Button
-          title="Add"
-          primary
-          disabled={!items || !draft.trim()}
-          onPress={add}
-        />
-      </View>
-      {!!waiting.length && (
-        <View style={styles.section}>
-          <Text accessibilityRole="header" style={s.section}>
-            Waiting for you
+  const rows:TaskRow<React.ReactNode>[] = [];
+  for (const pending of feed.remaining) {
+    const {host,task,request,reply} = pending;
+    const name = agentName(task.agent);
+    const age = taskAge(task.updatedAt);
+    const hint = waitingHint(pending);
+    const action = reply ? 'Reply' : 'Open';
+    rows.push({id:JSON.stringify([host.device,task.key,request?.id]),kind:'waiting',
+      text:[task.title,name,host.name,'Needs input',hint].join(' '),content:
+      <View style={styles.waiting}>
+        <View style={[styles.circle,styles.mark,{borderColor:colors.wait,borderTopColor:colors.line}]}/>
+        <View style={s.grow}>
+          <View style={styles.row}>
+            <Text style={[s.text,s.grow]}>{task.title}</Text>
+            {!!age && <Text style={s.meta}>{age}</Text>}
+          </View>
+          <Text style={s.secondary} numberOfLines={3}>
+            <Text style={{color:colors.wait}}>Needs input</Text> · {hint}
           </Text>
-          <View style={s.panel}>
-            {waiting.map(({ host, task, request }, index) => (
-              <View
-                key={JSON.stringify([host.device, task.key, request.id])}
-                style={[styles.waiting, index > 0 && s.divider]}
-              >
-                <View style={styles.mark}>
-                  <AgentMark agent={task.agent} />
-                </View>
-                <View
-                  style={[
-                    s.grow,
-                    styles.questionBody,
-                    !narrow && styles.questionInline,
-                  ]}
-                >
-                  <View style={!narrow && s.grow}>
-                    <Text style={s.title}>{task.title}</Text>
-                    <Text style={[s.meta, styles.from]}>
-                      {agentName(task.agent)} · {host.name}
-                    </Text>
-                    <Text
-                      style={[s.secondary, styles.asked, { color: colors.ink }]}
-                      numberOfLines={3}
-                    >
-                      {request.question}
-                    </Text>
-                  </View>
-                  <Button
-                    title="Reply"
-                    accessibilityLabel={'Reply to ' + task.title}
-                    style={narrow && styles.inlineAction}
-                    onPress={() => onOpen(host, task)}
-                  />
-                </View>
-              </View>
-            ))}
-          </View>
+          <Text style={s.meta}>{name} · {host.name}</Text>
         </View>
-      )}
-      <SharedTasks/>
-      <View style={styles.section}>
-        <View style={styles.listHeader}>
-          <View style={s.grow}>
-            <Text accessibilityRole="header" style={s.section}>
-              My tasks
-            </Text>
-            <Text style={s.meta}>On this phone</Text>
-          </View>
-          {!!items?.length && (
+        <Pressable accessibilityRole="button" accessibilityLabel={(reply?'Reply to ':'Open ')+task.title} style={styles.action}
+          onPress={()=>onOpen(host,task)}>
+          <Text style={[styles.caption,s.label,{backgroundColor:colors.bg}]}>{action}</Text>
+        </Pressable>
+      </View>});
+  }
+  for (const item of items ?? []) {
+    rows.push({id:'local/'+item.id,text:item.title+' On this phone',kind:item.done?'resolved':'open',content:
+      <TaskEntry title={item.title} done={item.done} start={feed.start}
+        detail={item.done?'Resolved · On this phone':'On this phone'}
+        press={()=>change(list=>list.map(current=>current.id===item.id?{...current,done:!current.done}:current))}>
+        <Pressable accessibilityRole="button" accessibilityLabel={'Options for '+item.title}
+          android_ripple={{color:colors.line,borderless:true,radius:22}} style={styles.icon} onPress={()=>setMenu(item)}>
+          <Icon name="more" color={colors.ink} size={18}/>
+        </Pressable>
+      </TaskEntry>});
+  }
+  const composer = <View style={[styles.add,{borderColor:colors.line,backgroundColor:colors.surface}]}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Task options" accessibilityState={{expanded:options}}
+      style={styles.icon} onPress={()=>{Keyboard.dismiss();showOptions(true);}}>
+      <Icon name="plus" color={colors.muted} size={18}/>
+    </Pressable>
+    <TextInput accessibilityLabel="Add a task" testID="todo-draft" maxLength={240}
+      style={[s.text,styles.field,s.grow,narrow && styles.narrow]} placeholder="Add a task" placeholderTextColor={colors.muted}
+      value={draft} onChangeText={value=>{draftText.current=value;setDraft(value);}} returnKeyType="done" onSubmitEditing={add}/>
+    <Pressable accessibilityRole="button" accessibilityLabel="Add" accessibilityState={{disabled:!items || !draft.trim()}}
+      disabled={!items || !draft.trim()} onPress={add} style={styles.icon}>
+      <Icon name="arrowUp" color={items && draft.trim()?colors.accent:colors.muted} size={18}/>
+    </Pressable>
+  </View>;
+  const tools = !!items?.length && (
             <Button
               title="Clear list"
               link
@@ -261,8 +219,8 @@ export function Todo({
                 );
               }}
             />
-          )}
-        </View>
+  );
+  const notice = <>
         <ErrorMessage message={error} />
         {!!failedWrite && (
           <Button
@@ -286,81 +244,21 @@ export function Todo({
             }}
           />
         )}
-        {items && (
-          <View style={s.panel}>
-            {ordered.length ? (
-              ordered.map((item, index) => (
-                <View
-                  key={item.id}
-                  style={[styles.todoRow, index > 0 && s.divider]}
-                >
-                  <Pressable
-                    accessibilityRole="checkbox"
-                    accessibilityLabel={item.title}
-                    accessibilityState={{ checked: item.done }}
-                    android_ripple={{ color: colors.line }}
-                    style={[styles.toggle, s.grow]}
-                    onPress={() =>
-                      change(list =>
-                        list.map(current =>
-                          current.id === item.id
-                            ? { ...current, done: !current.done }
-                            : current,
-                        ),
-                      )
-                    }
-                  >
-                    <View
-                      style={[
-                        styles.checkbox,
-                        {
-                          borderColor: item.done ? colors.accent : colors.line,
-                        },
-                        item.done && { backgroundColor: colors.tint },
-                      ]}
-                    >
-                      {item.done && (
-                        <Icon name="check" color={colors.accent} size={14} />
-                      )}
-                    </View>
-                    <Text
-                      style={[
-                        s.text,
-                        s.grow,
-                        item.done && [
-                          styles.completed,
-                          { color: colors.muted },
-                        ],
-                      ]}
-                    >
-                      {item.title}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={'Options for ' + item.title}
-                    android_ripple={{
-                      color: colors.line,
-                      borderless: true,
-                      radius: 22,
-                    }}
-                    style={styles.more}
-                    onPress={() => {
-                      setMenu(item);
-                    }}
-                  >
-                    <Icon name="more" color={colors.ink} size={19} />
-                  </Pressable>
-                </View>
-              ))
-            ) : (
-              <Text style={[s.secondary, styles.empty]}>
-                Nothing on your list. Add what you need to do today.
-              </Text>
-            )}
-          </View>
-        )}
-      </View>
+  </>;
+  return <>
+    <TaskList feed={feed} rows={rows} tools={tools} notice={notice} composer={composer} added={added}/>
+    <Sheet open={options} onClose={()=>showOptions(false)}>
+      <Text style={s.h2}>Task options</Text>
+      {!!feed.start && <Button title="Start with an agent" onPress={()=>{
+        showOptions(false);
+        feed.start?.(draft.trim());
+      }}/>}
+      <Button title="Schedule a task" onPress={()=>{
+        showOptions(false);
+        feed.schedule(draft.trim());
+      }}/>
+      <Button title="Cancel" link onPress={()=>showOptions(false)}/>
+    </Sheet>
       <Sheet open={!!menu} onClose={closeMenu}>
         {menu && (
           <>
@@ -417,58 +315,19 @@ export function Todo({
           </>
         )}
       </Sheet>
-      </TaskViews>
-    </>
-  );
+  </>;
 }
 
 const styles = StyleSheet.create({
-  heading: { gap: 7, marginBottom: 4 },
-  add: { flexDirection: 'row', alignItems: 'stretch', gap: 8 },
-  addField: { borderRadius: 8, paddingHorizontal: 11 },
-  section: { gap: 10, marginTop: 11 },
-  waiting: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  mark: { alignSelf: 'flex-start', marginTop: 4 },
-  questionBody: { gap: 8 },
-  questionInline: { flexDirection: 'row', alignItems: 'center' },
-  inlineAction: { alignSelf: 'flex-start' },
-  from: { marginTop: 3 },
-  asked: { marginTop: 5 },
-  empty: { padding: 18 },
-  listHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  todoRow: { flexDirection: 'row', alignItems: 'center', paddingRight: 8 },
-  toggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    minHeight: 59,
-    paddingHorizontal: 15,
-    paddingVertical: 14,
-  },
-  checkbox: {
-    width: 19,
-    height: 19,
-    borderRadius: 5,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  more: {
-    width: 48,
-    height: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  completed: { textDecorationLine: 'line-through' },
+  row:{flexDirection:'row',alignItems:'center',gap:6},
+  add:{flexDirection:'row',alignItems:'center',borderRadius:9,borderWidth:1,marginBottom:6},
+  field:{minHeight:44,paddingHorizontal:0,paddingVertical:9},
+  narrow:{fontSize:14},
+  icon:{height:44,width:40,alignItems:'center',justifyContent:'center'},
+  action:{minHeight:44,justifyContent:'center',alignItems:'center'},
+  caption:{borderRadius:7,paddingVertical:5,paddingHorizontal:9,overflow:'hidden'},
+  waiting:{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:8},
+  mark:{alignSelf:'flex-start',marginTop:3},
+  inlineAction:{alignSelf:'flex-start'},
+  circle:{width:16,height:16,borderRadius:8,borderWidth:1.5,alignItems:'center',justifyContent:'center'},
 });

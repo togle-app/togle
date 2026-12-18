@@ -256,6 +256,77 @@ test('a private Inbox thread, unsent text, related work and manual schedule run 
   } finally { await dispose(); }
 });
 
+test('Tasks opens a waiting command in its own session without issuing an answer', async () => {
+  const {phone,emit,button,press,writes,dispose} = await workspace();
+  try {
+    const host = phone.devices[0];
+    const task = {...host.tasks[0],pending:[{id:'review',kind:'command' as const,command:'npm run build'}]};
+    await Renderer.act(async () => emit({...phone,devices:[{...host,tasks:[task]}]}));
+    expect(button('Tasks')?.props.accessibilityState.selected).toBe(true);
+    await press('Open Release notes');
+    expect(button('Back to Agents')).toBeDefined();
+    expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
+    await press('Tasks');
+    await Renderer.act(async () => emit({...phone,devices:[{...host,canAct:false,tasks:[task]}]}));
+    expect(button('Open Release notes')).toBeUndefined();
+    expect(writes()).toEqual([]);
+  } finally { await dispose(); }
+});
+
+test('a saved item with a pending request appears once and a second device with the same task key stays separate', async () => {
+  const {views,button,press,labels,writes,dispose} = await workspace(true);
+  try {
+    views.work.work = {links:[],inbox:[],suggestions:[]};
+    views.work.todos = [{line:0,text:'Release checklist',task:'session',done:false}];
+    await press('Ask Geni');
+    await press('Work laptop');
+    await press('Tasks');
+    expect(labels().filter(label=>label==='Release checklist')).toHaveLength(1);
+    expect(button('Open Release checklist')).toBeDefined();
+    expect(button('Open Release notes')).toBeDefined();
+    expect(button('Start Release checklist')).toBeUndefined();
+    expect(button('Important · 2')).toBeDefined();
+    await press('Release checklist');
+    expect(button('Mark done in Togle')).toBeDefined();
+    await press('Open Release checklist');
+    expect(button('Back to Agents')).toBeDefined();
+    expect(writes()).toEqual([]);
+  } finally { await dispose(); }
+});
+
+test('starting and scheduling from Tasks opens the selected desktop for review first', async () => {
+  const {views,press,labels,field,change,writes,dispose} = await workspace();
+  try {
+    views.work.work = {links:[],inbox:[],suggestions:[]};
+    views.work.todos = [{line:0,text:'Verify the build',done:false}];
+    views.work.workers[0].profile = 'Work';
+    await press('Ask Geni');
+    await press('Tasks');
+    await press('Start Verify the build');
+    expect(field('Task instructions')?.props.value).toBe('Verify the build');
+    expect(labels()).toContain('Codex · Work · Work laptop');
+    await press('Codex · Work · Work laptop');
+    expect(labels()).toContain('Choose an agent');
+    await press('Cancel');
+    expect(labels()).toContain('Delegate to an agent');
+    expect(writes()).toEqual([]);
+    await press('Back');
+    await press('Tasks');
+    await change('Add a task','Review errors');
+    await press('Task options');
+    await press('Schedule a task');
+    expect(field('Task instructions')?.props.value).toBe('Review errors');
+    expect(labels()).toContain('Schedule a job');
+    expect(writes()).toEqual([]);
+    await press('Back');
+    expect(field('Add a task')?.props.value).toBe('Review errors');
+    await press('Scheduled');
+    await press('Schedule a task');
+    expect(field('Task instructions')?.props.value).toBe('');
+    expect(writes()).toEqual([]);
+  } finally { await dispose(); }
+});
+
 test('a team request stays in chat, and Tasks shows and manages the selected host’s actual schedule', async () => {
   const {press,views,change,query,writes,dispose,labels,button,field} = await workspace();
   try {
@@ -273,6 +344,8 @@ test('a team request stays in chat, and Tasks shows and manages the selected hos
     expect(writes()).toHaveLength(0);
     await press('Tasks');
     expect(labels()).toContain('Scheduled');
+    expect(labels()).not.toContain('Check queue');
+    await press('Scheduled · 1');
     expect(labels()).toContain('Check queue');
     await press('Options for Check queue');
     await press('Pause');

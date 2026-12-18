@@ -51,6 +51,39 @@ beforeEach(() => {
   mockStore.write.mockReset();
 });
 
+test('search, filters and folding leave the local list and the task draft alone', async () => {
+  mockStore.read.mockResolvedValue([
+    {id:'a',title:'Verify checkout',done:false},
+    {id:'b',title:'Publish docs',done:true},
+  ]);
+  const {tree,field,press,box} = await show();
+  const findSearch = () => tree.root.findAllByType(TextInput).find(n=>n.props.accessibilityLabel==='Search tasks')!;
+  try {
+    await Renderer.act(()=>field().props.onChangeText('Draft for next week'));
+    await press('Resolved · 1');
+    expect(box('Publish docs')).toBeUndefined();
+    await press('Search tasks');
+    await Renderer.act(()=>findSearch().props.onChangeText('PUBLISH'));
+    expect(box('Publish docs')).toBeDefined();
+    expect(box('Verify checkout')).toBeUndefined();
+    await press('Close search');
+    expect(field().props.value).toBe('Draft for next week');
+    await press('Filter tasks');
+    await press('Open tasks');
+    expect(box('Verify checkout')).toBeDefined();
+    expect(box('Publish docs')).toBeUndefined();
+    await press('Clear filter · Open tasks');
+    expect(box('Publish docs')).toBeUndefined();
+    await press('Resolved · 1');
+    expect(box('Publish docs')).toBeDefined();
+    await press('Suggested');
+    expect(field()).toBeUndefined();
+    await press('All');
+    expect(field().props.value).toBe('Draft for next week');
+    expect(mockStore.write).not.toHaveBeenCalled();
+  } finally { await Renderer.act(()=>tree.unmount()); }
+});
+
 test('a to-do is on the list at the press, and what follows is written after it in order', async () => {
   mockStore.read.mockResolvedValue([]);
   const done: (() => void)[] = [];

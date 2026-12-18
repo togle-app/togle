@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { geniDate, type GeniJob, type GeniSnapshot } from '@shared/geni'
-import { scheduleInfo, taskFilters } from '@shared/schedules'
-import { threadForReport, type TaskFilter } from '@shared/work'
+import { scheduleInfo } from '@shared/schedules'
+import { threadForReport } from '@shared/work'
+import { taskAge, type TaskFeed, type TaskRow } from '@shared/task-list'
 import { useGeni } from './geni/desktop'
 import { LinkTask } from './WorkLinks'
 import { Icon } from './Icon'
@@ -116,121 +117,83 @@ function JobMenu({job,view,anchor,close,history}: Omit<JobProps,'close'> & {
   </div>,document.body)
 }
 
-function ScheduledJobs({query,all}: {query:string;all:boolean}) {
-  const {view,state,nav,open} = useGeni()
+/** Supply desktop-only data and actions to the common Tasks list. */
+export function useTaskFeed():TaskFeed<ReactNode> {
+  const {client,view,state,nav,open,status,show} = useGeni()
   const [menu,setMenu] = useState<{id:string;version:number;anchor:HTMLButtonElement}>()
   const [history,setHistory] = useState<string>()
+  const calls = client.page.page==='calls' ? client.page : undefined
+  const target = nav.work?.page==='tasks' ? nav.work : undefined
   useLayoutEffect(() => {
-    setHistory(nav.work?.page === 'tasks' ? nav.work.job : undefined)
+    setHistory(target?.job)
     setMenu(undefined)
-  },[nav.work,view?.context])
-  if (!view?.enabled || view.setup?.locked || view.setup?.unreadable || state.offline) return all ? null :
-    <p className="jobs-empty">{state.offline ? 'Reconnect to see schedules.' : 'Open Ask Geni to set up scheduling.'}</p>
+  },[target,view?.context])
+  const rows:TaskRow<ReactNode>[] = []
+  const schedule = (text:string) => {
+    if (status !== 'online' || state.offline) { show(); return }
+    client.show('newJob',text)
+  }
+  const route = {schedule,destination:calls ?? target,tab:calls ? 'Scheduled' as const : target?.filter,context:view?.context}
+  if (!view?.enabled || view.setup?.locked || view.setup?.unreadable || state.offline) return {
+    ...route,rows,empty:{Scheduled:<p className="jobs-empty">{state.offline ? 'Reconnect to see schedules.' : 'Open Ask Geni to set up scheduling.'}</p>}
+  }
   const jobs = view.schedules.filter(job => !job.finished).sort((a,b) => a.due-b.due)
-  const matches = jobs.map(job => ({job,...scheduleInfo(view,job)})).filter(item => item.search.includes(query.trim().toLocaleLowerCase()))
-  const current = matches.find(({job}) => job.id === menu?.id && job.version === menu.version)?.job
-  const selected = view.schedules.find(job => job.id === history)
+  const current = jobs.find(job => job.id===menu?.id && job.version===menu.version)
+  const selected = view.schedules.find(job => job.id===history)
   function close(restore=true) {
     setMenu(undefined)
     if (restore) menu?.anchor.focus({preventScroll:true})
   }
-  if (all && !jobs.length) return null
-  return <section className="jobs-list" aria-label="Scheduled jobs">
-    {all && <h3 className="tasks-label">Scheduled</h3>}
-    {view.paused && <p className="jobs-empty">Schedules are on hold while Geni is paused.</p>}
-    {matches.map(({job,title,timing,next,compact,target,status}) =>
-      <div className="jobs-item" key={job.id} data-open={job === current}>
+  for (const job of jobs) {
+    const {title,timing,next,compact,target,status,search} = scheduleInfo(view,job)
+    rows.push({id:'job/'+job.id,kind:job.paused?'paused':'scheduled',text:search,content:
+      <div role="listitem" className="jobs-item" data-open={job===current}>
         <button type="button" className="jobs-open" title={title+' · '+target} aria-label={'History for '+title}
           onClick={() => setHistory(job.id)} aria-haspopup="dialog">
           <span className="jobs-clock"><Icon name={job.paused?'pause':'clock'} size={18}/></span>
           <span className="jobs-copy"><span>{title}</span>
             <small>{status && status+' · '}{timing} · <span className="jobs-next">{next}</span><span className="jobs-short">{compact}</span></small></span>
         </button>
-        <button type="button" className="jobs-more" aria-label={'Options for '+title} aria-expanded={job === current}
-          aria-haspopup="menu" onClick={event => job === current ? close() : setMenu({id:job.id,version:job.version,anchor:event.currentTarget})}>
+        <button type="button" className="jobs-more" aria-label={'Options for '+title} aria-expanded={job===current}
+          aria-haspopup="menu" onClick={event => job===current ? close() : setMenu({id:job.id,version:job.version,anchor:event.currentTarget})}>
           <Icon name="more"/>
         </button>
-      </div>)}
-    {!matches.length && <p className="jobs-empty">{query.trim()?'No matching schedules.':'No schedules yet. Ask Geni to schedule a task.'}</p>}
+      </div>})
+  }
+  for (const offer of view.work?.suggestions ?? []) {
+    const title = view.events.find(event => event.id===offer.event)?.title ?? 'Meeting'
+    rows.push({id:'follow/'+offer.id,kind:'followup',text:offer.text+' '+title,content:
+      <div role="listitem" className="todo-row task-suggestion">
+        <Icon name="idea" size={16}/>
+        <div className="todo-grow">
+          <b>{offer.text}</b>
+          <button type="button" className="link" onClick={() => {
+            client.home()
+            nav.follow({page:'meeting',event:offer.event})
+          }}>{title}</button>
+        </div>
+        <div className="work-actions">
+          <LinkTask source={{kind:'followup',id:offer.id}}/>
+          <button type="button" className="link" disabled={state.busy} onClick={() =>
+            void client.change({op:'dismiss-followup',id:offer.id},view.epoch)}>Dismiss</button>
+        </div>
+      </div>})
+  }
+  for (const run of view.runs) {
+    if (run.teamId || run.discussion || jobs.some(job => job.id===run.job)) continue
+    rows.push({id:'run/'+run.id,kind:'recent',text:[run.title,run.agent,run.host,run.status].join(' '),content:
+      <div role="listitem" className="todo-row">
+        <Icon name="history" size={16}/>
+        <span className="todo-grow"><b>{run.title}</b><small>{run.agent} · {run.status} · {geniDate(run.at,view.zone)}</small></span>
+        <span className="task-age">{taskAge(run.at)}</span>
+        <button type="button" className="link" onClick={() => client.push({page:'report',id:run.id})}>View result</button>
+      </div>})
+  }
+  return {...route,rows,overlays:<>
+    {view.paused && !!jobs.length && <p className="jobs-empty">Schedules are on hold while Geni is paused.</p>}
     {current && menu && <JobMenu job={current} view={view} anchor={menu.anchor} close={close}
       history={() => {close();setHistory(current.id)}}/>}
     {selected && <History job={selected} view={view} close={() => setHistory(undefined)}/>}
-    {!open && (state.error || state.notice) && <small role={state.error ? 'alert' : 'status'}>{state.error || state.notice}</small>}
-  </section>
-}
-
-export function TaskViews({children,suggestions}: {children:ReactNode;suggestions:ReactNode}) {
-  const {client,view,nav,state} = useGeni()
-  const [tab,setTab] = useState<TaskFilter>('All')
-  const [query,setQuery] = useState('')
-  const [searching,search] = useState(false)
-  const searchButton = useRef<HTMLButtonElement>(null)
-  const calls = client.page.page === 'calls' ? client.page : undefined
-  function choose(filter:TaskFilter) {
-    search(false)
-    setQuery('')
-    setTab(filter)
-  }
-  useLayoutEffect(() => {
-    choose(calls ? 'Scheduled' : nav.work?.page === 'tasks' ? nav.work.filter ?? 'All' : 'All')
-  },[calls,nav.work,view?.context])
-  function endSearch() {
-    search(false)
-    setQuery('')
-    searchButton.current?.focus()
-  }
-  function move(event:KeyboardEvent<HTMLDivElement>) {
-    if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
-    event.preventDefault()
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? taskFilters.length-1 :
-      (taskFilters.indexOf(tab)+(event.key === 'ArrowLeft' ? -1 : 1)+taskFilters.length)%taskFilters.length
-    choose(taskFilters[next])
-    ;(event.currentTarget.children[next] as HTMLButtonElement).focus()
-  }
-  const offers = view?.work?.suggestions ?? []
-  const recent = view?.runs.filter(run => !run.teamId && !run.discussion &&
-    !view.schedules.some(job => job.id === run.job && !job.finished))
-  return <>
-    <div className="jobs-bar">
-      <div role="tablist" aria-label="Task views" onKeyDown={move}>
-        {taskFilters.map(name => <button type="button" key={name} role="tab" aria-selected={tab === name}
-          tabIndex={tab === name ? 0 : -1} onClick={() => choose(name)}>{name}</button>)}
-      </div>
-      {tab === 'Scheduled' && <button type="button" aria-label={searching ? 'Close search':'Search schedules'}
-        ref={searchButton} onClick={() => searching ? endSearch() : search(true)}><Icon name={searching ? 'close':'search'}/></button>}
-    </div>
-    {tab === 'Scheduled' && searching && <input type="search" autoFocus className="jobs-search"
-      placeholder="Search schedules" aria-label="Search schedules" value={query} onChange={event => setQuery(event.target.value)}
-      onKeyDown={event => {if (event.key === 'Escape') {event.preventDefault();endSearch()}}}/>}
-    {tab === 'All' && children}
-    {tab === 'Suggested' && <>
-      {offers.map(offer => <section className="todo-group" key={offer.id}>
-        <div className="todo-row">
-          <div className="todo-grow">
-            <b>{offer.text}</b>
-            <button type="button" className="link" onClick={() => {
-              client.home()
-              nav.follow({page:'meeting',event:offer.event})
-            }}>{view?.events.find(e => e.id === offer.event)?.title ?? 'Meeting'}</button>
-          </div>
-          <div className="work-actions">
-            <LinkTask source={{kind:'followup',id:offer.id}}/>
-            <button type="button" className="link" disabled={state.busy} onClick={() =>
-              void client.change({op:'dismiss-followup',id:offer.id},view?.epoch)}>Dismiss</button>
-          </div>
-        </div>
-      </section>)}
-      {!suggestions && !offers.length && <p className="jobs-empty">No suggested tasks yet. Meeting follow-ups will appear here.</p>}
-      {state.error && <p role="alert" className="error">{state.error}</p>}
-    </>}
-    {tab !== 'Scheduled' && suggestions}
-    {tab !== 'Suggested' && <ScheduledJobs all={tab === 'All'} query={query}/>}
-    {tab === 'All' && !!recent?.length && !state.offline && <details className="todo-history">
-      <summary>Recent runs</summary>
-      {recent.map(run => <div className="todo-row" key={run.id}>
-        <span className="todo-grow"><b>{run.title}</b><small>{run.agent} · {run.status} · {geniDate(run.at,view?.zone)}</small></span>
-        <button className="link" onClick={() => client.push({page:'report',id:run.id})}>View result</button>
-      </div>)}
-    </details>}
-  </>
+    {!open && (state.error || state.notice) && <small role={state.error?'alert':'status'}>{state.error || state.notice}</small>}
+  </>}
 }

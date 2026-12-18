@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { TodoOffer } from '@shared/call-todo'
 import type { TodoList } from '@shared/todo'
+import { Icon } from './Icon'
 
-export function MeetingTodo({ offer, onReviewed }: { offer: TodoOffer; onReviewed: (list: TodoList) => void }) {
+export function MeetingTodo({ offer, onReviewed, fromTasks }: { offer: TodoOffer; fromTasks?:boolean; onReviewed: (list: TodoList) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const review = async (action: 'add' | 'dismiss'): Promise<void> => {
@@ -13,7 +14,11 @@ export function MeetingTodo({ offer, onReviewed }: { offer: TodoOffer; onReviewe
     finally { setBusy(false) }
   }
   return <div className="todo-row" role="listitem" title={offer.title}>
-    <span className="todo-grow todo-offer">{offer.text.replace(/\.$/, '')}</span>
+    {fromTasks && <Icon name="idea" size={16}/>}
+    <span className="todo-grow">
+      <span className="todo-offer">{offer.text.replace(/\.$/, '')}</span>
+      {fromTasks && <small>{offer.title || 'Meeting notes'}</small>}
+    </span>
     <button className="small" disabled={busy} onClick={() => void review('add')}>Add</button>
     <button className="small ghost" disabled={busy} onClick={() => void review('dismiss')}>Dismiss</button>
     {error && <span className="error" role="alert">{error}</span>}

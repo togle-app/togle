@@ -1,3 +1,4 @@
+import { taskTarget } from '../../../src/shared/schedules';
 import { LinkTask, useWork } from '../Work';
 import { threadForReport } from '../../../src/shared/work';
 import { assistantName } from '../../../src/shared/geni-presence';
@@ -13,7 +14,7 @@ import {
   accountLimits, callInstructions, callPreview, capacities, limitLabel, remaining, suggestedCall, usageLabel,
 } from '../../../src/shared/geni-logic';
 import { ChatText } from '../ChatText';
-import { Button, useTheme } from '../ui';
+import { Button, Sheet, useTheme } from '../ui';
 import { Card, Chip, Copy, Field, Item, Links, SourcePicker, SwitchBar, TimeFields, Tip, g, useGeni } from './Common';
 
 function Allowance({ left }: { left?: number }) {
@@ -127,6 +128,15 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
   const [picking, pick] = useState(false);
   const [preview, showPreview] = useState(false);
   const { call, choice, conditional, familiar, target, workers, auto, sources, worker, problem, scheduled, meeting } = callPreview(view, draft);
+  const [choosing, choose] = useState(false);
+  const pickTarget = (id:string) => {
+    set({...draft,target:id});
+    choose(false);
+  };
+  const selected = workers.find(row=>row.id===target);
+  const automatic = auto.length + ' approved ' + (auto.length===1?'agent':'agents') + ' · Keep ' + view.reserve + '% in reserve';
+  const details = (row:GeniWorker) => row.online ? [row.folder, row.busy + ' working',
+    target === 'auto' && auto.includes(row.id) && 'Approved'].filter(Boolean).join(' · ') : 'Offline';
   const kindChanged = (kind: GeniJobKind) => {
     if (draft.kind === kind) return;
     set({ ...suggestedCall(kind, view, initial.sources), timing: draft.timing, when: draft.when, event: draft.event });
@@ -161,16 +171,22 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
       )}
       {!!workers.length && (
         <Card>
-          <Text style={s.section}>Worker</Text>
-          {!!auto.length && <Item title="Automatic" icon="sparkle" selected={target === 'auto'}
-            detail={auto.length + ' approved worker' + (auto.length === 1 ? '' : 's') + ' · Keep ' + view.reserve + '% in reserve'}
-            onPress={() => set({...draft, target: 'auto'})} />}
-          {workers.map(row => <Item key={row.id} title={geniWorkerName(row)} agent={row.name}
-            detail={row.online ? [row.folder, row.busy + ' working', target === 'auto' && auto.includes(row.id) && 'Approved'].filter(Boolean).join(' · ') : 'Offline'}
-            selected={target === row.id} onPress={() => set({...draft, target: row.id})} />)}
+          <Text style={s.section}>Agent</Text>
+          <Item title={target==='auto' ? 'Automatic' : selected ? taskTarget(selected,view.workers) : 'Choose an agent'}
+            icon={target==='auto'?'sparkle':undefined} agent={selected?.name}
+            detail={target==='auto' ? automatic : selected && details(selected)}
+            onPress={() => choose(true)}/>
+          <Sheet open={choosing} onClose={()=>choose(false)}>
+            <Text style={s.h2}>Choose an agent</Text>
+            {!!auto.length && <Item title="Automatic" icon="sparkle" selected={target==='auto'}
+              detail={automatic} onPress={()=>pickTarget('auto')}/>}
+            {workers.map(row=><Item key={row.id} title={taskTarget(row,view.workers)} agent={row.name}
+              detail={details(row)} selected={target===row.id} onPress={()=>pickTarget(row.id)}/>)}
+            <Button title="Cancel" link onPress={()=>choose(false)}/>
+          </Sheet>
           {choice && worker && (
             <>
-              {target === 'auto' && <Text style={s.title}>Current choice · {geniWorkerName(worker)}</Text>}
+              {target === 'auto' && <Text style={s.title}>Current choice · {taskTarget(worker,view.workers)}</Text>}
               <Allowance left={choice.left} />
               {conditional && choice.retryAt && <Tip>Limit resets {geniDate(choice.retryAt, view.zone)}. {assistantName(view)} checks again before starting and skips the call if capacity is low.</Tip>}
               {familiar ? <Text style={s.meta}>Your usual agent for this project, when allowance and workload match.</Text> :

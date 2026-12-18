@@ -1,3 +1,4 @@
+import { taskTarget } from '@shared/schedules'
 import { assistantName } from '@shared/geni-presence'
 import { loginLabel, type ProfileAgent } from '@shared/agent-account'
 import { accountGroups } from '@shared/geni-accounts'
@@ -264,10 +265,10 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
     {!!workers.length && <label>Worker<select value={target} onChange={e => setDraft({ ...draft, target: e.target.value })}>
       {missing && <option value={target} disabled>Choose a worker</option>}
       {!!auto.length && <option value="auto">Automatic · {auto.length} approved</option>}
-      {workers.map(w => <option key={w.id} value={w.id}>{geniWorkerName(w)}{w.online ? '' : ' · Offline'}</option>)}
+      {workers.map(w => <option key={w.id} value={w.id}>{taskTarget(w,v.workers)}{w.online ? '' : ' · Offline'}</option>)}
     </select></label>}
     {choice && worker && <div className="g-confirm">
-      <div className="g-line"><b>{geniWorkerName(worker)}</b><small>{worker.busy} busy</small></div>
+      <div className="g-line"><b>{taskTarget(worker,v.workers)}</b><small>{worker.busy} busy</small></div>
       <small>{worker.folder}</small>
       <Allowance left={choice.left} reserve={v.reserve} />
       {conditional && choice.retryAt ? <small>Limit resets {geniDate(choice.retryAt, v.zone)}. {assistantName(v)} will check again at run time and skip this call if there’s too little left.</small> :

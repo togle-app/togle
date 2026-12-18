@@ -77,6 +77,8 @@ async function run() {
   await main.webContents.executeJavaScript(`(${giveButton}).click()`)
   const box = await wait(() => BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('surface=taskbox')), 'the handoff picker')
   const inBox = script => box.webContents.executeJavaScript(script)
+  await wait(() => inBox("document.querySelector('.taskbox-destination .on')?.textContent==='New task' && document.querySelector('.taskbox-field textarea')?.value==='Review the onboarding copy'"), 'ready for a new task with the saved text')
+  await inBox("document.querySelector('.taskbox-destination button').click()")
   await wait(() => inBox("document.querySelector('.taskbox-destination .on')?.textContent==='Existing task'"), 'existing task mode')
   await inBox("document.querySelector('.taskbox-recipient button').click()")
   const targetButton = "[...document.querySelectorAll('.menu-overlay button')].find(b=>b.querySelector('.label')?.firstChild.textContent==='Takes the call')"

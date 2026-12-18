@@ -53,7 +53,8 @@ import {
 import type { SentMessage } from './sent';
 import { Session, type ChangeSent } from './Session';
 import { canShowTerminals } from './terminal';
-import { Todo, type TodoActions, type WaitingQuestion } from './Todo';
+import { Todo, type TodoActions } from './Todo';
+import type { WaitingItem } from './TaskList';
 import {
   Block,
   Button,
@@ -200,25 +201,24 @@ export function Workspace({
   const queuedReplies = permitted && !accessBlocked && !phone?.needsInvitation ? phone?.queuedReplies ?? EMPTY_QUEUED : EMPTY_QUEUED;
   const replyConfirmations = permitted && !accessBlocked && !phone?.needsInvitation ? phone?.replyConfirmations : undefined;
   const waiting = useMemo(() => {
-    const questions: WaitingQuestion[] = [];
-    if (!connected) return questions;
+    const items: WaitingItem[] = [];
+    if (!connected) return items;
     for (const host of devices) {
       if (!host.canAct) continue;
       for (const task of host.tasks) {
-        const needsAnswer = questionIn(task);
-        const previous = answers[sessionKey(host.device, task.key)];
-        if (
-          needsAnswer &&
-          !previous?.some(
-            answer =>
-              answer.phase !== 'failed' && answer.request === needsAnswer.id,
-          )
-        ) {
-          questions.push({ host, task, request: needsAnswer });
+        if (!task.mine) continue;
+        const question = questionIn(task);
+        if (question) {
+          const previous = answers[sessionKey(host.device, task.key)];
+          if (previous?.some(answer => answer.phase !== 'failed' && answer.request === question.id)) continue;
+          items.push({host,task,request:question,reply:true});
+        } else if (task.state === 'waiting') {
+          // Approvals and terminal prompts still need review in the session.
+          items.push({host,task,request:task.pending[0],reply:false});
         }
       }
     }
-    return questions;
+    return items;
   }, [connected, devices, answers]);
 
   const drawn = selected ?? closing;
@@ -806,8 +806,10 @@ export function Workspace({
             onOpen={openSession}
           />
         </Pane>
-        <Pane active={tab === 'Tasks' && !detail} narrow>
-          <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession}/>
+        <Pane active={tab === 'Tasks' && !detail} full>
+          <ListPage narrow tasks>
+            <TodoPage actions={todos} userId={userId} waiting={waiting} onOpen={openSession}/>
+          </ListPage>
         </Pane>
         <Pane active={tab === 'Inbox'} full>
           {tab === 'Inbox' && <Inbox/>}
@@ -1152,20 +1154,22 @@ function Pane({
   );
 }
 
-function ListPage({ narrow, children }: {
+function ListPage({ narrow, tasks, children }: {
   narrow?: boolean;
+  tasks?: boolean;
   children: React.ReactNode;
 }) {
-  const { s } = useTheme();
+  const { s, colors } = useTheme();
   const gutter = useGutter();
   const keyboard = useKeyboardSpace();
   return (
     <View ref={keyboard.ref} onLayout={keyboard.onLayout} style={[s.fill, { paddingBottom: keyboard.space }]}>
       <ScrollView
-        style={s.fill}
+        style={[s.fill, tasks && { backgroundColor: colors.surface }]}
         contentContainerStyle={[
           s.page,
           styles.page,
+          tasks && { paddingTop: 6 },
           { paddingHorizontal: gutter },
           narrow ? { maxWidth: 660 + 2 * gutter } : styles.wide,
         ]}

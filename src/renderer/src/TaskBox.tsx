@@ -398,7 +398,7 @@ export function TaskBox() {
     setPendingStart(undefined)
     setRecipient('')
     setDestination('new')
-    if (todoProblem) setSentNotice(`Sent to ${sharedTask?.title ?? selected?.title ?? device?.name ?? 'the agent'}. The to-do link could not be saved. ${todoProblem}`)
+    if (todoProblem) setSentNotice(`Sent to ${sharedTask?.title ?? selected?.title ?? device?.name ?? 'the agent'}. The task link could not be saved. ${todoProblem}`)
     else if (pendingStart) setSentNotice(`Task started on ${pendingHost?.name ?? 'the host'}.`)
     else api.closeTaskBox(openTask)
   }
@@ -791,7 +791,7 @@ export function TaskBox() {
   const currentRecipient = remote ? sharedTask : selected
   const recipientWhere = sharedTask ? [sharedTask.agent, sharedTask.folder]
     : selected ? [agentOf(selected), selected.folder || 'Everyday', taskHandoffProblem(selected)] : []
-  const sendAction = existing || !!todo || !!attach || !!remoteCall
+  const sendAction = existing || !!attach || !!remoteCall
   const sendingTask = busy && !folderDraft && !setupStatus
   if (pendingStart) {
     const name = pendingHost?.name ?? 'the host'
@@ -967,7 +967,7 @@ export function TaskBox() {
           {todo && (
             <div className="taskbox-todo">
               <span title={todo.text}>Task · {todo.text}</span>
-              <button type="button" aria-label="Not for this to-do" title="Leave this to-do unlinked" onClick={() => setTodo(null)}>
+              <button type="button" aria-label="Unlink task" title="Start without linking to this task" onClick={() => setTodo(null)}>
                 <Icon name="close" size={10} />
               </button>
             </div>
