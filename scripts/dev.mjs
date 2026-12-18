@@ -32,6 +32,7 @@ if (process.env.NO_COLOR !== undefined) {
   devEnvironment.FORCE_COLOR = '0'
 }
 const adb = adbCommand(root, devEnvironment)
+const androidOptions = { syncClockFor: (process.env.TOGLE_DEV_SYNC_AVD_CLOCK ?? tools.TOGLE_DEV_SYNC_AVD_CLOCK)?.trim() }
 
 function halt() {
   if (stop.signal.aborted) return
@@ -90,7 +91,7 @@ async function android() {
   const apk = path.join(root, 'dist-dev/Togle-Dev.apk')
   if (args.includes('--prebuilt')) {
     if (!existsSync(apk)) throw Error('Build and install the Android app with npm run dev:android first.')
-    return connectAndroid(adb, reversePorts(devConfig(root)), apk)
+    return connectAndroid(adb, reversePorts(devConfig(root)), { ...androidOptions, apk })
   }
   await configurePhone()
   const windows = process.platform === 'win32'
@@ -98,7 +99,7 @@ async function android() {
   await run(windows ? 'cmd.exe' : './gradlew', windows ? ['/d', '/c', 'gradlew.bat', ...tasks] : tasks, path.join(mobile, 'android'))
   mkdirSync(path.dirname(apk), { recursive: true })
   copyFileSync(path.join(mobile, 'android/app/build/outputs/apk/debug/app-debug.apk'), apk)
-  await connectAndroid(adb, reversePorts(devConfig(root)), apk)
+  await connectAndroid(adb, reversePorts(devConfig(root)), { ...androidOptions, apk })
 }
 function metro() {
   return run(node, ['node_modules/expo/bin/cli', 'start', '--port', '8081', args.includes('--lan') ? '--lan' : '--localhost'], mobile)
@@ -164,7 +165,7 @@ async function main() {
   if (action === 'pack') return run(node, ['scripts/build.cjs', 'package', '--dir', '--config.directories.output=dist-dev-app'])
   if (action === 'cli') return run(node, ['dist-dev/live/main/cli.js', ...args])
   if (action === 'android') return android()
-  if (action === 'connect') return connectAndroid(adb, reversePorts(devConfig(root)))
+  if (action === 'connect') return connectAndroid(adb, reversePorts(devConfig(root)), androidOptions)
   if (action === 'ios') {
     if (process.platform !== 'darwin') throw Error('Install the iPhone Dev build on a Mac with Xcode.')
     await configurePhone()
@@ -192,7 +193,7 @@ async function main() {
   jobs.push(follow(root, stop.signal, { phone: configurePhone }))
   if (target) jobs.push(watchHost(target, reversePorts(config)))
   if (action === 'all') {
-    watchAndroid(adb, reversePorts(config), stop.signal).catch(error => {
+    watchAndroid(adb, reversePorts(config), stop.signal, androidOptions).catch(error => {
       if (!stop.signal.aborted) console.error('Android:', error.message)
     })
   }

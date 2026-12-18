@@ -44,6 +44,8 @@ Follow the [Android toolchain instructions](../mobile/README.md#build-android). 
 
 While `dev:all` runs, use a second terminal for `npm run dev:android`. It builds, installs and opens Togle Dev. For an existing local debug APK, `npm run dev:android -- --prebuilt` skips Gradle. Later sessions reopen the installed app over USB. `npm run dev:connect` restores forwarding manually. Rebuild after native or dependency changes. The standalone development APK embeds the JavaScript and shares the Dev app ID, so install the debug APK again for Fast Refresh.
 
+If the emulator clock falls behind after Quick Boot, pairing can time out. To let Dev correct the time for your test emulator, add `TOGLE_DEV_SYNC_AVD_CLOCK=Togle_Dev` to `dist-dev/tools.env`, using your exact Android Virtual Device name. Dev checks the emulator serial, virtual hardware and name before setting its clock. It leaves physical phones and other emulators alone.
+
 ### iPhone
 
 Use a Mac with [Xcode, CocoaPods and signing set up](../mobile/README.md#build-ios). Run `npm run dev:ios` for the simulator. It can reach the local account service and relay.

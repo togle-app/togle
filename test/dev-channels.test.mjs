@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { rolldown } from 'rolldown'
 import { accountConfig, devConfig, productionConfig } from './.build/togle.mjs'
 import channels from '../scripts/channels.cjs'
-import { connectAndroid, readyDevice } from '../scripts/dev-android.mjs'
+import { connectAndroid, readyDevice, syncEmulatorClock } from '../scripts/dev-android.mjs'
 import { syncQueue } from '../scripts/dev-watch.mjs'
 
 const { channelOn, releaseChannel } = channels
@@ -173,6 +173,58 @@ test('Android daily startup launches only installed Dev and tunnels only Metro, 
     return args[0] === 'get-state' ? 'device' : ''
   }, ['55431']), /dev:android/)
   assert.deepEqual(noApp, ['get-state', 'shell'])
+})
+
+test('Android clock sync requires an opt-in and the exact local virtual device', async () => {
+  for (const [name, serial, qemu, actual, last] of [
+    [undefined, 'emulator-5588', '1', 'Togle_Dev', undefined],
+    ['Togle_Dev', 'usb-phone', '0', 'Togle_Dev', 'get-serialno'],
+    ['Togle_Dev', 'emulator-5588', '0', 'Togle_Dev', 'shell getprop ro.kernel.qemu'],
+    ['Togle_Dev', 'emulator-5588', '1', 'Togle_Dev_other', 'emu avd name']
+  ]) {
+    const calls = []
+    const adb = async (...args) => {
+      const key = args[0] === 'get-serialno' ? args.join(' ') : args.slice(2).join(' ')
+      calls.push(key)
+      return { 'get-serialno': serial, 'shell getprop ro.kernel.qemu': qemu, 'emu avd name': actual }[key]
+    }
+    await syncEmulatorClock(adb, name)
+    assert.equal(calls.at(-1), last)
+    assert(!calls.some(call => call.includes('set-time')))
+  }
+})
+
+test('Dev corrects a stale Quick Boot clock once, before the app opens, and verifies the result', async () => {
+  let clock = Date.now() - 1_900_000
+  let writes = 0, opens = 0, reads = 0
+  const adb = async (...args) => {
+    if (args[0] === 'get-state') return 'device'
+    if (args[1] === 'pm') return 'package:/installed/base.apk'
+    if (args[0] === 'get-serialno') return 'emulator-5588'
+    if (args[0] === 'reverse') return ''
+    if (args[1] === 'am') {
+      assert.equal(writes, 1)
+      assert.equal(reads, opens + 2)
+      opens++
+      return ''
+    }
+    assert.deepEqual(args.slice(0, 2), ['-s', 'emulator-5588'])
+    switch (args.slice(2).join(' ')) {
+      case 'shell getprop ro.kernel.qemu': return '1'
+      case 'emu avd name': return 'Togle_Dev\r\nOK'
+      case 'shell date +%s': reads++; return String(Math.floor(clock / 1000))
+    }
+    assert.deepEqual(args.slice(2, -1), ['shell', 'cmd', 'alarm', 'set-time'])
+    clock = Number(args.at(-1))
+    writes++
+    return ''
+  }
+  await connectAndroid(adb, [], { syncClockFor: 'Togle_Dev' })
+  await connectAndroid(adb, [], { syncClockFor: 'Togle_Dev' })
+  assert.equal(opens, 2)
+  assert.equal(writes, 1)
+  assert.equal(reads, 3)
+  assert.ok(Math.abs(Date.now() - clock) < 15_000)
 })
 
 test('VPS updates serialize edits, retry busy handoffs with the latest saved code, and stop on abort', async () => {
