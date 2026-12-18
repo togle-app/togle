@@ -14,24 +14,26 @@ const endpoints = {
   google: {
     authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
     token: 'https://oauth2.googleapis.com/token',
-    scope: 'https://www.googleapis.com/auth/calendar.events',
+    scope: 'openid email https://www.googleapis.com/auth/calendar.events',
+    profile: 'https://openidconnect.googleapis.com/v1/userinfo',
     events: 'https://www.googleapis.com/calendar/v3/calendars/primary/events',
     callback: '127.0.0.1'
   },
   outlook: {
     authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-    scope: 'offline_access https://graph.microsoft.com/Calendars.ReadWrite',
+    scope: 'offline_access https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/User.Read',
+    profile: 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName',
     events: 'https://graph.microsoft.com/v1.0/me/events',
     callback: 'localhost'
   }
 }
-const googleFields = 'id,etag,summary,start,end,attendees(email,self),attendeesOmitted,status,organizer(self),recurringEventId,recurrence,htmlLink'
-const outlookFields = 'id,changeKey,subject,start,end,attendees,isCancelled,isAllDay,isOrganizer,type,webLink'
+const googleFields = 'id,etag,summary,start,end,attendees(email,self),attendeesOmitted,status,organizer(self),recurringEventId,originalStartTime,recurrence,htmlLink'
+const outlookFields = 'id,changeKey,subject,start,end,attendees,isCancelled,isAllDay,isOrganizer,type,seriesMasterId,originalStart,webLink'
 const day = 86_400_000
 type Config = { clientId: string; clientSecret?: string }
 type Authorization = { code: string; verifier: string; redirect: string }
-type Saved = Config & { refreshToken: string }
+type Saved = Config & { refreshToken: string; subject?: string; label?: string; binding?: string }
 type Token = { access: string; until: number }
 type Setup = {
   namespace?: string
@@ -133,11 +135,17 @@ export function calendarEvent(calendar: GeniCalendar, value: unknown): RemoteEve
   const title = str(google ? row.summary : row.subject).trim().replace(/\s+/g, ' ').slice(0, 160) || 'Untitled meeting'
   const attendees = (Array.isArray(row.attendees) ? row.attendees : []).map(record).filter(person => !person.self)
   const guests = attendees.map(person => str(google ? person.email : record(person.emailAddress).address)).filter(Boolean)
+  // Recurrence exceptions can get new provider IDs when moved. Original start
+  // plus the parent series identifies this occurrence even when its time changes.
+  const series = str(google ? row.recurringEventId : row.seriesMasterId)
+  const original = google ? time(calendar, row.originalStartTime) : Date.parse(str(row.originalStart))
+  const occurrence = series && Number.isFinite(original) ?
+    createHash('sha256').update(JSON.stringify([calendar, series, original])).digest('hex') : undefined
   const readOnly = google ? !record(row.organizer).self || !!(row.recurrence || row.recurringEventId || row.attendeesOmitted ||
     record(row.start).date) : !row.isOrganizer || row.type !== 'singleInstance' || !!row.isAllDay
   return {
     draft: { title, start, minutes, guests: guests.slice(0, 50), calendar },
-    link: { calendar, remote, revision },
+    link: { calendar, remote, revision, ...(occurrence ? { occurrence } : {}) },
     readOnly: readOnly || guests.length !== attendees.length || guests.length > 50 || minutes > 1440 || minutes < 5
   }
 }
@@ -194,9 +202,16 @@ export class DesktopCalendars implements CalendarService {
     }
   }
 
+  /** A separate grant on each connect. Exposed only to this workspace's host. */
+  binding(id: GeniCalendar): string | undefined {
+    const saved = this.saved.get(id)
+    if (saved?.subject && !this.error.has(id)) return saved.binding
+  }
+
   status(): GeniCalendarInfo[] {
     return (['google', 'outlook'] as const).map(id => ({
       id, connected: this.saved.has(id), configured: !!this.config(id).clientId,
+      account: this.saved.get(id)?.label, verified: !!this.binding(id),
       syncedAt: this.syncedAt.get(id), error: this.error.get(id)
     }))
   }
@@ -245,7 +260,7 @@ export class DesktopCalendars implements CalendarService {
       ...(config.clientSecret ? { client_secret: config.clientSecret } : {}),
       ...(auth ? { grant_type: 'authorization_code', code: auth.code, code_verifier: auth.verifier, redirect_uri: auth.redirect } :
         { grant_type: 'refresh_token', refresh_token: current!.refreshToken }),
-      ...(id === 'outlook' ? { scope: endpoint.scope } : {})
+      ...(id === 'outlook' ? { scope: auth || current?.binding ? endpoint.scope : 'offline_access https://graph.microsoft.com/Calendars.ReadWrite' } : {})
     })
     check()
     const response = await this.fetch(endpoint.token, {
@@ -260,8 +275,25 @@ export class DesktopCalendars implements CalendarService {
     const refreshToken = str(data.refresh_token) || current?.refreshToken
     if (!access || !refreshToken) throw new CalendarError('The calendar didn’t grant ongoing access. Sign in again.')
     check()
-    const saved = { ...config, refreshToken }
-    if (current?.refreshToken !== refreshToken) await writeSecret(this.file(id), saved)
+    const saved: Saved = { ...config, refreshToken }
+    // A legacy calendar can still sync. Agent sources stay locked until the
+    // owner signs in again with the identity scope.
+    if (auth || current?.binding) {
+      const identity = await this.fetch(new URL(endpoint.profile), {
+        method: 'GET', headers: { Authorization: 'Bearer ' + access }, redirect: 'error',
+        signal: AbortSignal.any([this.closed.signal, AbortSignal.timeout(20_000)])
+      })
+      const profile = identity.ok ? record(await identity.json()) : {}
+      const subject = str(id === 'google' ? profile.sub : profile.id).trim()
+      if (!subject || subject.length > 512) throw new CalendarError('Couldn’t verify the calendar account. Sign in again.')
+      saved.subject = createHash('sha256').update(JSON.stringify([id, config.clientId, subject])).digest('hex')
+      if (!auth && current?.subject !== saved.subject) throw new CalendarError('Calendar account changed. Disconnect it and sign in again.')
+      const label = str(id === 'google' ? profile.email_verified === true && profile.email : profile.mail || profile.userPrincipalName)
+      saved.label = /^[^\s@]+@[^\s@]+$/.test(label) && label.length <= 254 ? label : undefined
+      saved.binding = auth ? randomBytes(16).toString('hex') : current?.binding
+      check()
+    }
+    if (current?.refreshToken !== refreshToken || auth || current.label !== saved.label) await writeSecret(this.file(id), saved)
     this.saved.set(id, saved)
     this.bearer.set(id, { access, until: this.now() + 1000 * (Number(data.expires_in) || 3600) })
     return access

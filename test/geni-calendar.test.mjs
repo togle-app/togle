@@ -54,6 +54,8 @@ for (const id of ['google', 'outlook']) test(id + ' sync, invitation review, sta
     fetch: async (url, init) => {
       requests.push({ url: String(url), ...init })
       if (String(url).endsWith('/token')) return Response.json({ refresh_token: 'refresh', access_token: 'access', expires_in: 3600 })
+      if (url.pathname === '/v1/userinfo') return Response.json({ sub: 'user1', email: 'work@example.test', email_verified: true })
+      if (url.pathname === '/v1.0/me') return Response.json({ id: 'user1', mail: 'work@example.test' })
       if (init.method === 'GET' && (g ? url.searchParams.has('timeMin') : url.searchParams.has('startDateTime')))
         return Response.json(g ? { items: [remote] } : { value: [remote] })
       if (init.method === 'PATCH') {
@@ -71,6 +73,8 @@ for (const id of ['google', 'outlook']) test(id + ' sync, invitation review, sta
   const planner = new T.Planner(store, service, () => now)
   const change = c => planner.change(c, check, key())
   await change({ op: 'calendar', action: 'connect', calendar: id })
+  assert.match(service.binding(id), /^[a-f0-9]{32}$/)
+  assert.equal(service.status().find(row => row.id === id).account, 'work@example.test')
   assert.equal(store.data.events.length, 1)
   const row = store.data.events[0]
   await change({ op: 'sources', id: row.id, version: 1, ids: ['session'] })
@@ -89,6 +93,28 @@ for (const id of ['google', 'outlook']) test(id + ' sync, invitation review, sta
   assert.equal(store.data.events[0].calendar, 'local')
   assert.deepEqual(store.data.events[0].sources, ['session'])
   assert.deepEqual(store.data.events[0].guests, [])
+})
+
+test('moving a single exception preserves its preparation and separates next week’s occurrence', () => {
+  const data = T.initialData()
+  const instance = (id, start, moved = start) => T.calendarEvent('google', {
+    ...google, id, recurringEventId: 'series', etag: id, originalStartTime: {dateTime: start},
+    start: {dateTime:moved}, end:{dateTime:new Date(Date.parse(moved) + 1800000).toISOString()}
+  })
+  const first = '2026-12-15T13:00Z', next = '2026-12-22T13:00Z'
+  const page = events => T.importEvents(data,'google',{events, from:now-10000, to:now+15*86400000, complete:true})
+  page([instance('first',first),instance('next',next)])
+  const [left, right] = data.events
+  data.chats['manager/' + left.id] = [{text:'old notes'}]
+  page([instance('moved',first,'2026-12-15T15:30Z'),instance('next',next)])
+  assert.deepEqual(data.events.map(e => e.id),[left.id,right.id])
+  assert.equal(data.events[0].start, Date.parse('2026-12-15T15:30Z'))
+  assert.equal(data.events[0].version,2)
+  assert.equal(data.chats['manager/' + right.id],undefined)
+  page([instance('next',next)])
+  assert.equal(data.events[0].cancelled,true)
+  assert.equal(data.events[0].calendar,'local')
+  assert.equal(data.events[1].calendar,'google')
 })
 
 test('phone time inputs resolve in the desktop time zone, including spring gap and repeated local hour', () => {

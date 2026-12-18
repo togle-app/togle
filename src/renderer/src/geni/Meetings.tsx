@@ -9,7 +9,7 @@ import { Heading, Links, Row, Section, SessionPicker, ToolButton } from './Commo
 import { useGeni } from './desktop'
 import { DateTime } from './Work'
 
-function Calendar({ info }: { info: GeniCalendarInfo }) {
+export function Calendar({ info }: { info: GeniCalendarInfo }) {
   const { client, state, view } = useGeni()
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)

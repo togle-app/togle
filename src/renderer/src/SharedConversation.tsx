@@ -282,12 +282,11 @@ export function followSharedConversation(key: string): void {
   if (reading) reading.scroll = { top: 0, latest: true }
 }
 
-export function SharedConversation({ device, task, taskKey, entries, confirmedEntries, agent, state, active, sending, status, dock, onQuote, online, hasEarlier, onEarlier }: {
+export function SharedConversation({ device, task, taskKey, entries, agent, state, active, sending, status, dock, onQuote, online, hasEarlier, onEarlier }: {
   device: string
   task: string
   taskKey: string
   entries: LogEntry[]
-  confirmedEntries: readonly LogEntry[]
   agent: string
   state: TaskState
   active: boolean
@@ -375,8 +374,8 @@ export function SharedConversation({ device, task, taskKey, entries, confirmedEn
           {hasEarlier && (earlierState === 'failed' || earlierState === 'request-time') && <p className="hint" role="status">
             {earlierState === 'request-time' ? REQUEST_TIME_ERROR : 'Earlier messages are unavailable. Try again.'}
           </p>}
-          <Thread entries={entries} confirmedEntries={confirmedEntries} agent={agent} taskKey={taskKey} state={state} active={active} sending={sending}
-            remote readPicture={readPicture} showEarlier={readings.get(key)?.expanded} />
+          <Thread entries={entries} onQuote={onQuote} agent={agent} taskKey={taskKey} state={state} active={active} sending={sending}
+            remote readPicture={readPicture} />
         </div>
       </div>
       {spot && onQuote && <QuoteFloat spot={spot} onQuote={() => onQuote(spot.text)} />}

@@ -83,7 +83,12 @@ module.exports = async function checkGeni({ main, invoke, target, said, profile,
     assert.equal((await snapshot()).events.find(e => e.id === event).call, live.id)
     await invoke('dev:transcript', 'them', 'Is Wednesday available?', 'geni-test-turn')
     const current = await invoke('call:current')
-    const answer = await ask('Suggest a reply.', { mode: 'meeting', live: live.id, event, intent: 'reply', turn: current.transcript.at(-1).id })
+    const privateReply = () => ask('Suggest a reply.', { mode: 'meeting', live: live.id, event, intent: 'reply', turn: current.transcript.at(-1).id })
+    const requests = posts.length
+    await assert.rejects(privateReply(), /Enable Geni/)
+    assert.equal(posts.length, requests, 'notes only sends no live transcript')
+    await submit({op:'enable-live', call:live.id})
+    const answer = await privateReply()
     assert.equal(answer.text, 'Private test response.')
     assert.equal(posts.at(-1).model, 'test-quick')
     assert.equal(answer.work.model, posts.at(-1).model)

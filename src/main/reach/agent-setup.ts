@@ -1,3 +1,4 @@
+import { upgradeMessage, validUpgrade, type AgentUpgrade } from '@shared/agent-upgrade'
 import { setupAgent, setupProviders, setupTimeout, validSetupSelection, type AgentSetupOffer, type AgentSetupRequest, type SetupResult } from '@shared/agent-setup'
 import { profileAgent, type ProfileAgent } from '@shared/agent-account'
 import type { RunnerStatus } from '@shared/runner'
@@ -7,6 +8,7 @@ import { claudeAuthorization, type ClaudeChallenge } from '../runners/claude-log
 export interface SetupActions {
   available: readonly ProfileAgent[]
   install(agent: ProfileAgent, signal: AbortSignal): Promise<void>
+  upgrade?(plan: AgentUpgrade, signal: AbortSignal, allowed: () => boolean): Promise<void>
   add?(agent: ProfileAgent, allowed: () => boolean): Promise<string>
   signIn(runner: string, signal: AbortSignal): Promise<ClaudeChallenge>
   rename?(runner: string, name: string, allowed: () => boolean): Promise<void>
@@ -32,8 +34,12 @@ export class ServerAgentSetup {
     const installed = (runner: string) => status.some(agent => agent.runner === runner && agent.installed && !agent.removed)
     const profiles = actions.add ? setupProviders.filter(installed) : []
     const install = actions.available.filter(runner => status.some(a => a.runner === runner && !a.installed && !a.removed) && !installed(runner))
+    const upgrades = actions.upgrade ? setupProviders.flatMap(agent => {
+      const plan = status.find(row => row.runner === agent && row.installed && !row.removed)?.upgrade
+      return plan && plan.agent === agent && validUpgrade(plan) ? [plan] : []
+    }) : []
     const claude = status.some(a => profileAgent(a.runner) === 'claude' && a.installed)
-    return { install, profiles, ...(claude ? { claude: true } : {}),
+    return { install, profiles, ...(upgrades.length ? { upgrades } : {}), ...(claude ? { claude: true } : {}),
       ...(actions.rename && status.some(a => a.installed && a.profile) ? { rename: true } : {}),
       ...(actions.hermes && installed('hermes') ? { hermes: true } : {}),
       ...(claude && this.last?.device === device && this.last.token === token ? { result: this.last.result } : {}) }
@@ -74,6 +80,14 @@ export class ServerAgentSetup {
         this.changed()
         return {}
       }
+      if (request.action === 'upgrade') {
+        if (!actions.upgrade || !validUpgrade(request.plan) || request.plan.agent !== runner) throw new Error()
+        await actions.upgrade(request.plan, controller.signal, current)
+        if (!current()) throw new Error()
+        this.drop(operation)
+        this.changed()
+        return { setupRunner:runner }
+      }
       if (action === 'install' || action === 'add') {
         if (!setupAgent(runner)) throw new Error()
         if (action === 'install') await actions.install(runner, controller.signal)
@@ -89,8 +103,9 @@ export class ServerAgentSetup {
       operation.submit = code => login.submit(code)
       void login.completed.then(ok => this.finish(operation, ok ? 'connected' : 'failed'), () => this.finish(operation, 'failed'))
       return { claudeAuthUrl: login.authUrl }
-    } catch {
+    } catch (error) {
       this.drop(operation)
+      if (action === 'upgrade') throw new Error(upgradeMessage(error))
       throw new Error('Could not complete setup.')
     }
   }

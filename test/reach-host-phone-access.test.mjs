@@ -23,7 +23,11 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   const task = tasks.tasks[0]
   task.folder = path.resolve(task.folder)
   tasks.phone = {}
-  tasks.terminal = async () => assert.fail('Phone access must leave Terminal off')
+  tasks.terminal = async () => assert.fail('A grant must never start a session')
+  tasks.watchTerminal = async () => assert.fail('A grant must never stream data')
+  tasks.changePane = async () => assert.fail('A grant must never start a shell')
+  task.folderTerminal = true
+  task.paneKeys = []
   tasks.phoneMessage = async (key, text) => { tasks.done.push(['reply', key, text]); return 'sent' }
   const store = memoryStore()
   const host = await device('Linux host', 'server', {
@@ -93,6 +97,21 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   const reply = { what: 'send-message', task: task.key, id: 'a'.repeat(24), createdAt: Date.now(), text: 'Reply from the phone' }
   assert.equal(await phone.act(hostId, reply), 'sent')
   assert.deepEqual(tasks.done, [['reply', task.key, reply.text]])
+  const terminal = (who, allow = true) => who.setPhoneTerminal(hostId, phoneId, allow)
+  const allowed = () => onDesktop(manager)?.find(entry => entry.device === phoneId)?.terminal
+  await assert.rejects(terminal(manager), /Phone access is unavailable/)
+  await host.setTerminalAccess(managerId, true)
+  await until(() => allowed() === false, 'the separate terminal setting')
+  await assert.rejects(terminal(other), /Phone access is unavailable/)
+  await assert.rejects(manager.setPhoneTerminal(hostId, secondId, true), /Allow Chat/)
+  await terminal(manager)
+  await until(() => allowed() && onPhone()?.tasks[0]?.panes?.token, 'a direct phone grant on the server')
+  const old = onPhone().tasks[0].panes.token
+  await terminal(manager, false)
+  await until(() => !allowed() && !onPhone()?.tasks[0]?.panes, 'separate revocation')
+  assert.ok(onPhone()?.tasks[0].canSend)
+  await terminal(manager)
+  await until(() => allowed() && onPhone()?.tasks[0]?.panes?.token && onPhone().tasks[0].panes.token !== old, 'a fresh grant')
   await manager.setHostPhoneAccess(hostId, phoneId, false)
   await until(() => onPhone()?.phoneAccessViaManager === 'view' && !onPhone()?.tasks[0]?.canSend, 'the phone to return to view only')
   await assert.rejects(phone.act(hostId, { ...reply, id: 'b'.repeat(24) }), /view-only access/)
@@ -103,6 +122,7 @@ test('the managing computer can grant or revoke phone access on an authorized Li
   await host.setControlAccess(phoneId, true)
   assert.equal(local(phoneId).chatReplies, false, 'restoring task controls alone cannot revive a revoked Chat grant')
   await assert.rejects(phone.act(hostId, { ...reply, id: 'c'.repeat(24) }), /Chat replies|send messages|chat access/i)
-  assert.deepEqual(host.state().terminalPeers, [])
+  assert.deepEqual(host.state().terminalPeers, [managerId])
+  assert.equal(allowed(), false)
   assert.equal(tasks.done.length, 1)
 })

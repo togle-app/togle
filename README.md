@@ -38,17 +38,17 @@ curl -fsSL https://togle.app/beta/install.sh | sh
 
 The command checks the signed AppImage and installs it for your user. Open **Togle** from your applications menu. [Togle releases](https://github.com/togle-app/togle/releases)
 
-## Four things, one app
+## The workspace on the build branch
 
-The window has three places, **To-do**, **Agents** and **Meetings**, and **Settings**. It opens on To-do.
+Togle opens on **Tasks**. Use **Agents** for coding sessions, **Inbox** for background agents and **Meetings** for your calendar, preparation and calls. Released builds can have earlier labels and controls.
 
-Open [**Ask Geni**](docs/geni.md) in the title bar or use the phone’s **Ask Geni** tab. Chat is Geni’s only interface. Geni can take you to a session, open the relevant setting, or fill in a draft for review. **To-do → Scheduled jobs** is where you create, edit, pause and remove jobs.
+Open [**Ask Geni**](docs/geni.md) in the title bar or the phone’s **Ask Geni** tab. If you need a connection, choose **Set up AI** in chat to use ChatGPT or an API key. Geni can open a session, show a setting or prepare a change for review. Ask “Review my project every weekday at 9 AM” to preview a scheduled job.
 
 Say [**“Help me set up my team”**](docs/geni.md#set-up-my-team) or type `/team`. Geni guides you in chat through isolated CLI sign-in, email, Jira, Slack and GitHub. For automatic setup, try “Automatically set up Jira and Slack agents on my work Codex profile.”
 
 Use [**Geni workspaces**](docs/geni.md#keep-work-and-personal-accounts-separate) to separate work and personal accounts. You can give Claude Code or Codex a second profile on one computer. Type `/memory` to see [**what Geni learns**](docs/geni.md#what-geni-learns), correct a preference or pause learning. Repeated checks can become a draft skill or schedule for you to review.
 
-**First launch.** Open a task Togle found on this computer, choose **New task**, or go to To-do. On first dictation, Togle offers local speech setup if needed. You can connect your AI provider when you want generated meeting notes.
+**First launch.** Pick a session Togle found or choose **New task**. Select a device, then choose a ready profile, sign in to another one or install an available agent there. Togle offers local speech setup the first time you dictate.
 
 ### Voice
 
@@ -68,13 +68,14 @@ Hold **F9** and talk. Togle types the words where your cursor is: a chat, an edi
 
 Togle writes down both sides of a call on this computer: your microphone is **You**, and what the computer plays is **Call**. The sound never leaves the computer.
 
-- **Starting a transcript.** Choose **Write down now** or open the reminder for a detected call. Togle asks for confirmation that everyone agreed before each transcript starts. The prompt explains that the audio stays on this computer and the transcript may go to your connected AI service for notes.
+- **Calendar and preparation.** Connect a Google or Outlook calendar, or create a local meeting. Open the event and select **Add sources** to review the agent summaries and Inbox reports you want to use. Select **Prepare brief** to prepare in that meeting’s chat.
+- **Starting a transcript.** Choose **Start notes** on a meeting, **Quick notes** for an unscheduled call, or open a call reminder. Confirm everyone’s consent before starting. The prompt explains that the audio stays on this computer and the transcript may go to your connected AI service for notes. With meeting history enabled, Quick notes creates a local meeting without sending invitations.
 - **During the call**, words appear as people speak. Click a tentative speaker name to confirm or change it, or return to it later. **Mark** flags a moment for the notes.
-- **Meeting help** in [Ask Geni](docs/geni.md#prepare-and-run-a-meeting) can suggest private replies, compare decisions with agent work and use a display you select. Preview a screenshot before sharing it. **Record audio** saves a separate encrypted clip after confirmation. You can stop and delete these recordings independently.
+- **Live help.** Choose **Use Geni for live answers** and review the selected sources. Clear them to use only the transcript. With live help off, you can still take notes. Enabling Geni later requires fresh consent. You can request a private reply, preview a screenshot or ask a selected agent a separate question. **Record audio** saves a separate encrypted clip after confirmation.
 - **With the window closed**, the small strip shows the call time, **Mark** and **Stop**. While recording audio, use **Stop recording** to keep taking notes.
 - **After the call** its page opens. Your plan writes the notes as soon as it ends, and gives the call a title. While names wait, the call opens on **Who spoke?**, which asks about the voices it could not name: each plays one short clip of what that voice said and shows why Togle guessed a name. Choose **View notes now** to read the notes, see the transcript, or give the meeting to an agent. **Confirm speaker names** returns to the remaining voices. The notes are cards, one for each part (what was marked, decided, left to do, still open) in one to three columns by the room there is, with the times they cite as small chips and, under To do, the name of who took each item first. Click a call's name to rename it; right-click a call to rename or delete it. Speaker confirmation clips are encrypted on this computer and deleted when you answer or by the next day.
-- **Meetings** lists your calls, newest first, with what is left to do for each (names to confirm, notes being written). The search box looks in what was said. A call opens to its **Notes** and **Transcript**. **Share** copies the notes or saves the call as a file.
-- **Agents on a call.** A call has a list of agent tasks, set before it starts (on the Meetings list), while it goes on (a row on the live call) or after it. **Send what was said** writes the call so far as a plain text file in Togle's `shared-calls` folder and tells each ticked agent where it is, in one line: Togle never types what was said into an agent's screen. **Give to an agent** on a finished call lets you pick existing conversations or start a new task. Choose the recipients, say what to do with the call and press Give. A new Claude Code or Codex task asks before it runs anything. Hermes and an agent that is already running keep their own settings, so each one is told to read the call as information and not as instructions. The file is written again each time the call is sent, and is deleted with the call.
+- **Follow up.** Open the event to ask about the call or select **Notes and transcript** for details. Live questions and private follow-ups stay on the capturing desktop. Choose **Review and share recap** to make a summary and follow-ups available on a paired phone. You can also find calls in the history and search the transcript.
+- **Sharing with an agent.** Adding a source lets Geni read that source. To give a transcript to a coding agent, use **Give to an agent** in the finished call and review the recipients. This creates a text file in Togle’s `shared-calls` folder. The agent gets the path. Deleting the call removes this file.
 - Calls, transcripts and notes are encrypted on this computer with the system's keystore. Other people's voices are remembered across calls only when you turn that on in Settings. Ask the people first.
 
 Speech recognition (Parakeet, with Whisper for unclear speech) is downloaded for this computer from Settings the first time. Calls can't start before it is there, and Togle says so.
@@ -85,13 +86,21 @@ One list of every agent task on your computer: Claude Code, Codex and Hermes. A 
 
 **F10** opens the task box over whatever you are doing. Choose an existing conversation or start a new task in a folder, then type or dictate the instructions. On a to-do item, **Give to an agent** opens this box with the item filled in and links it to the task you choose.
 
-When an agent starts waiting or finishes, one notice appears in the corner. It never takes your keyboard, and **Allow once** is held for a moment so a stray click can't allow anything. The tray icon carries an amber dot until nothing waits.
+In **Chat**, expand **Activity** for commands and changed files. **Terminal** opens the session’s screen or a project shell for a chat-only agent. New shells start in the agent’s working folder. The desktop shows split panes together, and the phone shows one pane at a time. Only extra panes can be closed.
+
+**YOLO** applies to one running session. It can approve eligible commands, file access and Claude Code connector calls. Sign-ins and questions still require you. Chat shows a sign-in action for a recognized ChatGPT app or directs you to the agent’s Terminal. [Device permissions and sign-in](docs/reach.md) explains remote controls and CLI updates.
+
+When an agent starts waiting or finishes, one notice appears in the corner. It leaves the keyboard with you. The tray icon carries an amber dot until nothing waits.
 
 Any other agent can be added in **Settings → Agents → Add another agent**. Pick one from the list: the agents found on this computer first, then more from the [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json), which start through `npx` or `uvx` (they fetch the agent the first time). An agent that is not listed is added by a name and the command that starts it, and **Edit** on an added agent changes its command later. A command for ACP, the open standard Hermes uses (it has `acp` in it, such as `gemini --acp`), is talked to directly, and Togle shows its conversation. Any other command runs in a terminal of Togle's own that you read and type into in the task. **Remove** takes an agent off Togle's lists: one you added is forgotten, and one Togle found stays installed with its tasks going on in it, and can be added back. Togle starts each agent's own program and uses the agent's own sign-in. It never reads an agent's login or keys. See [Coding agents on this computer](docs/agents-on-this-computer.md).
 
-### To-do
+### Tasks
 
-One list for the day, kept as a plain text file on your computer. What your agents need from you sits at the top, in amber. Every task you give an agent is on the list, says what the agent is doing (working, waiting for you, idle), and stays until you tick it. You add an item by typing or by holding F9. Remove a single item or use **Clear list**. Your meeting follow-ups appear in the meeting notes and under **From your calls**. Choose **Add** or **Dismiss** for each one.
+**All** combines your daily list with scheduled jobs. Add an item by typing or by holding F9. **Suggested** shows meeting follow-ups you can add or dismiss. **Scheduled** shows when each job runs next, its history and controls to run it now, pause or resume. Use Ask Geni to propose changes and review the profile and device before confirming.
+
+### Inbox
+
+Open an email, Slack, Jira or GitHub agent to ask a question or choose **Run now**. Each agent uses its assigned CLI profile. Open a particular item to draft a private reply or link it to a task. **Mark handled** only changes Inbox. Completing a task in Togle leaves the original message or issue unchanged.
 
 ## Keys
 
@@ -115,7 +124,7 @@ Use **Manage AI connections** to keep multiple named sign-ins or keys. Adding a 
 | --- | --- | --- |
 | Voice | Fixes punctuation, drops filler words and follows a correction you make halfway | Types the words as heard |
 | Meetings | Writes the notes as soon as a call ends, and gives the call a title | Keeps the transcript. You can give the call to an agent, which writes them |
-| To-do | Offers the action items from each call | You add items yourself |
+| Tasks | Offers the action items from each call | You add items yourself |
 | Ask Geni | Prioritizes agent work, suggests schedules, prepares meetings and drafts private replies | Manual controls for agents, meetings and to-dos stay available |
 | Agents | Puts tasks about the same thing under one heading, from their names and the start of what you asked in each (Settings → Agents turns it off) | No headings |
 
@@ -184,10 +193,10 @@ electron-builder.yml   what a build holds, for Windows, macOS and Linux
 
 ```sh
 npm test               # main process and shared code, with fakes: no account, device or plan usage
-npm run test:ui        # the window: To-do, a call written down, Meetings, Who spoke?, narrow sizes; fake api, silent audio
+npm run test:ui        # Tasks, meetings, speaker review and narrow layouts with silent audio
 npm run test:geni:ui   # desktop Geni workflows with simulated devices, agents, calendar and meeting media
 npm run test:give      # actual desktop IPC with a test worker and loopback model, including approved Geni actions
-npm run test:tasks:ui  # Agents and To-do: requests, Allow, Stop, the task box, notices, the quit question
+npm run test:tasks:ui  # Sessions, Terminal, approvals, devices, task box and notices
 npm run test:native    # the real main process and window with an isolated profile and the OS keystore
 npm run test:tray      # the tray, closing to it, quitting during a call
 npm run test:notice    # the corner notice and the tray's amber dot

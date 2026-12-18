@@ -37,6 +37,9 @@ export interface ResumeOptions {
 }
 
 export interface Detected {
+  /** Version actually handling requests when a shared Codex daemon is already running. */
+  runningVersion?: string
+  managedVersion?: string
   installed: boolean
   /** What starts it. */
   command?: string
@@ -149,7 +152,17 @@ export interface TaskHandle {
   offers?(): TaskOffers
 }
 
+export interface ShellContext {
+  env?: NodeJS.ProcessEnv
+  wrapCommand?: WrapRunnerCommand
+}
+
 export interface Backend {
+  /** A session shell inherits exactly the same CLI profile and host isolation as its agent. */
+  readonly shellContext?: ShellContext
+  /** Switch only when no task is in flight. The binary is selected by the host. */
+  upgrade?(plan: import('@shared/agent-upgrade').AgentUpgrade, program: string, check: () => void): Promise<void>
+  resetProgram?(): void
   /** Official account status for this specific installation, when available. */
   account?(folder?: string): Promise<import('@shared/agent-account').AgentLogin>
   codexLogin?(signal: AbortSignal, method: 'browser' | 'device'): Promise<import('./codex-login').CodexChallenge>

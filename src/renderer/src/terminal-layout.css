@@ -1,0 +1,28 @@
+.term-layout {
+  position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden;
+  background: color-mix(in srgb, var(--bg) 36%, var(--surface)); border-radius: 10px;
+}
+.term-divider { position: absolute; z-index: 2; touch-action: none; }
+.term-divider.axis-x { margin-left: -3px; cursor: col-resize; }
+.term-divider.axis-y { margin-top: -3px; cursor: row-resize; }
+.term-divider::after { content: ''; position: absolute; inset: 2px; border-radius: 2px; }
+.term-divider:is(:hover,:focus-visible)::after { background: var(--togle); }
+.term-pane {
+  position: absolute; box-sizing: border-box; border: 3px solid transparent; background-clip: padding-box;
+  display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column;
+  background: var(--surface); border-radius: 9px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.term-pane[data-active=false] { opacity: .75; background: transparent; }
+.term-pane[hidden] { display: none; }
+.term-pane:focus-visible { outline: 2px solid var(--togle); outline-offset: -2px; }
+.term-pane header { display: flex; align-items: center; flex-wrap: wrap; padding: 4px 6px 4px 9px; gap: 4px; min-height: 30px; user-select: none; }
+.term-pane header span { min-width: 32px; flex: 1; font-size: 10px; line-height: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-pane header svg { fill: none; width: 12px; height: 12px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.term-tools { display: flex; align-items: center; margin-left: auto; flex-wrap: wrap; }
+.term-tools button { display: grid; place-items: center; padding: 0; width: 21px; height: 21px; min-height: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); }
+.term-tools button:hover { background: var(--raised); color: var(--ink); }
+
+.term-pane > .task-terminal { min-width: 0; gap: 2px; }
+.term-pane > .task-terminal .terminal-view { border: 0; border-radius: 0 0 8px 8px; }
+.term-pane > .task-terminal > .attach-files { margin: 0 0 3px 5px; }

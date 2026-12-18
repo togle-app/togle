@@ -597,7 +597,7 @@ test('only Terminal access can start a new task on the host, in its current shar
   tasks.tasks[0].yolo = { enabled: true, version: 'fixture-yolo' }
   host.tasksChanged()
   await until(() => report(owner).tasks[0]?.yolo?.enabled, 'YOLO mode to reach the managing PC')
-  assert.equal(notices().length, 0, 'the ordinary Terminal permission prompt is quiet during YOLO')
+  assert.equal(notices().length, 1, 'a live terminal blocker remains available during YOLO')
   tasks.tasks[0].waitingFor = 'an answer'
   host.tasksChanged()
   await until(() => notices().find(item => item.detail === 'an answer'), 'a native question still alerts in YOLO')
@@ -608,7 +608,7 @@ test('only Terminal access can start a new task on the host, in its current shar
   ]
   host.tasksChanged()
   await until(() => notices().some(item => item.detail === 'Which theme?'), 'the real question to reach the managing PC')
-  assert.deepEqual(notices().map(item => item.detailKind), ['question'])
+  assert.deepEqual(notices().map(item => item.detailKind), ['command','question'])
   tasks.tasks[0].state = 'idle'
   host.tasksChanged()
   await until(() => notices().length === 0, 'the terminal approval notification to clear')

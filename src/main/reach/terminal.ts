@@ -1,3 +1,4 @@
+import { MAX_TERMINAL_PANES } from '@shared/terminal-layout'
 import { randomBytes } from 'node:crypto'
 import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { TERMINAL_CHUNK, TERMINAL_INPUT_WINDOW, TERMINAL_LEASE_MS, TERMINAL_SCREEN_BYTES, TERMINAL_SCREEN_CHUNK, TERMINAL_TIMED_OUT, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalCursor, type TerminalSize } from '@shared/remote-terminal'
@@ -108,11 +109,36 @@ export function expandTerminalFrame(frame: RemoteTerminalFrame): RemoteTerminalF
   } catch { return undefined }
 }
 
+/** Concurrent panes share one controlling desktop. Each pane still acquires and
+ * rechecks an individual agent terminal, with its own output and keyboard. */
+export class DesktopTerminals {
+  private readonly slots = Array.from({ length: MAX_TERMINAL_PANES }, () => new TerminalHost())
+
+  openFor(device: string, pane = 0): TerminalHost {
+    this.check()
+    if (!Number.isInteger(pane) || !this.slots[pane]) throw new Error('Invalid terminal pane.')
+    if (this.slots.some(slot => slot.controller && slot.controller !== device))
+      throw new Error('A desktop is already using this host’s terminal.')
+    return this.slots[pane]
+  }
+
+  forLease(lease: string): TerminalHost {
+    // The primary also gives the normal expired-lease response for unknown IDs.
+    return this.slots.find(slot => slot.recognizes(lease)) ?? this.slots[0]
+  }
+
+  check(): void { for (const slot of this.slots) slot.check() }
+  close(): void { for (const slot of this.slots) slot.close() }
+}
+
 /** One remote desktop holds the keyboard on a host. Output is paged from the same buffer as the local terminal. */
 export class TerminalHost {
   private held?: Lease
   private expired?: { device: string; id: string; until: number }
   private nextOutputAt = 0
+
+  get controller(): string | undefined { return this.held?.device }
+  recognizes(lease: string): boolean { return this.held?.id === lease || this.expired?.id === lease }
 
   async open(device: string, acquire: () => Promise<TerminalAccess>, cursor?: TerminalCursor, resume?: string,
     outputReceipts = false, screenCompression = false): Promise<RemoteTerminalFrame> {

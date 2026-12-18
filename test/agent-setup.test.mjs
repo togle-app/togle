@@ -160,6 +160,13 @@ for (const kind of ['server', 'computer']) test(`an empty paired ${kind} can ins
           write() {}, resize() {}, active: () => picking, close: () => { picking = false }
         }
       },
+      async upgrade(plan, signal, allowed) {
+        assert.equal(signal.aborted, false)
+        assert.equal(allowed(), true)
+        assert.deepEqual(plan, agents[0].upgrade)
+        calls.push('upgrade ' + plan.agent)
+        delete agents[0].upgrade
+      },
       async install(agent) {
         calls.push('install ' + agent)
         agents[0].installed = true
@@ -225,6 +232,21 @@ for (const kind of ['server', 'computer']) test(`an empty paired ${kind} can ins
   await owner.remoteAgentSetup(id, rename)
   await until(() => offer(owner)?.agents[1].profile === 'Personal', 'saved account label')
   assert.equal(offer(owner).agents[1].login.tag, 'c'.repeat(32))
+  const plan = agents[0].upgrade = { agent:'claude',kind:'install',from:'2.0.1',to:'2.0.2' }
+  host.tasksChanged()
+  await until(() => offer(owner)?.setup?.upgrades?.length, 'the update for the manager')
+  assert.deepEqual(offer(owner).setup.upgrades, [plan])
+  assert.equal(offer(other)?.setup, undefined)
+  const approveUpgrade = () => ({...make('upgrade'),plan})
+  await assert.rejects(other.act(id, {what:'agent-setup',...approveUpgrade()}))
+  await assert.rejects(owner.remoteAgentSetup(id, {...approveUpgrade(),plan:{...plan,to:'2.0.3'}}))
+  await assert.rejects(owner.act(id, {what:'agent-setup',...approveUpgrade(),plan:{...plan,to:'2.0.3'}}))
+  assert.equal(calls.includes('upgrade claude'), false)
+  assert.equal(await owner.remoteAgentSetup(id,approveUpgrade()), 'claude')
+  await until(() => !offer(owner)?.setup?.upgrades, 'confirmed update')
+  await assert.rejects(owner.remoteAgentSetup(id,approveUpgrade()))
+  assert.equal(calls.filter(action => action === 'upgrade claude').length,1)
+  assert.equal(offer(owner).agents[0].login.tag, 'b'.repeat(32))
   const picker = { op: 'open', setup: 'hermes', token: first.token }
   await assert.rejects(owner.remoteTerminal(id, picker))
   agents.push({ runner: 'hermes', name: 'Hermes', installed: true })

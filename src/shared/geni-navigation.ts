@@ -9,7 +9,7 @@ export const desktopPlaces = {
 } as const
 export const places = {
   ...desktopPlaces, preferences: 'Togle settings',
-  todo: 'To-do', agents: 'Agents', meetings: 'Meetings', usage: 'Usage', calls: 'Scheduled jobs',
+  todo: 'Tasks', agents: 'Agents', inbox: 'Inbox', meetings: 'Meetings', usage: 'Usage', calls: 'Scheduled jobs',
   checks: 'To-do checks', accounts: 'Agent accounts', models: 'Chat model', activity: 'Activity',
   decisions: 'Decisions', updates: 'Agent updates', settings: 'Assistant settings', skills: 'My skills',
   spaces: 'Workspaces', calendars: 'Calendars', workers: 'Worker access', memory: 'Memory', sessions: 'Agent sessions',
@@ -17,7 +17,7 @@ export const places = {
 } as const
 export type GeniPlace = keyof typeof places
 export const isPlace = (key: unknown): key is GeniPlace => typeof key === 'string' && Object.hasOwn(places, key)
-export type NativePlace = Exclude<keyof typeof desktopPlaces, 'addClaude' | 'addCodex' | 'existingProfile' | 'newWorkspace' | 'recordings'> | 'preferences' | 'todo' | 'agents' | 'meetings' | 'accounts'
+export type NativePlace = Exclude<keyof typeof desktopPlaces, 'addClaude' | 'addCodex' | 'existingProfile' | 'newWorkspace' | 'recordings'> | 'preferences' | 'todo' | 'agents' | 'inbox' | 'meetings' | 'accounts'
 export type GeniUICommand = { action: 'open'; screen: GeniPlace; draft?: string } | { action: 'back' | 'review' }
 export const draftScreens = ['newJob','newMeeting','newTodo','newSkill','goal']
 export function validUI(value: unknown): value is GeniUICommand {
@@ -37,7 +37,8 @@ export function requestedScreen(words: string, view: GeniSnapshot) {
     .replace(/^(?:my |the |our |all )+/, '').replace(/[?!.]+$/, '').trim()
   const choices: [GeniPlace, RegExp][] = [
     ['todo', /^(?:to[ -]?dos?|tasks?)(?: list)?$/], ['agents', /^(?:agents?|sessions?|agent sessions)$/],
-    ['meetings', /^(?:my )?meetings?(?: list| help)?$/], ['accounts', /^(?:(?:agent|claude|codex) )?(?:accounts?|sign[ -]?ins?)$/],
+    ['inbox', /^(?:inbox|background agents?|communications?)$/],
+    ['meetings', /^(?:my )?meetings?(?: list| help)?$/], ['accounts', /^(?:(?:agent|claude|codex) )?(?:accounts?|profiles?|sign[ -]?ins?)$/],
     ['usage', /^(?:(?:agent|token|account) )?(?:usage|limits?|quota)$/],
     ['checks', /^to[ -]?do checks?$/], ['models', /^(?:geni |chat |ai )?models?(?: picker)?$/],
     ['activity', /^(?:geni |your )?activity$/], ['decisions', /^(?:waiting |pending )?(?:requests?|approvals?|decisions?|blockers?)$/],

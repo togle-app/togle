@@ -3,8 +3,11 @@ import { assistantName } from '@shared/geni-presence'
 import { geniDate, geniError, geniTarget, geniTaskName, type GeniSession } from '@shared/geni'
 import type { MeetingClip, MeetingPicture, MeetingScreen } from '@shared/geni-media'
 import { Icon } from '../Icon'
+import { MeetingConsent } from '../TellOthers'
 import { FormOver } from '../Rows'
-import { Copy, Heading, Links, Section, SessionPicker, Toggle, ToolButton } from './Common'
+import { Copy, Heading, Links, Section, Toggle, ToolButton } from './Common'
+import { SourcesSheet } from '../MeetingSources'
+import { meetingSources, authorizedSources } from '@shared/meeting-sources'
 import { useGeni } from './desktop'
 
 const api = window.togle
@@ -175,7 +178,7 @@ function Recording({ clip, removed, autoplay, visible }: { clip: MeetingClip; re
 }
 
 export function Recordings({ id, play }: { id?: string; play?: string }) {
-  const { call, open, nav } = useGeni()
+  const { call, client, nav } = useGeni()
   const [clips, setClips] = useState<MeetingClip[]>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -193,7 +196,7 @@ export function Recordings({ id, play }: { id?: string; play?: string }) {
     {id ? <b>Recordings</b> : <Heading>Recordings</Heading>}
     {error ? <small role="alert">{error}</small> : !clips ? <p>Loading…</p> : !clips.length ?
       <p className="g-sub">No recordings yet. Choose Record audio during a meeting after everyone agrees.</p> :
-      clips.map(clip => <Recording key={clip.id} clip={clip} autoplay={clip.id === play} visible={id ? nav.inMeetings : open}
+      clips.map(clip => <Recording key={clip.id} clip={clip} autoplay={clip.id === play} visible={id ? nav.inMeetings : client.page.page === 'recordings'}
         removed={() => { setClips(old => old?.filter(c => c.id !== clip.id)); call.clipsChanged() }} />)}
   </div>
 }
@@ -214,40 +217,30 @@ export function AfterMeeting({ id }: { id: string }) {
 }
 
 function useSelectedSessions() {
-  const { view, state, sources } = useGeni()
-  const ids = new Set([...sources, ...(state.additional ?? [])])
-  const sessions = view!.sessions.filter(session => ids.has(session.id))
-  return { sessions, hasSources: !!sessions.length, others: view!.sessions.filter(s => !sources.includes(s.id)) }
+  const { view, state, client } = useGeni()
+  const available = meetingSources(view!,view!.events.find(e => e.id === state.event))
+  const selected = authorizedSources(available, client.callSources() ?? [])
+  return { selected, hasSources: !!selected.length }
 }
 
-/** Extra sources never change the recipients selected for transcript sharing. */
 export function MeetingSources({ hint = '' }: { hint?: string }) {
-  const { state, view, client, sources } = useGeni()
-  const { others } = useSelectedSessions()
-  const [picked, set] = useState(() => (state.additional ?? []).filter(id => others.some(s => s.id === id)))
-  const unavailable = picked.filter(id => !others.some(s => s.id === id))
-  return <>
-    <Heading>Agents & sessions</Heading>
-    <p className="g-sub">Geni can read these sessions for {state.live ? 'this call and its follow-up' : 'this follow-up'}. No transcript or message is sent to an agent.</p>
-    {!!sources.length && <Section title="Already linked"><Links ids={sources} /></Section>}
-    <SessionPicker view={view!} sessions={others} value={picked} onChange={set} byAgent search={hint} />
-    {!!unavailable.length && <button onClick={() => set(picked.filter(id => !unavailable.includes(id)))}>Remove unavailable sessions</button>}
-    <div className="g-sticky"><button className="primary" disabled={!!unavailable.length || !!state.pending}
-      onClick={() => { client.meetingSources(picked); client.back() }}>Use selection</button></div>
-  </>
+  const { state, view, client } = useGeni()
+  return <SourcesSheet row={view?.events.find(e => e.id === state.event)} initialSearch={hint} live
+    done={client.back} close={client.back} />
 }
 
 function SelectedSessions() {
   const { client, state, view } = useGeni()
-  const { hasSources, sessions, others } = useSelectedSessions()
-  const ids = sessions.map(s => s.id)
+  const { selected } = useSelectedSessions()
+  const ids = selected.filter(s => s.kind === 'coding').map(s => s.id)
   const call = state.live ?? state.after!
-  if (!view!.sessions.length) return null
-  return <Section title={state.live ? 'Context for ' + assistantName(view) : 'Compare with agent work'} detail={!!others.length &&
+  return <Section title={'Context for ' + assistantName(view)} detail={
     <button className="link" onClick={() => client.push({ page: 'call-sources', call })}>
-      {state.additional?.length ? 'Edit selection' : 'Add sessions'}</button>}>
-    {hasSources ? <Links ids={ids} /> : <p className="g-sub">Choose sessions to compare with this meeting.</p>}
-    {sessions.some(s => s.online && s.send) && view!.connection.tools &&
+      {selected.length ? 'Edit selection' : 'Add sources'}</button>}>
+    {selected.length ? <>{!!ids.length && <Links ids={ids} />}
+      {selected.filter(s => s.kind !== 'coding').map(s => <small key={s.id}>{s.title}</small>)}</> :
+      <p className="g-sub">Only this meeting and its transcript.</p>}
+    {ids.length > 0 && view!.connection.tools &&
       <button className="link" onClick={() => client.messageSession(ids)}>Message an agent</button>}
   </Section>
 }
@@ -301,7 +294,9 @@ export function CallAudioControl() {
 }
 
 export function LiveTools() {
-  const { status, call, setDialog, monitor, problem, setProblem, auto, setReplies, open, client, state } = useGeni()
+  const { status, call, setDialog, monitor, problem, setProblem, auto, setReplies, open, setOpen, client, state, view, enableLive, show } = useGeni()
+  const [consent, confirm] = useState(false)
+  const linked = view?.events.find(e => e.call === call.callKey)
   const [now, setNow] = useState(Date.now)
   const recording = call.recordingSince > 0
   useEffect(() => {
@@ -311,8 +306,8 @@ export function LiveTools() {
     return () => clearInterval(clock)
   }, [recording])
   const seconds = Math.max(0, Math.floor((now - call.recordingSince) / 1000))
-  const enabled = status === 'online'
-  const panel = open && state.mode === 'meeting' && client.page.page === 'home' && state.live
+  const enabled = status === 'online' && !!state.live && state.live === call.callKey
+  const panel = open && state.mode === 'meeting' && client.page.page === 'home' && enabled
   return <>
     <div className="g-live-tools" role="group" aria-label="Meeting controls">
       <button aria-pressed={recording} aria-label={recording ? 'Stop recording' : 'Record audio'} disabled={call.savingClip}
@@ -320,6 +315,11 @@ export function LiveTools() {
         <Icon name={recording ? 'stop' : 'record'} size={14} />{call.savingClip ? 'Working…' :
           recording ? 'Stop · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : 'Record audio'}
       </button>
+      {enabled ? <>
+      <button aria-expanded={panel} onClick={() => {
+        if (!panel) client.mode('meeting')
+        setOpen(!panel)
+      }}><Icon name="sparkle" size={14}/>Geni live</button>
       <button aria-pressed={!!monitor} disabled={!enabled && !monitor} onClick={() => setDialog('monitor')}
         title={monitor ? 'Screen visible to Geni on request · ' + monitor.name : 'Choose a screen for Geni'}>
         <Icon name="monitor" size={14} /><span>{monitor?.name || 'Screen off'}</span></button>
@@ -328,7 +328,11 @@ export function LiveTools() {
       <button aria-pressed={auto} disabled={!enabled} onClick={() => setReplies(!auto)}
         title="Automatically draft a private response to questions on this call">
         <Icon name="sparkle" size={14} />Suggest reply</button>
+      </> : status === 'online' ? <button onClick={() => confirm(true)}>Enable Geni</button> :
+        <button onClick={() => show()} title="Taking notes · Geni live is off">{view?.paused ? 'Geni is paused' : 'Set up Geni'}</button>}
     </div>
+    {consent && !enabled && <MeetingConsent ongoing event={linked?.id} onClose={() => confirm(false)}
+      onStart={plan => {confirm(false);void enableLive(plan)}}/>}
     {!!problem && <div className="g-note g-line" role="status">{problem}<ToolButton icon="close" title="Dismiss message" onClick={() => setProblem('')} /></div>}
     {auto && !panel && <SuggestedReply />}
   </>

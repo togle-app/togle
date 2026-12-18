@@ -1,4 +1,5 @@
 import { profileAgent } from '@shared/agent-account'
+import { agentTitle, sameUpgrade, upgradeChanged, upgradeMessage } from '@shared/agent-upgrade'
 import { setupRequest, setupAgent, validSetupOffer, validSetupSelection, setupTimeout, type AgentSetupRequest } from '@shared/agent-setup'
 import { ServerAgentSetup, type SetupActions } from './agent-setup'
 import { claudeAuthorization } from '../runners/claude-login'
@@ -40,7 +41,7 @@ import { canReopenChat, chatContinueToken, remoteChildFolder, remoteFolderName, 
 import { isPhoneAccessLevel, type HostPhoneAccess } from '@shared/reach'
 import { canOpenRemoteTaskScreen, CLAUDE_FOLDER_TRUST_REQUIRED, type RunnerStatus, type StartRequest, type TaskView, type ViewRequest } from '@shared/runner'
 import { NO_GROUPS, type GroupChange, type TaskGroups } from '@shared/task-groups'
-import { TERMINAL_DISCONNECTED, TERMINAL_TIMED_OUT, terminalFrame, terminalId, terminalRequest, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
+import { TERMINAL_DISCONNECTED, TERMINAL_TIMED_OUT, terminalFrame, terminalId, terminalRequest, paneId, type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize } from '@shared/remote-terminal'
 import { readChatPicture } from '@shared/attachment-read'
 import { ATTACHMENT_BYTES, ATTACHMENT_CHUNK, ATTACHMENT_COUNT, ATTACHMENT_REQUESTS_AT_ONCE, LARGE_ATTACHMENT_CHUNK, attachmentId, attachmentName, fileOffers, pictureId, previewType, type AttachmentAction, type AttachmentScope, type FileInput, type FileOffer, type PictureChunk } from '@shared/remote-attachments'
 import { withFilePaths } from '@shared/pasted-pictures'
@@ -54,11 +55,11 @@ import { chatReadOptions } from '@shared/chat-cursor-token'
 import { ChatFollower, isChatFollowId, type ChatFollowNote } from '@shared/chat-follow'
 import { ChatHost } from './chat-follow'
 import { PhoneMessageNotDispatched, phoneReport, ReportSessionChanged, type PhoneReportSources } from './phone-report'
-import { answerableQuestion, canMessageFromPhone, hideSecrets, prepareTaskReport, recentTasks, remoteApproval, remoteYoloToken, sharePhoneSummaries, shareTask } from './share'
+import { answerableQuestion, canMessageFromPhone, hideSecrets, prepareTaskReport, recentTasks, remoteApproval, remotePaneToken, remoteYoloToken, sharePhoneSummaries, shareTask } from './share'
 import type { StudioAccount } from './studio-account'
 import { acceptRelayPass, issueRelayPass, requestCloudflareAdmissionDetails, requestCloudflareGroup, type RelayPass } from './cloudflare'
 import { cloudflareInviteCode, isCloudflareInvite, publicDeviceKeys, readCloudflareInvite, readServerRegistration, relayHttp, RelayResponseError, requestCloudflareAdmissionDetails as admitCloudflare, requestCloudflarePair, type RelayAdmissionTiming } from '@shared/cloudflare-client'
-import { expandTerminalFrame, TerminalHost, TerminalWatchers, type HostedTerminal } from './terminal'
+import { expandTerminalFrame, DesktopTerminals, TerminalWatchers, type HostedTerminal } from './terminal'
 import { receivedGroups, shareGroupList } from './groups'
 import { createSharedFolder, FOLDER_PAGE_SIZE, readSharedFolders, resolveSharedFolder, sharedFolderRef } from './folders'
 import { AttachmentInbox, fileDigest, readAttachmentPicture, type PictureData, type PictureSource, type StagedAttachments } from './attachments'
@@ -109,9 +110,10 @@ export interface ReachTasks {
     offer(task: TaskView, chatOnly: boolean): SessionHandoff | undefined | Promise<SessionHandoff | undefined>
     takeOver(task: TaskView, token: string, allowed: () => boolean, chatOnly: boolean): Promise<void>
   }
-  terminal?(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal>
-  /** The same screen for a phone that only looks at it. A closed one opens in `size`. */
-  watchTerminal?(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal>
+  terminal?(key: string, folder: string, size?: TerminalSize, pane?: string, allowed?: () => boolean): Promise<HostedTerminal>
+  changePane?(key: string, folder: string, allowed: () => boolean, close?: string): Promise<void>
+  /** A phone watches without resizing. Only a separate host grant supplies the input check. */
+  watchTerminal?(key: string, folder: string, size?: TerminalSize, pane?: string, input?: () => boolean): Promise<HostedTerminal>
 }
 
 export interface ReachOptions {
@@ -138,7 +140,7 @@ export interface ReachOptions {
 /** What passes between two devices, inside a locked box. */
 type CheckStart = { what: 'check-start'; id: string; token: string }
 type UpdateHost = { what: 'update-host'; version: string; mode: HostUpdateMode }
-type SetHostPhoneAccess = { what: 'host-phone-access'; phone: string; allow: boolean }
+type SetHostPhoneAccess = { what: 'host-phone-access' | 'host-phone-terminal'; phone: string; allow: boolean }
 type PairingAccount = { who(): { user: string } | undefined; token(): Promise<string | undefined> }
 type AttachmentData = string | Buffer
 type CodexLoginAction = { what: 'codex-login' } & CodexLoginRequest
@@ -277,7 +279,7 @@ function withinFolder(workspace: string, folder: string): boolean {
 function readHostPhoneAccess(value: unknown): HostPhoneAccess[] | undefined {
   if (!Array.isArray(value) || value.length > 60 || !value.every(item => isDeviceId(item?.device) && isPhoneAccessLevel(item.access)) ||
     new Set(value.map(item => item.device)).size !== value.length) return
-  return value.map(({ device, access }) => ({ device, access }))
+  return value.map(({ device, access, terminal }) => ({ device, access, ...(typeof terminal === 'boolean' ? { terminal } : {}) }))
 }
 
 async function tasksWithinFolder(workspace: string, tasks: TaskView[]): Promise<TaskView[]> {
@@ -341,9 +343,14 @@ export class Reach extends EventEmitter<{
   /** The local pairing that owns these grants. Existing groups use null. */
   private deviceAccessScope: string | null = null
   private savingDeviceAccess: Promise<void> = Promise.resolve()
-  private readonly terminalHost = new TerminalHost()
+  private readonly terminalHost = new DesktopTerminals()
   private readonly terminalWatchers = new TerminalWatchers()
-  private readonly terminalStreams = new Map<string, string>()
+  private readonly terminalStreams = new Map<string, Map<number, string>>()
+
+  private streaming(device: string, lease: string): boolean {
+    const streams = this.terminalStreams.get(device)
+    return !!streams && [...streams.values()].includes(lease)
+  }
   private readonly terminalReads = new Map<string, {
     device: string; lease?: string; resolve(frame: RemoteTerminalFrame): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>
   }>()
@@ -681,7 +688,7 @@ export class Reach extends EventEmitter<{
     const manages = this.options.kind === 'computer' && !!me && this.book?.manages(me.device) === true
     const devices: ReachDevice[] = (this.book?.list() ?? []).map((pass) => {
       const phoneAccess = pass.device === me?.device && this.access.setsPhoneAccessHere()
-        ? this.access.phoneAccessRoster() : manages ? this.currentHostPhoneAccess(pass.device) : undefined
+        ? this.access.phoneAccessRoster(!!this.options.tasks?.changePane) : manages ? this.currentHostPhoneAccess(pass.device) : undefined
       const alsoRemoves = manages && pass.device !== me?.device ? this.branchOf(this.book!, pass.device).slice(1) : []
       return {
         device: pass.device, name: pass.name, role: pass.role, me: pass.device === this.identity?.device,
@@ -775,6 +782,32 @@ export class Reach extends EventEmitter<{
 
   private changePhoneAccess(phone: string, allow: boolean, authorized?: () => boolean): Promise<void> {
     return this.saveDeviceAccess(controlPermissions(allow), { device: phone, on: allow }, authorized)
+  }
+
+  private async changePhoneTerminal(device: string, on: boolean, authorized: () => boolean, folder?: string): Promise<void> {
+    if (!this.options.tasks?.changePane || !authorized() || !this.book || this.book.trusted(device, this.now)?.role !== 'phone')
+      throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
+    if (on && (!this.access.mayControl(device) || !this.access.holds('chat', device)))
+      throw new Error('Allow Chat for this phone first.')
+    await this.saveSharingSettings({
+      ...(on && folder && this.sharesAllSessions() && !this.sharedFolder && path.isAbsolute(folder)
+        ? { sharedFolder: path.resolve(folder), shareSubfolders: true } : {}),
+      expectedBook: this.book, terminalAccess: { device, on, phone: true, authorized, revision: this.sharingRevision }
+    })
+  }
+
+  async setPhoneTerminal(host: string, phone: string, allow: boolean, folder?: string): Promise<void> {
+    if (this.options.kind !== 'computer' || !this.identity || !this.book ||
+        this.book.trusted(phone, this.now)?.role !== 'phone' || typeof allow !== 'boolean')
+      throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
+    if (host === this.identity.device) {
+      const book = this.book
+      return this.changePhoneTerminal(phone, allow, () => this.book === book && this.access.setsPhoneAccessHere(), folder)
+    }
+    if (!this.book.manages(this.identity.device) ||
+        !this.currentHostPhoneAccess(host)?.some(item => item.device === phone && item.terminal !== undefined))
+      throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
+    await this.requestAct(host, { what: 'host-phone-terminal', phone, allow })
   }
 
   async setHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<void> {
@@ -1528,7 +1561,8 @@ export class Reach extends EventEmitter<{
   private async pruneTerminalAccess(book: Book): Promise<void> {
     await this.savingSharing
     if (this.book !== book) throw new Error('The device group changed. Open Devices and try again.')
-    if ([...this.terminalPeers].some(device => !this.access.holds('control', device)))
+    if ([...this.terminalPeers].some(device => !this.access.holds('control', device) ||
+        (book.get(device)?.role === 'phone' && !this.access.holds('chat', device))))
       await this.saveSharingSettings({ expectedBook: book, pruneTerminal: true })
   }
 
@@ -1584,7 +1618,7 @@ export class Reach extends EventEmitter<{
           this.deviceAccess[kind] = access
           changed.add(kind)
           if (paused) await this.saveSharingSettings({ actOnThis: true, expectedBook: book, resetTerminal: true })
-          if (kind === 'control') {
+          if (kind === 'control' || kind === 'chat') {
             this.checkTerminals()
             if (change && !change.on) await this.pruneTerminalAccess(book)
           }
@@ -1678,7 +1712,7 @@ export class Reach extends EventEmitter<{
   private saveSharingSettings(change: Omit<SharingSettings, 'sharedFolder'> & {
     sharedFolder?: string | null
     expectedBook?: Book
-    terminalAccess?: { device: string; on: boolean; managingOnly?: true; revision?: number }
+    terminalAccess?: { device: string; on: boolean; managingOnly?: true; revision?: number; phone?: true; authorized?: () => boolean }
     pruneTerminal?: true
     resetTerminal?: true
   }): Promise<void> {
@@ -1703,12 +1737,16 @@ export class Reach extends EventEmitter<{
       const sameScope = sharedFolder && sharedFolder === this.sharedFolder && (!shareSubfolders || this.shareSubfolders)
       const terminalPeers = new Set(!sameScope || change.resetTerminal || this.terminalOwner !== owner
         ? [] : [...this.terminalPeersNow()].filter(device => !this.book?.wasRemoved(device) &&
-          (!change.pruneTerminal || this.access.holds('control', device))))
+          (!change.pruneTerminal || this.access.holds('control', device) &&
+            (book?.get(device)?.role !== 'phone' || this.access.holds('chat', device)))))
       const access = change.terminalAccess
       if (access?.managingOnly && (this.options.kind !== 'server' || !this.options.tasks?.terminal || access.device !== owner))
         throw new Error('The managing desktop changed. Run setup again to confirm Terminal access.')
+      if (access?.phone && (!access.authorized?.() || (access.on && !this.access.holds('chat', access.device))))
+        throw new Error(HOST_PHONE_ACCESS_UNAVAILABLE)
       if (access?.on) {
-        if (!owner || book !== this.book || this.standing !== 'member' || this.book?.trusted(access.device, this.now)?.role !== 'computer' ||
+        if (!owner || book !== this.book || this.standing !== 'member' ||
+          this.book?.trusted(access.device, this.now)?.role !== (access.phone ? 'phone' : 'computer') ||
           !actOnThis || !sharedFolder || (!access.managingOnly &&
             (access.revision !== this.sharingRevision || !this.access.mayControl(access.device)))) throw new Error('Remote terminal access is unavailable.')
         terminalPeers.add(access.device)
@@ -1957,6 +1995,13 @@ export class Reach extends EventEmitter<{
       await this.requestAct(device, { what: 'agent-setup', action: 'rename', name: request.name, id, token, runner })
       return
     }
+    if (request.action === 'upgrade') {
+      const plan = start.setup.upgrades?.find(item => sameUpgrade(item,request.plan))
+      if (!plan) throw new Error(upgradeChanged)
+      const { setupRunner } = await this.requestAct(device, { what:'agent-setup', action:'upgrade', id, token, runner, plan })
+      if (!live() || !validSetupSelection(request,setupRunner)) throw new Error(unavailable)
+      return setupRunner
+    }
     if (action === 'install' || action === 'add') {
       const agents = action === 'install' ? start.setup.install : start.setup.profiles
       if (!setupAgent(runner) || !agents.includes(runner)) throw new Error(unavailable)
@@ -2063,7 +2108,7 @@ export class Reach extends EventEmitter<{
     const n = randomBytes(12).toString('base64url')
     const startToken = act.what === 'start-task' || act.what === 'check-start' ? act.token : undefined
     const answered = new Promise<ActResult>((resolve, reject) => {
-      const timeout = act.what === 'agent-setup' ? (act.action === 'install' ? setupTimeout : 60_000)
+      const timeout = act.what === 'agent-setup' ? (act.action === 'install' || act.action === 'upgrade' ? setupTimeout : 60_000)
         : act.what === 'start-task' ? 150_000 : act.what === 'take-over' ||
         act.what === 'codex-login' || act.what === 'codex-login-callback' ? 60_000 : 15_000
       const timer = setTimeout(() => this.takeActionReply(n)?.reject(new CourierError('later', `${pass.name} didn’t answer in time.`)), timeout)
@@ -2277,7 +2322,8 @@ export class Reach extends EventEmitter<{
         const offered = attachmentId(request.review) ? host?.start?.reviewClaudeFolder
           : host?.tasks.some(task => task.handoff?.reviewClaudeFolder && task.handoff.token === request.review)
         if (!offered) throw new Error('This host cannot review this folder from Togle.')
-      } else if (!host?.tasks.some(task => task.key === request.task && task.remoteTerminal === true)) {
+      } else if (!host?.tasks.some(task => task.key === request.task && task.remoteTerminal === true &&
+          (request.pane === undefined || task.terminalPanes) && (request.shell === undefined || task.panes?.keys.includes(request.shell)))) {
         throw new Error('This device has not shared that terminal with you.')
       }
     }
@@ -2285,24 +2331,32 @@ export class Reach extends EventEmitter<{
     const outgoing: RemoteTerminalRequest = request.op === 'open' ? { ...request, screenCompression: true } : request
     const note: Note = { kind: 'terminal-request', id, request: outgoing, at: this.now }
     if (request.op === 'receipt') {
-      if (this.terminalStreams.get(device) === request.lease) await this.send(device, note, 2_000)
+      if (this.streaming(device, request.lease)) await this.send(device, note, 2_000)
       return
     }
     if (request.op === 'close') {
-      if (this.terminalStreams.get(device) === request.lease) this.terminalStreams.delete(device)
+      const streams = this.terminalStreams.get(device)
+      if (streams) {
+        for (const [slot, lease] of streams) if (lease === request.lease) streams.delete(slot)
+        if (!streams.size) this.terminalStreams.delete(device)
+      }
       for (const [pendingId, read] of this.terminalReads)
         if (read.device === device && read.lease === request.lease) this.finishTerminalRead(pendingId)
       await this.send(device, note)
       return
     }
-    if (this.terminalReads.size >= 8) throw new Error('Too many terminal requests are in progress.')
+    if (this.terminalReads.size >= 48) throw new Error('Too many terminal requests are in progress.')
     const frame = await new Promise<RemoteTerminalFrame>((resolve, reject) => {
       const timer = setTimeout(() => this.finishTerminalRead(id), request.op === 'open' ? 22_000 : 6_000)
       timer.unref?.()
       this.terminalReads.set(id, { device, lease: request.op === 'open' ? undefined : request.lease, resolve, reject, timer })
       void this.send(device, note).catch(() => this.finishTerminalRead(id))
     })
-    if (request.op === 'open' && frame.streaming) this.terminalStreams.set(device, frame.lease)
+    if (request.op === 'open' && frame.streaming) {
+      const streams = this.terminalStreams.get(device) ?? new Map<number, string>()
+      streams.set('pane' in request ? request.pane ?? 0 : 0, frame.lease)
+      this.terminalStreams.set(device, streams)
+    }
     return frame
   }
 
@@ -2424,6 +2478,8 @@ export class Reach extends EventEmitter<{
     const start = this.options.tasks?.start
     if (!root || !start || !this.access.mayUseTerminal(pass.device)) throw new Error('This host has not granted Terminal access to your desktop.')
     const profile = this.options.attachmentFolder
+    if (act.background !== undefined && (act.background !== true || pass.device !== this.managingDesktop() || act.attachments || act.group || act.folder))
+      throw new Error('Start a background check from the managing desktop.')
     if (act.attachments !== undefined && (!profile || !fileOffers(act.attachments))) throw new Error('The task attachments are unavailable.')
     if (!attachmentId(act.id) || typeof act.runner !== 'string' || typeof act.text !== 'string' ||
       (!act.text.trim() && !act.attachments) || act.text.length > 4_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(act.text))
@@ -2433,7 +2489,7 @@ export class Reach extends EventEmitter<{
     if (act.group !== undefined && (typeof act.group !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(act.group))) throw new Error('Choose a group shared by the host.')
     if (act.folder !== undefined && !remoteFolderPath(act.folder)) throw new Error('Choose a folder shared by the host.')
     this.groupAccess(pass, root, act.token)
-    const request = createHash('sha256').update(JSON.stringify([act.token, act.runner, act.text, act.group, act.folder, ...(act.expectedLogin ? [act.expectedLogin] : []), ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
+    const request = createHash('sha256').update(JSON.stringify([act.token, act.runner, act.text, act.group, act.folder, ...(act.background ? [true] : []), ...(act.expectedLogin ? [act.expectedLogin] : []), ...(act.attachments ? [act.attachments] : [])])).digest('base64url')
     const key = `${pass.device}:${act.id}`
     const saved: StartReceipt = { request, scope: this.startReceiptScope(root), until: this.now + START_RECEIPT_MS }
     for (const [id, entry] of this.remoteStarts) if (entry.until <= this.now) this.remoteStarts.delete(id)
@@ -2484,6 +2540,7 @@ export class Reach extends EventEmitter<{
         let view: TaskView
         try {
           view = await start({ folder, runner: act.runner, prompt: withFilePaths(act.text, paths), asks: true,
+            ...(act.background ? { background:true, linkTodoAfterStart:true } : {}),
             ...(act.expectedLogin ? { expectedLogin: act.expectedLogin } : {}) }, checkAccess)
         } catch (error) {
           if (profileAgent(act.runner) === 'claude' && error instanceof Error && error.message === CLAUDE_FOLDER_TRUST_REQUIRED) {
@@ -2514,7 +2571,18 @@ export class Reach extends EventEmitter<{
     return started
   }
 
-  /** A phone looks at an agent's screen. Nothing that types, resizes or starts anything can be asked for here. */
+  private async checkedTerminalFolder(task: TaskView, access: () => boolean): Promise<() => boolean> {
+    const root = this.access.sharingFolder()
+    if (!root || !access()) throw new Error('Terminal access ended on the host.')
+    const [workspace, folder] = await Promise.all([realpath(root), realpath(task.folder)])
+    if (workspace !== path.resolve(root) || !withinFolder(workspace, folder)) throw new Error('This terminal is outside the shared folder.')
+    return () => {
+      if (!access()) return false
+      try { return realpathSync(root) === workspace && realpathSync(task.folder) === folder } catch { return false }
+    }
+  }
+
+  /** Phones watch one screen at a time. Chat access alone never permits input or project shells. */
   private async watchFrom(pass: Pass, { id, at, request }: Extract<Note, { kind: 'terminal-request' }>): Promise<void> {
     const fresh = requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)
     const watcher = this.terminalWatchers.of(pass.device)
@@ -2535,11 +2603,23 @@ export class Reach extends EventEmitter<{
         return await respond({ frame: request.op === 'keep' ? watcher.keep(pass.device, request.lease, request.from, request.queued === true)
           : watcher.watch(pass.device, request.lease, request.from, frame => this.send(pass.device, { kind: 'terminal-output', frame })) })
       }
-      if (request.op !== 'open' || !('task' in request)) throw new Error('A phone can only look at a terminal.')
+      if (request.op === 'sync' && this.access.mayDrivePhoneTerminal(pass) && request.input &&
+          !request.size && !request.watch && watcher) {
+        return await respond({ frame: await watcher.sync(pass.device, request) })
+      }
+      if (request.op !== 'open' || !('task' in request) || request.pane !== undefined)
+        throw new Error('A phone can only look at a terminal.')
       const frame = await this.terminalWatchers.start(pass.device).open(pass.device, async () => {
-        const task = (await this.viewableTasks()).find(item => item.key === request.task && hasTerminal(item))
+        const drive = () => allowed() && this.access.mayDrivePhoneTerminal(pass)
+        const task = (await this.viewableTasks()).find(item => item.key === request.task && item.mine)
         if (!task || !allowed()) throw new Error('This session has no terminal to show.')
-        return { terminal: await this.options.tasks!.watchTerminal!(task.key, task.folder, request.size), allowed }
+        const input = drive() && !task.background && task.paneKeys && this.options.tasks?.changePane
+          ? await this.checkedTerminalFolder(task, drive).catch(() => undefined) : undefined
+        if ((request.shell && (!input || !task.paneKeys?.includes(request.shell))) ||
+            (!hasTerminal(task) && !(input && task.folderTerminal)))
+          throw new Error('This session has no terminal to show.')
+        const terminal = await this.options.tasks!.watchTerminal!(task.key, task.folder, request.size, request.shell, input)
+        return { terminal, allowed: input ?? allowed }
       }, undefined, undefined, request.outputReceipts === true, request.screenCompression === true)
       const what = 'Watched a terminal'
       if (this.acted[0]?.device !== pass.device || this.acted[0].what !== what) {
@@ -2559,11 +2639,11 @@ export class Reach extends EventEmitter<{
     if (pass.role !== 'computer') return
     const fresh = requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)
     if (request.op === 'close') {
-      if (fresh) this.terminalHost.release(pass.device, request.lease)
+      if (fresh) this.terminalHost.forLease(request.lease).release(pass.device, request.lease)
       return
     }
     if (request.op === 'receipt') {
-      if (fresh && this.access.mayUseTerminal(pass.device)) this.terminalHost.receipt(pass.device, request.lease, request.from)
+      if (fresh && this.access.mayUseTerminal(pass.device)) this.terminalHost.forLease(request.lease).receipt(pass.device, request.lease, request.from)
       return
     }
     const respond = (data: { frame?: RemoteTerminalFrame; error?: string }) =>
@@ -2578,14 +2658,14 @@ export class Reach extends EventEmitter<{
       const sendOutput = (frame: RemoteTerminalFrame) => this.send(pass.device, { kind: 'terminal-output', frame })
       if (request.op === 'watch' || request.op === 'keep') {
         const frame = request.op === 'watch'
-          ? this.terminalHost.watch(pass.device, request.lease, request.from, sendOutput)
-          : this.terminalHost.keep(pass.device, request.lease, request.from, request.queued === true)
+          ? this.terminalHost.forLease(request.lease).watch(pass.device, request.lease, request.from, sendOutput)
+          : this.terminalHost.forLease(request.lease).keep(pass.device, request.lease, request.from, request.queued === true)
         await respond({ frame })
         return
       }
       if (request.op === 'read' || request.op === 'sync') {
-        const frame = request.op === 'read' ? this.terminalHost.read(pass.device, request)
-          : await this.terminalHost.sync(pass.device, request, request.watch ? sendOutput : undefined)
+        const frame = request.op === 'read' ? this.terminalHost.forLease(request.lease).read(pass.device, request)
+          : await this.terminalHost.forLease(request.lease).sync(pass.device, request, request.watch ? sendOutput : undefined)
         await respond({ frame })
         return
       }
@@ -2601,7 +2681,8 @@ export class Reach extends EventEmitter<{
       const online = link.confirmPeerOnline(pass.device, 'computer')
       if (!await receipt) throw new Error('Open the terminal again.')
       if (!canOpen()) throw new Error('Terminal access ended on the host.')
-      const frame = await this.terminalHost.open(pass.device, async () => {
+      const slot = this.terminalHost.openFor(pass.device, 'pane' in request ? request.pane : 0)
+      const frame = await slot.open(pass.device, async () => {
         const verified = await online
         if (!requestIsFresh(at, this.now, TERMINAL_REQUEST_MS)) throw new Error(REQUEST_TIME_ERROR)
         if (!verified) throw new Error('Could not verify this desktop’s connection.')
@@ -2628,21 +2709,18 @@ export class Reach extends EventEmitter<{
           }
           return { terminal: await openReview(review.folder, review.checkAccess, review.runner), allowed }
         }
-        const task = (await this.localTasks()).find(item => item.key === request.task && item.mine && (item.screen || item.terminal))
+        const task = (await this.localTasks()).find(item => item.key === request.task && item.mine &&
+          (item.screen || item.terminal || item.folderTerminal) && (request.shell === undefined ||
+            this.options.tasks?.changePane && item.paneKeys?.includes(request.shell)))
         if (!task) throw new Error('This session has no terminal shared with your desktop.')
-        const root = this.access.sharingFolder()!
-        const [workspace, folder] = await Promise.all([realpath(root), realpath(task.folder)])
-        if (workspace !== path.resolve(root) || !withinFolder(workspace, folder)) throw new Error('This terminal is outside the shared folder.')
-        const allowed = () => {
-          if (revision !== this.sharingRevision || !this.access.mayUseTerminal(pass.device)) return false
-          try { return realpathSync(root) === workspace && realpathSync(task.folder) === folder } catch { return false }
-        }
+        const allowed = await this.checkedTerminalFolder(task, () =>
+          revision === this.sharingRevision && this.access.mayUseTerminal(pass.device))
         if (!sameConnection() || !allowed()) throw new Error('Terminal access ended on the host.')
-        const terminal = await this.options.tasks!.terminal!(task.key, task.folder, request.size)
+        const terminal = await this.options.tasks!.terminal!(task.key, task.folder, request.size, request.shell, allowed)
         return { terminal, allowed, sized: request.size !== undefined }
       }, request.cursor, request.resume, request.outputReceipts === true, request.screenCompression === true)
       if (!canOpen()) {
-        this.terminalHost.release(pass.device, frame.lease)
+        slot.release(pass.device, frame.lease)
         throw new Error('Terminal access ended on the host.')
       }
       if (request.resume === undefined) {
@@ -3199,7 +3277,8 @@ export class Reach extends EventEmitter<{
     if (!current() || canView !== this.access.mayView(pass)) return
     const terminalAllowed = pass.role === 'computer' && this.access.mayUseTerminal(pass.device)
     const scope = { device: pass.device, revision }
-    const controls = terminalAllowed ? { ...scope, approve: !!this.options.tasks?.decideApproval, yolo: !!this.options.tasks?.setYolo } : undefined
+    const canType = terminalAllowed || this.access.mayDrivePhoneTerminal(pass)
+    const controls = canType ? { ...scope, approve: !!this.options.tasks?.decideApproval, yolo: !!this.options.tasks?.setYolo } : undefined
     const root = this.access.sharingFolder()
     const terminalTasks = controls && root ? this.sharesAllSessions() ? await this.tasksInFolder(list, root) : list : []
     const terminalKeys = new Set(terminalTasks.map(task => task.key))
@@ -3221,8 +3300,8 @@ export class Reach extends EventEmitter<{
     const chatOnly = this.access.mayContinueFromChat(pass)
     const terminalHandoff = desktopHandoff || chatOnly ? this.options.tasks?.terminalHandoff : undefined
     const localByKey = terminalHandoff ? new Map(list.map(task => [task.key, task])) : undefined
-    const terminals = terminalAllowed || (phone && this.access.mayWatchTerminal(pass))
-      ? new Set((phone ? list : terminalTasks).filter(hasTerminal).map(task => task.key)) : undefined
+    const watching = phone && this.access.mayWatchTerminal(pass)
+    const terminals = new Map((watching ? list : terminalTasks).map(task => [task.key, task]))
     await Promise.all(tasks.map(async task => {
       if (task.mine) {
         if (root && desktopReports && terminalKeys.has(task.key) && task.state === 'working' &&
@@ -3235,7 +3314,20 @@ export class Reach extends EventEmitter<{
           task.canEndCommands = false
           task.canStop = desktopChat && chatAllowed
         }
-        if (terminals?.has(task.key)) task.remoteTerminal = true
+        const session = terminals.get(task.key)
+        const granted = !!session && canType && terminalKeys.has(task.key) && !session.background
+        if (session && (hasTerminal(session) || (granted && session.folderTerminal))) {
+          task.remoteTerminal = true
+          if (!phone) task.terminalPanes = true
+          if (granted && session.paneKeys && this.options.tasks?.changePane) {
+            task.terminalPanes = true
+            task.panes = { token: remotePaneToken(session, scope), keys: session.paneKeys,
+              ...(session.folderTerminal ? { mainShell: true as const } : {}) }
+          }
+        }
+        if (phone && session?.yolo && granted && controls?.yolo) {
+          task.yolo = { enabled: session.yolo.enabled, token: remoteYoloToken(session.yolo, session.key, scope), timed:true }
+        }
         return
       }
       if (this.access.shareTerminalHistory && (reports || desktopReports)) task.canRead = true
@@ -3262,7 +3354,7 @@ export class Reach extends EventEmitter<{
     const agentUsage = reports ? this.access.phoneSeesUsage(pass) : desktopReports && this.access.managerSeesUsage(pass)
     const manager = this.managingDesktop()
     const canManagePhones = !!manager && this.access.maySetPhoneAccess(manager)
-    const phoneAccess = canManagePhones && pass.device === manager ? this.access.phoneAccessRoster() : undefined
+    const phoneAccess = canManagePhones && pass.device === manager ? this.access.phoneAccessRoster(!!this.options.tasks?.changePane && this.access.mayUseTerminal(pass.device)) : undefined
     const managerIsHere = manager === this.identity?.device && this.access.setsPhoneAccessHere()
     const settings = { ...(reports ? { phoneReports: true, phoneChatChanges: true as const, canAct: choices } : phone ? {} : { canAct }),
       ...(peer.chatFollow && (reports || desktopReports) ? { chatFollow: true as const } : {}),
@@ -3719,7 +3811,7 @@ export class Reach extends EventEmitter<{
           this.finishTerminalRead(note.id, note.frame, typeof note.error === 'string' ? note.error.slice(0, 240) : undefined)
         return
       case 'terminal-output': {
-        if (this.terminalLink(pass.device) && terminalFrame(note.frame) && this.terminalStreams.get(pass.device) === note.frame.lease) {
+        if (this.terminalLink(pass.device) && terminalFrame(note.frame) && this.streaming(pass.device, note.frame.lease)) {
           const output = expandTerminalFrame(note.frame)
           if (output) this.emit('terminalOutput', pass.device, output)
         }
@@ -4101,6 +4193,9 @@ export class Reach extends EventEmitter<{
           if (act.action === 'install' || act.action === 'add') {
             const supported = act.action === 'install' ? offer.setup.install : offer.setup.profiles
             if (!setupAgent(act.runner) || !supported.includes(act.runner)) return answer(false, unavailable)
+          } else if (act.action === 'upgrade') {
+            const plan = act.plan
+            if (!offer.setup.upgrades?.some(item => sameUpgrade(item,plan))) return answer(false, upgradeChanged)
           } else if (act.action === 'rename') {
             if (!offer.setup.rename || !offer.agents.some(a => a.runner === act.runner && a.profile)) return answer(false, unavailable)
           } else if (!offer.setup.claude || !offer.agents.some(a => a.runner === act.runner && a.login?.state === 'signed-out')) {
@@ -4111,10 +4206,13 @@ export class Reach extends EventEmitter<{
         if (!allowed()) return answer(false, unavailable)
         if (act.action === 'install' || act.action === 'add') this.recordActivity(pass,
           (act.action === 'install' ? 'Installed ' : 'Added a profile for ') + (act.runner === 'codex' ? 'Codex' : 'Claude Code'))
+        if (act.action === 'upgrade') this.recordActivity(pass,
+          (act.plan.kind === 'restart' && !act.plan.pin ? 'Restarted ' : 'Updated ') + agentTitle(act.plan.agent) + ' to ' + act.plan.to)
         if (act.action === 'rename') this.recordActivity(pass, 'Renamed an agent profile')
         if (act.action === 'sign-in') this.recordActivity(pass, 'Requested Claude Code sign-in')
         return answer(true, undefined, result)
-      } catch {
+      } catch (error) {
+        if (act.action === 'upgrade') return answer(false, upgradeMessage(error))
         return answer(false, act.action === 'install' ? 'The agent could not be installed. Check network access and disk space on that device.'
           : act.action === 'rename' ? 'Choose a different name for this account.'
           : act.action === 'add' ? 'The device could not add an account. Check the profile list.' : unavailable)
@@ -4158,16 +4256,20 @@ export class Reach extends EventEmitter<{
         return answer(true)
       } catch (error) { return answer(false, (error as Error).message) }
     }
-    if (act?.what === 'host-phone-access') {
+    if (act?.what === 'host-phone-access' || act?.what === 'host-phone-terminal') {
+      const terminal = act.what === 'host-phone-terminal'
       if (!isDeviceId(act.phone) || typeof act.allow !== 'boolean') return answer(false, HOST_PHONE_ACCESS_UNAVAILABLE)
       const allowed = () => this.access.maySetPhoneAccess(pass.device) && this.connectedDevice(pass.device, 'computer') &&
+        (!terminal || this.access.mayUseTerminal(pass.device)) &&
         this.book?.trusted(act.phone, this.now)?.role === 'phone'
       if (!allowed()) return answer(false, HOST_PHONE_ACCESS_UNAVAILABLE)
       try {
         if (!await this.canDispatch(pass, note) || !allowed()) return answer(false, HOST_PHONE_ACCESS_UNAVAILABLE)
-        await this.changePhoneAccess(act.phone, act.allow, allowed)
+        if (terminal) await this.changePhoneTerminal(act.phone, act.allow, allowed)
+        else await this.changePhoneAccess(act.phone, act.allow, allowed)
         const name = this.book?.get(act.phone)?.name ?? 'the phone'
         const { record, saved } = this.recordActivity(pass,
+          terminal ? `${act.allow ? 'Allowed' : 'Revoked'} Terminal and YOLO for ${name}` :
           act.allow ? `Allowed replies and task controls for ${name}` : `Made ${name} view only`)
         await saved
         this.emit('acted', record)
@@ -4205,7 +4307,7 @@ export class Reach extends EventEmitter<{
           this.groupAccess(pass, root, act.task)
         } else {
           const task = (await (scope === 'terminal' ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task)
-          if (!task || (scope === 'terminal' ? !task.mine || (!task.screen && !task.terminal) : !canMessageFromPhone(task))) return fail()
+          if (!task || (scope === 'terminal' ? !task.mine || (!task.screen && !task.terminal && !task.folderTerminal) : !canMessageFromPhone(task))) return fail()
         }
         if (!await this.canDispatch(pass, note) || revision !== this.sharingRevision ||
             (scope === undefined && this.access.holdsAs('chat', pass.device) !== 'computer')) return fail()
@@ -4232,7 +4334,9 @@ export class Reach extends EventEmitter<{
     const chatContinuation = act?.what === 'take-over' && (pass.role === 'phone' || this.options.kind === 'computer')
     const approval = act?.what === 'allow-once' || act?.what === 'refuse-approval'
     const phoneApproval = pass.role === 'phone' && approval
-    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !chatContinuation && !phoneApproval) {
+    const phoneTerminal = pass.role === 'phone' && (act?.what === 'change-pane' || act?.what === 'set-yolo') &&
+      this.access.mayDrivePhoneTerminal(pass)
+    if (phoneControls && act?.what !== 'reply-choice' && !chatAct && !chatContinuation && !phoneApproval && !phoneTerminal) {
       return answer(false, pass.role === 'phone' ? 'A phone can only select an answer to a Codex question.' :
         'Ask the host to give this desktop permission to use this control.')
     }
@@ -4244,7 +4348,7 @@ export class Reach extends EventEmitter<{
     if (!tasks || !act || typeof act !== 'object' || ('task' in act && typeof act.task !== 'string')) return answer(false, 'That task is not here.')
     try {
       const revision = this.sharingRevision
-      const needsWorkFolder = (approval && !phoneApproval) || act.what === 'set-yolo'
+      const needsWorkFolder = (approval && !phoneApproval) || act.what === 'set-yolo' || act.what === 'change-pane'
       const task = 'task' in act ? (await (needsWorkFolder ? this.localTasks() : this.viewableTasks())).find(item => item.key === act.task) : undefined
       const expected = 'ifLogin' in act ? act.ifLogin : undefined
       if (expected !== undefined && (typeof expected !== 'string' || !/^[a-f0-9]{32}$/.test(expected) ||
@@ -4360,6 +4464,17 @@ export class Reach extends EventEmitter<{
         what = `Answered a Codex question in ${task.title}`
       } else if (!task) return answer(false, 'That task is gone.')
       else if (!task.mine) return answer(false, 'Togle doesn’t run that task, so it is answered where it runs.')
+      else if (act.what === 'change-pane') {
+        const allowed = () => revision === this.sharingRevision &&
+          (pass.role === 'computer' ? this.access.mayUseTerminal(pass.device) : this.access.mayDrivePhoneTerminal(pass))
+        if (!allowed() || !tasks.changePane || task.background || !task.paneKeys ||
+            remotePaneToken(task, { device: pass.device, revision }) !== act.token ||
+            (act.close !== undefined && (!paneId(act.close) || !task.paneKeys.includes(act.close))))
+          return answer(false, 'Terminal access or the open panes changed. Check the session and try again.')
+        const inFolder = await this.checkedTerminalFolder(task, allowed)
+        await tasks.changePane(task.key, task.folder, inFolder, act.close)
+        what = (act.close ? 'Closed a terminal in ' : 'Opened a terminal in ') + task.title
+      }
       // A terminal Togle only watches is answered at its computer. A background task uses the agent's own controls.
       else if (task.terminal && !task.screen) return answer(false, 'That task runs in a terminal. It is answered only at its own computer.')
       else if (approval) {
@@ -4374,16 +4489,22 @@ export class Reach extends EventEmitter<{
         what = decision === 'allow-once' ? `Allowed a request once in ${task.title}` : `Refused a request in ${task.title}`
       }
       else if (act.what === 'set-yolo') {
-        if (pass.role !== 'computer' || !tasks.setYolo || !this.access.mayUseTerminal(pass.device))
-          return answer(false, 'This host has not granted YOLO access to your desktop.')
+        if (!tasks.setYolo || (pass.role === 'computer' ? !this.access.mayUseTerminal(pass.device) :
+          !this.access.mayDrivePhoneTerminal(pass) || !!task.background || act.lease !== undefined))
+          return answer(false, 'This host has not granted YOLO access to this device.')
         const { yolo } = task
         if (!yolo || typeof act.enabled !== 'boolean' || remoteYoloToken(yolo, task.key, { device: pass.device, revision }) !== act.token)
           return answer(false, 'The session’s YOLO setting changed. Check the session and try again.')
         const lease = act.lease
         if (lease !== undefined && (typeof lease !== 'string' || !/^[a-f0-9]{24}$/.test(lease)))
           return answer(false, 'That temporary setting is invalid.')
-        tasks.setYolo(task.key, act.enabled, yolo.version, () => revision === this.sharingRevision && this.access.holdsTerminal(pass.device) &&
-          (!lease || this.connectedDevice(pass.device, 'computer')), lease && pass.device + '/' + lease)
+        const allowed = () => revision === this.sharingRevision &&
+          (pass.role === 'phone' ? this.access.mayDrivePhoneTerminal(pass) : this.access.holdsTerminal(pass.device)) &&
+          (!lease || this.connectedDevice(pass.device, 'computer'))
+        // Keep the grant attached to the same real folder for every automatic
+        // decision. Turning it off must still work when the folder disappears.
+        const grant = act.enabled ? await this.checkedTerminalFolder(task, allowed) : allowed
+        tasks.setYolo(task.key, act.enabled, yolo.version, grant, lease && pass.device + '/' + lease)
         what = `Turned YOLO mode ${act.enabled ? 'on' : 'off'} in ${task.title}`
       }
       else if (act.what === 'refuse') {

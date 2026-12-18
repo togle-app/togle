@@ -6,7 +6,7 @@ import { setupRequest } from '@shared/agent-setup'
 import { codexLoginRequest } from '@shared/codex-login'
 import { realpath } from 'node:fs/promises'
 import { desktopHandoff, type ReachState, type RemoteAct, type RemoteGroupChange } from '@shared/reach'
-import { terminalRequest } from '@shared/remote-terminal'
+import { paneId, terminalRequest } from '@shared/remote-terminal'
 import { attachmentId, type FileInput } from '@shared/remote-attachments'
 import type { ConversationTiming, SessionReadResult } from '@shared/reach-timing'
 import { readSecret, writeSecret } from '../storage'
@@ -207,6 +207,36 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
     await reach.setHostPhoneAccess(target, device, allow)
     return reach.state()
   })
+  handle('reach:phone-terminal', async (host, phone, allow) => {
+    const state = reach.state()
+    const target = state.devices.find(peer => peer.device === host && peer.role !== 'phone')
+    const device = state.devices.find(peer => peer.device === phone && peer.role === 'phone')
+    const grant = target?.phoneAccess?.find(entry => entry.device === device?.device)
+    if (!target || !device || typeof allow !== 'boolean' || grant?.terminal === undefined ||
+        (!target.me && (!state.canManageDevices || !target.online)) || state.link !== 'member' || state.connection !== 'on')
+      throw new Error('Phone access is unavailable on this host.')
+    let folder: string | undefined
+    if (allow) {
+      if (grant.access !== 'chat') throw new Error('Allow Chat for this phone first.')
+      const parent = BrowserWindow.getFocusedWindow()
+      const options = {
+        type: 'warning' as const, title: 'Allow Terminal and YOLO?',
+        message: `Let ${device.name} run commands on ${target.me ? 'this computer' : target.name}?`,
+        detail: 'This phone can type in shared sessions, open and close project shells, and enable automatic approvals for a session. Commands run with your account’s permissions.',
+        buttons: ['Cancel', 'Allow Terminal and YOLO'], defaultId: 0, cancelId: 0, noLink: true
+      }
+      const answer = await (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options))
+      if (answer.response !== 1) return reach.state()
+      if (target.me && !state.sharedFolder) {
+        const pick = { title: 'Choose a work folder for phone Terminal', buttonLabel: 'Use folder', properties: ['openDirectory'] as ['openDirectory'] }
+        const selected = await (parent ? dialog.showOpenDialog(parent, pick) : dialog.showOpenDialog(pick))
+        if (selected.canceled || !selected.filePaths[0]) return reach.state()
+        folder = await realpath(selected.filePaths[0])
+      }
+    }
+    await reach.setPhoneTerminal(target.device, device.device, allow, folder)
+    return reach.state()
+  })
   handle('reach:terminal-access', async (device, allow) => {
     const target = text(device, 'The desktop', 40)
     const peer = reach.state().devices.find(item => item.device === target && !item.me && item.role === 'computer')
@@ -281,6 +311,17 @@ export function registerReach(deps: ReachDeps, account?: StudioAccount): Reach |
       await reach.act(target, {
         what, task: text(given.task, 'The task'), request: text(given.request, 'The question'), choice
       })
+      return
+    }
+    if (what === 'change-pane') {
+      const task = text(given.task, 'The task')
+      const token = text(given.token, 'The pane list', 43)
+      const host = reach.remoteTasks().find(item => item.device === target)
+      const panes = host?.tasks.find(item => item.key === task && item.mine && item.remoteTerminal)?.panes
+      const close = given.close
+      if (!host?.online || !host.canAct || !panes || token !== panes.token || (close !== undefined &&
+        (!paneId(close) || !panes.keys.includes(close)))) throw new Error('Check the open terminals and try again.')
+      await reach.act(target, { what, task, token, ...(close !== undefined ? { close } : {}) })
       return
     }
     if (what === 'set-yolo') {

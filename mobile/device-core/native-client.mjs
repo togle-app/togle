@@ -100,8 +100,8 @@ export function createPhoneClient({ relay, name, email, userId, accessToken, sto
     followChat(device, task, recent, update) {
       if (!closed) return phone.followChat(device, task, recent, update)
     },
-    watchTerminal(device, task, size, viewer) {
-      if (!closed) return phone.watchTerminal(device, task, size, viewer)
+    watchTerminal(device, task, size, viewer, pane) {
+      if (!closed) return phone.watchTerminal(device, task, size, viewer, pane)
     },
     canQueueReply(device, task) { return !closed && phone.canQueueReply(device, task) },
     async queueReply(device, task, message) {

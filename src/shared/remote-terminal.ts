@@ -1,6 +1,7 @@
 /** Terminal traffic lives inside encrypted device messages. Coordinates and sizes are in terminal cells. */
+import { MAX_TERMINAL_PANES } from './terminal-layout'
 export type RemoteTerminalRequest =
-  | { op: 'open'; task: string; cursor?: TerminalCursor; resume?: string; size?: TerminalSize; outputReceipts?: true; screenCompression?: true }
+  | { op: 'open'; task: string; pane?: number; shell?: string; cursor?: TerminalCursor; resume?: string; size?: TerminalSize; outputReceipts?: true; screenCompression?: true }
   | { op: 'open'; setup: 'hermes'; token: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true; screenCompression?: true }
   | { op: 'open'; review: string; cursor?: never; resume?: never; size?: never; outputReceipts?: true; screenCompression?: true }
   | { op: 'read'; lease: string; from: number }
@@ -57,9 +58,15 @@ function validSize(value: unknown): boolean {
 }
 export const terminalId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value)
 
+export const paneId = (value: unknown): value is string =>
+  typeof value === 'string' && /^pane\/[A-Za-z0-9_-]{22}$/.test(value)
+
 export function terminalRequest(value: unknown): value is RemoteTerminalRequest {
   if (!value || typeof value !== 'object') return false
   const given = value as Record<string, unknown>
+  if (given.shell !== undefined && (given.op !== 'open' || 'setup' in given || 'review' in given || !paneId(given.shell))) return false
+  if (given.pane !== undefined && (given.op !== 'open' || 'setup' in given || 'review' in given ||
+    !counter(given.pane) || given.pane < 1 || given.pane >= MAX_TERMINAL_PANES)) return false
   if (given.op === 'open') {
     if ((given.outputReceipts !== undefined && given.outputReceipts !== true) ||
         (given.screenCompression !== undefined && given.screenCompression !== true)) return false

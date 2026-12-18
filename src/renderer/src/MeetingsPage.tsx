@@ -1,5 +1,6 @@
 import { AfterMeeting } from './geni/Live'
-import { MeetingPlan } from './geni/Geni'
+import { MeetingAgenda } from './MeetingAgenda'
+import { useGeni } from './geni/desktop'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Agent, CallSearchHit, CallSession, CallSessionSummary } from '@shared/types'
 import { namesToConfirm } from '@shared/confirm-names'
@@ -96,7 +97,9 @@ let focusTaken = 0
  * given to an agent or shared. A right click on a call renames or deletes it.
  */
 export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, onWriteDown, focus, noise, microphone, openId, setOpenId }: Props) {
-  // The calls read last show at once when Meetings is opened again (see kept.tsx), and are read again behind them.
+  const {view} = useGeni()
+  const calendar = view && !view.setup?.locked && !view.setup?.unreadable ? view : undefined
+  // A linked meeting owns its row in the agenda. Transcript matches are still searchable.
   const [calls, setCalls] = useState<CallSessionSummary[] | null>(() => keptAnswer<CallSessionSummary[]>('meetings.calls') ?? null)
   // Which call is open, on which tab, and what is searched stay when the window shows another place and Meetings again.
   const [reviewing, setReviewing] = useKeptState<string | null>('meetings.reviewing', null)
@@ -149,7 +152,8 @@ export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, o
     return () => { current = false; clearTimeout(timer) }
   }, [query])
   const now = Date.now()
-  const rows = useMemo(() => [...(calls ?? [])].sort((a, b) => Number(b.status === 'live') - Number(a.status === 'live') || b.startedAt - a.startedAt), [calls])
+  const rows = useMemo(() => [...(calls ?? [])].filter(c=>!calendar?.events.some(e=>e.call===c.id))
+    .sort((a, b) => Number(b.status === 'live') - Number(a.status === 'live') || b.startedAt - a.startedAt), [calls,calendar?.events])
   const byId = useMemo(() => new Map(calls?.map(call => [call.id, call])), [calls])
   const results = hits?.filter(hit => !calls || byId.has(hit.id))
   const remove = async (call: MeetingRecord): Promise<void> => {
@@ -176,16 +180,10 @@ export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, o
     </div>
   )
   if (open) return <MeetingDetail key={open} id={open} showNames={reviewing === open} setShowNames={show => setReviewing(show ? open : null)} noise={noise?.callId === open ? noise.finding : undefined} microphone={microphone} agents={agents} tab={openTab} onTab={setOpenTab} renameAsked={renaming} onBack={() => { returnFocus.current = open; setOpenId(undefined); setRenaming(false) }} />
-  return (
-    <div ref={list} className="meetings call-history">
-      <div className="meetings-top">
-        <input className="history-search" aria-label="Search what was said" placeholder="Search what was said" value={query} onChange={event => setQuery(event.target.value)} />
-        {liveId ? <button className="primary" onClick={onOpenLive}>Return to live meeting</button>
-          : <button className="primary" title="Start writing down a call now" onClick={onWriteDown}>Write down now</button>}
-      </div>
-      {!liveId && !query && <MeetingPlan />}
+  const archive = <>
+      {calendar && (results?.length || !results && rows.length || temporary && !query && !liveId) ?
+        <h3 className="tasks-label">{results ? 'Transcript matches' : 'Call history'}</h3> : null}
       {temporary && !liveId && !query && <button className="link" onClick={() => setOpenId(temporary.id)}>View last transcript · {temporary.title}</button>}
-      {callKey && !liveId && <CallAgentsRow call={callKey} live={false} />}
       {deleting && <RemoveMeetingConfirm call={deleting.call} at={deleting.at} busy={busy} close={() => setDeleting(null)} remove={() => void remove(deleting.call)} />}
       {results ? (
         <div className="call-history-list" aria-label="Search results">
@@ -199,7 +197,7 @@ export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, o
             </button>
             {removeButton(byId.get(hit.id))}
           </div>)}
-          {!results.length && !searching && <p className="hint">Nothing said in your recent calls has these words.</p>}
+          {!calendar && !results.length && !searching && <p className="hint">Nothing said in your recent calls has these words.</p>}
         </div>
       ) : calls === null ? <p className="hint" role="status">Loading calls…</p> : (
         <div className="call-history-list">
@@ -213,7 +211,7 @@ export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, o
             </button>
             {removeButton(call)}
           </div>)}
-          {!rows.length && <div className="history-empty"><h3>No calls yet</h3><p>Write down a call and it shows here, with its notes and who spoke.</p></div>}
+          {!calendar && !rows.length && <div className="history-empty"><h3>No calls yet</h3><p>Write down a call and it shows here, with its notes and who spoke.</p></div>}
         </div>
       )}
       {menu && <CallMenu at={menu.at} label={`${meetingTitle(menu.call)}: rename or delete`} onClose={() => setMenu(null)} items={[
@@ -221,6 +219,20 @@ export function MeetingsPage({ agents, callKey, liveId, temporary, onOpenLive, o
         { label: 'Delete call', danger: true, onSelect: () => setDeleting(menu) }
       ]} />}
       {error && <p className="error" role="status">{error}</p>}
+    </>
+  if (calendar) return <MeetingAgenda key={calendar.context} {...{calendar,query,setQuery,list,liveId,onOpenLive,onWriteDown}}
+    openNotes={id=>{setReviewing(id);setOpenTab('notes');setOpenId(id);setRenaming(false)}}>
+    {archive}
+  </MeetingAgenda>
+  return (
+    <div ref={list} className="meetings call-history">
+      <div className="meetings-top">
+        <input className="history-search" aria-label="Search what was said" placeholder="Search what was said" value={query} onChange={event => setQuery(event.target.value)} />
+        {liveId ? <button className="primary" onClick={onOpenLive}>Return to live meeting</button>
+          : <button className="primary" title="Start writing down a call now" onClick={onWriteDown}>Write down now</button>}
+      </div>
+      {callKey && !liveId && <CallAgentsRow call={callKey} live={false} />}
+      {archive}
     </div>
   )
 }

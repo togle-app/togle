@@ -11,10 +11,13 @@ import { assistantName, assistantStatus } from '../../../src/shared/geni-presenc
 import { GeniClient, displayState, otherNotices, type GeniPage } from '../../../src/shared/geni-client';
 import { Card, GeniContext, GeniMark, Item, g, type PhoneActions, type Status } from './Common';
 import { AgentPage } from './AgentPages';
-import { CallPage, ScheduledJobs } from './Calls';
+import { CallPage } from './Calls';
 import { MeetingPage } from './Meetings';
+import { MeetingAgenda } from '../MeetingAgenda';
 import { Preferences } from './Preferences';
 import { Chat, Composer } from './Chat';
+import { greeting } from '../../../src/shared/work';
+import { useWork } from '../Work';
 
 type Props = Omit<PhoneActions, 'open'> & {
   userId: string;
@@ -120,7 +123,7 @@ export function GeniTab(props: Props) {
       {host && phone && (
         <View style={chooser ? styles.hidden : s.grow}>
           <Connected key={host.device} {...props} active={active && !chooser} host={host} phone={phone}
-            choose={() => { Keyboard.dismiss(); showChooser(true); }} />
+            selectHost={choose} choose={() => { Keyboard.dismiss(); showChooser(true); }} />
         </View>
       )}
       {picking && (
@@ -179,13 +182,14 @@ export function GeniTab(props: Props) {
   );
 }
 
-function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, onName, openSession, agents, todo, addTodo, choose, openSettings }:
-  Props & {host: Device; phone: PhoneClient; choose(): void}) {
+function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, onName, openSession, agents, todo, addTodo, choose, selectHost, openSettings }:
+  Props & {host: Device; phone: PhoneClient; choose(): void; selectHost(device:string):void}) {
   const { colors, s } = useTheme();
   const gutter = Math.max(18, useGutter());
   const keyboard = useKeyboardSpace();
   const device = host.device;
   const client = useMemo(() => new GeniClient(query => phone.queryGeni!(device, query)), [phone, device]);
+  const work = useWork();
   const state = useSyncExternalStore(client.subscribe, client.get);
   const { view, error, notice, mode, event } = state;
   const status = state.offline ? 'offline' : displayState(view);
@@ -199,6 +203,7 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
   const elsewhere = otherNotices(view);
   const showBack = !home || (mode === 'meeting' && !!event);
   const canChat = status === 'online';
+  const alternate = devices.find(d => d.device !== device && usable(d) && d.geni?.badge?.status === 'online');
   const name = assistantName(view);
   const now = view && !state.offline ? assistantStatus(view) : undefined;
   useEffect(() => {
@@ -270,8 +275,12 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
     return client.connectNavigation((place, id) => {
       if (place === 'preferences') openSettings?.();
       if (place === 'agents') agents();
-      if (place === 'todo') todo();
-      if (place === 'meetings') { client.mode('meeting'); client.push({page:'meeting-list'}); }
+      if (place === 'todo') work ? work.follow({page:'tasks',workId:id}) : todo();
+      if (place === 'inbox') work?.follow({page:'inbox',member:id});
+      if (place === 'meetings') {
+        if (work) work.follow({page:'meeting',event:id});
+        else { client.mode('meeting'); client.push({page:'meeting-list'}); }
+      }
       if (place === 'accounts') client.push({page:'workers'});
       if (place === 'session') {
         const row = view?.sessions.find(item => item.id === id);
@@ -356,7 +365,11 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
           }]}>{error || notice}</Text>
         </Pressable>
       )}
-      {state.offline ? <Button title="Reconnect" onPress={() => { client.refresh(); }} /> :
+      {state.offline ? <View style={[g.stack,{paddingHorizontal:gutter}]}>
+        <Text style={s.secondary}>Can’t reach {host.name}. I’ll keep your draft here.</Text>
+        <Button title="Try again" onPress={() => { client.refresh(); }}/>
+        <Button title="Choose desktop" link onPress={choose}/>
+      </View> :
         !view ? <ActivityIndicator style={s.grow} /> : (
           <GeniContext.Provider value={{client, state, view, open, agents, todo, addTodo}}>
             <ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
@@ -374,15 +387,17 @@ function Connected({ phone, devices, host, active, showJobs, onLink, onStatus, o
                     <Chat />
                   </>
                 ) : status === 'offline' ? (
-                  <View style={[styles.setup, {backgroundColor:colors.bg}]}>
-                    <GeniMark status="offline" />
-                    <Text style={s.title}>{name} is {view.enabled ? 'offline' : 'off'}</Text>
-                    <Text style={s.secondary}>{view.enabled ? 'Check your AI connection' : 'Turn on ' + name} on {host.name}. You can still work in Agents.</Text>
-                    <Button title="Choose desktop" primary onPress={choose} />
+                  <View style={g.stack}>
+                    <Text style={s.title}>{name}</Text>
+                    <Text style={s.text}>{!view.enabled ? 'Turn on '+name+' on '+host.name+' to continue.' :
+                      view.connection.expired ? 'Sign in again on '+host.name+' in Settings → Accounts. I’ll be ready here when you’re connected.' :
+                      'Open Ask '+name+' on '+host.name+' and choose Set up AI. Connect ChatGPT or add an API key there.'}</Text>
+                    {alternate ? <Button title={'Use '+alternate.name} primary onPress={() => selectHost(alternate.device)}/> :
+                      <Button title="Choose desktop" link onPress={choose}/>}
                   </View>
                 ) : (
                   <>
-                    {!state.messages.length && !state.pending && <Text style={s.secondary}>What can I help with? Ask about your agents or schedule a job.</Text>}
+                    {!state.messages.length && !state.pending && <Text style={s.secondary}>{mode === 'meeting' ? 'What would you like to know about this meeting?' : greeting(view,true)}</Text>}
                     <Chat />
                   </>
                 )}
@@ -398,8 +413,8 @@ export type DesktopLink = {client: GeniClient; device: string; open(row: GeniSes
 
 /** Mounted by the real To-do or Agents tab. Both share the chat's selected
  * desktop, current revision and request guards. */
-export function PhoneWork({link, jobs, agents, todo, addTodo, openAccount, openSettings}: {
-  link: DesktopLink; jobs?: boolean;
+export function PhoneWork({link, agenda, agents, todo, addTodo, openAccount, openSettings}: {
+  link: DesktopLink; agenda?: boolean;
 } & Omit<PhoneActions,'open'> & Pick<Props,'openAccount'|'openSettings'>) {
   const {client,open} = link;
   const state = useSyncExternalStore(client.subscribe, client.get);
@@ -407,14 +422,13 @@ export function PhoneWork({link, jobs, agents, todo, addTodo, openAccount, openS
   const {s} = useTheme();
   const page = client.page;
   useEffect(() => {
-    if (jobs) return;
+    if (agenda) return;
     const handle = BackHandler.addEventListener('hardwareBackPress', () => {client.back();return true;});
     return () => handle.remove();
-  }, [client, jobs]);
-  if (!view || state.offline || !view.enabled && jobs) return null;
+  }, [client, agenda]);
+  if (!view || state.offline) return null;
   return <GeniContext.Provider value={{client,state,view,open,agents,todo,addTodo}}>
-    <View style={g.stack}>
-      {jobs ? <ScheduledJobs /> : <>
+    {agenda ? <MeetingAgenda key={view.context}/> : <View style={g.stack}>
         <Button link title="Back" onPress={client.back}/>
         <React.Fragment key={page.page + '/' + state.stack.length}>
           <AgentPage page={page} />
@@ -423,9 +437,8 @@ export function PhoneWork({link, jobs, agents, todo, addTodo, openAccount, openS
           <Preferences page={page} />
           {page.page === 'settings' && <PhoneSettings openAccount={openAccount} openSettings={openSettings} />}
         </React.Fragment>
-      </>}
       {!!(state.error || state.notice) && <Text style={state.error ? s.error : s.secondary}>{state.error || state.notice}</Text>}
-    </View>
+    </View>}
   </GeniContext.Provider>;
 }
 

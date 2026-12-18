@@ -10,7 +10,7 @@ export type { QueuedRemoteReply, RemoteReplyConfirmation } from '../../src/share
 
 export type Request = RemoteRequest;
 
-export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn'> & {
+export type Task = Pick<RemoteTask, 'state' | 'setup' | 'waitingOn' | 'background' | 'panes' | 'yolo'> & {
   key: string;
   title: string;
   agent: string;
@@ -70,6 +70,8 @@ export type DeviceStore = {
 export type PhoneChatAction =
   | { what: 'send-message'; id: string; createdAt?: number; text: string; quote?: string }
   | { what: 'allow-once' | 'refuse-approval'; request: string; token: string }
+  | { what: 'set-yolo'; token: string; enabled: boolean }
+  | { what: 'change-pane'; token: string; close?: string }
   | { what: 'take-over'; token: string }
   | {
       what: 'manage-queue';
@@ -98,7 +100,7 @@ export type PhoneClient = {
   readPicture?(device: string, task: string, picture: string, signal?: AbortSignal, maxBytes?: number): Promise<string | null>;
   followChat?(device: string, task: string, recent: PhoneSessionReport | undefined, update: (event: ChatFollowEvent) => void): (() => void) | undefined;
   /** Shows an agent's screen until the returned function is called. A screen that is closed on the computer opens in `size`. */
-  watchTerminal?(device: string, task: string, size: TerminalSize, viewer: TerminalViewer): (() => void) | undefined;
+  watchTerminal?(device: string, task: string, size: TerminalSize, viewer: TerminalViewer, pane?: string): (() => void) | undefined;
   canQueueReply?(device: string, task: string): boolean;
   queueReply?(device: string, task: string, message: PhoneReply): Promise<void>;
   cancelQueuedReply?(device: string, id: string): Promise<void>;

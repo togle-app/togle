@@ -9,7 +9,10 @@ export function destination(action: GeniPage) {
     case 'meeting-list': case 'event': case 'sources': case 'call-sources': case 'recordings': case 'calendars': return 'meetings'
     case 'models': case 'settings': case 'profiles': case 'spaces': case 'space':
     case 'workers': case 'worker': case 'skills': case 'skill': case 'memory': return 'settings'
-    case 'review': return action.proposal.kind === 'todo' ? 'todo' : 'agents'
+    case 'review':
+      if (action.proposal.kind === 'todo') return 'todo'
+      if (action.proposal.kind === 'native' && /^(?:meeting|call|capture)\./.test(action.proposal.operation)) return 'meetings'
+      return 'agents'
     default: return 'agents'
   }
 }

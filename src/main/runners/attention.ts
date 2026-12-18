@@ -1,6 +1,6 @@
 // Which tasks need the person, as small notices: a command, a change or a question waits, or a turn ended. This only
 // decides what to say and what has been said. The window that shows a notice and the mark on the tray are elsewhere.
-import { isScreenQuestion, isWork, needsYou, stepsLine, type TaskAttention, type TaskNotice, type ViewRequest } from '@shared/runner'
+import { isWork, needsYou, stepsLine, type TaskAttention, type TaskNotice, type ViewRequest } from '@shared/runner'
 import { canAllowHere, shownPart as shown } from '@shared/runner-command'
 import { projectFolderOf } from '@shared/task-groups'
 import { RUNNER_NAMES } from './hub'
@@ -30,7 +30,7 @@ function screenNotice(task: TaskAttention, others: number): TaskNotice {
     kind: 'waiting',
     ...taskIdentity(task),
     says: 'waits on its screen',
-    detail: shown(task.waitingFor ?? ''),
+    detail: shown(task.waitingFor || 'Your input is needed in Terminal.'),
     detailKind: 'words',
     canRefuse: false,
     canAllow: false,
@@ -59,11 +59,11 @@ export class Attention {
     const now = this.clock()
     const live = new Set<string>()
     const requests: { task: TaskAttention; request: ViewRequest; at: number }[] = []
-    const waitingTasks = tasks.filter(task => needsYou(task) && (!task.yolo?.enabled ||
-      task.pending.some(request => request.kind === 'question') || (!task.pending.length && isScreenQuestion(task.waitingFor))))
+    // Eligible YOLO decisions are answered before entering the pending list.
+    // Anything that remains open still needs the person.
+    const waitingTasks = tasks.filter(needsYou)
     for (const task of waitingTasks) {
       for (const request of task.pending) {
-        if (task.yolo?.enabled && request.kind !== 'question') continue
         const id = `${task.key}#${request.id}`
         live.add(id)
         if (!this.firstSeen.has(id)) this.firstSeen.set(id, now)
@@ -71,7 +71,7 @@ export class Attention {
       }
     }
     // A task in the background that waits with no request of Togle's own: it waits on its screen, and counts like any other.
-    const onScreen = waitingTasks.filter((task) => !task.pending.length && !!task.waitingFor)
+    const onScreen = waitingTasks.filter((task) => !task.pending.length)
     for (const task of onScreen) {
       const id = `${task.key}#screen`
       live.add(id)

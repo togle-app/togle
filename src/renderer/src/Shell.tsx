@@ -11,6 +11,8 @@ import { MANAGE_USAGE_URL } from '@shared/plan'
 import { quitQuestion, type CloseWarning } from '@shared/close-warning'
 import type { TogleMicrophoneStatus } from '@shared/microphone'
 import { Icon } from './Icon'
+import { openUpdates, type WorkDestination } from '@shared/work'
+import { Inbox } from './Inbox'
 import { NAV_COLLAPSE_BELOW, NAV_DEFAULT, NAV_ICONS, NAV_MAX, NAV_WORDS_FROM, navPx, setPanes, usePanes } from './panes'
 import { ResizeHandle } from './ResizeHandle'
 import { BrandMark, WindowButtons } from './WindowBar'
@@ -31,7 +33,7 @@ const api = window.togle
 
 const WorkspaceAction = lazy(() => import('./geni/WorkspaceAction').then(m => ({default:m.WorkspaceAction})))
 
-type View = 'todo' | 'agents' | 'meetings' | 'settings'
+type View = 'todo' | 'agents' | 'inbox' | 'meetings' | 'settings'
 
 /**
  * Where the window was when its page last loaded: a page that loads again (it crashed, or a key reloaded it) comes back to the same
@@ -41,7 +43,7 @@ const PLACE = 'togle.place'
 function placeBefore(): View {
   try {
     const place = sessionStorage.getItem(PLACE)
-    return place === 'agents' || place === 'meetings' || place === 'settings' ? place : 'todo'
+    return place === 'agents' || place === 'inbox' || place === 'meetings' || place === 'settings' ? place : 'todo'
   } catch {
     return 'todo'
   }
@@ -54,13 +56,14 @@ const placeScrolls = new Map<View, number>()
 /** What the person does with a place once it is shown: they take over its scrolling from the moment they do any of it. */
 const TAKES_OVER = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
 const PLACES: { id: View; label: string; icon: string; title: string }[] = [
-  { id: 'todo', label: 'To-do', icon: 'todo', title: 'What needs you today' },
+  { id: 'todo', label: 'Tasks', icon: 'todo', title: 'What needs you today' },
   { id: 'agents', label: 'Agents', icon: 'tasks', title: 'Every agent task on this computer' },
-  { id: 'meetings', label: 'Meetings', icon: 'phone', title: 'The calls Togle wrote down' }
+  { id: 'inbox', label: 'Inbox', icon: 'inbox', title: 'Background agents and their updates' },
+  { id: 'meetings', label: 'Meetings', icon: 'phone', title: 'Calendar, preparation and notes' }
 ]
 
 /**
- * The window: three places (To-do, Agents, Meetings) and Settings. To-do is home. A call being written down shows in
+ * Tasks, Agents, Inbox, Meetings and Settings. Tasks is home. A call being written down shows in
  * Meetings, and the title bar says so from anywhere.
  */
 export function Shell() {
@@ -71,7 +74,7 @@ export function Shell() {
   const [view, setView] = useState<View>(placeBefore)
   // In Meetings: the call being written down, or the list (with a call opened from elsewhere).
   const [live, setLive] = useState(false)
-  const [consent, setConsent] = useState<{ meeting?: string | false; event?: string }>()
+  const [consent, setConsent] = useState<{ meeting?: string | false; event?: string; quick?: boolean }>()
   const [meetingFocus, setMeetingFocus] = useState<{ id: string; seq: number }>()
   const [meetingId, setMeetingId] = useState<string>()
   const [taskFocus, setTaskFocus] = useState<TaskFocus>({ key: '', seq: 0 })
@@ -137,24 +140,75 @@ export function Shell() {
       throw error
     }
   }, [take])
-  const openMeeting = useCallback((id: string) => { setLive(false); setMeetingFocus((previous) => ({ id, seq: (previous?.seq ?? 0) + 1 })); setView('meetings') }, [])
+  const openMeeting = useCallback((id: string) => {
+    // Open the notes in this render. Mounting the agenda first can select an
+    // earlier meeting and discard the just-ended call's private sources.
+    setLive(false)
+    setMeetingId(id)
+    setMeetingFocus(previous => ({ id, seq: (previous?.seq ?? 0) + 1 }))
+    setView('meetings')
+  }, [])
   const openTask = useCallback((key: string, destination?: TaskDestination) => { setResultKeys([]); setTaskFocus((previous) => ({ key, seq: previous.seq + 1, destination })); setView('agents') }, [])
   const showLive = useCallback(() => { setLive(true); setView('meetings') }, [])
   const showMeetingList = useCallback(() => { setMeetingId(undefined); setLive(false); setView('meetings') }, [])
 
   // Writing a call down needs speech recognition on this computer; without it, Settings shows how to get it.
-  const writeDown = useCallback((meeting?: string | false, event?: string) => {
+  const writeDown = useCallback((meeting?: string | false, event?: string, quick?: boolean) => {
     if (call.listening) { showLive(); return }
     if (call.starting) return
     if (stt.state === 'missing') { openSettings('speech'); return }
-    setConsent({ meeting, event })
+    setConsent({ meeting, event, quick })
   }, [call.listening, call.starting, stt.state, showLive])
+  const [work, setWork] = useState<WorkDestination>()
+  const [setup, setSetup] = useState<{from:View;at?:SettingsPart}>()
+  const follow = useCallback((to: WorkDestination) => {
+    setWork(to)
+    if (to.page === 'session') openTask(to.id)
+    else if (to.page === 'meeting') showMeetingList()
+    else setView(to.page === 'tasks' ? 'todo' : 'inbox')
+  }, [openTask,showMeetingList])
   const manager = useDesktopGeni(call, {
+    work, follow, guided: !!setup,
+    connectAI(reveal) {
+      setSetup({from:view,at:settingsAt})
+      setSettingsAt(reveal ? 'connections' : 'ai')
+      setView('settings')
+      if (window.innerWidth < 1160) manager.setOpen(false)
+    },
     visible: view !== 'settings' ? view : settingsAt === 'agents' ? 'agentSettings' :
       settingsAt === 'ai' ? 'connections' : settingsAt ?? 'preferences',
     openTask, openCall: openMeeting, openTodo: () => setView('todo'), meetingList: showMeetingList, showLive,
     start: event => writeDown(undefined, event), inMeetings: view === 'meetings', viewingLive: view === 'meetings' && live
   })
+  const finishSetup = useCallback(() => {
+    if (!setup) return
+    setSetup(undefined)
+    setSettingsAt(setup.at)
+    setView(setup.from)
+    manager.show()
+  },[setup,manager.show])
+  useEffect(() => {
+    if (!setup) return
+    if (view !== 'settings') { setSetup(undefined); return }
+    if (manager.status === 'online' && !manager.state.offline) { finishSetup(); return }
+    const refresh = () => void manager.client.refresh()
+    const cancel = (event:KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.form-backdrop,dialog[open],.ai-plan .note')) {
+        event.preventDefault()
+        finishSetup()
+      }
+    }
+    const accounts = api.onAccountsChanged(refresh)
+    const keys = api.onApiConnectionsChanged(refresh)
+    document.addEventListener('keydown',cancel)
+    return () => {
+      accounts()
+      keys()
+      document.removeEventListener('keydown',cancel)
+    }
+  },[setup,view,finishSetup,manager.client,manager.status,manager.state.offline])
+  const inboxCount = openUpdates(manager.view)
+  useEffect(() => setWork(undefined),[manager.view?.context])
   const action = manager.client.page
   const target = destination(action)
   const detail = target === view && action.page !== 'calls'
@@ -167,6 +221,8 @@ export function Shell() {
     if (content.current) content.current.scrollTop = 0
   }, [action,target,manager.setOpen])
   const chooseTab = (tab: View) => {
+    setSetup(undefined)
+    setWork(undefined)
     manager.client.home()
     if (!manager.state.pending && manager.state.mode !== (tab === 'meetings' ? 'meeting' : 'agents'))
       manager.client.mode(tab === 'meetings' ? 'meeting' : 'agents')
@@ -175,8 +231,9 @@ export function Shell() {
   const startNotes = (options: StartOptions) => {
     if (!consent) return
     setConsent(undefined)
+    setWork(undefined)
     showLive()
-    void call.start(consent.meeting, options.event, () => manager.plan(options))
+    void call.start(consent.meeting, options.event, () => manager.plan(options), consent.quick)
   }
 
   useEffect(() => {
@@ -228,9 +285,18 @@ export function Shell() {
   // A call that ends opens on its notes, and on who spoke when names wait.
   const wasListening = useRef(false)
   useEffect(() => {
-    if (wasListening.current && !call.listening && call.callKey) openMeeting(call.callKey)
+    if (wasListening.current && !call.listening && call.callKey) {
+      const { view, event, live, after } = manager.client.get()
+      const meeting = view?.events.find(row => row.call === call.callKey ||
+        row.id === event && (live === call.callKey || after === call.callKey))
+      if (meeting && !meeting.cancelled && !(meeting.calendar === 'local' ? view?.localHidden :
+        view?.calendars.find(c => c.id === meeting.calendar)?.hidden)) {
+        manager.setOpen(false)
+        follow({page:'meeting',event:meeting.id})
+      } else openMeeting(call.callKey)
+    }
     wasListening.current = call.listening
-  }, [call.listening, call.callKey, openMeeting])
+  }, [call.listening, call.callKey, openMeeting, manager.client, manager.setOpen, follow])
   // How many tasks wait for the person, on To-do in the sidebar. The list read for it is kept too: Agents opens with it.
   useEffect(() => {
     const count = (): void => {
@@ -295,8 +361,9 @@ export function Shell() {
       <div className={`shell-layout${manager.open ? ' has-geni' : ''}${iconsOnly ? ' nav-icons' : ''}`} style={{ '--nav-width': `${nav}px` } as CSSProperties}>
         <nav className="shell-nav workspace-nav" aria-label="Places">
           {PLACES.map((place) => (
-            <button key={place.id} aria-label={place.label} title={place.title} aria-current={view === place.id ? 'page' : undefined} onClick={() => { if (place.id === 'meetings' && view === 'meetings') { showMeetingList(); return } if (place.id === 'meetings') setLive(call.listening); chooseTab(place.id) }}>
+            <button key={place.id} aria-label={place.label} title={place.title} aria-current={view === place.id ? 'page' : undefined} onClick={() => { if (place.id === 'meetings' && view === 'meetings') { manager.client.home(); follow({page:'meeting'}); return } if (place.id === 'meetings') setLive(call.listening); chooseTab(place.id) }}>
               <Icon name={place.icon as 'todo'} size={16} /><span>{place.label}</span>
+              {place.id === 'inbox' && inboxCount > 0 && <span className="nav-count inbox-count" aria-label={inboxCount+' open updates'}>{inboxCount}</span>}
               {place.id === 'todo' && waiting > 0 && <span className="nav-count" aria-label={`${waiting} waiting for you`}>{waiting}</span>}
               {place.id === 'meetings' && call.listening && <span className="dot live" role="img" aria-label="A call is being written down" />}
             </button>
@@ -344,13 +411,15 @@ export function Shell() {
           {(!detail || connections) && <>
           {view === 'todo' && settings && !settings.firstMinute?.done && <FirstMinute onOpenTask={openTask} onDone={() => void changeSettings({ firstMinute: { done: true } })} />}
           {view === 'todo' && settings?.firstMinute?.done && <Todo onOpenTask={openTask} onOpenCall={openMeeting} />}
+          {view === 'inbox' && <Inbox key={manager.view?.context} />}
           {view === 'agents' && <Tasks focus={taskFocus} resultKeys={resultKeys} closeResults={() => setResultKeys([])} />}
           {view === 'meetings' && settings && (live && call.listening
             ? <LiveCall title={call.title || manager.view?.events.find(e => e.call === call.callKey)?.title || ''} since={call.since} transcript={call.transcript} flags={call.flags} inputs={call.inputs} levels={call.levels} speaking={call.speaking} onToggleMic={call.manualMic ? call.toggleMic : undefined} callKey={call.callKey}
                 onBack={showMeetingList} onMark={() => void api.markCall().catch(() => undefined)} onStop={() => void call.stop()} onReconnect={() => void call.reconnect()} />
             : <div className="settings meetings-page"><MeetingsPage agents={[]} callKey={call.callKey}
-                temporary={call.temporary && { ...call.temporary, transcript: call.transcript, marks: call.flags.marks }} liveId={call.listening ? call.callKey : undefined} onOpenLive={showLive} onWriteDown={() => void writeDown()} focus={meetingFocus} openId={meetingId} setOpenId={setMeetingId} noise={call.noise && !call.listening ? { callId: call.callKey, finding: call.noise } : undefined} microphone={microphone} /></div>)}
-          {view === 'settings' && settings && <SettingsPage settings={settings} stt={stt} at={settingsAt} onSave={changeSettings} />}
+                temporary={call.temporary && { ...call.temporary, transcript: call.transcript, marks: call.flags.marks }} liveId={call.listening ? call.callKey : undefined} onOpenLive={showLive} onWriteDown={() => void writeDown(undefined,undefined,true)} focus={meetingFocus} openId={meetingId} setOpenId={setMeetingId} noise={call.noise && !call.listening ? { callId: call.callKey, finding: call.noise } : undefined} microphone={microphone} /></div>)}
+          {view === 'settings' && settings && <SettingsPage settings={settings} stt={stt} at={settingsAt} onSave={changeSettings}
+            cancelSetup={setup ? finishSetup : undefined}/>}
           </>}
         </main>
         <GeniPanel />

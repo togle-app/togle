@@ -46,7 +46,10 @@ export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string,
     'Confirm your CLI subscription sign-in first, or choose API + MCP for an API profile.')
   requireThat(c.connector === 'existing' || profile && connect && isProfile(profile.id),
     'Choose a separate local Claude Code or Codex profile to add a connector.')
-  const previous = store.data.teams?.[account]?.find(m => m.role === c.role)
+  // The role belongs to a particular CLI on one device. An additional
+  // mailbox must never replace another profile or cancel its schedule.
+  const matches = (m: TeamAgent) => m.role === c.role && m.worker === c.worker
+  const previous = store.data.teams?.[account]?.find(matches)
   requireThat(previous?.id === c.previous, 'The team changed. Open it again.')
   const before = store.data.policies.find(p => p.id === worker.id)
   requireThat(before?.pool !== 'geni' || before.manager === account, 'Review the shared sign-in in Worker access first.')
@@ -82,7 +85,8 @@ export async function saveRole(c: TeamSave, view: GeniSnapshot, account: string,
     requireThat(digest(data.policies.find(p => p.id === worker.id)) === digest(before), stale)
     const teams = data.teams ??= {}
     const members = teams[account] ??= []
-    requireThat(members.find(m => m.role === c.role)?.id === c.previous, 'The team changed. Open it again.')
+    requireThat(members.find(matches)?.id === c.previous, 'The team changed. Open it again.')
+    requireThat(previous || members.length < 64, 'Remove an unused assignment before adding another.')
     if (previous) removeBinding(data, account, previous.id)
     data.policies = data.policies.filter(p => p.id !== worker.id).concat(policy)
     members.push(saved)

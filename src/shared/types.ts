@@ -447,6 +447,7 @@ export interface Settings {
 }
 
 export interface AuthStatus {
+  expired?: true
   signedIn: boolean
   signingIn?: boolean
   email?: string

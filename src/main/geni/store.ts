@@ -6,7 +6,7 @@ import { digest, newId } from './workspace'
 
 /** Private fields stay on the owner. Provider event references, phone grants,
  * dispatch receipts and source fingerprints have no place in a model prompt. */
-export type CalendarLink = { calendar: GeniCalendar; remote: string; revision: string; url?: string }
+export type CalendarLink = { calendar: GeniCalendar; remote: string; revision: string; occurrence?: string; url?: string }
 export type RunRecord = GeniRun & { completeTitle?: boolean; account?: string; scope?: string; key: string; input: string; workerVersion?: string; hasReply?: boolean; ended?: number; owner?: string }
 export type Schedule = GeniJob & { owner?: string }
 export type TodoPlan = Omit<import('@shared/geni').GeniChecks, 'queued'> & {
@@ -17,6 +17,9 @@ export type TodoPlan = Omit<import('@shared/geni').GeniChecks, 'queued'> & {
 }
 export type Receipt = { owner: string; id: string; hash: string; at: number; result?: GeniResult; error?: string }
 export interface GeniData {
+  meetings?: Record<string, import('./meeting-sources').MeetingData>
+  work?: Record<string, import('./work').StoredWork>
+  limitPreferences?: Record<string,import('./limits-chat').LimitPreference[]>
   format: 1
   enabled: boolean
   proactive: boolean

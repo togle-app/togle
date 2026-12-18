@@ -223,6 +223,31 @@ function core() {
       say(accepted ? 'changed it' : 'left it')
       return finish('completed')
     }
+    if (prompt === 'new permissions') {
+      await ask(thread, 'item/permissions/requestApproval', {threadId:thread.id,turnId:turn.id,permissions:{network:{enabled:true}}})
+      return finish('completed')
+    }
+    if (prompt.startsWith('review ')) {
+      const answer = await ask(thread, 'mcpServer/elicitation/request', {
+        threadId:thread.id, turnId:turn.id, serverName:'example', mode:'form',
+        message:'Do not forward https://example.invalid', _meta:{codex_approval_kind:'mcp_tool_call',tool_name:'search',
+          tool_params:{query:'project'},persist:['session','always']},
+        requestedSchema:{type:'object',properties:prompt === 'review fields' ? {token:{type:'string'}} : {}}
+      })
+      if (answer.result.action !== 'accept') return finish('completed')
+      prompt = 'connect slack'
+    }
+    if (/^connect /.test(prompt)) {
+      const name = prompt.slice('connect '.length)
+      const page = 'https://chatgpt.com/apps/' + name + '/asdk_app_' + 'a'.repeat(32)
+      const answer = await ask(thread, 'mcpServer/elicitation/request', {
+        threadId:thread.id, turnId:turn.id, serverName:name === 'other' ? 'third_party' : 'codex_apps',
+        mode:name === 'form' ? 'form' : 'url', elicitationId:'codex_apps_auth_tool', _meta: { private: 'do-not-forward' },
+        message:'Open this other address instead: https://example.invalid', url:page + (name === 'unsafe' ? '?token=do-not-forward' : '')
+      })
+      say('user action ' + answer.result.action)
+      return finish('completed')
+    }
     if (/^ask/.test(prompt)) {
       const pilot = prompt === 'ask pilot color'
       const question = pilot
@@ -314,6 +339,18 @@ function core() {
         threads.set(thread.id, thread)
         conn.subs.add(thread.id)
         thread.serviceTier = process.env.FAKE_CODEX_SERVICE_TIER ?? null
+        if (process.env.FAKE_EARLY_RESOLVED) {
+          // A resumed screen can finish the request before Chat has even
+          // adopted the thread. Both notifications precede the thread reply.
+          const id = conn.nextRequest++
+          const turnId = 'already-done'
+          conn.send({ id, method: 'mcpServer/elicitation/request', params: {
+            threadId: thread.id, turnId, serverName: 'codex_apps', mode:'url',
+            elicitationId:'codex_apps_auth_tool', url:'https://chatgpt.com/apps/slack/asdk_app_test'
+          } })
+          if (process.env.FAKE_EARLY_RESOLVED === 'terminal') tell(conn, 'serverRequest/resolved', {threadId:thread.id,requestId:id})
+          else tell(conn,'turn/completed',{threadId:thread.id,turn:{id:turnId,status:'interrupted'}})
+        }
         return reply({ thread: info(thread), approvalPolicy: params.approvalPolicy ?? 'never', sandbox: params.sandbox ?? 'danger-full-access', model: 'fake', serviceTier: thread.serviceTier })
       }
       case 'thread/name/set': {

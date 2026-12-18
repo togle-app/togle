@@ -272,7 +272,7 @@ test('the top bar runs up under the status bar and the tabs run down under the g
       .filter(value => typeof value === 'number' && value > 0);
   expect(styleOf('Togle')).toBeDefined();
   expect(padded('Togle', 'paddingTop')).toContain(24);
-  expect(padded('To-do', 'paddingBottom')).toContain(16);
+  expect(padded('Tasks', 'paddingBottom')).toContain(16);
   await Renderer.act(() => tree.unmount());
 });
 
@@ -337,7 +337,7 @@ test('a slow or failed plan check leaves personal to-dos usable while remote acc
   jest.mocked(readPlan).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
   let tree!: Renderer.ReactTestRenderer;
   await Renderer.act(async () => { tree = Renderer.create(<App />); });
-  const tab = () => tree.root.findAll(node => node.props.accessibilityRole === 'tab' && node.props.accessibilityLabel === 'To-do')[0];
+  const tab = () => tree.root.findAll(node => node.props.accessibilityRole === 'tab' && node.props.accessibilityLabel === 'Tasks')[0];
   const draft = () => tree.root.findAllByType(TextInput).find(node => node.props.testID === 'todo-draft')!;
   try {
     await Renderer.act(async () => tab().props.onPress());

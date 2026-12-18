@@ -2,6 +2,14 @@ import type { ReactNode } from 'react'
 
 // Feather/Lucide shapes on a 24-unit grid.
 const SHAPES = {
+  more: <path strokeWidth={3} d="M6 12h.1M12 12h.1M18 12h.1"/>,
+  inbox: <><path d="m3 13 3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l2 3h4l2-3h5"/></>,
+  email: <path d="M5 5h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM4 7l8 6 8-6"/>,
+  slack: <path d="M10 3 6 21M18 3l-4 18M4 8h17M3 16h17"/>,
+  jira: <path d="M12 3 21 10 12 17 3 10ZM5 16l7 5 7-5"/>,
+  github: <><circle cx="7" cy="6" r="3"/><circle cx="7" cy="18" r="3"/><circle cx="17" cy="6" r="3"/><path d="M7 9v6m10-6v2q0 6-7 6"/></>,
+  lock: <path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12q1 0 1 1v8H5v-8q0-1 1-1Z"/>,
+  quote: <path d="M4 7h6v6l-4 5M14 7h6v6l-4 5"/> ,
   wrench: <path d="M21 6.6a5.6 5.6 0 0 1-7 6.8l-7.1 7.1a2.4 2.4 0 0 1-3.4-3.4l7.1-7.1a5.6 5.6 0 0 1 6.8-7l-3.6 3.6 3.6 3.6z" />,
   pause: <><rect x="5" y="4" width="4" height="16" rx="1" /><rect x="15" y="4" width="4" height="16" rx="1" /></>,
   record: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" fill="currentColor" /></>,

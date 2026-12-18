@@ -280,10 +280,23 @@ test('paired computers control each other and phones can answer a current Codex 
   assert.equal(host.state().acted[0].name, 'Other PC')
   assert.equal(other.state().acted[0].name, 'Pilot PC')
 
-  const fresh = { ...question, codexInputId: 'fresh-question' }
+  const appSignIn = 'https://chatgpt.com/apps/slack/asdk_app_'+'a'.repeat(32)
+  const fresh = { ...question, codexInputId:'fresh-question', appSignIn, questions:[
+    {id:'sign-in',text:'Sign in to Slack on ChatGPT to use it in Codex.',options:['I’ve signed in','Skip'],secret:false,free:false}
+  ] }
+  task.yolo = {enabled:true,version:'yolo-on'}
   task.pending = [fresh, command]
   host.tasksChanged()
   await until(() => requestOn(phone, hostId)?.id === fresh.codexInputId && requestOn(other, hostId)?.id === fresh.codexInputId, 'the next question on both devices')
+  for (const receiver of [phone,other]) {
+    const prompt = requestOn(receiver,hostId)
+    assert.equal(prompt.appSignIn,appSignIn)
+    assert.deepEqual(prompt.choices,['I’ve signed in','Skip'])
+    const mode = tasksOn(receiver,hostId).find(t=>t.key===task.key).yolo
+    assert.equal(mode?.enabled,true)
+    if (receiver===phone) assert.equal(mode.token,undefined,'no terminal grant for this phone')
+  }
+  assert.equal(tasks.done.length,1,'the sign-in stays open with YOLO on')
   const concurrent = await Promise.allSettled([
     phone.act(hostId, { ...act, request: fresh.codexInputId }),
     other.act(hostId, { ...act, request: fresh.codexInputId, choice: 0 })

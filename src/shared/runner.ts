@@ -166,6 +166,7 @@ export interface TaskInfo {
 
 /** The agents Togle can work with, and whether each is on this computer. */
 export interface RunnerStatus {
+  upgrade?: import('./agent-upgrade').AgentUpgrade
   login?: AgentLogin
   signingIn?: true
   profile?: string
@@ -302,6 +303,8 @@ export type SessionYolo = { enabled: boolean; version: string }
 
 /** A task as the window shows it. */
 export interface TaskView extends TaskInfo {
+  /** Inbox checks and private background discussions have a separate entry point. */
+  background?: true
   /** Separate the originating sign-in from the one currently available. */
   origin?: string
   accountChanged?: boolean
@@ -336,6 +339,11 @@ export interface TaskView extends TaskInfo {
    * in Togle; without, it is closed (or open in the person's own terminal) and the task goes on.
    */
   screen?: boolean
+  /** This agent uses a chat protocol. Terminal opens a project shell alongside it. */
+  folderTerminal?: true
+  shellEnded?: true
+  /** Opaque keys for extra shells belonging to this task alone. */
+  paneKeys?: string[]
   /** Which screen is open: a new one starts the window's terminal afresh. */
   screenId?: string
   /** Why the screen is closed, when it closed by itself (it was opened in another window, or could not open). */
@@ -568,6 +576,8 @@ export interface StartRequest {
   todo?: TodoRef
   /** Internal only. The caller owns the guarded link to an existing item after delivery. */
   linkTodoAfterStart?: true
+  /** A service review appears in Inbox and retains its own approval path. */
+  background?: true
   /**
    * The task asks before every command and every change, whatever its agent's own settings say, as far as its agent lets Togle
    * make it ask (Claude Code and Codex do; Hermes keeps its own approvals). Only ever stricter: a task of an agent that
@@ -663,11 +673,6 @@ export interface TaskAttention {
   yolo?: SessionYolo
 }
 
-/** Only reasons that explicitly describe user input identify a terminal question. */
-export function isScreenQuestion(reason: string | undefined): boolean {
-  return reason === 'an answer' || reason === 'a question' || reason === 'user input'
-}
-
 /** A small notice: a task waits for the person, or it finished. */
 export interface TaskNotice {
   /** What it is about, so the same thing is not shown twice: the task and its request, or the task and the turn that ended. */
@@ -723,6 +728,8 @@ export interface PendingRequest {
   questions?: AgentQuestion[]
   /** Per-instance identifier issued by the Codex adapter for a live requestUserInput, distinct from its reusable RPC id. */
   codexInputId?: string
+  /** Public ChatGPT app page for a live Codex connector sign-in. */
+  appSignIn?: string
   /** Per-instance ID for a permission request whose details can be reviewed on another device. */
   remoteApprovalId?: string
   /** The agent also offers "always allow this". It is never passed on to another device. */

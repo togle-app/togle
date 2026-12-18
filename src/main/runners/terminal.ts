@@ -307,7 +307,7 @@ export class TerminalTask extends TaskBase implements TerminalSide {
     return this.ended ? null : (this.term.pid ?? null)
   }
 
-  private printedMore(data: string): void {
+  protected printedMore(data: string): void {
     this.lastPrinted = Date.now()
     this.screenBuffer.write(data)
     this.modesNow.feed(data)

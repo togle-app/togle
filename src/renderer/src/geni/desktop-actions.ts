@@ -299,9 +299,9 @@ export async function desktopPlan(view: GeniSnapshot, p: GeniNative, meeting: st
       const prep = view.events.find(e => e.call === meeting && e.sources.includes(id))
       if (prep) return go(m => m.client.replace({ page: 'sources', id: prep.id }), 'Edit preparation sources', prep.title + '\n' + detail)
       if (!local || !keys.includes(key)) return apply(m => {
-        const list = m.client.get().additional ?? []
-        required(list.includes(id))
-        m.client.meetingSources(list.filter(current => current !== id))
+        const list = m.client.callSources() ?? []
+        required(list.some(row => row.id === id))
+        m.client.selectCallSources(list.filter(row => row.id !== id))
       }, 'Remove from Geni context')
       return apply(async () => {
         const updated = await api.callAgents(meeting)

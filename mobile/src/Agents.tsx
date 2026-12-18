@@ -47,7 +47,7 @@ const many = (count: number, one: string) =>
   `${count} ${one}${count === 1 ? '' : 's'}`;
 
 export function Agents({
-  devices,
+  devices: paired,
   active,
   loadReport,
   loadMoreSessions,
@@ -59,6 +59,7 @@ export function Agents({
   onOpen,
 }: Props) {
   const { s, colors } = useTheme();
+  const devices = paired.map(device => ({...device,tasks:device.tasks.filter(task => !task.background)}));
   const heading = usePageTitle();
   const { width, fontScale } = useWindowDimensions();
   // A narrow phone gets tighter rows, a tablet two columns of computers.

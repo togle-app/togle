@@ -71,6 +71,7 @@ type CapacityView = Pick<GeniSnapshot, 'workers' | 'reserve' | 'now' | 'connecti
 export function usageGroup(w: GeniWorker): string {
   if (w.pool === 'geni') return 'account:geni'
   if (w.pool) return 'linked:' + w.pool
+  if (w.sharedUsage) return 'shared:' + w.sharedUsage
   if (w.usageId) return 'linked:' + w.usageId
   if (w.login?.state === 'verified') return 'verified:' + profileAgent(w.runner) + '/' + w.login.tag
   // Preserve old reports from clients without a sign-in field, within one provider.
@@ -173,13 +174,17 @@ export function callInstructions(call: GeniCall, sources: GeniSession[]): string
 /** The desktop owns the schedule. Advance by local calendar dates rather than
  * fixed 24-hour intervals, including when an occurrence falls over a DST change. */
 export function weekdayAt(when: number, now: number, initial = false): number {
+  return recurringAt(when,now,'weekdays',initial)
+}
+
+export function recurringAt(when:number,now:number,timing:'weekdays'|'daily',initial = false):number {
   const date = new Date(when)
   if (!Number.isFinite(date.getTime())) return NaN
   if (!initial && date.getTime() <= now) {
     const current = new Date(now)
     date.setFullYear(current.getFullYear(), current.getMonth(), current.getDate())
   }
-  while (Number.isFinite(date.getTime()) && (date.getTime() <= now || !GENI_WEEKDAYS.includes(date.getDay()))) date.setDate(date.getDate() + 1)
+  while (Number.isFinite(date.getTime()) && (date.getTime() <= now || timing === 'weekdays' && !GENI_WEEKDAYS.includes(date.getDay()))) date.setDate(date.getDate() + 1)
   return date.getTime()
 }
 

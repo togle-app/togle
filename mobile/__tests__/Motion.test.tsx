@@ -652,7 +652,7 @@ test('one page gives way before the next shows, and a closed session stays until
   expect(pulse.config).toMatchObject({ duration: 4000, isInteraction: false });
   const transitions = () => going().filter(run => run !== pulse);
 
-  await press('To-do');
+  await press('Tasks');
   finish(transitions());
   await press('Reply to Review a release');
   expect(inUse('Back to Agents')).toBe(true);
@@ -693,7 +693,7 @@ test('with no movement a closed session is gone at the press', async () => {
   motion.still = true;
   watchMovement();
   const { tree, button, press } = await workspace();
-  await press('To-do');
+  await press('Tasks');
   await press('Reply to Review a release');
   expect(button('Back to Agents')).toBeDefined();
   await press('Back to Agents');

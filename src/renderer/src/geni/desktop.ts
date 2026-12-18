@@ -7,11 +7,15 @@ import type { TaskDestination } from '../Tasks'
 import type { CallView } from '../useCall'
 import { openSettings, type SettingsPart } from '../open-settings'
 
-export type StartOptions = { event?: string; replies: boolean; screen?: string }
+export type StartOptions = { event?: string; epoch?: string; replies: boolean; screen?: string; selected?: import('@shared/geni').GeniTarget[] }
 type Navigation = {
   visible: import('@shared/geni-navigation').GeniPlace
   openTask(id: string, destination?: TaskDestination): void
   openCall(id: string): void
+  work?: import('@shared/work').WorkDestination
+  follow(destination: import('@shared/work').WorkDestination): void
+  connectAI(reveal: boolean): void
+  guided?: boolean
   openTodo(): void
   meetingList(): void
   showLive(): void
@@ -55,6 +59,12 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
   const interaction = useRef({ call, nav, status, view })
   interaction.current = { call, nav, status, view }
 
+  useEffect(() => client.connectCalendar(route => {
+    setOpen(false)
+    client.home()
+    interaction.current.nav.follow({page:'meeting',event:route.event,route})
+  }),[client])
+
   const show = useCallback((page?: GeniPage) => {
     if (page) client.push(page)
     setOpen(true)
@@ -88,14 +98,15 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     openSettings(at)
   }, [client])
   useEffect(() => {
-    if (!open) return
+    if (!open && !nav.inMeetings) return
     return client.connectNavigation((place, id) => {
       client.home()
       if (place === 'accounts') { client.push({ page: 'profiles' }); return }
       if (place === 'session' && id) { openTask(id); return }
       if (window.innerWidth < 1160) setOpen(false)
       if (place === 'agents') nav.openTask('', { view: 'list' })
-      else if (place === 'todo') nav.openTodo()
+      else if (place === 'inbox') nav.follow({page:'inbox',member:id})
+      else if (place === 'todo') nav.follow({page:'tasks',workId:id})
       else if (place === 'meetings') nav.meetingList()
       else if (place !== 'session') openSettings(place === 'agentSettings' ? 'agents' : place === 'preferences' ? undefined : place)
     }, nav.visible)
@@ -131,7 +142,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
   }, [setReplies])
   const setScreen = useCallback(async (screen?: string) => {
     const { call, view } = interaction.current
-    if (!call.listening || !view) return
+    if (!call.listening || !view || client.get().live !== call.callKey) return
     setProblem('')
     try {
       const result = await api.meetingMedia({ op: 'monitor', call: call.callKey, screen, epoch: view.epoch })
@@ -141,10 +152,10 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
         remember({ screen: result.monitor?.id })
       }
     } catch (error) { setMonitor(undefined); setProblem(geniError(error)) }
-  }, [remember])
+  }, [remember, client])
   const capture = useCallback(async (area: boolean, screen?: string) => {
     const { call, nav } = interaction.current
-    if (!call.listening) return
+    if (!call.listening || client.get().live !== call.callKey) return
     setDialog(undefined)
     nav.showLive()
     setProblem('')
@@ -156,7 +167,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
         setDialog('picture')
       }
     } catch (error) { setProblem(geniError(error)) }
-  }, [])
+  }, [client])
   const discard = useCallback(() => {
     const id = (attached ?? picture)?.id
     if (id) void api.meetingMedia({ op: 'discard', id }).catch(() => {})
@@ -165,7 +176,7 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     setDialog(undefined)
   }, [attached, picture])
   const attach = useCallback(() => {
-    if (!picture) return
+    if (!picture || !client.get().live) return
     setAttached(picture)
     setPicture(undefined)
     setDialog(undefined)
@@ -177,33 +188,50 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     void client.refresh()
     const subs = [
       api.onGeniChanged(() => void client.refresh()), api.onGeniText(client.stream),
-      api.onGeniReset(reset), api.onMeetingPicture(() => void capture(true))
+      api.onGeniReset(() => { selected.current = undefined; client.endLive(); reset() }), api.onMeetingPicture(() => void capture(true))
     ]
     return () => { for (const off of subs) off() }
   }, [client, reset, capture])
 
+  const enableLive = useCallback(async (plan: StartOptions) => {
+    const { call, view, status } = interaction.current
+    if (!call.listening || !call.callKey || !view || status !== 'online' || !plan.epoch || client.get().live) return
+    const id = call.callKey
+    const current = () => interaction.current.call.callKey === id && interaction.current.call.listening &&
+      interaction.current.status === 'online' && interaction.current.view?.epoch === plan.epoch
+    try {
+      if (!current()) throw new Error('The AI connection changed. Confirm live help again.')
+      await api.geni({op:'change',request:{id:geniRequestId(),epoch:plan.epoch,change:{op:'enable-live',call:id}}})
+      if (!current()) return
+      await client.refresh()
+      if (!current() || client.get().view?.epoch !== plan.epoch || client.get().offline) return
+      const linked = client.get().view?.events.find(e => e.call === id)
+      if (plan.event && linked?.id !== plan.event) throw new Error('The meeting link changed. Review this call before enabling Geni.')
+      client.startLive(id, linked?.id, plan.selected ?? [])
+      began.current = call.since || Date.now()
+      before.current = new Map(view.sessions.map(s => [s.id, s.version]))
+      setSummary(undefined)
+      setBrief('')
+      choices.current = { replies: plan.replies, screen: undefined }
+      if (plan.screen) void setScreen(plan.screen)
+      else remember({ replies: plan.replies })
+      if (linked?.brief && !linked.brief.stale && plan.selected?.length &&
+        plan.selected.length === linked.approved?.length && plan.selected.every(t =>
+          linked.approved?.some(row => row.id === t.id && row.version === t.version))) setBrief(linked.brief.text)
+      setReplies(plan.replies, false)
+      setOpen(true)
+    } catch (error) {
+      if (interaction.current.call.callKey === id) setProblem(geniError(error))
+    }
+  }, [client, setReplies, setScreen, remember])
+
   useEffect(() => {
-    if (!call.listening || !call.callKey || !view || state.live === call.callKey) return
+    if (!call.listening || !call.callKey) return
     const plan = selected.current
     selected.current = undefined
-    const linked = view.events.find(e => e.id === plan?.event || e.call === call.callKey)
-    client.startLive(call.callKey, linked?.id)
-    began.current = call.since || Date.now()
-    before.current = new Map(view.sessions.map(s => [s.id, s.version]))
-    setSummary(undefined)
-    setBrief('')
-    choices.current = { replies: !!plan?.replies && status === 'online', screen: undefined }
-    if (plan?.screen && status === 'online') void setScreen(plan.screen)
-    else if (plan) remember({ replies: plan.replies })
-    if (linked) {
-      void api.geni({ op: 'history', event: linked.id, context: view.context }).then(answer => {
-        if (answer.op === 'history' && call.callKey === interaction.current.call.callKey && view.context === interaction.current.view?.context)
-          setBrief(answer.data.findLast(m => m.role === 'assistant' && (!m.work || m.work.kind === 'prep'))?.text || '')
-      }).catch(() => {})
-    }
-    setReplies(!!plan?.replies && status === 'online', false)
-    if (linked || plan?.replies) setOpen(true)
-  }, [call.listening, call.callKey, client, view, state.live, setReplies, setScreen, status, remember])
+    if (plan?.epoch) void enableLive(plan)
+    else if (plan) setOpen(false)
+  }, [call.listening, call.callKey, enableLive])
 
   useEffect(() => {
     if (call.listening || !state.live || call.starting) return
@@ -219,6 +247,12 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     })
   }, [call.listening, call.starting, call.since, client, reset, state.live])
 
+  useEffect(() => {
+    if (!state.live || status === 'online' && !state.offline) return
+    client.endLive()
+    reset()
+  }, [status, state.live, state.offline, client, reset])
+
   const context = useRef(view?.context)
   useEffect(() => {
     if (context.current && context.current !== view?.context) {
@@ -226,29 +260,13 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
       setSummary(undefined)
       selected.current = undefined
       before.current.clear()
+      client.endLive()
       reset()
     }
     context.current = view?.context
-  }, [view?.context, reset])
+  }, [view?.context, client, reset])
 
-  const [links, setLinks] = useState<{ call: string; ids: string[] }>()
   const [endedTitle, setEndedTitle] = useState('')
-  const current = state.live ?? state.after
-  useEffect(() => {
-    if (!current || !view?.enabled) { setLinks(undefined); return }
-    let mounted = true
-    let revision = 0
-    const off = api.onCallAgents(({ id, agents }) => {
-      if (id === current) {
-        revision++
-        setLinks({ call: id, ids: agents.keys })
-      }
-    })
-    void api.callAgents(current).then(row => {
-      if (mounted && !revision && row) setLinks({ call: current, ids: row.keys })
-    }, () => {})
-    return () => { mounted = false; off() }
-  }, [current, view?.enabled])
   useEffect(() => {
     const id = state.after
     setEndedTitle('')
@@ -266,8 +284,6 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
     refresh()
     return () => { latest++; off() }
   }, [state.after, client, call.temporary?.id])
-  const sources = [...new Set([...(view?.events.find(e => e.id === state.event)?.sources ?? []),
-    ...(links?.call === current && links ? links.ids : [])])]
   const last = call.transcript.at(-1)
   const edited = useRef(false)
   edited.current = !!reply?.edited
@@ -301,11 +317,12 @@ export function useDesktopGeni(call: CallView, nav: Navigation) {
 
   const now = view && !state.offline ? assistantStatus(view, state.live && auto && status === 'online' ?
     { screen: !!monitor, suggesting } : undefined) : undefined
-  return { state, view, status, now, client, open, show, setOpen, toggle, nav, openTask, settings, call, summary, sources, endedTitle,
+  return { state, view, status, now, client, open, show, setOpen, toggle, nav, openTask, settings, call, summary, endedTitle,
     dismissSummary: () => setSummary(undefined), brief, auto, setReplies, reply, next, suggesting,
     editReply: (text: string) => setReply(value => value && { ...value, text, edited: true }),
     dismissReply: () => { setReply(next); setNext(undefined) },
     picture, attached, discard, capture, attach, dialog, setDialog, monitor, setScreen, problem, setProblem,
+    enableLive,
     plan: (plan: StartOptions) => { selected.current = plan }
   }
 }

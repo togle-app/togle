@@ -1,5 +1,7 @@
 import { profileAgent } from '@shared/agent-account'
 import { setupAgent } from '@shared/agent-setup'
+import { offerFor, UpgradeRecovery } from './AgentUpgrade'
+import { upgradeProblem } from '@shared/agent-upgrade'
 import { AgentSignIn, canSignIn } from './AgentSignIn'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type HTMLAttributes, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
@@ -8,13 +10,16 @@ import { canReopenChat, desktopHandoff, deviceUpdateInstructions, LINUX_BETA_REL
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
-import { backgroundCount, sessionStatus, waitingOnBackground } from '@shared/session-status'
+import { backgroundCount, needsTerminalDecision, terminalDecisionText, sessionStatus, waitingOnBackground } from '@shared/session-status'
 import { useReach } from './Devices'
 import { openSettings } from './open-settings'
 import { useHotkeys } from './hotkeys'
 import { Icon } from './Icon'
 import { AGENTS_FOUND, keepAnswer, keptAnswer, TASKS_LISTED, useKeptState, WaitLine } from './kept'
 import { AgentLead, AgentMark, agentOf } from './AgentMark'
+import { useGeni } from './geni/desktop'
+import { backgroundKeys } from '@shared/work'
+import { LinkTask } from './WorkLinks'
 import { AccountLimits, AgentUsage, AgentUsageList, SharedAgentUsageList } from './AgentUsage'
 import { DETAIL_MIN, LIST_COLLAPSE_BELOW, LIST_MAX, LIST_MIN, setPanes, usePanes } from './panes'
 import { PointMenu, type Point } from './PointMenu'
@@ -28,6 +33,8 @@ import { knownWith, placeSent, SENT_GIVE_UP_MS, tailDelivery, type SentMessage }
 import { hideSecrets } from '@shared/secret-redaction'
 import { messageOf, QuoteBar, QuoteBlock, QuoteFloat, selectionIn, useQuoteSpot, wordsOfMessage } from './Quote'
 import { RequestCard } from './RequestCard'
+import { ConnectorSignIn } from './ConnectorSignIn'
+import { declineOnly, signInChoices } from '@shared/connector-signin'
 import { CodexQuestions } from './CodexQuestions'
 import { AttachButton, PictureChips, attachmentMessage, fileDrop, readSelectedAttachments, useAttached, type Attached } from './ReplyPictures'
 import { StateMark, type MarkKind } from './StateMark'
@@ -162,7 +169,7 @@ const keepViews = (views: Record<string, View>): void => {
 }
 
 /** Which view each task is shown in: the one picked for it, else the one Settings says tasks open in. */
-function useTaskViews(): { of: (key: string) => View; pick: (key: string, view: View) => void } {
+function useTaskViews(): { of: (key: string, saved?: boolean) => View; pick: (key: string, view: View) => void } {
   // The one known last, while Settings is read again: a task does not open in Terminal for a moment and then in Chat.
   const [opens, setOpens] = useState<View>(() => keptAnswer<View>(KEPT_OPENS) ?? 'session')
   const [picked, setPicked] = useState<Record<string, View>>(readViews)
@@ -181,7 +188,8 @@ function useTaskViews(): { of: (key: string) => View; pick: (key: string, view: 
     }
   }, [])
   return {
-    of: (key) => picked[key] ?? opens,
+    // Loading a saved history does not require taking control of its terminal.
+    of: (key, saved) => picked[key] ?? (saved ? 'cards' : opens),
     pick: (key, view) =>
       setPicked((previous) => {
         const next = { ...previous, [key]: view }
@@ -755,19 +763,21 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; 
       if (views.of(task.key) !== 'cards') views.pick(task.key, 'cards')
       return
     }
-    if (task.mine && task.screen && (focus.destination?.view === 'session' || task.waitingFor && !task.pending.length)) {
+    if (task.mine && (task.screen || task.folderTerminal) && (focus.destination?.view === 'session' || task.waitingFor && !task.pending.length)) {
       if (views.of(task.key) !== 'session') views.pick(task.key, 'session')
-      if (!task.terminal) void act(() => api.openRunnerTask(task.key))
+      if (!task.terminal && task.screen) void act(() => api.openRunnerTask(task.key))
     }
   }, [focus, tasks, views, act])
 
   const installed = status.filter((s) => s.installed)
   const visibility = arrangement.visibility ?? {}
-  const activeTasks = tasks.filter(task => !visibility[task.key])
+  const background = backgroundKeys(useGeni().view)
+  const activeTasks = tasks.filter(task => !visibility[task.key] && !task.background && !background.has(task.key))
   const activeDevices = remote.map(device => ({
     ...device,
     online: remoteConnected && device.online,
-    tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)])
+    tasks: device.tasks.filter(task => !visibility[remoteKey(device.device, task.key)] &&
+      !task.background && !background.has(remoteKey(device.device,task.key)))
   }))
   const visibleFilter = activeTasks.length || activeDevices.some(device => device.tasks.length) ? filter : 'all'
   const filtering = !!query || visibleFilter !== 'all'
@@ -1165,6 +1175,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; 
           <TaskPanel
             key={detail.task.key}
             detail={detail}
+            installed={installed}
             now={now}
             sessionMenu={manage(detail.task.key, detail.task.title)}
             onBack={() => setSelected(undefined)}
@@ -1197,7 +1208,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; 
             onStop={() => act(() => api.stopRunnerTask(detail.task.key))}
             onEndCommands={() => act(() => api.endRunnerCommands(detail.task.key))}
             onOpen={() => act(() => api.openRunnerTask(detail.task.key))}
-            view={views.of(detail.task.key)}
+            view={views.of(detail.task.key,!detail.task.mine)}
             onView={(view) => {
               views.pick(detail.task.key, view)
               // Terminal is the agent's own screen: picking it opens the screen when it is closed.
@@ -1297,6 +1308,8 @@ function TaskRow({ task, online = true, now, old, selected, withFolder, dragging
     if (!online || state === 'watching') return status
     if (local?.signedOut) return local.fix ? `signed out · sign in with ${local.fix}` : status
     if (local?.setup) return status
+    const upgrade = state === 'failed' && upgradeProblem(local?.runner ?? task.key.split(':')[0], task.line)
+    if (upgrade) return upgrade
     if (state === 'failed') return stoppedHere && task.line ? `stopped by an error: ${task.line}` : 'stopped by an error'
     if (stoppedHere) return local?.screen ? 'stopped · open it to go on' : 'stopped · reply to go on'
     const standing = state === 'waiting' && task.waitingFor && !task.pending.length ? 'waiting on its screen'
@@ -1488,6 +1501,7 @@ function SessionMenu({ hidden, onVisibility, onRemove }: { hidden: boolean; onVi
 }
 
 interface PanelProps {
+  installed: RunnerStatus[]
   detail: TaskDetail
   now: number
   onBack: () => void
@@ -1538,13 +1552,14 @@ function usePressed(task: TaskView): [string | undefined, (name: string, work: (
   return [pressed, press]
 }
 
-function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onYolo, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
+function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, onSend, onHeld, onInterrupt, onTakeBack, onStop, onYolo, onEndCommands, onOpen, view, onView, onTakeOver, takeOverAsked, onHandBack, handedBack, logRead, place }: PanelProps) {
   const { task, log } = detail
   const talkKey = useHotkeys().find((key) => key.id === 'dictate')?.keys || 'F9'
-  // A task whose agent has a screen Togle can show is seen in two views; any other task has the one it has.
-  const twoViews = task.mine && !!task.screen
-  // The agent's own screen is on screen: no card over it and no reply box, because what it asks is answered on it.
-  const sessionShown = task.terminal && (!task.screen || view === 'session')
+  // A saved conversation keeps its existing Continue or Take over step. Opening
+  // Terminal never takes over somebody else's process without that decision.
+  const twoViews = !task.setup && !task.background && (!!task.screen || !!task.folderTerminal || !task.mine)
+  const resumeFirst = !task.mine && twoViews && view === 'session'
+  const sessionShown = task.terminal && (!task.screen || view === 'session') || task.folderTerminal && view === 'session'
   // What is typed for a task stays with it, when another task or another place is shown and then this one again. A secret (what an
   // agent asks for in a password box) is never kept: it has a box of its own, which goes with the place, and the words typed before
   // are still there when the question is over.
@@ -1588,8 +1603,8 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const running = hasActiveTurn(task)
   // The conversation as its agent keeps it, also of what was said before Togle opened the task; else what happened while Togle watched.
   // Read only while Chat is what shows: the agent's screen (open, or closed with Terminal picked) needs none of it.
-  const webShown = !sessionShown && !(task.mine && !!task.screen && view === 'session' && !task.terminal)
-  const { history, loaded: historyLoaded, all, showEarlier, historyExpanded } = useHistory(task, webShown)
+  const webShown = !resumeFirst && !sessionShown && !(task.mine && !!task.screen && view === 'session' && !task.terminal)
+  const { history, loaded: historyLoaded, all, showEarlier } = useHistory(task, webShown)
   const model = useModel(task)
   const modelWords = modelLine(model)
   // Until the agent's record is read (the first time), nothing is shown rather than Togle's own log for a moment: the record is
@@ -1640,7 +1655,10 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
     return { id: -message.id, at: message.at, kind: 'you', text: message.text }
   })
   // The conversation with those messages at its end (they have ids of their own, below 0: never the agent's).
-  const withSent = tailEntries.length ? [...shown, ...tailEntries] : shown
+  const upgrade = task.state === 'failed' ? upgradeProblem(task.runner,task.line) : undefined
+  const lastRequest = shown.findLast(entry => entry.kind === 'you')
+  const conversation = upgrade ? shown.filter(entry => entry.kind !== 'note' || !upgradeProblem(task.runner,entry.text)) : shown
+  const withSent = tailEntries.length ? [...conversation, ...tailEntries] : conversation
   const readingConversation = webShown && (!historyLoaded || (!history && !logRead))
   // Of the turns shown only, so a count is not given for a conversation that has older turns left out.
   const changed = history?.more && !all ? 0 : changedFiles(shown)
@@ -1732,7 +1750,20 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   }, [])
   useChatResize(logBox, logContent, webShown, followResize)
   // A question the agent asks is answered from the reply box; anything else typed there goes to the task.
-  const question = task.pending.find((request) => request.kind === 'question')
+  const appRequest = task.state === 'waiting' ? task.pending.find(request => request.appSignIn) : undefined
+  const terminalDecision = task.mine && needsTerminalDecision(task, !!task.pending.length || !!history?.questions?.length)
+  // Only screen-backed agents whose input the runner holds can queue while a
+  // terminal prompt is active. A regular send would look like an answer.
+  const queueAvailable = terminalDecision && !!task.screen && profileAgent(task.runner) !== 'codex'
+  const [queueFor, showQueue] = useState<string>()
+  const queueOpen = queueAvailable && queueFor === task.key
+  useEffect(() => {
+    if (!queueAvailable) showQueue(undefined)
+    else if (queueOpen) replyText.current?.focus()
+  }, [queueAvailable, queueOpen])
+  const decline = task.pending.find(request => request.codexInputId && !request.questions?.[0]?.free && declineOnly(request.questions?.[0]?.options))
+  const promptBlocksReply = !!appRequest || !!decline || terminalDecision && !queueOpen
+  const question = task.pending.find(request => request.kind === 'question' && !request.appSignIn && request !== decline)
   // What is typed while the agent asks a question answers it, as the agent asks for it: a quote is not part of that.
   useEffect(() => { if (question) setQuoted(null) }, [question])
   // What goes with the words: the path of each picture in the box, as a terminal takes a file dropped on it. A command of the agent's own
@@ -1767,6 +1798,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   }
   const forgetSent = (id: number): void => setSent((was) => was.filter((one) => one.id !== id))
   const say = (message: string): void => {
+    if (promptBlocksReply) return
     // What the person sends is the newest thing in the conversation, and it shows, wherever they were reading (a reply that
     // quotes a part of an older message is sent from there).
     stick.current = true
@@ -1791,8 +1823,8 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const [interrupting, setInterrupting] = useState(false)
   // Something to send: words or a picture. While the agent works and there is nothing to send, the round button is Stop.
   const sendable = !!text.trim() || pictures.length > 0
-  const stopsHere = task.mine && running && !sendable
-  const interruptible = running && !question && sendable
+  const stopsHere = task.mine && running && !sendable && !queueOpen
+  const interruptible = running && !promptBlocksReply && !question && sendable
   const interrupt = async (): Promise<void> => {
     const message = text.trim()
     if ((!message && !pictures.length) || interrupting || !interruptible) return
@@ -1821,13 +1853,13 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   const slashed = text.startsWith('/')
   // Terminal picked and its screen is closed: what waits is answered on a card until the screen is opened.
   const closedSession = task.mine && !!task.screen && view === 'session' && !task.terminal
-  const cardsView = !sessionShown && !closedSession
-  const answers = task.mine && cardsView
+  const cardsView = webShown
+  const answers = task.mine && cardsView && !promptBlocksReply
   // The views of a task stay in the page once they have been shown (see .task-views): the one that is not shown is out of sight, in the same place and at the
   // same size, so that what it holds (what is scrolled, opened or selected, what is typed) is there when the person comes back. A view is drawn the first
   // time it is shown, not before. The agent's screen is let go of when it is closed: another one that opens starts afresh.
   const mounted = useRef({ terminal: false, chat: false })
-  if (!task.terminal) mounted.current.terminal = false
+  if (!task.terminal && !task.folderTerminal) mounted.current.terminal = false
   else if (sessionShown) mounted.current.terminal = true
   if (webShown) mounted.current.chat = true
   // The part of one message the person has selected in the conversation, for a Quote button over it.
@@ -1861,7 +1893,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
   // turn at its next tool, as for words typed on their screens): they go in at once. Only something that waits on the screen holds them, since
   // they would answer it.
   const takesWhileWorking = (profileAgent(task.runner) === 'claude' || task.runner === 'hermes') && task.state === 'working' && !task.waitingFor && task.pending.length === 0
-  const holdsReply = !!task.screen && task.runner !== 'codex' && !takesWhileWorking && (task.state === 'working' || task.state === 'waiting' || !!task.waitingFor) && !task.pending.some((request) => request.kind === 'question')
+  const holdsReply = !!task.screen && profileAgent(task.runner) !== 'codex' && !takesWhileWorking && (task.state === 'working' || task.state === 'waiting' || !!task.waitingFor) && !task.pending.some((request) => request.kind === 'question')
   const replyHint = holdsReply ? `Reply: it goes in when ${agentOf(task)} finishes` : 'Reply, or hold ' + talkKey + ' and talk'
   // What waits to go in, and why it has not: it goes in by itself when the turn ends, unless the task stopped or it did not go in (`held`, above).
   // What the agent has in its own queue and has not taken in (it is the queue its screen shows: typed there or sent from here). Stop does not end it:
@@ -2062,6 +2094,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
         {/* Which model it works with and how hard it thinks, right after its name, as its own record says it (an agent that tells neither has none). */}
         {modelWords && <span className="hint status-model" title={modelTitle(model)}>{modelWords}</span>}
         <TaskBackgroundHints task={task} />
+        {!task.background && <LinkTask source={{kind:'session',id:task.key}} create={false}/>}
         {/* The files changed are always the last thing before the switch of views, whatever else the line says. */}
         {changed > 0 && <span className="hint files-hint">{`${changed} ${changed === 1 ? 'file' : 'files'} changed`}</span>}
         <TaskSessionControls task={task} blocked={!!pressed} onYolo={onYolo} terminal={view === 'session'}
@@ -2072,13 +2105,23 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
         </span>
       </div>
 
+      {!task.setup && !task.signedOut && !task.accountChanged && <UpgradeRecovery session={task.key} issue={upgrade}
+        plan={offerFor(task.runner,installed.map(row => row.upgrade))} active={running || task.state === 'waiting'}
+        review={answers && !secretAsked && !text && !quoted && !pictures.length && !tailEntries.length &&
+          lastRequest?.text && !lastRequest.attachments?.length && !lastRequest.queued && lastRequest.text.length <= 4000
+          ? () => { setText(lastRequest.text); replyText.current?.focus() } : undefined} />}
       {(task.accountChanged || (task.mine && task.signedOut)) && <SignedOut key={task.key} task={task} />}
 
       {handedBack && !task.terminal && <HandedBack command={handedBack.command} folder={handedBack.folder} held={handedBack.held} />}
 
       {!task.mine && (
         <div className="task-banner" role="note">
-          {takesOver(task) ? (
+          {resumeFirst && !task.pid && !task.job ? <>
+            <span>Continue {task.title} in {task.folder || 'its original folder'} to open Terminal.</span>
+            <button className="primary small" disabled={!!pressed} onClick={press('open', onOpen)}>
+              {pressed === 'open' ? 'Opening…' : 'Continue here'}
+            </button>
+          </> : takesOver(task) ? (
             confirmTakeOver ? (
               <>
                 <span>This ends the {agentOf(task)} running in its terminal and moves the same conversation into the background, with its screen here.</span>
@@ -2132,7 +2175,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
       {closedSession && (
         <div className="task-view">
           {/* Terminal is picked and its screen is closed: what waits is answered here, or on the screen once it is opened. */}
-          {task.pending.map((request) => (
+          {task.pending.filter(request => !request.appSignIn).map((request) => (
             <RequestCard key={request.id} request={request} onAllow={() => onAnswer(request.id, 'allow-once')} onAlways={() => onAnswer(request.id, 'allow-always')} onRefuse={() => onAnswer(request.id, 'refuse')} onReply={(answer) => onReply(request.id, answer)} />
           ))}
           <div className="task-banner screen-closed" role="note">
@@ -2150,7 +2193,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
       <div className={`task-view${webShown ? '' : ' away'}`} inert={!webShown} aria-hidden={!webShown}>
       {task.setup && <TaskSetupNotice key={task.setup} issue={task.setup} agent={agentOf(task)}
         request={shown.findLast(entry => entry.kind === 'you')?.text ?? log.findLast(entry => entry.kind === 'you')?.text}
-        onTerminal={task.terminal ? () => onView('session') : undefined} />}
+        onTerminal={twoViews ? () => onView('session') : undefined} />}
       {/* The conversation, and over its foot what is asked of the person: a card for what the agent asks, its checklist, what is queued and the
           reply box. They are in the conversation, as the agent's own screen has its prompt in it, and the conversation scrolls under them. */}
       <div className="thread-place" ref={thread} style={{ '--dock-h': dockShown ? `${dockHeight + DOCK_FOOT}px` : '0px' } as CSSProperties}>
@@ -2164,7 +2207,9 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
           onScroll={(event) => {
             const box = event.currentTarget
             const left = box.scrollHeight - box.scrollTop - box.clientHeight
-            stick.current = left < 60
+            // In a compact thread the first message can be less than a few
+            // lines above the end. Preserve an intentional scroll back to it.
+            stick.current = left < 24 && (box.scrollTop > 0 || left <= 1)
             restore.current = null
             threadScrolls.set(task.key, { top: box.scrollTop, stick: stick.current })
             setAway(left > 160)
@@ -2178,9 +2223,8 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
             {hasEarlier && earlierState === 'failed' && <p className="hint" role="status">Earlier messages are unavailable. Try again.</p>}
             {withSent.length === 0 && !readingConversation && task.mine && <p className="hint">{task.screen ? 'Nothing said yet. Pick Terminal to see its screen.' : 'Nothing yet.'}</p>}
             {withSent.length === 0 && !readingConversation && !task.mine && <p className="hint">Togle shows what happens in a task once it runs it.</p>}
-            {/* The whole conversation, in order: a turn that is over as what was asked, a line for the work and the answer; the turn going on in the open.
-                A message just sent is at its end at once, with its ticks. */}
-            <Thread entries={withSent} confirmedEntries={shown} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown} showEarlier={historyExpanded}
+            <Thread entries={withSent} agent={agentOf(task)} state={task.turnOver ? 'idle' : task.state} active={webShown}
+              onQuote={answers && !question ? quote : undefined}
               taskKey={task.key} known={known} stepsRun={running || task.commandsRunning} sending={sending} pending={task.pending} />
           </div>
         </div>
@@ -2216,17 +2260,20 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
         {dockShown && (
           <div className="task-dock" ref={dock}>
             {!!history?.questions?.length && <CodexQuestions taskKey={task.key} questions={history.questions} onSend={onSend} />}
-            {task.pending.map((request) => (
+            {task.pending.filter(request => !request.appSignIn).map((request) => (
               <RequestCard key={request.id} request={request} onAllow={() => onAnswer(request.id, 'allow-once')} onAlways={() => onAnswer(request.id, 'allow-always')} onRefuse={() => onAnswer(request.id, 'refuse')} onReply={(answer) => onReply(request.id, answer)} />
             ))}
 
-            {/* An agent that asks on its own screen (Hermes) has no card here: it says so, and the session is one press away. */}
-            {task.mine && task.screen && task.waitingFor && !task.pending.length && (
-              <div className="task-banner" role="note">
-                <span>It waits on its screen: {task.waitingFor}.</span>
-                <button className="primary small" onClick={() => onView('session')}>
-                  Open the terminal
-                </button>
+            {terminalDecision && (
+              <div className="task-banner signed-out terminal-decision" role="status">
+                <span>{task.screen ? terminalDecisionText(agentOf(task), task.waitingFor, task.yolo?.enabled)
+                  : `${agentOf(task)} needs your input on its own screen.`}</span>
+                <span className="row">
+                  {task.screen && <button className="primary small" onClick={() => onView('session')}>Open Terminal</button>}
+                  {queueAvailable && <button type="button" className="small" aria-expanded={queueOpen}
+                    onClick={() => showQueue(queueOpen ? undefined : task.key)}>{queueOpen ? 'Hide queue box' : 'Queue for later'}</button>}
+                  {running && <button type="button" className="small" disabled={!!pressed} onClick={press('stop', onStop)}>Stop</button>}
+                </span>
               </div>
             )}
             {task.mine && task.screen && !task.terminal && task.screenClosed && <p className="hint">{task.screenClosed}</p>}
@@ -2293,7 +2340,7 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
               </div>
             )}
 
-            {task.mine && (
+            {task.mine && !promptBlocksReply && (
               <div className="task-reply-place" ref={replyPlace}>
                 {listed && (
                   <div className={room.under ? 'slash-list under' : 'slash-list'} style={{ maxHeight: room.height }} id="slash-list" role="listbox" aria-label={listed.kind === 'models' ? `${agentOf(task)}'s models` : `${agentOf(task)}'s commands`}>
@@ -2349,6 +2396,8 @@ function TaskPanel({ detail, onBack, sessionMenu, onAnswer, onReply, onSend, onH
       </div>
       )}
       </div>
+      {appRequest?.appSignIn && <ConnectorSignIn key={appRequest.codexInputId} url={appRequest.appSignIn} yolo={task.yolo?.enabled}
+        disabled={!!pressed} choose={index => press('sign-in', async () => onReply(appRequest.id, signInChoices[index]))()} />}
     </div>
   )
 }
@@ -2362,14 +2411,13 @@ function TaskSessionControls({ task, blocked, onYolo, terminal, onView }: {
 }) {
   const mode = task.yolo
   const local = 'runner' in task
-  const known = local ? profileAgent(task.runner) === 'claude' || profileAgent(task.runner) === 'codex' : task.agent === 'Claude Code' || task.agent === 'Codex'
   const version = mode && ('version' in mode ? mode.version : mode.token)
   const reason = version ? undefined : mode || (!local && task.mine && task.remoteTerminal !== true)
     ? 'This device needs Terminal access to change YOLO.'
     : !task.mine || task.state === 'stopped' || task.state === 'failed' ? 'Continue this session in Togle to enable YOLO.'
       : 'This session handles permission requests in the agent’s own terminal.'
   return <div className="task-status-controls">
-    {(mode || known) && <YoloControl enabled={mode?.enabled === true} version={version} blocked={blocked} reason={reason} onChange={onYolo} />}
+    {!task.setup && !task.background && <YoloControl enabled={mode?.enabled === true} version={version} blocked={blocked} reason={reason} onChange={onYolo} />}
     {onView && <TaskViewSwitch terminal={terminal} onChange={onView} />}
   </div>
 }
@@ -2385,12 +2433,12 @@ function YoloControl({ enabled, version, blocked, reason, onChange }: { enabled:
   }
   return <>
     <button type="button" className={enabled ? 'small yolo-control danger' : 'small yolo-control'} aria-label="YOLO mode" aria-pressed={enabled}
-      title={reason} aria-description={reason} disabled={blocked || pending || !version}
+      title={reason ?? 'YOLO approves eligible actions. Sign-ins and questions still need you.'} aria-description={reason} disabled={blocked || pending || !version}
       onClick={() => enabled ? change(false) : setConfirming(version)}>{pending ? 'Updating YOLO…' : enabled ? 'YOLO on' : 'YOLO off'}</button>
     {version && confirming === version && !enabled && !blocked && <FormOver className="yolo-confirmation" label="Enable YOLO mode" onClose={() => setConfirming(undefined)} onSubmit={() => change(true)}>
       <h3>Enable YOLO for this session?</h3>
       <p>Togle will approve eligible commands, file access, and Claude Code connector calls in this session, including requests already waiting.</p>
-      <p>You’ll still choose how to answer the agent’s questions.</p>
+      <p>You’ll still handle sign-ins, questions and prompts that require a person.</p>
       <div className="row">
         <button type="button" className="small" onClick={() => setConfirming(undefined)}>Cancel</button>
         <button type="submit" className="small danger">Enable YOLO</button>
@@ -2415,9 +2463,9 @@ function TaskViewSwitch({ terminal, onChange }: { terminal: boolean; onChange: (
 function TerminalPanel({ task, ending, onEnd, active }: { task: TaskView; ending: boolean; onEnd: () => void; active: boolean }) {
   const running = task.state === 'working' || task.state === 'waiting'
   return (
-    <TerminalView taskKey={task.key} screenId={task.screenId} guard={task.screen && !task.setup ? task.runner : undefined} active={active}>
+    <TerminalView waiting={task.state === 'waiting' && !task.pending.length} taskKey={task.key} title={task.setup ? undefined : task.folderTerminal ? 'Shell' : agentOf(task)} folderTerminal={task.folderTerminal} shellEnded={task.shellEnded} paneKeys={task.paneKeys} screenId={task.screenId} guard={task.screen && !task.setup ? task.runner : undefined} active={active}>
       {/* The agent's own screen needs no words about itself: it is the screen the person knows. */}
-      {!task.screen && (
+      {!task.screen && !task.folderTerminal && (
         <div className="task-banner" role="note">
           <span>{running ? `${agentOf(task)} runs in this terminal. It asks here, and you answer here, as in any terminal.` : `${agentOf(task)} has ended. What it printed stays here.`}</span>
           {running && task.mine && (
@@ -2628,14 +2676,18 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
   const signIn = reachable && !task.setup && canSignIn(device, runner) && (savedCodex || task.mine || terminalHistory)
   const shared = sharesConversation(device, task)
   const canRead = reachable && shared
-  const canCompose = !signIn && !device.updateRequired && shared && here && device.canAct === true && task.canSend === true
+  const appRequest = reachable && task.state === 'waiting' && here && !signIn
+    ? task.pending.find(request => request.appSignIn) : undefined
+  const terminalDecision = reachable && here && !signIn && needsTerminalDecision(task, !!task.pending.length)
+  const decline = reachable && task.state === 'waiting' && task.pending.some(request => declineOnly(request.choices))
+  const canCompose = !appRequest && !decline && !terminalDecision && !signIn && !device.updateRequired && shared && here && device.canAct === true && task.canSend === true
   const queueBeforeSend = !reachable || queued?.some(reply => reply.state !== 'failed') === true
   const canSend = canRead && canCompose && queued !== null && !queueBeforeSend
   const canAttach = canCompose && device.attachments === true
   const canQueue = canCompose && queueBeforeSend && !attached.pictures.length && !!draft.trim()
   const hasReply = !!draft.trim() || (canAttach && attached.pictures.length > 0)
   const canUseTerminal = task.mine && task.remoteTerminal === true
-  const terminalGuard = task.setup ? undefined : task.agent === 'Claude Code' ? 'claude'
+  const terminalGuard = task.setup || task.panes?.mainShell ? undefined : task.agent === 'Claude Code' ? 'claude'
     : task.agent === 'Codex' || task.agent === 'Hermes' ? task.agent.toLowerCase() : undefined
   const [view, setView] = useKeptState<'chat' | 'terminal'>(`remote-view:${device.device}:${task.key}`, 'chat')
   useEffect(() => {
@@ -2645,6 +2697,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
     if (focus.destination.view === 'session' && reachable && canUseTerminal) setView('terminal')
   }, [focus, key, reachable, canUseTerminal, setView])
   const showTerminal = canUseTerminal && view === 'terminal'
+  const terminalHelp = !showTerminal && view === 'terminal' && !signIn && !terminalHistory && !task.setup && !task.background
   const openedTerminal = useRef(false)
   openedTerminal.current = canUseTerminal && (openedTerminal.current || showTerminal)
   const handoff = signIn || (savedCodex && (signedOut || task.accountChanged)) ? undefined : desktopHandoff(device, task)
@@ -2662,6 +2715,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
     !showTerminal, confirmation?.id, device.chatFollow === true)
   const latest = task.line?.trim()
   const failure = task.state === 'failed' ? latest : undefined
+  const upgrade = upgradeProblem(runner,failure)
   const codexFailure = reachable && here && !task.setup && serverCodex && task.state === 'failed' &&
     (task.signedOut || (!device.start?.codexDeviceLogin && failure === 'Codex is signed out.'))
   const differentLogin = task.accountChanged && !!profile?.login?.tag
@@ -2699,6 +2753,7 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
       forget: message.state === 'failed' ? () => setSent(was => was.filter(item => item.id !== message.id)) : undefined })
     return { id: -message.id, at: message.at, kind: 'you', text: message.text, attachments: message.attachments }
   })] : entries
+  const recover = entries.findLast(entry => entry.kind === 'you')
   const previous = reviewLogin === 'review' && task.state === 'idle' && canSend && profile?.login?.tag && !task.accountChanged &&
     !draft && !quoted && !attached.pictures.length && withSent.findLast(entry => entry.kind === 'you')
   useEffect(() => {
@@ -2848,14 +2903,28 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
         <span className="task-agent-name"><AgentMark name={task.agent} /></span>
         {report?.model && <span className="hint status-model">{report.model}</span>}
         {reachable && <TaskBackgroundHints task={task} />}
+        {!task.background && <LinkTask source={{kind:'session',id:remoteKey(device.device,task.key)}} create={false}/>}
         {task.updatedAt > 0 && <span className="hint task-updated" title={new Date(task.updatedAt).toLocaleString()}>Updated {ago(task.updatedAt, now)}</span>}
         {!reachable && <span className="hint remote-connection" role="status">{device.updateRequired ? deviceUpdateInstructions(device.role) : connected && offline ? 'Offline · showing last update' : 'Reconnecting'}</span>}
         <TaskSessionControls task={task} blocked={!canAct || !!busy} terminal={showTerminal}
           onYolo={(enabled, token) => perform({ what: 'set-yolo', task: task.key, enabled, token })}
-          onView={canUseTerminal ? terminal => setView(terminal ? 'terminal' : 'chat') : undefined} />
+          onView={canUseTerminal || (!task.background && !task.setup) ? terminal => setView(terminal ? 'terminal' : 'chat') : undefined} />
         {report && <SharedUsage usage={report.usage} runner={report.runner ?? task.agent} now={now} />}
       </div>
 
+      {!signIn && !showTerminal && !task.setup && !task.accountChanged && <UpgradeRecovery session={key} issue={upgrade}
+        host={{device:device.device,name:device.name,token:device.start?.token}} blocked={!reachable || !!busy}
+        plan={offerFor(runner,device.start?.setup?.upgrades)} active={running || task.state === 'waiting'}
+        review={canSend && !draft && !quoted && !attached.pictures.length && !visibleSent.length &&
+          recover?.text && !recover.attachments?.length && !recover.queued && recover.text.length <= 4000
+          ? () => { setDraft(recover.text); replyText.current?.focus() } : undefined} />}
+      {terminalHelp && <div className="task-banner" role="note">
+        <span>{!reachable ? `Reconnect to ${device.name} to open Terminal.`
+          : !task.mine ? `Continue this session on ${device.name} to open Terminal.`
+          : device.role === 'server' ? `Check that ${device.name} shares this folder and allows Terminal on this desktop.`
+          : `On ${device.name}, open Settings → Devices and allow remote Terminal for this project folder.`}</span>
+        <button className="small" type="button" onClick={() => setView('chat')}>Dismiss</button>
+      </div>}
       {signIn && <div className={showTerminal ? 'task-login-screen' : undefined}>
         <AgentSignIn device={device} runner={runner} />
       </div>}
@@ -2881,14 +2950,14 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
       </div>}
       <div className={`task-views${showTerminal && signIn ? ' login-only' : ''}`}>
       {openedTerminal.current && !signIn && <div className={`task-view${showTerminal ? '' : ' away'}`} inert={!showTerminal} aria-hidden={!showTerminal}>
-        <TerminalView taskKey={task.key} remoteDevice={device.device} remoteOnline={reachable} canUpload={device.fileActions === true}
+        <TerminalView waiting={task.state === 'waiting' && !task.pending.length} taskKey={task.key} title={task.setup ? undefined : task.panes?.mainShell ? 'Shell' : task.agent} remote={device} remoteDevice={device.device} remoteOnline={reachable} canUpload={device.fileActions === true}
           guard={terminalGuard} active={showTerminal} managedCodexLogin={profileAgent(runner) === 'codex' && device.start?.codexBrowserLogin} />
       </div>}
       <div className={`task-view${showTerminal ? ' away' : ''}`} inert={showTerminal} aria-hidden={showTerminal}>
       {task.setup ? <TaskSetupNotice key={task.setup} issue={task.setup} agent={task.agent} device={device.name}
         request={withSent.findLast(entry => entry.kind === 'you')?.text}
         onTerminal={canUseTerminal && reachable ? () => setView('terminal') : undefined} />
-        : failure && !(signIn && (codexFailure || task.signedOut)) && !manual && !differentLogin && <p className="error" role="alert">{failure}</p>}
+        : failure && !upgrade && !(signIn && (codexFailure || task.signedOut)) && !manual && !differentLogin && <p className="error" role="alert">{failure}</p>}
       {reachable && device.canAct === false && <div className="task-banner" role="note"><span>Remote actions are off on {device.name}.</span></div>}
       {confirmWorking && <div className="task-banner" role="group" aria-label="Confirm takeover">
         <span>Taking control stops the current turn on {device.name} and reopens the saved conversation in Togle.</span>
@@ -2933,27 +3002,25 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
         ? <>{task.agent} is using a different account on {device.name}. Sign back in to the original account to continue this conversation.</>
         : <>Check the original sign-in for {task.agent} on {device.name}.</>}</span></div>}
       {!terminalHistory && !task.mine && !task.terminal && !signIn && <div className="task-banner" role="note"><span>Togle doesn’t run this task on {device.name}, so it is answered there.</span></div>}
-      {reachable && task.mine && task.state === 'waiting' && task.waitingFor && !task.pending.length && (
-        <div className="task-banner" role="status">
-          <span>{task.agent} needs a decision in Terminal on {device.name}.</span>
-          {canUseTerminal && <button type="button" className="primary small" onClick={() => setView('terminal')}>Open Terminal</button>}
-        </div>
-      )}
       {error && <p className="error" role="alert">{error}</p>}
 
-      <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} confirmedEntries={entries} agent={task.agent}
+      <SharedConversation device={device.device} task={task.key} taskKey={key} entries={withSent} agent={task.agent}
         state={task.turnOver ? 'idle' : task.state} active={reachable && !showTerminal} sending={sending} online={canRead}
         hasEarlier={!!report?.history?.earlier} onEarlier={loadEarlier}
         status={clockProblem || report === null ? <p className="hint" role="status">{clockProblem ?? 'Conversation unavailable.'} <button type="button" className="link" onClick={retry}>Try again</button></p>
           : canRead && report === undefined ? <WaitLine waiting words="Reading the conversation…" label="Reading the conversation" />
           : report && !withSent.length && !signIn && !terminalHistory && !task.accountChanged ? <p className="hint">Nothing yet.</p> : undefined}
         onQuote={canCompose && !showTerminal ? text => { setQuoted(cleanQuote(text).slice(0, 500)); replyText.current?.focus() } : undefined}
-        dock={answered || (reachable && task.pending.length) || canCompose || queued?.length ? <>
+        dock={terminalDecision || answered || (reachable && task.pending.length) || canCompose || queued?.length ? <>
+      {terminalDecision && <div className="task-banner signed-out terminal-decision" role="status">
+        <span>{terminalDecisionText(task.agent, task.waitingFor, task.yolo?.enabled)}{!canUseTerminal && ` Continue on ${device.name} or enable Terminal access there.`}</span>
+        {canUseTerminal && <button type="button" className="primary small" onClick={() => setView('terminal')}>Open Terminal</button>}
+      </div>}
       {answered && (!task.pending.length || task.pending.some(item => item.id === answered.request && item.approval === answered.approval)) &&
         <p className="hint remote-answer" role="status">
           {answered.choice ? approvalConfirmation(answered.choice, device.name) : `Answer sent to ${device.name}.`}
         </p>}
-      {reachable && task.pending.map(request => {
+      {reachable && task.pending.filter(request => !request.appSignIn).map(request => {
         const approval = task.state === 'waiting' && canReviewApproval(request) ? request.approval : undefined
         if (approval && answered?.request === request.id && answered.approval === approval) return null
         const connector = request.kind === 'command' ? request.connector : undefined
@@ -3060,6 +3127,9 @@ function RemotePanel({ focus, device, task, now, connected, onBack, sessionMenu,
       </> : undefined} />
       </div>
       </div>
+      {appRequest?.appSignIn && <ConnectorSignIn key={appRequest.id} url={appRequest.appSignIn} yolo={task.yolo?.enabled}
+        disabled={!canAct || !!busy || answered?.request === appRequest.id}
+        choose={choice => void perform({ what: 'reply-choice', task: task.key, request: appRequest.id, choice })} />}
     </div>
   )
 }

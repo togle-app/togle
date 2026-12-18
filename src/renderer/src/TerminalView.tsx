@@ -11,6 +11,7 @@ import { showClipboardContent } from '@shared/pasted-pictures'
 import { externalUrl } from '@shared/links'
 import { codexLoopbackLogin } from '@shared/codex-login'
 import { Icon } from './Icon'
+import { TerminalLayout, prunePaneLayouts } from './TerminalLayout'
 import { WaitLine } from './kept'
 import { AttachButton, diskPath, fileDrop, pathWords, readSelectedAttachments, type Attached } from './ReplyPictures'
 
@@ -77,8 +78,10 @@ const screenKey = (device: string, task: string) => JSON.stringify([device, task
 let sharedScreens = new Set<string>()
 
 export function pruneRemoteScreens(devices: DeviceTasks[]): void {
+  prunePaneLayouts(devices)
   sharedScreens = new Set(devices.flatMap(device => device.tasks
-    .filter(task => task.remoteTerminal).map(task => screenKey(device.device, task.key))))
+    .filter(task => task.remoteTerminal).flatMap(task =>
+      [task.key, ...task.panes?.keys ?? []].map(key => screenKey(device.device, key)))))
   for (const key of savedScreens.keys()) if (!sharedScreens.has(key)) savedScreens.delete(key)
 }
 
@@ -90,9 +93,33 @@ export function pruneRemoteScreens(devices: DeviceTasks[]): void {
  * `guard` names the agent whose own screen this is (Claude Code, Codex, Hermes): /resume and /exit are not run on it. When Enter is
  * pressed with one of them on the line (see screen-guard.ts), Enter is not sent, the line is emptied, and a note says what to do.
  */
-export function TerminalView({ taskKey, screenId, guard, active = true, remoteDevice, remoteOnline = true, managedCodexLogin = false, folderReview = false, hermesSetup = false, canUpload = false, children }: {
-  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean; managedCodexLogin?: boolean; folderReview?: boolean; hermesSetup?: boolean; canUpload?: boolean; children?: ReactNode
-}) {
+interface TerminalProps {
+  taskKey: string; screenId?: string; guard?: string; active?: boolean; remoteDevice?: string; remoteOnline?: boolean
+  folderTerminal?: boolean; shellEnded?: boolean; managedCodexLogin?: boolean; folderReview?: boolean; hermesSetup?: boolean; canUpload?: boolean; children?: ReactNode
+}
+
+export function TerminalView({ title, remote, paneKeys, waiting, ...props }: TerminalProps & { title?: string; remote?: DeviceTasks; paneKeys?: string[]; waiting?: boolean }) {
+  if (!title || props.folderReview || props.hermesSetup) return <TerminalSurface {...props}/>
+  return <div className="task-terminal">
+    {props.children}
+    <TerminalLayout key={screenKey(props.remoteDevice ?? '', props.taskKey)} title={title}
+      taskKey={props.taskKey} active={props.active !== false} remote={remote} paneKeys={paneKeys} waiting={waiting}>
+      {(pane, focused, visible) => {
+        if (pane.primary) return <TerminalSurface {...props} children={undefined} active={visible} focused={focused}/>
+        if (!remote) return <TerminalSurface taskKey={pane.key} active={visible} focused={focused} shell/>
+        const task = remote.tasks.find(t => t.key === props.taskKey && t.remoteTerminal && t.panes?.keys.includes(pane.key))
+        if (!task) return null
+        return <TerminalSurface taskKey={pane.key} owner={props.taskKey} shell pane={pane.slot}
+          active={visible} focused={focused} remoteDevice={remote.device} remoteOnline={props.remoteOnline}
+          canUpload={props.canUpload}/>
+      }}
+    </TerminalLayout>
+  </div>
+}
+
+function TerminalSurface({ taskKey, screenId, guard, active = true, focused = active, remoteDevice, remoteOnline = true,
+  managedCodexLogin = false, folderReview = false, hermesSetup = false, canUpload = false, children, pane, shell, folderTerminal, shellEnded, owner
+}: TerminalProps & { focused?: boolean; pane?: number; shell?: boolean; owner?: string }) {
   const host = useRef<HTMLDivElement>(null)
   // Keep the drawn screen in the page while Chat is shown. A remote terminal only holds the keyboard and streams output in Terminal view.
   const screen = useRef<Terminal | null>(null)
@@ -103,8 +130,8 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
   const commandGuard = useRef(guard)
   commandGuard.current = guard
   useEffect(() => {
-    if (active) screen.current?.focus()
-  }, [active])
+    if (active && focused) screen.current?.focus()
+  }, [active, focused])
   const [note, setNote] = useState<{ title: string; body: string; openAnyway?: () => void } | null>(null)
   // Until what the screen printed so far has come: a quiet sign that it is on its way, instead of a black screen.
   const [drawn, setDrawn] = useState(false)
@@ -456,7 +483,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         const cursor = stream && end >= 0 ? { stream, from: end } : undefined
         const request: RemoteTerminalRequest = hermesSetup ? { op: 'open', setup: 'hermes', token: taskKey, outputReceipts: true }
           : folderReview ? { op: 'open', review: taskKey, outputReceipts: true }
-          : { op: 'open', task: taskKey, outputReceipts: true, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}),
+          : { op: 'open', task: owner ?? taskKey, ...(owner ? { shell: taskKey } : {}), ...(pane ? { pane } : {}), outputReceipts: true, ...(cursor ? { cursor } : {}), ...(resume ? { resume } : {}),
             ...(dimensions ? { size: dimensions } : {}) }
         canResume = !resume
         resume = undefined
@@ -473,7 +500,11 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         scheduleRead()
       })
     }
-    if (!remoteDevice) void api.terminalRead(taskKey).then(
+    async function readScreen() {
+      if (folderTerminal && !shellEnded) await api.openSessionShell(taskKey)
+      return api.terminalRead(taskKey)
+    }
+    if (!remoteDevice) void readScreen().then(
       (printed) => {
         if (!alive) return
         replaying = again
@@ -487,8 +518,10 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
         for (const chunk of early.splice(0)) write(chunk.at, chunk.data)
         setDrawn(true)
       },
-      () => {
-        if (alive) setDrawn(true)
+      error => {
+        if (!alive) return
+        setDrawn(true)
+        setRemoteError(errorText(error))
       }
     )
     term.attachCustomKeyEventHandler(event => {
@@ -517,7 +550,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       setNote(notice)
       const attachedTo = lease
       try {
-        const paths = await api.reachTerminalFiles(remoteDevice, taskKey, await readSelectedAttachments(files))
+        const paths = await api.reachTerminalFiles(remoteDevice, owner ?? taskKey, await readSelectedAttachments(files))
         if (!alive || !inView.current) return
         if (failed || lease !== attachedTo || !reachable.current || term.options.disableStdin) throw new Error('The terminal disconnected before the paths could be pasted.')
         term.paste([words.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim(), ...paths.map(pathWords)].filter(Boolean).join(' ') + ' ')
@@ -598,7 +631,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       sendKeys(data)
     })
     const size = (): void => {
-      if (remoteDevice && !inView.current) return
+      if ((remoteDevice && !inView.current) || !element.clientWidth || !element.clientHeight) return
       try {
         fit.fit()
       } catch {
@@ -633,7 +666,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       }
       updateRemote.current()
     } else size()
-    if (inView.current) term.focus()
+    if (inView.current && focused) term.focus()
     return () => {
       alive = false
       updateRemote.current = undefined
@@ -653,7 +686,7 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
       else scrolledUp.delete(shown)
       term.dispose()
     }
-  }, [taskKey, screenId, remoteDevice, folderReview, hermesSetup])
+  }, [taskKey, screenId, remoteDevice, folderReview, hermesSetup, pane, folderTerminal, owner, remoteDevice ? 0 : reconnect])
   const attachFiles = (files: File[]): void => {
     if (remoteDevice) {
       void upload.current?.(files.map(file => ({ path: '', name: file.name, file })))
@@ -676,11 +709,16 @@ export function TerminalView({ taskKey, screenId, guard, active = true, remoteDe
     <div className="task-terminal">
       {children}
       <WaitLine waiting={!drawn} label="Opening the screen" words="Opening the screen…" />
-      <div className="terminal-view" ref={host} role="group" aria-label="The agent's terminal" {...(!remoteDevice || canUpload ? fileDrop(attachFiles) : {})} />
+      <div className="terminal-view" ref={host} role="group" aria-label={shell || folderTerminal ? 'Project shell' : "The agent's terminal"} {...(!remoteDevice || canUpload ? fileDrop(attachFiles) : {})} />
       {(!remoteDevice || canUpload) && <AttachButton onFiles={attachFiles} disabled={!!remoteDevice && !remoteOnline} />}
-      {(showReconnect || note) && (
+      {(showReconnect || note || shellEnded) && (
         <div className="terminal-notices">
-          {showReconnect && <div className="task-banner terminal-reconnect" role="status">
+          {shellEnded ? <div className="task-banner terminal-reconnect" role="status">
+            <span>{remoteError || 'Shell ended.'}</span>
+            <button type="button" className="small" onClick={() => {
+              void api.openSessionShell(taskKey).catch(error => setRemoteError(errorText(error)))
+            }}>Restart shell</button>
+          </div> : showReconnect && <div className="task-banner terminal-reconnect" role="status">
             <span>{remoteError}</span>
             <button type="button" className="small" onClick={() => setReconnect(value => value + 1)}>Reconnect</button>
           </div>}

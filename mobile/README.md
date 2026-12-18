@@ -4,7 +4,7 @@ Togle’s React Native app for following paired devices. Sign in with your Togle
 
 **Paste invitation** accepts the text from **Copy invitation** on the computer and works without camera access. The Android scanner uses Google Play services. On iOS the scanner uses VisionKit on supported devices and asks for camera access when you scan.
 
-Personal to-dos are saved on the phone for the signed-in account. The Agents and To-do tabs keep their place when you switch between them. On an online host, a shared session shows its recent conversation, work summaries, model and measured usage. In landscape, use **Details** to fold or unfold the model, status and usage.
+Personal tasks stay on the phone for the signed-in account. Use **Tasks**, **Agents**, **Inbox** and **Meetings** to follow work on paired computers. Open **Session details** for a session’s model, status and measured usage. A meeting’s private transcript and live replies stay on the capturing desktop. The phone can show shared preparation and an explicitly shared recap.
 
 Provider totals and account limits from paired desktop hosts appear in Agents. On a Linux host, run `togle-beta usage-access` to find the phone's ID, then `togle-beta usage-access allow <device ID>`.
 
@@ -31,7 +31,7 @@ Pass `-PtogleDevelopmentSuffix=.qrdev` to build **Togle QR Development** alongsi
 
 Pass `-PtogleDevelopmentSuffix=.terminal` to build **Togle Terminal**, which installs alongside the others. **Terminal** at the top of any development build opens recorded terminals and needs no account. [modules/terminal](modules/terminal/README.md) describes the view. The first Android build fetches its engine, 7 MB.
 
-In a session from a computer that lets this phone control it, **Terminal** in the top bar shows the agent's own screen, live. The phone only looks at it. [Device connection](../docs/reach.md) says who may, and what such a phone sees.
+Open **Terminal** to see one pane at a time. A phone with Chat and task control can watch a shared screen. To type, add a project shell or change YOLO, use **Allow Terminal and YOLO** for that phone and host on the managing computer. [Device permissions](../docs/reach.md) explains how to grant and revoke access. Full terminal output may include secrets. In Chat, sign-ins and questions still need your answer when YOLO is on.
 
 For a loopback smoke test, configure with `npm run configure -- --development` using `127.0.0.1` addresses. Set `TOGLE_MOBILE_RELAY` to the development relay's WebSocket URL ending in `/v1` and forward the authentication and relay ports with `adb reverse`. Run an installed Togle beta on the computer, choose the isolated task folder in Settings → Devices, and turn on remote actions there. A run from source shares no folder, so it cannot show conversations, the chat composer or task controls on the phone.
 

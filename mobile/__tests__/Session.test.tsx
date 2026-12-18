@@ -3,6 +3,7 @@ import {
   Dimensions,
   Image,
   Keyboard,
+  Linking,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,7 +13,7 @@ import Renderer from 'react-test-renderer';
 import type { ChatFollowEvent } from '../../src/shared/phone-report';
 import { REQUEST_TIME_ERROR } from '../../src/shared/reach-time';
 import type { Answer } from '../src/ChatThread';
-import type { ChatDraft } from '../src/ChatDock';
+import { ChatDock, type ChatDraft } from '../src/ChatDock';
 import type { Device, Request, Task } from '../src/device-client';
 import { Spin } from '../src/motion';
 import type { PhoneQuery, PhoneSessionReport } from '../src/phone-report';
@@ -193,7 +194,7 @@ test('Android Chat loads earlier pages on demand while live messages keep arrivi
   }
 });
 
-test('shows Fast inline with the agent and keeps a phone answer in conversation order', async () => {
+test('keeps the model in details and leaves a phone answer in conversation order', async () => {
   const task: Task = {
     key: 's',
     title: 'Review the layout',
@@ -278,12 +279,14 @@ test('shows Fast inline with the agent and keeps a phone answer in conversation 
     'chat-agent',
     'chat-question',
   ]);
-  const identity = tree.root
-    .findAllByType(View)
-    .find(node => node.props.testID === 'session-identity');
-  expect(
-    identity?.findAllByType(Text).map(node => node.props.children),
-  ).toEqual(expect.arrayContaining(['Codex', 'Fast']));
+  const words = () => tree.root.findAllByType(Text).map(node => node.props.children);
+  expect(words()).toContain('Terminal');
+  expect(words()).not.toContain('Fast');
+  await Renderer.act(async () => tree.root.findAll(node =>
+    node.props.accessibilityLabel === 'Session details' && typeof node.props.onPress === 'function')[0].props.onPress());
+  expect(words().flat()).toEqual(expect.arrayContaining(['Codex', 'Fast']));
+  await Renderer.act(async () => tree.root.findAll(node =>
+    node.props.title === 'Done' && typeof node.props.onPress === 'function')[0].props.onPress());
   expect(loadReport).toHaveBeenLastCalledWith('desktop', {
     kind: 'session',
     task: 's',
@@ -444,6 +447,52 @@ describe('a session this phone cannot answer or write to', () => {
     expect(chat).toHaveBeenCalledTimes(1);
     expect(chat).toHaveBeenCalledWith({ what: 'stop' });
     await Renderer.act(() => tree.unmount());
+  });
+
+  test('a waiting session without a reason can be answered in Terminal with YOLO on', async () => {
+    const terminal = jest.fn();
+    const changeDraft = jest.fn();
+    const {tree, words} = await open({
+      task:{...task, remoteTerminal:true, canSend:true, canStop:true, yolo:{enabled:true}},
+      onChat:jest.fn(), onTerminal:terminal, changeDraft,
+    });
+    expect(words()).toContain('YOLO on');
+    expect(words()).toContain('Hermes needs your input in Terminal. YOLO can’t answer this prompt.');
+    expect(tree.root.findAllByType(ChatDock)).toHaveLength(0);
+    const button = tree.root.findAllByType(Button).find(node=>node.props.testID === 'answer-in-terminal');
+    await Renderer.act(async () => { button!.props.onPress(); });
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(changeDraft).not.toHaveBeenCalled();
+    await Renderer.act(() => tree.unmount());
+  });
+
+  test('opening an app on the phone never answers on the paired computer until confirmed',async () => {
+    const browser = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const onReply = jest.fn();
+    const request:Request = {id:'approval-1',kind:'question',appSignIn:'https://chatgpt.com/apps/notion/asdk_app_'+'a'.repeat(32),
+      question:'Sign in to Notion on ChatGPT to use it in Codex.',choices:['I’ve signed in','Skip']};
+    const { tree, words } = await open({task:{...task,agent:'Codex',pending:[request],canSend:true,yolo:{enabled:true}},
+      request,onChat:jest.fn(),changeDraft:jest.fn(),onReply});
+    try {
+      const button = (id:string) => tree.root.findAllByType(Button).find(node=>node.props.testID === id);
+      expect(tree.root.findAllByType(ChatDock)).toHaveLength(0);
+      expect(browser).not.toHaveBeenCalled();
+      expect(words()).toContain('Codex needs Notion. YOLO can’t sign you in. Use this session’s account on chatgpt.com.');
+      expect(button('app-sign-in-continue')).toBeUndefined();
+      browser.mockRejectedValueOnce(new Error('No browser available'));
+      await Renderer.act(async () => {button('open-app-sign-in')!.props.onPress();});
+      expect(words().flat(Infinity)).toContain(request.appSignIn);
+      expect(onReply).not.toHaveBeenCalled();
+      await Renderer.act(async () => {button('open-app-sign-in')!.props.onPress();});
+      expect(words().flat(Infinity)).not.toContain(request.appSignIn);
+      expect(browser).toHaveBeenCalledWith(request.appSignIn);
+      expect(onReply).not.toHaveBeenCalled();
+      await Renderer.act(async () => {button('app-sign-in-continue')!.props.onPress();});
+      expect(onReply.mock.calls[0][0]).toBe(0);
+    } finally {
+      browser.mockRestore();
+      await Renderer.act(() => tree.unmount());
+    }
   });
 
   test('keeps Stop beside the message box while the agent works', async () => {
@@ -628,13 +677,14 @@ describe('reading a conversation', () => {
     tree.root.findAll(node => node.props.accessibilityLabel === label);
   const EMPTY = 'This agent hasn’t shared messages from this session.';
 
-  test('groups consecutive reply text and keeps progress at the conversation end only during a live turn', async () => {
+  test('groups reply actions and shows one collapsed activity per turn without a duplicate working indicator', async () => {
     const load = jest.fn().mockResolvedValue({ ...report, activity: [
       { kind: 'you', id: 1, text: 'Review my draft', at: Date.now() - 65000 },
       { kind: 'agent', id: 2, text: 'Two issues.' },
       { kind: 'agent', id: 3, text: 'Next step' },
       { kind: 'work', id: 4, text: '2 steps: read 2 files' },
       { kind: 'agent', id: 5, text: 'Done.' },
+      { kind: 'work', id: 6, text: '1 step: ran 1 command' },
     ] });
     let tree!: Renderer.ReactTestRenderer;
     const count = (id: string) => tree.root.findAllByType(View).filter(node => node.props.testID === id).length;
@@ -642,9 +692,16 @@ describe('reading a conversation', () => {
     try {
       await Renderer.act(async () => { tree = Renderer.create(element(load, { task: working })); });
       expect(count('chat-agent')).toBe(3);
-      expect(count('reply-author')).toBe(2);
-      expect(count('turn-progress')).toBe(1);
-      expect(wordsOf(tree)).toContain('Working…');
+      expect(count('reply-author')).toBe(0);
+      expect(labelled(tree, 'Message options').filter(n => typeof n.props.onPress === 'function')).toHaveLength(2);
+      expect(labelled(tree, 'Copy the answer')).toHaveLength(0);
+      expect(count('turn-progress')).toBe(0);
+      expect(count('chat-work')).toBe(1);
+      expect(JSON.stringify(tree.toJSON())).not.toContain('ran 1 command');
+      const toggle = labelled(tree, 'Activity').find(n => typeof n.props.onPress === 'function');
+      await Renderer.act(async () => toggle!.props.onPress());
+      expect(JSON.stringify(tree.toJSON())).toContain('read 2 files');
+      expect(JSON.stringify(tree.toJSON())).toContain('ran 1 command');
       expect(wordsOf(tree).flat(Infinity)).toContain('Next step');
       await Renderer.act(() => tree.update(element(load, { task: { ...working, waitingOn: { monitors: 1, shells: 0 } } })));
       expect(count('turn-progress')).toBe(0);
@@ -652,6 +709,30 @@ describe('reading a conversation', () => {
       expect(count('turn-progress')).toBe(0);
       await Renderer.act(() => tree.update(element(load, { task: working, host: { ...host, online: false } })));
       expect(count('turn-progress')).toBe(0);
+    } finally {
+      await Renderer.act(() => tree.unmount());
+    }
+  });
+
+  test('a decline-only request leaves an unfinished draft intact', async () => {
+    const load = jest.fn().mockResolvedValue(report);
+    const changeDraft = jest.fn();
+    const request: Request = {id:'only-no',kind:'question',question:'This profile can’t display the form.',choices:['Decline request']};
+    const page = (waiting: boolean) => {
+      const current: Task = {...task,agent:'Codex',canSend:true,state:waiting?'waiting':'working',pending:waiting?[request]:[]};
+      return element(load, {task:current,host:{...host,tasks:[current]},request:waiting?request:undefined,
+        draft:{text:'Keep my next question'},changeDraft,onChat:jest.fn()});
+    };
+    let tree!: Renderer.ReactTestRenderer;
+    try {
+      await Renderer.act(async () => { tree = Renderer.create(page(false)); });
+      expect(tree.root.findByType(ChatDock).props.draft.text).toBe('Keep my next question');
+      await Renderer.act(async () => tree.update(page(true)));
+      expect(tree.root.findAllByType(ChatDock)).toHaveLength(0);
+      expect(tree.root.findByProps({testID:'answer-choice-0'})).toBeDefined();
+      await Renderer.act(async () => tree.update(page(false)));
+      expect(tree.root.findByType(ChatDock).props.draft.text).toBe('Keep my next question');
+      expect(changeDraft).not.toHaveBeenCalled();
     } finally {
       await Renderer.act(() => tree.unmount());
     }
@@ -701,8 +782,8 @@ describe('reading a conversation', () => {
       const scrollToEnd = jest.spyOn(thread.instance, 'scrollToEnd');
       expect(toggle().props.accessibilityState.expanded).toBe(false);
       const collapsed = header();
-      expect(collapsed).toMatchObject({ elevation: 4, shadowOffset: { width: 0, height: 3 } });
-      expect(collapsed.borderBottomWidth).toBeUndefined();
+      expect(collapsed.borderBottomWidth).toBe(1);
+      expect(wordsOf(tree).filter(word => word === task.title)).toHaveLength(1);
       expect(wordsOf(tree)).toContain(task.title);
       expect(wordsOf(tree)).not.toContain('Sonnet · high');
       await Renderer.act(async () => {
@@ -714,20 +795,17 @@ describe('reading a conversation', () => {
       });
       expect(toggle().props.accessibilityState.expanded).toBe(true);
       expect(header()).toEqual(collapsed);
-      const borders = navigation().findAllByType(View)
-        .filter(node => StyleSheet.flatten(node.props.style)?.borderBottomWidth === 1);
-      expect(borders).toHaveLength(0);
       expect(wordsOf(tree)).toContain('Sonnet · high');
       expect(wordsOf(tree)).toContain('123 tokens');
-      expect(wordsOf(tree).flat(Infinity).filter(word => word === host.name)).toHaveLength(1);
+      expect(wordsOf(tree).flat(Infinity)).toContain(host.name);
       expect(wordsOf(tree).flat(Infinity).join(' ')).toContain(task.folder);
       expect(wordsOf(tree).flat(Infinity)).toContain('Weekly');
       expect(tree.root.findAllByType(ScrollView)).toContain(thread);
       expect(scrollToEnd).not.toHaveBeenCalled();
-      await Renderer.act(async () => toggle().props.onPress());
+      await Renderer.act(async () => tree.root.findAll(node =>
+        node.props.title === 'Done' && typeof node.props.onPress === 'function')[0].props.onPress());
       expect(toggle().props.accessibilityState.expanded).toBe(false);
       expect(header()).toEqual(collapsed);
-      expect(wordsOf(tree)).not.toContain('Sonnet · high');
       expect(load).toHaveBeenCalledTimes(1);
     } finally {
       await Renderer.act(() => tree?.unmount());
@@ -966,6 +1044,8 @@ describe('reading a conversation', () => {
     await Renderer.act(async () => {
       tree = Renderer.create(element(load, { task: dated, host: { ...host, tasks: [dated] } }));
     });
+    expect(wordsOf(tree)).not.toContain(display);
+    await Renderer.act(async () => labelled(tree,'Session details').find(node => node.props.onPress)!.props.onPress());
     expect(wordsOf(tree)).toContain(display);
     const offline = { ...host, online: false, tasks: [] };
     await Renderer.act(async () => tree.update(element(load, { task: undefined, host: offline })));
@@ -1269,8 +1349,9 @@ describe('reading a conversation', () => {
         shown({ endCoordinates: { screenY: 500 } }),
       );
       expect(root().paddingBottom).toBe(284);
-      // While the keys are up the heading scrolls with the conversation, and it is back in its place after.
-      expect(headingScrolls()).toBe(true);
+      // The compact header keeps the mode switch reachable above the keys.
+      expect(headingScrolls()).toBe(false);
+      expect(labelled(tree!, 'Terminal').length).toBeGreaterThan(0);
       expect(
         thread().findAllByProps({ accessibilityLabel: 'Back to Agents' }),
       ).toHaveLength(0);
@@ -1278,25 +1359,8 @@ describe('reading a conversation', () => {
       await Renderer.act(async () => hidden());
       expect(root().paddingBottom).toBe(0);
       expect(headingScrolls()).toBe(false);
-      // Several reported providers can make the summary taller than the available chat space.
-      const header = tree!.root
-        .findAllByType(View)
-        .find(
-          node =>
-            typeof node.props.onLayout === 'function' &&
-            node
-              .findAllByType(Text)
-              .some(child => child.props.children === task.title) &&
-            !node.findAllByType(ScrollView).length,
-        );
-      expect(header).toBeDefined();
-      await Renderer.act(async () =>
-        header!.props.onLayout({ nativeEvent: { layout: { height: 320 } } }),
-      );
-      expect(headingScrolls()).toBe(true);
-      expect(
-        thread().findAllByProps({ accessibilityLabel: 'Back to Agents' }),
-      ).toHaveLength(0);
+      expect(labelled(tree!, 'Session details').length).toBeGreaterThan(0);
+      expect(tree!.root.findAllByType(Text).filter(child => child.props.children === task.title)).toHaveLength(1);
 
       const said = (words: string) =>
         tree!.root
@@ -1439,6 +1503,8 @@ describe('pressing something the computer has to do', () => {
     const shown = () => JSON.stringify(tree.toJSON());
     try {
       await Renderer.act(async () => { tree = Renderer.create(render('waiting', 4)); });
+      expect(shown()).not.toContain('waiting for approval');
+      await Renderer.act(async () => button(tree, 'Activity').props.onPress());
       expect(shown()).toContain('waiting for approval');
       expect(shown()).not.toContain('ran 1 command');
       loadReport.mockResolvedValue(summary('1 step: command result pending'));
@@ -1470,14 +1536,18 @@ describe('pressing something the computer has to do', () => {
     });
     let tree!: Renderer.ReactTestRenderer;
     await Renderer.act(async () => { tree = Renderer.create(render()); });
-    const quote = () => tree.root.findAll(node => node.props.accessibilityLabel === 'Quote this reply' &&
-      typeof node.props.onPress === 'function').at(-1)!.props.onPress();
-    await Renderer.act(async () => quote());
+    const quote = async () => {
+      const options = tree.root.findAll(node => node.props.accessibilityLabel === 'Message options' &&
+        typeof node.props.onPress === 'function').at(-1)!;
+      await Renderer.act(async () => options.props.onPress());
+      await Renderer.act(async () => button(tree, 'Quote this reply').props.onPress());
+    };
+    await quote();
     expect(draft).toEqual({ text: 'Yes please', quote: 'The build finished. Deploy now?' });
     await Renderer.act(async () => tree.update(render()));
     await Renderer.act(async () => button(tree, 'Remove quote').props.onPress());
     expect(draft).toEqual({ text: 'Yes please' });
-    await Renderer.act(async () => quote());
+    await quote();
     await Renderer.act(async () => tree.update(render()));
     await Renderer.act(async () => tree.root.findAllByProps({ testID: 'chat-message' })[0].props.onChangeText('Go ahead.'));
     await Renderer.act(async () => tree.update(render()));
@@ -1533,6 +1603,8 @@ describe('pressing something the computer has to do', () => {
     let tree!: Renderer.ReactTestRenderer;
     try {
       await Renderer.act(async () => { tree = Renderer.create(element(chat, { canReply: false, loadReport })); });
+      expect(button(tree, 'Copy the answer')).toBeUndefined();
+      await Renderer.act(async () => button(tree, 'Message options').props.onPress());
       expect(button(tree, 'Quote this reply')).toBeUndefined();
       expect(clipboard.setString).not.toHaveBeenCalled();
       await Renderer.act(async () => button(tree, 'Copy the answer').props.onPress());

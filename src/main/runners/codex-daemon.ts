@@ -9,6 +9,7 @@
 // - `codex app-server daemon start` starts it detached and prints one line of JSON with its process id; its progress goes to
 //   the error output as JSON lines, and a failure is an `Error:` line.
 // - The server is a `codex app-server --listen unix:// … --managed-daemon` process.
+import { cliVersion, newerVersion } from '@shared/agent-upgrade'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -18,6 +19,7 @@ export interface DaemonState {
   running: boolean
   /** The version of the server that runs, as Codex says it. */
   version?: string
+  managed?: string
 }
 
 interface Out {
@@ -63,7 +65,8 @@ export async function daemonState(command: string[], env?: NodeJS.ProcessEnv): P
   if (!out.ok) return { running: false }
   const told = jsonLine(out.out)
   const version = typeof told.appServerVersion === 'string' ? told.appServerVersion : undefined
-  return { running: told.status === 'running', ...(version ? { version } : {}) }
+  const managed = typeof told.managedCodexVersion === 'string' ? told.managedCodexVersion : undefined
+  return { running: told.status === 'running', ...(version ? { version } : {}), ...(managed ? { managed } : {}) }
 }
 
 /** Starts the shared server when it is not running, and waits until it answers. Says in words why it could not. */
@@ -79,6 +82,19 @@ export async function startDaemon(command: string[], env?: NodeJS.ProcessEnv): P
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
   throw new Error('Codex started its shared server, but it did not answer.')
+}
+
+/** The CLI can be newer than the process answering a turn. Verify the
+ * actual runtime after a provider-managed restart, never kill a PID. */
+export async function restartDaemon(command: string[], env: NodeJS.ProcessEnv | undefined, expected: string, pin = false): Promise<void> {
+  const operation = pin ? ['update', '--from-cli', '--yes'] : ['restart']
+  const result = await exec(command[0], [...command.slice(1), 'app-server', 'daemon', ...operation], env, 120_000)
+  if (!result.ok) throw new Error('Codex could not be restarted.')
+  const state = await daemonState(command,env)
+  const running = state.running ? state : await startDaemon(command,env)
+  if (pin && running.managed !== expected) throw new Error('Codex did not select the requested CLI.')
+  const version = cliVersion(running.version)
+  if (version !== expected && !newerVersion(version,expected)) throw new Error('The Codex server still uses an older version.')
 }
 
 /** The Linux daemon uses the default Unix socket. Older Codex releases omit the managed-daemon flag. */

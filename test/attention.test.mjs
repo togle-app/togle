@@ -56,23 +56,29 @@ test('a task in the background that waits on its own screen counts, with a notic
   assert.equal(attention.look([waiting]).notices.length, 1, 'it waits again: a new notice')
 })
 
-test('YOLO sends action notifications only for questions that need an answer', () => {
+test('YOLO keeps sign-ins and manual decisions visible and avoids flashing automatic approvals', () => {
   const attention = new T.Attention(clock())
   const yolo = { enabled: true, version: 'yolo-test' }
-  const approval = task('claude:approval', 'waiting', [request('edit', 'edit'), request('cmd', 'command')], { yolo })
-  const screenApproval = task('claude:screen', 'waiting', [], { waitingFor: 'permission prompt', yolo })
-  assert.deepEqual(attention.look([approval, screenApproval]), { waiting: 0, notices: [], finished: [] })
-
-  const mixed = task('claude:mixed', 'waiting', [request('cmd', 'command'), request('choose', 'question', {
-    questions: [{ id: '0', text: 'Which theme?', options: ['Light', 'Dark'], free: false, secret: false }]
+  let now = 0
+  const filter = new T.PendingNotices(() => {}, () => now)
+  const question = task('codex:q', 'waiting', [request('ask', 'question', {
+    questions: [{ id:'0', text:'Connect app?', options: ['Continue','Skip'], free:false, secret:false }]
   })], { yolo })
-  const onScreen = task('codex:screen', 'waiting', [], { waitingFor: 'an answer', yolo })
-  const { waiting, notices } = attention.look([approval, screenApproval, mixed, onScreen])
-  assert.equal(waiting, 2)
-  assert.deepEqual(notices.map(({ id, detail, canAllow }) => [id, detail, canAllow]), [
-    ['claude:mixed#choose', 'Which theme?', false], ['codex:screen#screen', 'an answer', false]
-  ])
-  assert.equal(attention.look([{ ...screenApproval, yolo: { ...yolo, enabled: false } }]).notices.length, 1)
+  const manual = task('claude:manual', 'waiting', [request('cmd','command')], { yolo })
+  const transient = task('codex:auto', 'waiting', [], { waitingFor: 'approval', yolo })
+  const unknown = task('codex:screen', 'waiting', [], { yolo })
+  function visible(tasks) {
+    return filter.ready(attention.look(tasks).notices, new Set(tasks.filter(t => t.yolo?.enabled).map(t => t.key)))
+      .map(item => item.id)
+  }
+  assert.deepEqual(visible([question,manual,transient,unknown]), ['codex:q#ask'])
+  now = 120
+  assert.deepEqual(visible([manual,unknown]), [])
+  now = 1000
+  assert.deepEqual(visible([manual,unknown]), ['claude:manual#cmd','codex:screen#screen'])
+  assert.deepEqual(visible([]), [])
+  assert.deepEqual(visible([unknown]), [], 'a later wait gets its own grace period')
+  assert.deepEqual(visible([{...unknown,yolo:undefined}]), ['codex:screen#screen'])
 })
 
 test('Allow once is offered only when everything asked is shown and nothing looks dangerous', () => {

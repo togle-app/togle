@@ -593,8 +593,8 @@ button.attach-files { width: 36px; }
 }
 @container task-status (max-width: 655px) {
   /* Start the agent and model together, on the line below the controls. */
-  .task-status:has(.task-status-controls:not(:empty))::before { content: ''; flex-basis: 100%; margin-block: -2px; order: 1; }
-  .task-status:has(.task-status-controls:not(:empty)) :is(.task-agent-name, .status-model, .monitors-hint, .shells-hint, .files-hint) { order: 1; }
+  .task-status:has(.view-switch)::before { content: ''; flex-basis: 100%; margin-block: -2px; order: 1; }
+  .task-status:has(.view-switch) :is(.task-agent-name, .status-model, .monitors-hint, .shells-hint, .files-hint) { order: 1; }
   .task-status .files-hint:has(+ .task-status-controls:not(:empty)) { margin-left: 0; }
   .task-status .files-hint + .task-status-controls { margin-left: auto; }
   .task-status .task-agent-usage { order: 3; }
@@ -621,7 +621,6 @@ button.attach-files { width: 36px; }
 .thread-place { position: relative; display: flex; flex-direction: column; flex: 1 1 0; min-height: calc(4.5rem + var(--dock-h, 0px)); margin-right: -15px; }
 /* (It is the place its parts are laid out from: what is kept for a screen reader is laid out of the flow, and would else be
    placed from outside what scrolls.) */
-/* (What is brought into view stops under the pinned card, not behind it.) */
 /* Where the conversation is: a band of its own, darker than the pane and edge to edge, under a line below the task's name and how it
    stands, and above another over the reply box. What scrolls up goes under the top line, so it is clear where the chat starts; at
    the top it has a little room under the line. */
@@ -654,9 +653,7 @@ button.attach-files { width: 36px; }
 .rail-tip { position: absolute; right: calc(100% + 6px); display: flex; flex-direction: column; gap: 2px; width: max-content; max-width: min(300px, 70vw); padding: 7px 10px; transform: translateY(-50%); border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 28px -12px var(--shadow); color: var(--ink); font-size: 12px; line-height: 1.4; pointer-events: none; }
 .rail-tip time { color: var(--muted); font-size: 11px; }
 .rail-tip span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
-/* Quote and reply (Quote.tsx): the Quote button over a part of one message the person has selected, the bar over the reply box that
-   holds the part being answered, and that part drawn over the reply in the card of what was said (one line, so the pinned card
-   stays three lines: the quote's line and two of the reply; opened, all of it). */
+/* The floating quote action, the selected text above the composer, and the quoted reply. */
 .quote-float { position: absolute; z-index: 6; height: 28px; padding: 0 12px; transform: translate(-50%, calc(-100% - 8px)); border: 1px solid var(--line); border-radius: 999px; background: var(--surface); box-shadow: 0 8px 20px -10px var(--shadow); color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .quote-float.below { transform: translate(-50%, 8px); }
 .quote-float:hover:not(:disabled) { border-color: var(--muted); background: var(--surface); }
@@ -677,14 +674,8 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 .thread-day { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
 .thread-day::before, .thread-day::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .task-earlier-turns { align-self: center; margin: 0; font-size: 12px; }
-/* What the person said: a card of its own, set apart from what the agent says (its color, a bar at its left, a shadow under it).
-   The last one, what the agent works on now, is pinned at the top while its turn is in view. A long one shows its first four
-   lines, fading out, and opens to all of it. */
-.you-row { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 7px 12px 9px 12px; border: 1px solid color-mix(in srgb, var(--togle) 24%, var(--line)); border-left: 3px solid var(--togle); border-radius: 10px; background: var(--togle-soft); box-shadow: 0 10px 18px -12px var(--shadow); }
-.you-row.pinned { position: sticky; top: 0; container-type: scroll-state; }
-/* While the pinned card is stuck at the top, what scrolls under it fades out just below the card instead of showing cut in half. */
-.you-fade { position: absolute; top: calc(100% + 1px); right: -1px; left: -3px; height: 14px; background: linear-gradient(var(--bg), transparent); opacity: 0; pointer-events: none; }
-@container scroll-state(stuck: top) { .you-fade { opacity: 1; } }
+/* Long messages expand in place. The bubble and the rest of its turn scroll together. */
+.you-row { position: relative; display:flex; flex-direction:column; gap:2px; min-width:0; }
 .you-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .you-label { color: var(--togle); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
 .task-you { min-width: 0; max-height: 4lh; overflow: hidden; color: var(--ink); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -718,15 +709,8 @@ button.quote-bar-remove:hover:not(:disabled) { background: none; color: var(--in
 .task-agent { max-width: 100%; padding: 0; overflow-wrap: anywhere; }
 .task-agent > :first-child { margin-top: 0; }
 .task-agent > :last-child { margin-bottom: 0; }
-/* Under an answer: when it came; Copy shows when the pointer is on the turn. */
-.reply-author { display: flex; align-items: center; gap: 8px; min-height: 18px; margin: 3px 0 -6px; color: var(--muted); font-size: 12px; font-weight: 600; }
-.reply-author .said-at { font-weight: 400; }
-.reply-author .copy-text { margin-left: auto; }
-.meta-took { font-variant-numeric: tabular-nums; }
 button.copy-text { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 0; color: var(--muted); font-size: 11px; text-decoration: none; }
 button.copy-text:hover { color: var(--ink); }
-.said-meta .copy-text { opacity: 0; transition: opacity 0.12s ease-out; }
-.turn:hover .said-meta .copy-text, .said-meta .copy-text:focus-visible { opacity: 1; }
 
 /* ---- What the agent did: quieter than what it says ---- */
 /* A row for each thing: its mark, what it did to what, and how long it took. What it touched is in the brighter ink, to find. */
@@ -792,35 +776,11 @@ pre.diff .d-keep { color: var(--muted); }
 .thought-box:focus-visible { outline: 2px solid var(--togle); outline-offset: 2px; }
 .thought-words { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thought-box .hint { margin: 0; }
-/* A stretch of work as one quiet line: the small arrow the design draws before it (it points down while open), and the sentence
-   of what it was. While it is the work going on, the sentence shimmers and its newest step ticks under it. */
-.task-steps { display: flex; flex-direction: column; min-width: 0; }
-button.fold-line { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; margin: 0; padding: 2px 2px 2px 2px; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; cursor: pointer; }
-button.fold-line:hover:not(:disabled) { border-color: transparent; color: var(--ink); }
-.fold-line > svg { flex: none; transform: rotate(-90deg); transition: transform 0.15s ease; }
-.task-steps.open > .fold-line > svg { transform: none; }
-/* "Worked for 4m 8s", then in brief what it changed and ran. */
-.fold-label { flex: none; color: var(--ink); opacity: 0.85; }
-.fold-label + .fold-words::before { content: '\00B7'; margin-right: 6px; color: var(--muted); }
-.fold-words { min-width: 0; }
-.fold-words .bad { color: var(--danger); }
-.fold-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 4px 0 4px 7px; padding-left: 12px; border-left: 1px solid var(--line); }
-.fold-ticker { padding-left: 20px; animation: ticker-in 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
-@keyframes ticker-in { from { opacity: 0; transform: translateY(6px); } }
-/* Words that shimmer: what is going on now. */
-.fold-words.live, .step-row[data-status='running'] .row-verb, .now-words { color: transparent; background: linear-gradient(100deg, var(--muted) 40%, var(--ink) 50%, var(--muted) 60%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: now-shimmer 2.4s linear infinite; }
-.fold-words.live .bad { -webkit-text-fill-color: var(--danger); }
+/* Only animate a running step when its details are visible. */
+.step-row[data-status='running'] .row-verb { color: transparent; background: linear-gradient(100deg, var(--muted) 40%, var(--ink) 50%, var(--muted) 60%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: now-shimmer 2.4s linear infinite; }
 @keyframes now-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 /* ---- At the end, beside, and under ---- */
-/* At the end, while it works and no step of it runs: a mark that beats, that it works, and how long this turn has run. */
-.task-now { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; font-size: 12px; }
-.now-mark { position: relative; flex: none; display: grid; place-items: center; width: 16px; height: 16px; }
-.now-mark::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--togle); }
-.now-mark::after { content: ''; position: absolute; inset: 4.5px; border: 1px solid var(--togle); border-radius: 50%; animation: now-ping 1.8s ease-out infinite; }
-@keyframes now-ping { from { transform: scale(1); opacity: 0.9; } 80%, to { transform: scale(2.6); opacity: 0; } }
-.now-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.now-clock { flex: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 /* Back to the latest words, when the conversation is scrolled up: a small pill over its foot, in the middle. */
 button.thread-jump { position: absolute; left: 50%; bottom: calc(12px + var(--dock-h, 0px)); z-index: 4; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 10px; transform: translateX(-50%); border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--ink); font-size: 12px; font-weight: 500; box-shadow: 0 10px 24px -10px var(--shadow); animation: jump-in 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
 button.thread-jump:hover:not(:disabled) { border-color: var(--muted); }
@@ -856,9 +816,9 @@ button.plan-head:hover:not(:disabled) { border-color: transparent; }
 .thread .fresh { animation: thread-in 0.18s cubic-bezier(0.16, 1, 0.3, 1); }
 /* Where less motion is asked for, nothing turns, beats, shimmers or rises. (After the rules it turns off, so that it wins.) */
 @media (prefers-reduced-motion: reduce) {
-  .thread .fresh, .fold-ticker, .thread-jump, .now-mark::after, .row-spin, .fold-words.live, .step-row[data-status='running'] .row-verb, .now-words { animation: none; }
-  .fold-words.live, .step-row[data-status='running'] .row-verb, .now-words { color: var(--muted); background: none; }
-  .fold-line > svg, .row-caret, .plan-head > svg, .said-meta .copy-text { transition: none; }
+  .thread .fresh, .thread-jump, .row-spin, .step-row[data-status='running'] .row-verb { animation: none; }
+  .step-row[data-status='running'] .row-verb { color: var(--muted); background: none; }
+  .row-caret, .plan-head > svg { transition: none; }
 }
 /* For a screen reader only. */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }
@@ -999,6 +959,10 @@ q.held-back { quotes: '“' '”'; color: var(--ink); overflow-wrap: anywhere; }
 .task-banner > span:not(.row) { min-width: 0; overflow-wrap: anywhere; }
 .task-banner .row { display: flex; gap: 6px; }
 .task-banner.signed-out, .task-banner.agent-setup { border-color: var(--wait); background: var(--wait-soft); color: var(--ink); }
+.task-banner.connector-signin > span:first-child, .task-banner.terminal-decision > span:first-child { flex: 1 1 270px; line-height: 1.45; }
+.task-banner.connector-signin code { display: block; overflow-wrap: anywhere; user-select: all; font-size: 12px; }
+.task-banner.connector-signin .row, .task-banner.terminal-decision .row { flex-wrap: wrap; }
+.task-banner.connector-signin .small { height: auto; min-height: 30px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .task-banner.codex-sign-in, .task-banner.claude-sign-in { gap: 6px 10px; }
 .taskbox .task-banner.signed-out { border-color: var(--line); background: var(--surface); }
 .taskbox .taskbox-connected { display: flex; align-items: center; gap: 5px; color: var(--ink); }

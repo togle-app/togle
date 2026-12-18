@@ -24,6 +24,7 @@ export type LiveContext = {
   image?: { url: string; label?: string }
 }
 export type BrainInput = {
+  reports?: { title: string; summary: string; at: number }[]
   preferredReads?: string[]
   skillReads?: Set<string>
   prompt: GeniPrompt
@@ -245,7 +246,7 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
   // A short live suggestion uses readily available signals, never a remote
   // history fetch. Long transcripts and log output stay outside this path.
   if (quick && !prompt.turn) for (const s of candidate.slice(0, 4)) ctx.sources.add(s.id)
-  const preferences = goal ? undefined : preferenceHints(view.memory, prompt.mode, words)
+  const preferences = goal || scope ? undefined : preferenceHints(view.memory, prompt.mode, words)
   const currentGoal = goal ?? (!scope && !prompt.session && prompt.mode === 'agents' ? view.goal : undefined)
   // Share only counts and state by default. Read item text through todo.list
   // when the user asks for prioritization or work on the list.
@@ -268,6 +269,7 @@ export async function answer(input: BrainInput): Promise<GeniMessage> {
     }),
     evidence: quick ? candidate.slice(0, 4).map(s => ({ title: geniShort(s.title, 70), status: s.status,
       report: !s.inbox && s.online ? geniShort(s.line, 180) : undefined })) : facts, meeting: event ? { id: event.id, title: event.title, start: event.start, minutes: event.minutes } : undefined,
+    meetingReports: input.reports?.length ? input.reports : undefined,
     [prompt.after ? 'savedMeeting' : 'live']: live && { title: live.title, brief: live.brief && asData(live.brief, 1600),
       notes: live.notes && asData(live.notes, 6800), recentTranscript: transcriptOf(live, prompt.turn) }
   }

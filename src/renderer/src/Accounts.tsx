@@ -9,22 +9,24 @@ const message = (error: unknown): string => (error as Error).message.replace(/^E
  * The key connections on this computer, kept up to date. `read` turns true with the first answer: an empty list
  * before that is not "none connected", and nothing should be offered on its strength.
  */
-export function useKeyConnectionsRead(): { connections: ApiConnection[]; read: boolean } {
+export function useKeyConnectionsRead() {
   const [connections, setConnections] = useState<ApiConnection[]>([])
+  const [error,setError] = useState('')
+  const [retry,setRetry] = useState(0)
   const [read, setRead] = useState(false)
   useEffect(() => {
     let current = true, revision = 0
     const refresh = (): void => {
       const asked = ++revision
       void api.apiConnections().then(
-        list => { if (current && asked === revision) { setConnections(list); setRead(true) } },
-        () => { if (current && asked === revision) setRead(true) })
+        list => { if (current && asked === revision) { setConnections(list); setError(''); setRead(true) } },
+        failure => { if (current && asked === revision) { setError(message(failure)); setRead(true) } })
     }
     refresh()
     const off = api.onApiConnectionsChanged(refresh)
     return () => { current = false; off() }
-  }, [])
-  return { connections, read }
+  }, [retry])
+  return { connections, read, error, refresh: () => { setRead(false); setRetry(value => value+1) } }
 }
 
 export const useKeyConnections = (): ApiConnection[] => useKeyConnectionsRead().connections
@@ -52,5 +54,5 @@ export function useAccounts() {
     const off = api.onAccountsChanged(refresh), changed = api.onSettingsChanged(value => { settingsChanged = true; setSettings(value) })
     return () => { active = false; off(); changed() }
   }, [retry])
-  return { accounts, settings, error, read, globalId: settings ? modelSourceId(settings) : '', refresh: () => setRetry(value => value + 1) }
+  return { accounts, settings, error, read, globalId: settings ? modelSourceId(settings) : '', refresh: () => { setRead(false); setRetry(value => value + 1) } }
 }

@@ -23,8 +23,8 @@ export function GeniButton() {
     {!open && <button className="g-trigger" aria-expanded={false} aria-controls="geni-panel" aria-label={ask} data-state={display}
       title={now ? ask + ' · ' + now.status + ' · ' + now.context : ask + ' · ' + display}
       onPointerEnter={prepare} onFocus={prepare} onClick={toggle}>
-      <GeniMark state={display} /><span>{display === 'paused' ? name + ' paused' : display === 'offline' ? name + ' offline' :
-        now?.active.length ? name + ' · ' + now.headline : ask}</span>
+      <GeniMark state={display} /><span>{display === 'paused' ? name + ' paused' :
+        display === 'online' && now?.active.length ? name + ' · ' + now.headline : ask}</span>
       {count > 0 && display === 'online' && <span className="g-count" aria-label={count + ' to review'}>{count > 9 ? '9+' : count}</span>}
     </button>}
   </>

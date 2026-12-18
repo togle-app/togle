@@ -1,4 +1,7 @@
 import type { RemoteRequest, RemoteTask } from './reach'
+import { validSignInRequest } from './connector-signin'
+import { paneId } from './remote-terminal'
+import { MAX_TERMINAL_PANES } from './terminal-layout'
 import { CONNECTOR_TOOL_NAME } from './runner'
 import type { BackgroundWait } from './session-status'
 
@@ -44,7 +47,7 @@ export function isRemoteRequest(value: unknown): value is RemoteRequest {
     (files === undefined || (Array.isArray(files) && files.length <= 20 && files.every(text))) &&
     (choices === undefined || (kind === 'question' && Array.isArray(choices) && choices.length > 0 && choices.length <= 10 &&
       choices.every(choice => text(choice) && choice.length <= 200 && !!choice.trim()))) &&
-    token(value.approval)
+    token(value.approval) && validSignInRequest(value)
 }
 
 const background = (value: unknown): boolean =>
@@ -64,11 +67,21 @@ function handoff(value: unknown): boolean {
     token(value.token))
 }
 
+export function validPanes(value: unknown): value is NonNullable<RemoteTask['panes']> {
+  return record(value) && typeof value.token === 'string' && token(value.token) &&
+    (value.mainShell === undefined || value.mainShell === true) &&
+    Array.isArray(value.keys) && value.keys.length < MAX_TERMINAL_PANES && value.keys.every(paneId) &&
+    new Set(value.keys).size === value.keys.length
+}
+
 function task(value: unknown): value is RemoteTask {
   if (!record(value) || !taskKey(value.key) || !taskState(value.state) || !taskTimestamp(value.updatedAt)) return false
   const { pending, setup, yolo } = value
   return [value.title, value.agent, value.folder, value.line].every(text) &&
     typeof value.mine === 'boolean' && typeof value.commandsRunning === 'boolean' &&
+    (value.background === undefined || value.background === true) &&
+    (value.panes === undefined || value.mine && value.terminalPanes === true && validPanes(value.panes)) &&
+    (value.terminalPanes === undefined || value.terminalPanes === true && value.remoteTerminal === true) &&
     flag(value.accountChanged) && (value.origin === undefined || text(value.origin) && /^[a-f0-9]{32}$/.test(value.origin)) &&
     Array.isArray(pending) && pending.every(isRemoteRequest) && new Set(pending.map(item => item.id)).size === pending.length &&
     (setup === undefined || setup === 'model-provider' || setup === 'terminal-build') &&

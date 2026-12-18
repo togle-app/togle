@@ -4,12 +4,15 @@ import { teamRoles, teamSkills, teamWorker, type TeamAgent, type TeamRole, type 
 import { runsInTerminal } from '@shared/runner'
 import { metered } from '@shared/geni-logic'
 import { assistantName } from '@shared/geni-presence'
+import { waitingForUser } from '@shared/work'
 import { setupSkill, skillByName } from './skills'
 import { newId, type Check } from './workspace'
 
 type Selection = Pick<GeniWorker, 'id' | 'scope'>
 type ScheduleEdit = {id:string; version:number}
+type Operation = 'run' | 'remove' | 'schedule' | 'talk'
 type Plan = {
+  choose?: { action: Operation; members: string[]; words: string }
   roles: TeamRole[]
   profile?: Selection
   billing?: TeamAgent['billing']
@@ -21,6 +24,8 @@ type Plan = {
   remove?: string
   schedule?: { id: string; when: number; edit?: ScheduleEdit }
   connecting?: boolean
+  retry?: string
+  recent?: TeamRole
 }
 type Actions = {
   check: Check
@@ -60,7 +65,8 @@ function namedWorker(words: string, choices: GeniWorker[]) {
   if (matches.length === 1 && (best > 0 || providers.size)) return matches[0].w
 }
 
-function request(words: string, view: GeniSnapshot) {
+type Request = { roles: TeamRole[]; profiles?: boolean; action?: Operation }
+function request(words: string, view: GeniSnapshot): Request | undefined {
   const slash = words.startsWith('/') && skillByName(words.split(/\s+/)[0].slice(1))
   const roles = teamRoles.filter(r => patterns[r].test(words))
   const setup = /^(?:automatically |auto )?(?:set ?up|build|connect|configure|create|add|start|manage|walk me through setting up)\b/.test(words)
@@ -72,12 +78,14 @@ function request(words: string, view: GeniSnapshot) {
     roles.length && (/\b(?:agents?|mcp|connector|integration|management)\b/.test(words) || /^(?:auto(?:matically)? )?(?:set ?up|connect|configure) (?:my )?(?:jira|github|slack|gmail|e-?mail|outlook)\b/.test(words))))
     return {roles, profiles}
   if (roles.length !== 1) return
-  const member = view.team?.find(m => m.role === roles[0])
-  if (member && /^(?:remove|disconnect) (?:the |my )?(?:email|jira|slack|github) agent$/.test(words)) return {roles, remove:member.id}
-  if (member && /^(?:schedule|check|review|run) .*\bweekdays?\b/.test(words)) return {roles, schedule:member.id}
-  if (/^(?:review|check|triage|summarize|run) (?:my |the )?(?:slack(?: mentions)?|jira(?: tickets| issues)?|github(?: reviews)?|pull requests?|e-?mails?|inbox)(?: check| agent)?$/.test(words)) {
-    if (roles[0] === 'email' && !member) return
-    return {roles, run:member?.id}
+  const assigned = view.team?.some(m => m.role === roles[0])
+  if (/^use (?:my )?.+ profile to (?:check|review|run) /.test(words)) return {roles}
+  if (/^(?:talk to|chat with|open) .+\bagent$/.test(words)) return { roles, action: 'talk' }
+  if (assigned && /^(?:remove|disconnect) .+\bagent$/.test(words)) return { roles, action: 'remove' }
+  if (assigned && /^(?:schedule|check|review|run) .*\bweekdays?\b/.test(words)) return { roles, action: 'schedule' }
+  if (/^(?:review|check|triage|summarize|run) (?:my |the )?(?:[\p{L}\p{N}_.-]+ ){0,5}(?:slack(?: mentions)?|jira(?: tickets| issues)?|github(?: reviews)?|pull requests?|e-?mails?|inbox)(?: check| agent)?$/u.test(words)) {
+    if (roles[0] === 'email' && !assigned && view.workers.some(w => w.mailbox && w.start && !w.teamOnly) && /^(?:check|review) (?:my )?(?:e-?mail|inbox)$/.test(words)) return
+    return {roles, action: 'run'}
   }
 }
 
@@ -89,9 +97,13 @@ export class TeamChat {
 
   async reply(text: string, last: string | undefined, view: GeniSnapshot, phone: string | undefined, actions: Actions): Promise<GeniMessage | undefined> {
     if (!view.team) return
-    const words = clean(text)
+    let words = clean(text)
     const prev = this.pending
     const follow = prev && prev.id === last && prev.phone === phone && prev.epoch === view.epoch && prev.until > view.now ? prev.plan : undefined
+    if (follow?.recent && /^(?:what about |and |check |how about |use )?(?:my )?(?:personal|work|both)(?: profile| profiles| accounts?)?$/.test(words)) {
+      const next = /\b(personal|work|both)\b/.exec(words)![1]
+      words = 'check '+next+' '+teamSkills[follow.recent].name.toLowerCase()
+    }
     const intent = request(words,view)
     const id = newId()
     const say = (text: string, plan?: Plan, place?: GeniMessage['place'], run?: string): GeniMessage => {
@@ -99,30 +111,107 @@ export class TeamChat {
       if (plan) this.pending = { id, phone, epoch:view.epoch, until:view.now + 15 * 60000, plan }
       return {id, at:view.now, role:'assistant', author:assistantName(view), text, place, serviceRun:run, work:{kind:'local',at:view.now}}
     }
+    const waiting = waitingForUser(view)
+    if ((!last && waiting.length && /^(?:yes|sure|review(?: them| it)?|show me)$/.test(words)) ||
+        /^what(?: is|.s) waiting for me$/.test(words)) {
+      if (!waiting.length) return say('There are no pending agent decisions on '+view.host+'.')
+      return say('You can review '+waiting.length+' pending '+(waiting.length === 1 ? 'decision' : 'decisions')+
+        ' in Tasks → Waiting for you.'+(phone ? ' Review command permissions on '+view.host+'.' : ''),undefined,'todo')
+    }
     if (!intent && !follow) return
     this.clear()
+    if (follow?.retry && /^(?:retry|try again|check again|refresh)$/.test(words))
+      return this.reply(follow.retry,undefined,await actions.snapshot(),phone,actions)
+    if (follow && /^(?:i )?(?:do not|don.t) have (?:one|an? (?:cli |agent )?(?:profile|account))$/.test(words))
+      return say('On your preferred device, open Agents → New task to install a CLI. You can also reply “new Codex” or “new Claude” to connect a separate sign-in on '+view.host+'.',
+        {...follow,connecting:true,profile:undefined,choices:undefined})
+    if (follow && /(?:already use|have) (?:several|multiple|different|two) (?:accounts|profiles|sign-ins)/.test(words))
+      return say('Select the existing CLI configuration folder for each account in Agent accounts. Then tell me which profile to use.',
+        {...follow,existing:true},'existingProfile')
     if (follow && /^(?:stop|cancel|no|never mind|nevermind)$/.test(words)) return say('I stopped here. Your saved assignments are unchanged.')
-    const direct = intent && (intent.run || intent.remove || intent.schedule)
+    const choose = !intent && follow?.choose
+    const operation = intent?.action ?? (choose ? choose.action : undefined)
+    let direct: string | undefined
+    let suggested: GeniWorker | undefined
+    if (operation) {
+      const members = choose ? choose.members.map(id => view.team!.find(m => m.id === id)).filter((m): m is TeamAgent => !!m)
+        : view.team.filter(m => intent?.roles.includes(m.role))
+      if (choose && members.length !== choose.members.length) return say('The assignments changed. Ask again to see the current profiles.')
+      const saved = members.map(m => view.workers.find(w => w.id === m.worker)).filter((w): w is GeniWorker => !!w)
+      const worker = namedWorker(words, saved)
+      const number = choose && /^(?:use |option )?(\d+)$/.exec(words)
+      const unqualified = /^(?:talk to|chat with|open|remove|disconnect|check|run|schedule|review|triage|summarize) (?:the |my )?(?:e-?mails?|inbox|jira|slack|github|pull requests?)(?: agent| mentions| tickets| issues| reviews| check)?(?: every weekday.*| weekdays?.*)?$/.test(words)
+      const recent = operation === 'talk' && unqualified ? view.runs.find(run => members.some(m => m.id === run.teamId)) : undefined
+      direct = number ? members[+number[1]-1]?.id : worker ? members.find(m => m.worker === worker.id)?.id
+        : !choose && unqualified && members.length === 1 ? members[0].id : recent?.teamId
+      const bothRequested = operation === 'run' && (choose && /^(?:both|check both)(?: profiles| accounts)?$/.test(words) ||
+        /^check both (?:email|jira|slack|github)$/.test(words))
+      if (bothRequested &&
+          members.length === 2 && members.every(m => m.billing === 'subscription' && teamWorker(view,m))) {
+        const lines: string[] = []
+        for (const member of members) {
+          actions.check()
+          const result = await actions.run(member.id)
+          lines.push(geniWorkerName(teamWorker(view,member)!) + ' · ' + result.message)
+        }
+        return say(lines.join('\n'), {roles:[],existing:true,auto:false,recent:members[0].role}, 'inbox')
+      }
+      if (operation === 'run' && intent && !direct && !unqualified && !bothRequested &&
+          /\b(?:work|personal)\b/.test(words) && !choose) {
+        const requested = /\b(work|personal)\b/.exec(words)![1]
+        const provider = eligible(view,intent.roles).filter(w => [w.account,w.profile,w.name.split(' · ')[1]].some(s => s?.toLowerCase() === requested))
+        if (!provider.length && !phone) return say('I don’t see a '+requested+' profile for '+teamSkills[intent.roles[0]].name+
+          '. Link an existing CLI folder or say “new Codex” or “new Claude”. Your other profiles stay signed in.',
+          {roles:intent.roles,auto:false,existing:true,connecting:true,retry:text})
+        if (provider.length === 1 && !phone) suggested = provider[0]
+      }
+      if (!direct && !suggested && members.length) {
+        const list = members.map((m,i) => {
+          const w = saved.find(w => w.id === m.worker)
+          return (i+1) + '. ' + (w ? geniWorkerName(w) : 'Profile unavailable')
+        })
+        const both = operation === 'run' && members.length === 2 && members.every(m => m.billing === 'subscription')
+        return say('Which ' + teamSkills[members[0].role].name + ' agent?\n\n' + list.join('\n') +
+          '\n\nReply with the profile or number' + (both ? ', or say “both”' : '') + '.',
+          {roles:[],auto:false,existing:false,choose:{action:operation,members:members.map(m => m.id),words:choose ? choose.words : words}})
+      }
+      if (!direct && intent && !members.length && !phone) {
+        const profiles = eligible(view,intent.roles)
+        const role = teamSkills[intent.roles[0]].name
+        const next = {roles:intent.roles,auto:false,existing:true,connecting:true,retry:text}
+        if (!profiles.length) return say('I need a CLI profile to check '+role+'. Reply “new Codex” or “new Claude”, or tell me if you already use multiple accounts.',next)
+        if (profiles.every(w => w.login?.state === 'unknown')) return say('I couldn’t check the existing sign-ins on '+view.host+
+          '. Reply “retry” to check again. You don’t need a new sign-in.',next)
+        if (profiles.length === 1 && unqualified && profiles[0].login?.tag) {
+          suggested = profiles[0]
+        }
+      }
+    }
     const yes = !!follow && ready.test(words)
     if (direct || yes && (follow.run || follow.remove || follow.schedule)) {
       const who = direct || follow?.run || follow?.remove || follow?.schedule?.id
       const member = view.team.find(m => m.id === who)
       if (!member) return say('The assignment changed. Ask me to check it again.')
       const name = teamSkills[member.role].name
-      if (intent?.remove || follow?.remove && yes) {
+      if (operation === 'talk') {
+        const report = view.runs.find(r => r.teamId === member.id && !r.stale && r.findings?.length)
+        return { ...say('Opening your ' + name + ' agent.', undefined, 'inbox'), inbox: member.id,
+          ...(report ? {serviceRun:report.id} : {}) }
+      }
+      if (operation === 'remove' || follow?.remove && yes) {
         if (phone) return say('Remove this role in chat on ' + view.host + '.')
         if (!yes || direct) return say('Remove the ' + name + ' role and its schedule? The CLI and service connection will stay in place.', {roles:[],auto:false,existing:false,remove:member.id})
         return say((await actions.remove(member.id)).message)
       }
       const w = teamWorker(view,member)
       if (!w) return say('The assigned profile changed or is unavailable. Check it in Settings → Agents before we continue.', undefined, 'accounts')
-      if (intent?.schedule || follow?.schedule && yes) {
+      if (operation === 'schedule' || follow?.schedule && yes) {
         if (phone) return say('Ask to schedule this check in chat on ' + view.host + '.')
         if (member.billing !== 'subscription') return say('This profile needs an explicit request for each check.')
         if (!view.runs.some(r => r.teamId === member.id && r.reviewedService && !r.stale))
           return say('Run a first ' + name + ' check before scheduling it. Say “Check my ' + name + '”.')
         if (yes && !direct) return say((await actions.schedule(member.id,follow.schedule!.when,follow.schedule!.edit)).message, undefined, 'calls')
-        const match = /\bat (\d{1,2})(?::(\d\d))?\s*(am|pm)?\b/.exec(words)
+        const match = /\bat (\d{1,2})(?::(\d\d))?\s*(am|pm)?\b/.exec(choose ? choose.words : words)
         if (match && (+match[1] > (match[3] ? 12 : 23) || match[3] && !+match[1] || +(match[2] ?? 0) > 59))
           return say('Give me a weekday time like 9 am or 14:30.')
         const when = new Date(view.now)
@@ -136,8 +225,9 @@ export class TeamChat {
       if (member.billing === 'api' && (!yes || direct))
         return say('Run one ' + name + ' check with ' + geniWorkerName(w) + '? API charges may apply.', {roles:[],auto:false,existing:true,run:member.id})
       const result = await actions.run(member.id)
-      return say(result.message, undefined, undefined, result.id)
+      return say(geniWorkerName(w)+' · '+result.message, {roles:[],auto:false,existing:true,recent:member.role}, undefined, result.id)
     }
+    if (!intent && follow?.recent) return
     if (!intent && /^(?:why|what|when|where|is|how|does|would|should|explain|tell me)\b/.test(words)) return
     const plan: Plan = intent ? {roles:intent.roles, auto:false, existing:false,
       profile: follow && !follow.roles.length && !follow.connecting ? follow.profile : undefined} : {...follow!}
@@ -157,7 +247,8 @@ export class TeamChat {
     const workers = eligible(view,plan.roles)
     const numeric = /^(?:use |option )?(\d+)$/.exec(words)
     const pick = numeric && plan.choices?.[+numeric[1]-1]
-    const chosen = pick ? workers.find(w=>w.id===pick.id && w.scope===pick.scope) : namedWorker(words,workers)
+    const chosen = suggested ?? (pick ? workers.find(w=>w.id===pick.id && w.scope===pick.scope) : namedWorker(words,workers))
+    if (suggested) plan.existing = true
     if (!intent && !chosen && !numeric && !yes && !answers.length && !automatic && !/\b(?:claude|codex)\b/.test(words) &&
       !/^(?:new |create |guide|manual|existing|use |subscription|api|add |connect|sign|i.ve |i have )/.test(words)) return
     if (/\b(?:existing|already connected|connected|outlook)\b/.test(words)) plan.existing = true
@@ -203,7 +294,7 @@ export class TeamChat {
     plan.connecting = false
     const managed = !plan.existing && selected.device === GENI_LOCAL && isProfile(selected.runner)
     const roles = roleNames(plan.roles)
-    const existing = view.team?.filter(m => plan.roles.includes(m.role)) ?? []
+    const existing = view.team?.filter(m => m.worker === selected.id && plan.roles.includes(m.role)) ?? []
     const connector = managed && plan.auto ? 'managed' : 'existing'
     const same = (m:TeamAgent) => m.worker === selected.id && m.scope === selected.scope &&
       m.billing === billing && m.auto === plan.auto && m.connector === connector
@@ -222,7 +313,7 @@ export class TeamChat {
     const results: string[] = []
     for (const role of plan.roles) {
       actions.check()
-      const before = view.team?.find(m=>m.role===role)
+      const before = view.team?.find(m => m.worker === selected.id && m.role === role)
       const title = teamSkills[role].name
       if (before && same(before)) {
         results.push(title + ' is already assigned to ' + label + '.')
@@ -236,7 +327,7 @@ export class TeamChat {
         view = await actions.snapshot()
       } catch (error) {
         actions.check()
-        return say([...results,geniError(error),'Review the profile, then reply “done” to try again or “cancel” to stop.'].join('\n\n'),plan,'accounts')
+        return say([...results, title + ' on ' + label + ' · ' + geniError(error),'Review the profile, then reply “done” to try again or “cancel” to stop.'].join('\n\n'),plan,'accounts')
       }
     }
     return say(results.join('\n\n') + '\n\n' + (billing === 'api' ? 'API checks can incur charges. ' : '') +

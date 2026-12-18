@@ -1,7 +1,7 @@
 // A phone looks at an agent's screen: a real program in a real terminal on the computer, the relay between them, and the
 // phone's own code at the other end. What the phone gets is drawn on a screen here, so the two can be compared.
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, rmdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,7 @@ const { RunnerHub, TaskBase, TerminalBackend } = await import('./.build/togle.mj
 const agent = path.join(import.meta.dirname, 'fake-terminal-agent.mjs')
 
 /** A computer with one task in a terminal, and a phone that may control it. */
-async function world(t, { control = true, deliver, account = signedIn('token-watch') } = {}) {
+async function world(t, { control = true, mode, onGrant, deliver, account = signedIn('token-watch') } = {}) {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'togle-watch-'))
   const backend = new TerminalBackend({ runner: 'term-fake', name: 'Fake', command: `"${process.execPath}" "${agent}"` }, () => {})
   const hub = new RunnerHub({ backends: [backend], changed: () => computer?.tasksChanged() })
@@ -21,9 +21,21 @@ async function world(t, { control = true, deliver, account = signedIn('token-wat
   const computer = await device('Studio PC', 'computer', {
     account,
     tasks: {
-      list: () => hub.list(), answer() {}, replyChoice() {}, stop: key => hub.stop(key), endCommands: key => hub.endCommands(key),
+      list: async () => (await hub.list()).map(item => mode ? { ...item, screen: true, yolo: { ...mode } } : item),
+      ...(mode && { setYolo(key, enabled, version, allowed) {
+        assert.equal(key, task.key)
+        assert.equal(version, mode.version)
+        assert.equal(allowed(), true)
+        if (enabled) onGrant?.(allowed)
+        mode.enabled = enabled
+        mode.version = 'after-' + version
+        computer.tasksChanged()
+      } }),
+      answer() {}, replyChoice() {}, stop: key => hub.stop(key), endCommands: key => hub.endCommands(key),
       phone: {}, phoneMessage: async () => 'sent',
-      watchTerminal: (key, where, size) => hub.watchTerminal(key, where, size)
+      terminal: (...args) => hub.acquireRemoteTerminal(...args),
+      changePane: (...args) => hub.changeTerminalPane(...args),
+      watchTerminal: (...args) => hub.watchTerminal(...args)
     }
   })
   const phone = await device('Phone', 'phone')
@@ -95,6 +107,99 @@ test('a phone with control watches a real terminal as it is on the computer', as
   assert.equal(view.seen.resets, resets)
 })
 
+test('an explicit phone terminal grant types in the right session, creates a same-folder shell and ends on revocation', async t => {
+  const { hub, computer, phone, key, folder, phoneId, id, row } = await world(t)
+  const change = (token, close) => phone.act(id, { what: 'change-pane', task: key, token, ...(close ? { close } : {}) })
+  assert.equal(row().panes, undefined)
+  await assert.rejects(change('a'.repeat(43)))
+  await computer.setPhoneTerminal(id, phoneId, true, folder)
+  await until(() => row()?.panes?.token, 'the terminal grant')
+  const first = row().panes.token
+  const view = page()
+  let write
+  const stop = phone.watchTerminal(id, key, { cols: 64, rows: 40 }, { ...view, input: key => { write = key } })
+  await until(() => write && view.text().includes('ready>'), 'the phone keyboard')
+  write('phone-')
+  write('test-1\r')
+  await until(() => view.text().includes('heard: phone-test-1'), 'typed text to arrive once')
+  const stale = write
+  stop()
+  await change(first)
+  await until(() => row()?.panes?.keys.length === 1, 'the shared extra pane')
+  const { token, keys: [shell] } = row().panes
+  assert.notEqual(first, token)
+  await assert.rejects(change(first), /changed|again/)
+  await assert.rejects(change(token, key))
+  assert.deepEqual(hub.terminalPanes(key), [shell])
+  const other = page()
+  phone.watchTerminal(id, key, { cols: 64, rows: 40 }, { ...other, input: key => { write = key } }, shell)
+  await until(() => !!write, 'the extra shell keyboard')
+  write('pwd\r')
+  await until(() => other.text().includes(path.basename(folder)), 'the agent folder in the project shell')
+  stale('stale-tab\r')
+  assert.ok(!hub.terminalRead(key).text.includes('stale-tab'))
+  await change(token, shell)
+  await until(() => row()?.panes?.keys.length === 0 && !write, 'the extra pane to close')
+  assert.throws(() => hub.terminalRead(shell))
+  const again = page()
+  phone.watchTerminal(id, key, { cols: 64, rows: 40 }, { ...again, input: key => { write = key } })
+  await until(() => write && again.text().includes('ready>'), 'the original terminal')
+  const staleWriter = write
+  await computer.setPhoneTerminal(id, phoneId, false)
+  await until(() => row()?.remoteTerminal && !row().panes && !write, 'the terminal to become read-only')
+  staleWriter('revoked\r')
+  await assert.rejects(change(first))
+  assert.equal(hub.terminalRead(key).text.includes('revoked'), false)
+  assert.deepEqual(hub.terminalPanes(key), [])
+})
+
+test('the phone must have an explicit grant and a current setting to change YOLO', async t => {
+  const mode = { enabled: false, version: 'start' }
+  let grant
+  const { computer, phone, key, folder, phoneId, id, row } = await world(t, {mode,onGrant:allowed=>{grant=allowed}})
+  const change = (enabled, token, lease) => phone.act(id, { what: 'set-yolo', task: key, enabled, token, ...(lease && { lease }) })
+  assert.equal(row().yolo, undefined)
+  await assert.rejects(change(true, 'x'.repeat(43)))
+  await computer.setPhoneTerminal(id, phoneId, true, folder)
+  await until(() => row()?.yolo?.token, 'the YOLO grant')
+  const first = row().yolo.token
+  await assert.rejects(change(true, first, '1'.repeat(24)))
+  assert.equal(mode.enabled, false)
+  await change(true, first)
+  await until(() => row()?.yolo?.enabled && row().yolo.token !== first, 'the new mode')
+  const second = row().yolo.token
+  await assert.rejects(change(false, first))
+  assert.equal(mode.enabled, true)
+  await change(false, second)
+  await until(() => !row()?.yolo?.enabled && row()?.yolo?.token, 'YOLO off')
+  const old = row().yolo.token
+  assert.equal(grant(),true)
+  await computer.setPhoneTerminal(id, phoneId, false)
+  assert.equal(grant(),false,'revocation invalidates the guard before the phone sees the next summary')
+  await until(() => !row()?.yolo, 'phone grant withdrawal')
+  await assert.rejects(change(true, old))
+  assert.equal(mode.enabled, false)
+  assert.equal(row().remoteTerminal, true)
+})
+
+test('a remote YOLO authorization stops applying when its project folder disappears', async t => {
+  let grant
+  const mode = {enabled:false,version:'start'}
+  const {computer,phone,hub,key,folder,phoneId,id,row} = await world(t,{mode,onGrant:allowed=>{grant=allowed}})
+  await computer.setPhoneTerminal(id,phoneId,true,folder)
+  const token = await until(()=>row()?.yolo?.token,'folder-scoped YOLO grant')
+  await phone.act(id,{what:'set-yolo',task:key,enabled:true,token})
+  // Release the test PTY's working directory on Windows. The stand-in for
+  // the agent keeps the original guard so its scope can be checked directly.
+  await hub.stop(key)
+  assert.equal(grant(),true)
+  await until(async () => {
+    try { await rmdir(folder); return true }
+    catch (error) { if (error.code !== 'EBUSY') throw error; return false }
+  }, 'the test PTY to release its working directory')
+  assert.equal(grant(),false)
+})
+
 test('a phone cannot type, resize or open anything through its look at a terminal', async t => {
   const noteOf = observeNotes(t)
   const answers = new Map()
@@ -141,9 +246,14 @@ test('only a phone with control may look, and taking control away ends it at onc
   const view = page()
   phone.watchTerminal(id, key, { cols: 52, rows: 40 }, view)
   await until(() => view.text().includes('ready>'), 'the screen on the phone')
+  const host = computer.terminalWatchers.of(phoneId)
+  assert.equal(host?.controller, phoneId)
   await computer.setControlAccess(phoneId, false)
+  assert.equal(host.controller, undefined, 'the host must revoke the lease before returning')
+  // Lease closure and the replacement task list travel in separate messages.
+  // Neither arrival order is a promise about the other.
   await until(() => view.seen.ended, 'the end of the look')
-  assert.equal(row()?.remoteTerminal, undefined)
+  await until(() => row() && row().remoteTerminal === undefined, 'the terminal offer to disappear from the phone')
 })
 
 test('signing out on the computer ends a look there at once', async t => {

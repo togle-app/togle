@@ -30,6 +30,12 @@ export function remoteApproval(request: ViewRequest, task: string, { device, rev
   return { ...details, folder, approval }
 }
 
+/** The device can add or remove a shell only on the session and pane list it saw. */
+export function remotePaneToken(task: TaskView, { device, revision }: DeviceScope): string {
+  return createHash('sha256').update(JSON.stringify([device, revision, task.key, task.folder,
+    task.sessionId, task.origin, task.paneKeys])).digest('base64url')
+}
+
 /** Bind a mode change to this session’s current setting and this desktop’s grant. */
 export function remoteYoloToken(mode: SessionYolo, task: string, { device, revision }: DeviceScope): string {
   return createHash('sha256').update(JSON.stringify([device, revision, task, mode.version])).digest('base64url')
@@ -46,11 +52,12 @@ export function phoneChoices(request: PendingRequest): string[] | undefined {
 }
 
 /** The question a task waits on that another device can answer: one Codex question with choices that can be shown whole. */
-export function answerableQuestion(task: TaskView): { id: string; kind: 'question'; question: string; choices: string[] } | undefined {
+export function answerableQuestion(task: TaskView): { id: string; kind: 'question'; question: string; choices: string[]; appSignIn?: string } | undefined {
   if (profileAgent(task.runner) !== 'codex' || !task.mine || task.state !== 'waiting' || (task.terminal && !task.screen)) return
   for (const request of task.pending) {
     const choices = phoneChoices(request)
-    if (choices) return { id: request.codexInputId!, kind: 'question', question: request.questions![0].text, choices }
+    if (choices) return { id: request.codexInputId!, kind: 'question', question: request.questions![0].text, choices,
+      ...(request.appSignIn ? { appSignIn: request.appSignIn } : {}) }
   }
 }
 
@@ -62,6 +69,7 @@ export function shareTask(task: TaskView, offerChoices = false, chat = false, co
   const line = task.pending.some(request => request.kind === 'command') ? hideCommandSecrets(task.line) : hideSecrets(task.line)
   return {
     key: task.key,
+    ...(task.background ? { background:true } : {}),
     ...(task.origin ? { origin: task.origin } : {}),
     ...(task.accountChanged ? { accountChanged: true } : {}),
     title: clip(hideSecrets(task.title || 'A task'), 160),
@@ -132,6 +140,7 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       }) : []
     return {
       key: task.key,
+      ...(task.background ? { background:true } : {}),
       title: clip(hideSecrets(task.title || 'A task'), 160),
       agent: clip(hideSecrets(task.agent || task.runner), 80),
       folder: clip(hideSecrets(path.basename(task.folder.replace(/[\\/]+$/, ''))), 120),
@@ -141,6 +150,9 @@ export function sharePhoneSummaries(tasks: TaskView[], choices: boolean, chat = 
       line: '',
       pending: question ? [question, ...approvals] : approvals,
       mine: task.mine,
+      // Seeing the active mode does not grant terminal input or the token
+      // needed to change it. Some hosts only share conversations.
+      ...(task.mine && task.yolo?.enabled ? { yolo:{enabled:true} } : {}),
       ...(chat && canMessageFromPhone(task) ? {
         canSend: true,
         ...(hasActiveTurn(task) ? { canStop: true } : {})
@@ -157,12 +169,15 @@ const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(v
 
 function compactTask(task: RemoteTask): RemoteTask {
   const { monitors: _monitors, shells: _shells, ...summary } = task
+  // Even on a busy host, keep the small, validated sign-in question and its
+  // two choices together. An ID alone would hide the only browser action.
+  const signIn = task.pending.find(request => request.appSignIn)
   const request = task.pending[0]
   return {
     ...summary,
     agent: clip(summary.agent, 200),
     folder: clip(summary.folder, 255),
-    pending: request && request.id.length <= 200 ? [{ id: request.id, kind: request.kind,
+    pending: signIn ? [signIn] : request && request.id.length <= 200 ? [{ id: request.id, kind: request.kind,
       ...(request.kind === 'command' ? { command: REVIEW_ON_HOST } : {}) }] : []
   }
 }

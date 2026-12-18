@@ -54,7 +54,9 @@ Claude Code accepts input through an attached screen. Togle can recover a missed
 
 ## Access and performance
 
-The host decides which sessions are shared and checks each action against the requesting device. A view-only device may read shared history. Control can allow Chat and task actions on a specific host. Terminal requires a separate host grant. Never inherit Terminal from another device, obtain it from a JSON mapping, or infer it from a visible reply box.
+The host checks every action against the requesting device. A view-only device may read shared history. Chat and task control on a phone can include watching a terminal. Keyboard input, additional shells and changing YOLO require an explicit grant from the host. A visible YOLO status, a reply box and another device’s grant confer no such permission.
+
+When an agent needs input, keep the unsent draft and show the pending decision in its place. A supported app sign-in uses the validated URL and choices from a live Codex request. Never infer that request from terminal output. A prompt without a structured answer points to the agent’s screen. After another client answers, discard the old request, including during reconnect.
 
 Send only the visible page, summaries and attachment references. Fetch image bytes on demand. While Chat is open, prefer subscribed changes and compact cursors. Reuse the last confirmed page during reconnect, validate its session before applying a delta, and request a fresh page when the cursor no longer matches. Stop following a hidden conversation. Do not replay a long terminal backlog to rebuild the Chat view.
 

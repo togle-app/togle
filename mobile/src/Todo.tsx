@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { deviceStore } from './account';
+import { TaskViews, SharedTasks } from './TaskViews';
 import type { Device, Request, Task } from './device-client';
 import { AgentMark, agentName, Icon } from './icons';
 import { Button, ErrorMessage, Sheet, usePageTitle, useTheme } from './ui';
@@ -64,14 +65,14 @@ export function Todo({
       value => {
         if (!active) return;
         if (value !== null && !(Array.isArray(value) && value.every(isItem) && new Set(value.map(item => item.id)).size === value.length)) {
-          setError('Could not read your to-dos on this phone.');
+          setError('Could not read your tasks on this phone.');
           return;
         }
         latest.current = value ?? [];
         setItems(latest.current);
       },
       () => {
-        if (active) setError('Could not read your to-dos on this phone.');
+        if (active) setError('Could not read your tasks on this phone.');
       },
     );
     return () => {
@@ -107,7 +108,7 @@ export function Todo({
           // A newer snapshot includes this edit. Give it its own write before asking for a retry.
           if (wanted.current) continue;
           setFailedWrite(true);
-          setError('Could not save your to-dos. Try again.');
+          setError('Could not save your tasks. Try again.');
         }
       }
     } finally {
@@ -153,7 +154,7 @@ export function Todo({
     <>
       <View style={styles.heading}>
         <Text accessibilityRole="header" style={heading}>
-          To-do
+          Tasks
         </Text>
         <Text style={s.subtitle}>
           {new Intl.DateTimeFormat(undefined, {
@@ -163,13 +164,14 @@ export function Todo({
           }).format(new Date())}
         </Text>
       </View>
+      <TaskViews schedules={schedules}>
       <View style={styles.add}>
         <TextInput
-          accessibilityLabel="Add a to-do"
+          accessibilityLabel="Add a task"
           testID="todo-draft"
           maxLength={240}
           style={[s.field, styles.addField, s.grow]}
-          placeholder="Add a to-do"
+          placeholder="Add a task"
           placeholderTextColor={colors.muted}
           value={draft}
           onChangeText={value => {
@@ -231,12 +233,12 @@ export function Todo({
           </View>
         </View>
       )}
-      {schedules}
+      <SharedTasks/>
       <View style={styles.section}>
         <View style={styles.listHeader}>
           <View style={s.grow}>
             <Text accessibilityRole="header" style={s.section}>
-              Personal to-dos
+              My tasks
             </Text>
             <Text style={s.meta}>On this phone</Text>
           </View>
@@ -246,8 +248,8 @@ export function Todo({
               link
               onPress={() => {
                 Alert.alert(
-                  'Clear personal to-dos?',
-                  'This removes all personal to-dos saved on this phone.',
+                  'Clear local tasks?',
+                  'This removes all local tasks saved on this phone.',
                   [
                     { text: 'Cancel', style: 'cancel' },
                     {
@@ -272,7 +274,7 @@ export function Todo({
         {!items && !error && (
           <ActivityIndicator
             color={colors.accent}
-            accessibilityLabel="Loading personal to-dos"
+            accessibilityLabel="Loading local tasks"
           />
         )}
         {!items && !!error && (
@@ -363,20 +365,20 @@ export function Todo({
         {menu && (
           <>
             <Text accessibilityRole="header" style={s.h2}>
-              {edit === undefined ? menu.title : 'Edit to-do'}
+              {edit === undefined ? menu.title : 'Edit task'}
             </Text>
             {edit === undefined ? (
               <>
                 <Button
-                  title="Edit to-do"
+                  title="Edit task"
                   onPress={() => setEdit(menu.title)}
                 />
                 <Button
-                  title="Remove to-do"
+                  title="Remove task"
                   danger
                   onPress={() => {
                     if (!items) return;
-                    Alert.alert('Remove this to-do?', menu.title, [
+                    Alert.alert('Remove this task?', menu.title, [
                       { text: 'Cancel', style: 'cancel' },
                       {
                         text: 'Remove',
@@ -393,7 +395,7 @@ export function Todo({
             ) : (
               <>
                 <TextInput
-                  accessibilityLabel="To-do title"
+                  accessibilityLabel="Task title"
                   testID="todo-edit"
                   maxLength={240}
                   autoFocus
@@ -415,6 +417,7 @@ export function Todo({
           </>
         )}
       </Sheet>
+      </TaskViews>
     </>
   );
 }

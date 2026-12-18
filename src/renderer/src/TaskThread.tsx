@@ -3,10 +3,10 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import type { LogEntry, ModelInfo, PlanItem, StepDetail, TaskHistory, TaskState, TaskView } from '@shared/runner'
 import { commandsWithApproval, WAITING_FOR_APPROVAL } from '@shared/runner'
 import { Icon, type IconName } from './Icon'
-import { AgentMark } from './AgentMark'
-import { chatClock as clock, chatWorkSummary, startsReply } from '@shared/chat-display'
-import { splitQuote } from '@shared/quote'
-import { userMessageMarkdown } from '@shared/rich-text'
+import './session-chat.css'
+import { chatClock as clock, chatWorkSummary } from '@shared/chat-display'
+import { cleanQuote, splitQuote } from '@shared/quote'
+import { richPreview, userMessageMarkdown } from '@shared/rich-text'
 import { tidyPlan } from '@shared/plan-items'
 import { isChatPicture, splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
@@ -225,15 +225,6 @@ function useNow(on: boolean): number {
     return () => clearInterval(timer)
   }, [on])
   return now
-}
-
-function WorkingIndicator({ since }: { since?: number }) {
-  const now = useNow(since !== undefined)
-  return <div className="task-now">
-    <span className="now-mark" aria-hidden="true" />
-    <span className="now-words">Working…</span>
-    {since !== undefined && now >= since && <span className="now-clock" aria-hidden="true">{clock(now - since)}</span>}
-  </div>
 }
 
 // ---- What a step holds ----
@@ -603,226 +594,43 @@ function Rows({ entry, taskKey }: { entry: LogEntry; taskKey: string }): ReactNo
   return <NoteRow text={entry.text} />
 }
 
-// ---- A stretch of work, as one quiet line ----
-
-type ClauseKey = 'read' | 'search' | 'web' | 'change' | 'command' | 'helper' | 'tool' | 'thought'
-// The order the things done are told in: how a turn of work goes, looking first, then doing.
-const CLAUSE_ORDER: ClauseKey[] = ['read', 'search', 'web', 'change', 'command', 'helper', 'tool', 'thought']
-
-/** What an entry counts as in a line of work; nothing for a note, a refused command, or the agent's checklist. */
-function clauseOf(entry: LogEntry): ClauseKey | undefined {
-  if (entry.kind === 'command') return entry.status === 'declined' ? undefined : 'command'
-  if (entry.kind === 'files') return entry.status === 'failed' ? undefined : 'change'
-  if (entry.kind !== 'step' || entry.step === 'plan') return undefined
-  if (entry.step === 'think') return 'thought'
-  if (entry.step === 'code') return 'command'
-  return entry.step === 'read' || entry.step === 'search' || entry.step === 'web' || entry.step === 'helper' ? entry.step : 'tool'
+// Wait to mount steps until the user opens them. A long command log should
+// neither bury the agent's answer nor start timers in collapsed turns.
+function Activity({ steps, taskKey, turn }: { steps: LogEntry[]; taskKey: string; turn: number }) {
+  const [open, setOpen] = useKeptState(`open:activity:${taskKey}:${turn}`, false)
+  const failed = steps.some(step => step.status === 'failed')
+  return <details className="simple-activity" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary><Icon name="chevron" size={13} />{failed ? 'Check failed step' : 'Activity'}</summary>
+    {open && <div className="activity-rows">{steps.map(entry => <Rows entry={entry} key={entry.id} taskKey={taskKey} />)}</div>}
+  </details>
 }
 
-/** Whether an entry is something the agent did or thought (a row), not something said or a checklist. */
-const isDoing = (entry: LogEntry): boolean => !!clauseOf(entry) || (entry.kind === 'command' && entry.status === 'declined') || (entry.kind === 'files' && entry.status === 'failed')
-
-interface Clause {
-  text: string
-  key?: ClauseKey
-  bad?: boolean
-}
-
-// What a sentence in brief tells: the files changed and the commands run. What it read, looked up or thought is a detail, opened.
-const BRIEF: ClauseKey[] = ['change', 'command']
-
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`
-const times = (n: number): string => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`)
-
-/** What a stretch of work is at now: the step that runs, else the last one it did. */
-const currentOf = (rows: readonly LogEntry[]): LogEntry | undefined => [...rows].reverse().find((entry) => entry.status === 'running' && isDoing(entry)) ?? [...rows].reverse().find(isDoing)
-
-/**
- * What a stretch of work was, in one sentence: "Read 4 files, ran 5 commands, thought for 32s, 1 failed". While it is the work
- * going on, what it does now is in the present ("Read 4 files, running 2 commands").
- */
-function sentenceOf(rows: readonly LogEntry[], live: boolean, brief = false): Clause[] {
-  const by = new Map<ClauseKey, LogEntry[]>()
-  for (const entry of rows) {
-    const key = clauseOf(entry)
-    if (key && !(key === 'command' && (entry.status === 'running' || entry.status === 'waiting-approval'))) {
-      by.set(key, [...(by.get(key) ?? []), entry])
-    }
-  }
-  const current = live ? currentOf(rows) : undefined
-  const now = current ? clauseOf(current) : undefined
-  const words = (key: ClauseKey, of: LogEntry[], present: boolean): string => {
-    switch (key) {
-      case 'read':
-        return `${present ? 'reading' : 'read'} ${plural(new Set(of.flatMap((entry) => (entry.paths?.length ? entry.paths : [entry.text]))).size, 'file', 'files')}`
-      case 'change':
-        return `${present ? 'changing' : 'changed'} ${plural(new Set(of.flatMap((entry) => entry.paths ?? [])).size || of.length, 'file', 'files')}`
-      case 'command':
-        return `ran ${plural(of.length, 'command', 'commands')}`
-      case 'search':
-        return present ? 'searching' : `searched ${times(of.length)}`
-      case 'web':
-        return present ? 'looking on the web' : `looked on the web ${times(of.length)}`
-      case 'helper':
-        return present ? `asking ${of.length === 1 ? 'a helper' : `${of.length} helpers`}` : `asked ${plural(of.length, 'helper', 'helpers')}`
-      case 'tool':
-        return present ? `using ${of.length === 1 ? 'a tool' : `${of.length} tools`}` : `used ${plural(of.length, 'tool', 'tools')}`
-      case 'thought': {
-        if (present) return 'thinking'
-        const ms = of.reduce((sum, entry) => sum + (entry.took ?? 0), 0)
-        return ms >= 1000 ? `thought for ${took(ms)}` : `thought ${times(of.length)}`
-      }
-    }
-  }
-  let clauses: Clause[] = CLAUSE_ORDER.filter((key) => by.has(key)).map((key) => ({ key, text: words(key, by.get(key) ?? [], key === now) }))
-  // In brief: what was changed and run, else the first two things it did.
-  if (brief) clauses = clauses.some((clause) => clause.key && BRIEF.includes(clause.key)) ? clauses.filter((clause) => clause.key && BRIEF.includes(clause.key)) : clauses.slice(0, 2)
-  if (rows.some(entry => entry.status === 'waiting-approval')) clauses.push({ key: 'command', text: WAITING_FOR_APPROVAL.toLowerCase() })
-  const unfinished = rows.filter(entry => clauseOf(entry) === 'command' && entry.status === 'running').length
-  if (unfinished) clauses.push({ key: 'command', text: 'command result pending' })
-  const failed = rows.filter((entry) => entry.status === 'failed').length
-  const refused = rows.filter((entry) => entry.kind === 'command' && entry.status === 'declined').length
-  if (failed) clauses.push({ text: `${failed} failed`, bad: true })
-  if (refused) clauses.push({ text: `${refused} refused`, bad: true })
-  if (clauses.length) clauses[0] = { ...clauses[0], text: clauses[0].text.charAt(0).toUpperCase() + clauses[0].text.slice(1) }
-  return clauses
-}
-
-/**
- * Work folded to one quiet line, the sentence of what it was. It opens and closes as the person chooses, and is closed until
- * they do. While it is the work going on, the line says what it does now and `ticker` (the newest row) shows under it, so that
- * the conversation does not grow with every step.
- */
-function Fold({ keep, clauses, label, live = false, ticker, fresh, initiallyOpen = false, children }: {
-  keep: string; clauses: Clause[]; label?: string; live?: boolean; ticker?: ReactNode; fresh?: boolean; initiallyOpen?: boolean; children: ReactNode
+function Said({ entry, agent, fresh, remote, onQuote }: {
+  entry: LogEntry; agent: string; fresh: boolean; remote?: boolean; onQuote?: (text: string) => void
 }): ReactNode {
-  // Opened or closed as the person left it, when they come back to the task (`keep` says which fold of which task).
-  const [open, setOpen] = useKeptState(`open:fold:${keep}`, initiallyOpen)
-  return (
-    <div className={`task-steps${open ? ' open' : ''}${fresh ? ' fresh' : ''}`}>
-      <button type="button" className="fold-line" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
-        <Icon name="chevron" size={12} />
-        {label && <span className="fold-label">{label}</span>}
-        {clauses.length > 0 && (
-          <span className={live ? 'fold-words live' : 'fold-words'}>
-            {clauses.map((clause, index) => (
-              <span key={index}>
-                {index ? ', ' : ''}
-                <span className={clause.bad ? 'bad' : undefined}>{clause.text}</span>
-              </span>
-            ))}
-          </span>
-        )}
-      </button>
-      {!open && ticker}
-      {open && <div className="fold-body">{children}</div>}
+  const box = useRef<HTMLDetailsElement>(null)
+  const quote = onQuote && cleanQuote(richPreview(entry.text))
+  function close() {
+    if (!box.current) return
+    box.current.open = false
+    box.current.querySelector('summary')?.focus()
+  }
+  return <div className="simple-answer" role="group" aria-label={agent}>
+    <div className={fresh ? 'task-agent fresh' : 'task-agent'} data-quotable="" data-copy-text={entry.text}>
+      <Markdown text={entry.text} localFiles={!remote} />
     </div>
-  )
-}
-
-/** Something the agent said, as it wrote it. */
-function Said({ entry, fresh, remote, first, copy }: { entry: LogEntry; fresh?: boolean; remote?: boolean; first: boolean; copy?: string }): ReactNode {
-  const agent = useContext(ReplyAuthor)
-  return (
-    <>
-      {first && (
-        <div className={copy ? 'reply-author said-meta' : 'reply-author'}>
-          <AgentMark name={agent} />
-          {realTime(entry.at) && <When at={entry.at} />}
-          {copy && <CopyButton text={copy} label="Copy the answer" />}
-        </div>
-      )}
-      <div className={fresh ? 'task-agent fresh' : 'task-agent'} data-quotable="" data-copy-text={entry.text}>
-        <Markdown text={entry.text} localFiles={!remote} />
+    {entry.text && <details ref={box} className="simple-more"
+      onKeyDown={e => { if (e.key === 'Escape' && box.current?.open) { e.stopPropagation(); close() } }}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false }}>
+      <summary aria-label="Message options"><Icon name="more" size={16} /></summary>
+      <div>
+        {realTime(entry.at) && <When at={entry.at} />}
+        {quote && <button type="button" className="link" onClick={() => { close(); onQuote?.(quote) }}>Quote</button>}
+        <CopyButton text={entry.text} label="Copy the answer" />
       </div>
-    </>
-  )
+    </details>}
+  </div>
 }
-
-/** A turn's parts: each thing the agent said, and each stretch of what it did between. */
-interface Part {
-  key: string
-  said?: LogEntry
-  run?: LogEntry[]
-}
-
-function partsOf(entries: readonly LogEntry[]): Part[] {
-  const parts: Part[] = []
-  let run: LogEntry[] = []
-  const flush = (): void => {
-    if (!run.length) return
-    parts.push({ key: `run-${run[0].id}`, run })
-    run = []
-  }
-  for (const entry of entries) {
-    if (entry.kind === 'agent') {
-      flush()
-      parts.push({ key: `said-${entry.id}`, said: entry })
-    } else run.push(entry)
-  }
-  flush()
-  return parts
-}
-
-/**
- * A stretch of what the agent did between its words. One thing is its row. More is one line that opens to all of them; while it
- * is what the agent does now, the line says so and the newest row ticks under it.
- */
-function RunView({ run, taskKey, live, fresh, flat = false }: { run: LogEntry[]; taskKey: string; live: boolean; fresh?: boolean; flat?: boolean }): ReactNode {
-  const single = run.length === 1 && !(run[0].kind === 'files' && (run[0].paths?.length ?? 0) > 1)
-  const rows = (
-    <div className={fresh ? 'rows fresh' : 'rows'}>
-      {run.map((entry) => (
-        <Rows key={entry.id} entry={entry} taskKey={taskKey} />
-      ))}
-    </div>
-  )
-  if (single || flat || !run.some(isDoing)) return rows
-  // Under the line while it goes on: the step that runs, else the last one it did, in one row (of a change of several files,
-  // the last of them).
-  const current = live ? currentOf(run) : undefined
-  const shown = current?.kind === 'files' && (current.paths?.length ?? 0) > 1 ? { ...current, paths: current.paths?.slice(-1) } : current
-  return (
-    <Fold
-      keep={`${taskKey}:run-${run[0].id}`}
-      clauses={sentenceOf(run, live)}
-      live={live}
-      fresh={fresh}
-      ticker={
-        shown ? (
-          <div className="fold-ticker" key={shown.id}>
-            <Rows entry={shown} taskKey={taskKey} />
-          </div>
-        ) : undefined
-      }
-    >
-      {rows}
-    </Fold>
-  )
-}
-
-/** Parts as they are drawn: what the agent said in the open, each stretch of work as its line (or its rows, `flat`). */
-function PartsView({ parts, taskKey, live, isNew, flat = false, remote, copy }: {
-  parts: Part[]; taskKey: string; live: boolean; isNew: (id: number) => boolean; flat?: boolean; remote?: boolean; copy?: string
-}): ReactNode {
-  // The final visible answer keeps the copy action for the full answer, including earlier fragments.
-  const last = parts.findLastIndex(part => part.said !== undefined)
-  const finalGroup = parts.findLastIndex((part, i) => i < last && !part.said) + 1
-  return (
-    <>
-      {parts.map((part, index) =>
-        part.said ? (
-          <Said key={part.key} entry={part.said} fresh={isNew(part.said.id)} remote={remote}
-            first={startsReply(parts[index - 1]?.said)} copy={index === finalGroup ? copy : undefined} />
-        ) : (
-          <RunView key={part.key} run={part.run ?? []} taskKey={taskKey} live={live && index === parts.length - 1} fresh={isNew((part.run ?? [])[0]?.id ?? -1)} flat={flat} />
-        )
-      )}
-    </>
-  )
-}
-
-const ReplyAuthor = createContext('Agent')
 
 /** The pictures read so far, by task and key: a picture shown again is not asked for again. */
 const picturesRead = new Map<string, Promise<string | null>>()
@@ -928,13 +736,8 @@ function Picture({ taskKey, picture, index, pasted, read, name }: { taskKey: str
   )
 }
 
-/**
- * What the person said, as a card of its own at the head of its turn, set apart from what the agent says. The last one (`pinned`),
- * what the agent works on now, stays at the top of the conversation while its turn is in view, so that it is always there; the
- * ones before scroll away with their turns. A long one shows its first lines, fading out, and opens to all of it (and then it
- * scrolls away like the rest).
- */
-function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPicture }: { entry: LogEntry; at?: number; fresh?: boolean; pinned: boolean; taskKey: string; sending?: Sending; remote?: boolean; readPicture?: PictureReader }): ReactNode {
+/** A long prompt expands in place. Its disclosure state follows the message. */
+function YouCard({ entry, at, fresh, taskKey, sending, remote, readPicture }: { entry: LogEntry; at?: number; fresh?: boolean; taskKey: string; sending?: Sending; remote?: boolean; readPicture?: PictureReader }): ReactNode {
   const box = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   // "Show all" on a long message stays pressed when the person leaves the task and comes back.
@@ -964,14 +767,12 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
     return () => watch.disconnect()
   }, [entry.text, whole])
   return (
-    <div className={`you-row${pinned && !whole ? ' pinned' : ''}${fresh ? ' fresh' : ''}`} data-delivery={delivery} data-unconfirmed={uncertain || undefined}>
-      <div className="you-head">
-        <span className="you-label">You</span>
-        {at !== undefined && <When at={at} />}
-        {/* Every message of the person's has its ticks: two in the accent when the agent took it in (all that its record holds), and while a
-            message just sent is on its way, how far it got. */}
-        {entry.queued ? <span className="you-label">Queued</span> : <Ticks state={delivery} label={deliveryLabel} />}
-      </div>
+    <div className={`you-row${fresh ? ' fresh' : ''}`} title={[at && new Date(at).toLocaleString(), deliveryLabel].filter(Boolean).join(' · ')} data-delivery={delivery} data-unconfirmed={uncertain || undefined}>
+      {(entry.queued || delivery === 'failed' || delivery === 'sending' || delivery === 'sent') && (
+        <div className="you-head">
+          {entry.queued ? <span className="you-label">Queued</span> : <Ticks state={delivery} label={deliveryLabel} />}
+        </div>
+      )}
       {(words || !hasFiles) && (
         <div
           ref={box}
@@ -1009,14 +810,9 @@ function YouCard({ entry, at, fresh, pinned, taskKey, sending, remote, readPictu
           {whole ? 'Show less' : 'Show all'}
         </button>
       )}
-      {pinned && !whole && <span className="you-fade" aria-hidden="true" />}
     </div>
   )
 }
-
-// How many of a turn's latest parts are in the open while it goes on. Measured on real conversations, a turn at work has 3 parts
-// at the median and more than 40 one time in ten: the parts before the latest are behind one line.
-const PARTS_SHOWN = 8
 
 interface Turn {
   key: number
@@ -1088,24 +884,11 @@ export function promptsOf(entries: readonly LogEntry[]): Prompt[] {
   return prompts
 }
 
-/**
- * A conversation as a chat: what the person said in a card of its own (the last one, what the agent works on, pinned at the top
- * while its turn is in view), what the agent
- * said as words under it, and what it did out of the way, to open when wanted (the Terminal view has all of it as it was). A turn that is over and was answered shows
- * one quiet line for all the work, "Worked for 4m 8s · Changed 4 files, ran 5 commands", which opens to what it did and what it
- * said along the way; then the answer, with when it came and Copy. The turn going on, and one that ended with no answer, show what
- * the agent says in the open and each stretch of work as its line; the stretch it is at says what it does now, and its step ticks
- * under it. Shared chats start with their loaded messages visible. Long local turns initially open just their latest parts.
- * The agent's checklist is by the reply box (`PlanCard`).
- *
- * A reply makes the task work at once. `confirmedEntries` holds the agent's record so an older turn stays folded and the
- * timer waits for the new turn to appear. `known` is the entries drawn before: one that is not among them comes in with a little motion, once. (Null at first:
- * what was there when the task opened does not move.)
- */
-export function Thread({ entries, confirmedEntries, agent, state, active = true, taskKey, known = null, pending,
-  stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, showEarlier = false }: {
+/** Messages stay in order. Each turn has one optional activity disclosure.
+ * Keep approval requests and failure notices visible outside the disclosure. */
+export function Thread({ entries, agent, state, active = true, taskKey, known = null, pending,
+  stepsRun = state === 'working' || state === 'waiting', sending, remote, readPicture, onQuote }: {
   entries: LogEntry[]
-  confirmedEntries: readonly LogEntry[]
   agent: string
   state: TaskState
   pending?: TaskView['pending']
@@ -1116,27 +899,15 @@ export function Thread({ entries, confirmedEntries, agent, state, active = true,
   sending?: ReadonlyMap<number, Sending>
   remote?: boolean
   readPicture?: PictureReader
-  showEarlier?: boolean
+  onQuote?: (text: string) => void
 }) {
   const now = Date.now()
-  const inTurn = state === 'working' || state === 'waiting'
-  const turnBegan = confirmedEntries.findLastIndex(entry => entry.kind === 'you' && !entry.queued)
-  const prompt = confirmedEntries[turnBegan]
-  const turnKey = prompt?.id ?? confirmedEntries[0]?.id
-  const settledTurn = useRef<number | undefined>(undefined)
-  useEffect(() => {
-    if (!inTurn) settledTurn.current = turnKey
-  }, [inTurn, turnKey])
   const shown = pending ? commandsWithApproval(entries, pending) : entries
   const turns = turnsOf(shown.filter((entry) => !isPlan(entry)))
-  const lastTurn = turns.findLastIndex(turn => !turn.you?.queued)
-  const working = active && state === 'working'
   const isNew = (id: number): boolean => !!known && !known.has(id)
   const blocks: ReactNode[] = []
   let day: number | undefined
-  turns.forEach((turn, index) => {
-    const last = index === lastTurn
-    const live = last && inTurn && turn.key !== settledTurn.current
+  turns.forEach(turn => {
     const asked = turn.you && realTime(turn.you.at) ? turn.you.at : undefined
     // The day, where the conversation goes over one, and at its start when that was not today.
     if (asked !== undefined && !sameDay(asked, day ?? now)) {
@@ -1147,69 +918,26 @@ export function Thread({ entries, confirmedEntries, agent, state, active = true,
       )
     }
     if (asked !== undefined) day = asked
-    // The work of a turn: all of it up to what the agent said after the last thing it did. (A note right after a step, "You
-    // allowed it.", belongs to the step.)
-    let lastDone = -1
-    turn.rest.forEach((entry, at) => {
-      if (isDoing(entry)) lastDone = at
-    })
-    let cut = lastDone < 0 ? 0 : turn.rest.length
-    for (let at = lastDone + 1; lastDone >= 0 && at < turn.rest.length; at++) {
-      if (turn.rest[at].kind === 'agent') {
-        cut = at
-        break
-      }
+    const steps: LogEntry[] = []
+    let firstStep = 0
+    const messages: ReactNode[] = []
+    for (const entry of turn.rest) {
+      if (entry.kind === 'step' || entry.kind === 'command' || entry.kind === 'files') {
+        if (!steps.length) firstStep = messages.length
+        steps.push(entry)
+      } else if (entry.kind === 'agent') messages.push(<Said key={entry.id} entry={entry} agent={agent}
+        fresh={isNew(entry.id)} remote={remote} onQuote={onQuote} />)
+      else messages.push(<Rows key={entry.id} entry={entry} taskKey={taskKey} />)
     }
-    const work = turn.rest.slice(0, cut)
-    const after = turn.rest.slice(cut)
-    const answer = after.filter((entry) => entry.kind === 'agent')
-    const answered = !live && answer.length > 0
-    const copy = answered ? answer.map(entry => entry.text).join('\n\n') : undefined
-    // How long the turn took: from what was asked to the last thing in it, by the times its agent kept.
-    const ended = [...turn.rest].reverse().find((entry) => realTime(entry.at))?.at
-    const time = asked !== undefined && ended !== undefined && ended - asked >= 1000 ? took(ended - asked) : undefined
-    const inside: ReactNode[] = []
-    if (answered && work.length) {
-      // A turn that only thought shows its thought ("Thought for 8s"). Any other is one line, "Worked for 4m 8s", with what it
-      // changed and ran; opened, one stretch of work shows its steps at once, several show each as its own line.
-      if (work.every((entry) => entry.kind === 'step' && entry.step === 'think')) inside.push(<RunView key={`work-${work[0].id}`} run={work} taskKey={taskKey} live={false} fresh={isNew(work[0].id)} />)
-      else {
-        const workParts = partsOf(work)
-        inside.push(
-          <Fold key={`work-${work[0].id}`} keep={`${taskKey}:work-${work[0].id}`} label={time ? `Worked for ${time}` : undefined} clauses={sentenceOf(work, false, true)} fresh={isNew(work[0].id)}>
-            <PartsView parts={workParts} taskKey={taskKey} live={false} isNew={() => false} flat={workParts.filter((part) => part.run).length <= 1} remote={remote} />
-          </Fold>
-        )
-      }
-      inside.push(<PartsView key="after" parts={partsOf(after)} taskKey={taskKey} live={false} isNew={isNew} remote={remote} copy={copy} />)
-    } else {
-      const parts = partsOf(turn.rest)
-      const early = parts.slice(0, Math.max(0, parts.length - PARTS_SHOWN))
-      if (early.length) {
-        // A page requested by the reader can start partway through a long turn.
-        const reveal = showEarlier && index === 0
-        inside.push(
-          <Fold key={`early-${turn.key}`} keep={`${taskKey}:early-${turn.key}${reveal ? ':shown' : ''}`} initiallyOpen={remote || reveal}
-            label="Earlier in this turn" clauses={sentenceOf(early.flatMap((part) => part.run ?? []), false)}>
-            <PartsView parts={early} taskKey={taskKey} live={false} isNew={() => false} remote={remote} />
-          </Fold>
-        )
-      }
-      inside.push(<PartsView key="parts" parts={parts.slice(early.length)} taskKey={taskKey} live={live && working} isNew={isNew} remote={remote} copy={copy} />)
-    }
+    if (steps.length) messages.splice(firstStep, 0, <Activity key="activity" steps={steps} taskKey={taskKey} turn={turn.key} />)
     blocks.push(
       <div key={turn.key} className="turn" data-turn={turn.key}>
-        {turn.you && <YouCard entry={turn.you} at={asked} fresh={isNew(turn.you.id)} pinned={last} taskKey={taskKey} sending={sending?.get(turn.you.id)} remote={remote} readPicture={readPicture} />}
-        {inside}
+        {turn.you && <YouCard entry={turn.you} at={asked} fresh={isNew(turn.you.id)} taskKey={taskKey} sending={sending?.get(turn.you.id)} remote={remote} readPicture={readPicture} />}
+        {messages}
       </div>
     )
   })
-  const showWorking = working && !confirmedEntries.some((entry, index) => index > turnBegan && entry.status === 'running')
-  const since = turnKey !== settledTurn.current && prompt && realTime(prompt.at) ? prompt.at : undefined
-  return <StepsRun.Provider value={active && stepsRun}>
-    <ReplyAuthor.Provider value={agent}>{blocks}</ReplyAuthor.Provider>
-    {showWorking && <WorkingIndicator since={since} />}
-  </StepsRun.Provider>
+  return <StepsRun.Provider value={active && stepsRun}>{blocks}</StepsRun.Provider>
 }
 
 // ---- Beside the thread ----

@@ -2,6 +2,8 @@
 
 /** One item: a line of the file. */
 export interface TodoItem {
+  /** Opaque identity of a task with linked work. Survives edits and reordering. */
+  workId?: string
   /** Which line of the file it is, counting from 0. */
   line: number
   text: string

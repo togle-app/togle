@@ -3,8 +3,10 @@
 import {
   geniError, geniTarget, geniRequestId, geniShort, type GeniCall, type GeniCommand, type GeniEventDraft, type GeniMessage, type GeniMode, type GeniEvidence, type GeniInsight,
   type GeniOwnerCommand, type GeniPrompt, type GeniProposal, type GeniQuery, type GeniResponse, type GeniResult,
-  type GeniSnapshot
+  type GeniSnapshot, type GeniTarget
 } from './geni'
+import { newEvent, type CalendarRoute } from './calendar'
+import { asTargets, authorizedSources, meetingSources, sourceLimit } from './meeting-sources'
 import { teamShortcuts } from './geni-team'
 import { assistantName } from './geni-presence'
 import { nextAccountName } from './agent-account'
@@ -38,7 +40,8 @@ export interface GeniUI {
   event?: string
   live?: string
   after?: string
-  additional?: string[]
+  selected?: GeniTarget[]
+  acceptedChecks?: string[]
   stack: GeniPage[]
   messages: GeniMessage[]
   latest?: GeniEvidence[]
@@ -51,7 +54,7 @@ export interface GeniUI {
 }
 
 type Dispatch = (query: GeniQuery) => Promise<GeniResponse>
-type LivePrompt = Pick<GeniPrompt, 'image' | 'intent' | 'turn' | 'session' | 'skill' | 'goalId'>
+type LivePrompt = Pick<GeniPrompt, 'checkAgent' | 'brief' | 'answerTo' | 'image' | 'intent' | 'turn' | 'session' | 'skill' | 'goalId'>
 const home: GeniPage = { page: 'home' }
 
 export function shortcutItems(state: GeniUI, search = ''): GeniShortcutItem[] {
@@ -75,7 +78,7 @@ export function meetingDraft(now: number, scheduled: boolean, title = ''): GeniE
 }
 
 export function displayState(view?: GeniSnapshot): 'online' | 'paused' | 'offline' {
-  return !view?.enabled ? 'offline' : view.paused ? 'paused' : view.connection.available ? 'online' : 'offline'
+  return !view?.enabled || view.setup?.locked || view.setup?.unreadable ? 'offline' : view.paused ? 'paused' : view.connection.available ? 'online' : 'offline'
 }
 export function otherNotices(view?: GeniSnapshot): number {
   return view?.spaces?.reduce((n, item) => n + (!item.current && item.status === 'online' ? item.count : 0), 0) || 0
@@ -95,6 +98,7 @@ export class GeniClient {
   private state: GeniUI = { mode: 'agents', stack: [home], messages: [], draft: '', busy: false }
   private listeners = new Set<() => void>()
   private drafts = new Map<string, string>()
+  private reconnect?: {scope:string; draft:string; until:number}
   private chats = new Map<string, GeniMessage[]>()
   private inflight?: Promise<void>
   private queuedRefresh?: Promise<void>
@@ -111,6 +115,23 @@ export class GeniClient {
   // Only the foreground client may navigate, never a phone controlling its host window.
   private navigate?: (place: NativePlace | 'session', id?: string) => void
   private visible?: GeniPlace
+  private calendar?: (route:CalendarRoute) => void
+  connectCalendar = (navigate: (route:CalendarRoute) => void) => {
+    this.calendar = navigate
+    return () => { if (this.calendar === navigate) this.calendar = undefined }
+  }
+  openCalendar = (route:CalendarRoute) => {
+    const { view, offline } = this.state
+    if (!view || offline || view.paused) return
+    const event = view.events.find(e => e.id === route.event)
+    if (route.event && (!event || route.version && event.version !== route.version))
+      return this.error('The meeting changed. Open it again to review the latest details.')
+    if (this.calendar) return this.calendar(route)
+    if (route.mode === 'calendars') this.push({page:'calendars'})
+    else if (route.draft) this.push({page:'event',id:route.event,draft:route.draft})
+    else if (route.event) this.meeting(route.event)
+    else this.navigate?.('meetings')
+  }
   connectNavigation = (navigate: NonNullable<GeniClient['navigate']>, visible?: GeniPlace) => {
     this.navigate = navigate
     this.visible = visible
@@ -134,6 +155,8 @@ export class GeniClient {
     if (!view || offline || view.paused || !isPlace(place)) return
     if (place === 'models' && view.connection.chatModel === undefined || place === 'checks' && !view.checks)
       return this.error('Update the selected desktop to use this feature.')
+    if (this.calendar && place === 'newMeeting') return this.openCalendar({mode:'new',draft:{...newEvent(view),title:draft ?? ''}})
+    if (this.calendar && place === 'calendars') return this.openCalendar({mode:'calendars'})
     switch (place) {
       case 'newJob': return this.push({page:'delegate',call:{...suggestedCall('custom',view,[],draft),timing:'once'}})
       case 'newMeeting': return this.push({page:'event',draft:meetingDraft(view.now,true,draft)})
@@ -175,6 +198,15 @@ export class GeniClient {
     this.set({ notice, error: undefined })
     if (notice) this.toast = setTimeout(() => this.set({ notice: undefined }), 3800)
   }
+  inboxDraft = (key: string, text?: string) => {
+    const channel = 'inbox/' + key
+    if (text !== undefined) {
+      if (text) this.drafts.set(channel,text.slice(0,2000))
+      else this.drafts.delete(channel)
+    }
+    return this.drafts.get(channel) ?? ''
+  }
+
   setDraft = (text: string): void => {
     this.drafts.set(this.thread, text)
     this.set({ draft: text })
@@ -213,41 +245,64 @@ export class GeniClient {
   meeting = (event?: string) => {
     const details = !this.state.view?.paused && ['event','sources','meeting-list'].includes(this.page.page)
     if (this.state.after) this.forgetPrivate('after/' + this.state.after)
-    this.setThread({ mode: 'meeting', after: undefined, additional: this.state.live ? this.state.additional : undefined, event: this.state.live ? this.liveEvent : event })
+    this.setThread({ mode: 'meeting', after: undefined, selected: this.state.live ? this.state.selected : undefined, event: this.state.live ? this.liveEvent : event })
     if (details) this.push({page:'meeting-list'})
   }
-  meetingSources = (ids: string[]) => {
+  selectCallSources = (selected: GeniTarget[]) => {
     if (!this.state.live && !this.state.after) return
     this.cancelPrivateReply()
     if (this.request?.thread === this.thread) this.stop()
-    this.set({ additional: [...new Set(ids)] })
+    this.set({ selected, acceptedChecks: undefined })
   }
-  private selectedSources() {
-    const { view, additional } = this.state
-    return additional?.filter(id => view?.sessions.some(s => s.id === id))
+  includeAnswer = (message: GeniMessage) => {
+    const { view, live, event, messages, acceptedChecks } = this.state
+    if (!view || !live || !message.checked || !messages.some(m => m.id === message.id)) return
+    const selected = [...this.callSources() ?? []].filter(s => s.id !== message.checked?.id)
+    selected.push(message.checked)
+    const choices = meetingSources(view,view.events.find(e => e.id === event))
+    const rows = authorizedSources(choices,selected)
+    if (selected.length !== rows.length) return this.error('A source changed. Review this call’s sources first.')
+    const reason = sourceLimit(rows)
+    if (reason) return this.error(reason)
+    this.selectCallSources(selected)
+    const kept = (acceptedChecks ?? []).filter(id => messages.find(m => m.id === id)?.checked?.id !== message.checked?.id)
+    this.set({acceptedChecks:[...kept,message.id]})
+  }
+  private includedChecks() {
+    const current = this.callSources()
+    return this.state.acceptedChecks?.filter(id => {
+      const source = this.state.messages.find(m => m.id === id)?.checked
+      return source && current?.some(s => s.id === source.id && s.version === source.version)
+    })
+  }
+  callSources = (): GeniTarget[] | undefined => {
+    const { view, selected, event } = this.state
+    if (!selected || !view) return selected
+    return asTargets(authorizedSources(meetingSources(view, view.events.find(e => e.id === event)),selected))
   }
   followUp = (call: string, event?: string) => {
     if (this.state.live) return
     if (this.state.after && call !== this.state.after) this.forgetPrivate('after/' + this.state.after)
-    this.setThread({ mode: 'meeting', after: call, additional: this.state.after === call ? this.state.additional : undefined, event })
+    const selected = (this.state.after === call ? this.state.selected : this.state.view?.events.find(e => e.id === event && e.call === call)?.callSelection) ?? []
+    this.setThread({ mode: 'meeting', after: call, selected, acceptedChecks: this.state.after === call ? this.state.acceptedChecks : undefined, event })
   }
-  startLive = (call: string, event?: string) => {
+  startLive = (call: string, event?: string, selected: GeniTarget[] = []) => {
     if (this.state.after) this.forgetPrivate('after/' + this.state.after)
     if (this.state.live) this.forgetPrivate('live/' + this.state.live)
     this.liveEvent = event
-    this.setThread({ mode: 'meeting', live: call, event, after: undefined, additional: undefined })
+    this.setThread({ mode: 'meeting', live: call, event, selected, acceptedChecks: undefined, after: undefined })
   }
   endLive = (followUp = false) => {
     const { live } = this.state
     if (!live) return
     this.forgetPrivate('live/' + live)
-    this.setThread({ live: undefined, event: this.liveEvent, after: followUp ? live : undefined })
+    this.setThread({ live: undefined, event: this.liveEvent, selected: followUp ? this.state.selected : undefined, after: followUp ? live : undefined })
     this.liveEvent = undefined
   }
   forgetMeeting = (id: string) => {
     if (this.state.after !== id) return
     this.forgetPrivate('after/' + id)
-    this.setThread({ after: undefined, additional: undefined, event: undefined })
+    this.setThread({ after: undefined, selected: undefined, event: undefined })
   }
   refresh = async (force = false): Promise<void> => {
     if (this.disposed) return
@@ -272,12 +327,22 @@ export class GeniClient {
           previous.spaces?.find(s => s.current)?.id !== view.spaces?.find(s => s.current)?.id)
         const reset = previous && (switched || previous.epoch !== view.epoch)
         if (switched) this.liveEvent = undefined
+        // A failed token refresh can rotate the host context before the user
+        // can finish typing. Keep only the general draft, in memory, until
+        // the same desktop confirms the original account is back.
+        if (previous?.draftScope && previous.connection?.available && view.connection?.expired && this.drafts.get('agents'))
+          this.reconnect = {scope:previous.draftScope,draft:this.drafts.get('agents')!,until:Date.now()+15*60000}
         if (reset) {
           ++this.historyRead
           this.chats.clear()
           this.drafts.clear()
           this.request = undefined
           this.suggestion = undefined
+        }
+        if (this.reconnect && (view.connection.available || Date.now() > this.reconnect.until)) {
+          if (this.reconnect.scope === view.draftScope && view.connection.available && Date.now() <= this.reconnect.until &&
+            !this.drafts.has('agents')) this.drafts.set('agents',this.reconnect.draft)
+          this.reconnect = undefined
         }
         // Saving the first working folder refreshes worker permissions. Keep the
         // current checklist on this account and revalidate every selection there.
@@ -286,7 +351,7 @@ export class GeniClient {
         this.set({ view, offline: false,
           ...(this.state.offline ? { error: undefined } : {}),
           ...(switched ? { event: undefined, after: undefined, notice: undefined, error: undefined } : {}),
-          ...(reset ? { messages: [], additional: undefined, pending: undefined, draft: '', stack: keepPage ? this.state.stack : [home] } : {}) })
+          ...(reset ? { messages: [], acceptedChecks:undefined, selected: this.state.live || this.state.after ? [] : undefined, pending: undefined, draft: this.state.mode === 'agents' ? this.drafts.get('agents') ?? '' : '', stack: keepPage ? this.state.stack : [home] } : {}) })
         if (this.state.event && !view.events.some(e => e.id === this.state.event) && !this.state.live)
           this.setThread({ event: undefined })
         if (!previous || reset || view.historyVersion !== previous.historyVersion || view.goal?.id !== previous.goal?.id) void this.loadHistory()
@@ -414,11 +479,13 @@ export class GeniClient {
   loadHistory = async () => {
     const thread = this.thread
     const id = ++this.historyRead
-    if (thread.startsWith('live/') || thread.startsWith('after/') || this.disposed) return
-    const { mode, event } = this.state
+    if (this.disposed) return
+    const { mode, event, live, after, view } = this.state
+    const call = mode === 'meeting' ? live ?? after : undefined
+    if (call && (!view?.context || !event || !view.events.some(e => e.id === event && e.call === call))) return
     this.loadingHistory = id
     try {
-      const result = await this.dispatch({ op: 'history', context: this.state.view?.context, event: mode === 'meeting' ? event : undefined, mode })
+      const result = await this.dispatch({ op: 'history', context: this.state.view?.context, event: mode === 'meeting' ? event : undefined, mode, ...(call ? {call} : {}) })
       if (id !== this.historyRead || this.disposed || result.op !== 'history') return
       this.chats.set(thread, result.data)
       // A push can arrive before the direct reply. Never paint a second
@@ -427,6 +494,15 @@ export class GeniClient {
       if (this.thread === thread && !result.data.some(m => m.id === pending)) this.set({ messages: result.data })
     } catch (e) { if (id === this.historyRead) this.error(e) }
     finally { if (this.loadingHistory === id) this.loadingHistory = undefined }
+  }
+
+  discussion = async (target: import('./work').InboxTarget) => {
+    const context = this.state.view?.context
+    if (!context || !this.state.view?.work || this.state.offline) throw new Error('Connect to the desktop that manages this Inbox.')
+    const response = await this.dispatch({op:'discussion',context,member:target.member,thread:target.thread})
+    if (this.disposed || this.state.view?.context !== context || this.state.offline || response.op !== 'discussion')
+      throw new Error('The account changed. Open this conversation again.')
+    return response.data
   }
 
   change = async (change: GeniCommand | GeniOwnerCommand, epoch?: string, quiet = false): Promise<GeniResult | undefined> => {
@@ -473,16 +549,16 @@ export class GeniClient {
   /** Automatic answers stay separate from the composer and never overwrite
    * a private draft the user is editing. */
   privateReply = async (turn: string): Promise<GeniMessage | undefined> => {
-    const { view, live, additional } = this.state
+    const { view, live, selected } = this.state
     if (!view || !live || displayState(view) !== 'online') return
     const prompt: GeniPrompt = { mode: 'meeting', text: 'Suggest a brief reply.', live, event: this.liveEvent,
-      intent: 'reply', additional: this.selectedSources(), turn, id: geniRequestId() }
+      intent: 'reply', selected: this.callSources(), acceptedChecks:this.includedChecks(), turn, id: geniRequestId() }
     this.cancelPrivateReply()
     const request = this.suggestion = { id: prompt.id, epoch: view.epoch }
     try {
       const result = await this.dispatch({ op: 'ask', prompt, epoch: view.epoch })
       if (this.suggestion === request && result.op === 'ask' && !this.disposed && this.state.live === live &&
-          this.state.additional === additional && this.state.view?.epoch === view.epoch) return result.data
+          this.state.selected === selected && this.state.view?.epoch === view.epoch) return result.data
     } catch (error) {
       if (this.suggestion === request) throw error
     } finally {
@@ -495,13 +571,13 @@ export class GeniClient {
     if (!view || view.paused || this.state.offline || !text.trim()) return
     if (this.request) { this.error('Wait for the current answer or stop it.'); return }
     const thread = this.thread
-    const foreground = !!this.navigate && !details.intent && !details.session && !details.turn && !details.image
+    const foreground = !!this.navigate && !details.checkAgent && !details.intent && !details.session && !details.turn && !details.image
     const screen = foreground ? this.screen() : undefined
     const prompt: GeniPrompt = { id: geniRequestId(), mode, text: text.trim(), ...details, ...(screen ? {screen} : {}),
       ...(mode === 'meeting' ? { live, after, event: live ? this.liveEvent : event,
-        additional: live || after ? this.selectedSources() : undefined,
-        context: live || after ? this.state.messages.slice(-8).map(({ role, text }) => ({ role, text: geniShort(text, 800) })) : undefined } : {}) }
-    const restore = this.state.draft.trim() === text.trim()
+        selected: (live || after) && !details.checkAgent ? this.callSources() : undefined,
+        acceptedChecks: (live || after) && !details.checkAgent ? this.includedChecks() : undefined } : {}) }
+    const restore = !details.checkAgent && this.state.draft.trim() === text.trim()
     if (restore) this.setDraft('')
     this.request = { thread, pending: { id: prompt.id, text, answer: '' } }
     const stack = foreground || this.page.page === 'meeting-list' ? this.state.stack : [home]
@@ -512,20 +588,30 @@ export class GeniClient {
       // A snapshot started before this reply can include new messages
       // from another device but lack ours. Reconcile from the owner once.
       const racing = this.thread === thread && this.loadingHistory === this.historyRead
-      const question: GeniMessage = { id: prompt.id, at: view.now, role: 'user', text }
+      const question: GeniMessage = { id: prompt.id, at: view.now, role: 'user', text, phase: response.data.phase }
       const rows = [...(this.chats.get(thread) ?? [])]
       if (!rows.some(m => m.id === response.data.id)) rows.push(question, response.data)
       this.chats.set(thread, rows.slice(-60))
       if (this.thread === thread) this.set({ messages: this.chats.get(thread)!, pending: undefined })
+      if (details.checkAgent || details.brief) await this.refresh()
       if (racing) void this.loadHistory()
       // A tool response belongs to the initiating surface. History, background
       // jobs and a reply arriving after the user moved on cannot navigate.
+      if (response.data.calendar?.open && this.calendar && this.thread === thread && this.state.stack === stack &&
+        !this.state.busy && !this.state.offline && this.state.view?.epoch === response.data.epoch) {
+        this.openCalendar(response.data.calendar.route)
+        return response.data
+      }
       if (foreground && this.thread === thread && this.state.stack === stack && this.screen() === screen &&
           this.navigate && !this.state.offline && !this.state.view?.paused && !this.state.busy) {
         const { ui, place, proposals = [], epoch } = response.data
         if (ui && !validUI(ui)) return response.data
         if (ui?.action === 'back') this.back()
         else if (ui?.action === 'open') this.show(ui.screen,ui.draft)
+        else if (place === 'todo' && response.data.openWork && this.state.view?.todos.some(t =>
+          t.workId === response.data.openWork || t.task === response.data.openWork)) this.navigate('todo',response.data.openWork)
+        else if (place === 'inbox' && response.data.inbox && this.state.view?.team?.some(m => m.id === response.data.inbox))
+          this.navigate('inbox',response.data.inbox)
         else if (place && !proposals.length) this.show(place)
         else if (proposals.length === 1 && proposals[0].kind === 'open') {
           const { id } = proposals[0]
@@ -597,7 +683,8 @@ export class GeniClient {
         this.error('The meeting changed. Open it to review the latest details.')
         return
       }
-      this.push({ page: 'event', draft, id })
+      if (this.calendar) this.openCalendar({mode:id?'edit':'new',event:id,version,draft})
+      else this.push({ page: 'event', draft, id })
     }
     else this.push({ page: 'review', proposal, epoch: epoch ?? this.state.view?.epoch ?? '' })
   }
@@ -605,6 +692,10 @@ export class GeniClient {
     const action = this.state.view?.memory?.habits.find(h => h.id === habit.id)?.action
     if (action?.kind === 'call') this.push({ page: 'delegate', call: action.call, edit: action.edit })
     if (action?.kind === 'skill') this.push({ page: 'skill', name: action.name, instructions: action.instructions })
+  }
+  answerSchedule = (row:GeniMessage, confirm:boolean) => {
+    if (this.state.messages.at(-1)?.id !== row.id || !row.confirmSchedule || this.state.pending || this.state.mode !== 'agents') return
+    return this.ask(confirm ? 'Confirm' : 'Cancel',{answerTo:row.id})
   }
   reschedule = (job: import('./geni').GeniJob) => {
     const view = this.state.view
@@ -674,6 +765,7 @@ export class GeniClient {
     const sources = this.state.mode === 'meeting' ? view.events.find(e => e.id === this.state.event)?.sources ?? [] : []
     const go = (page: GeniPage) => this.push(page)
     if (teamShortcuts.some(([slug]) => slug === key)) return this.ask(text, details)
+    if (key === 'schedule-agent' && view.work && this.state.mode === 'agents' && !inboxIntent(args)) return this.ask(text,details)
     if (key === 'inbox' || key === 'schedule-agent' && inboxIntent(args)) {
       const call = inboxCall(view, args, key === 'schedule-agent')
       if (typeof call === 'string') { this.setDraft(text); this.error(call) }
@@ -685,7 +777,11 @@ export class GeniClient {
       case 'pause': void this.change({op:'pause', paused:true}); break
       case 'settings': go({page:'settings'}); break
       case 'activity': go({page:'activity'}); break
-      case 'meetings': this.mode('meeting'); go({page:'meeting-list'}); break
+      case 'meetings':
+        this.mode('meeting')
+        if (this.calendar && !this.state.live && !this.state.after) this.openCalendar({mode:'agenda'})
+        else go({page:'meeting-list'})
+        break
       case 'models': go({ page: 'models' }); break
       case 'checks': go({ page: 'checks' }); break
       case 'calls': go({ page: 'calls' }); break
@@ -717,7 +813,13 @@ export class GeniClient {
       case 'schedule-agent': go({ page: 'delegate', call: { ...suggestedCall(args ? 'custom' : 'release', view, sources, args), timing: 'once' } }); break
       case 'delegate': go({ page: 'delegate', call: suggestedCall(view.sessions.length || sources.length ? 'release' : 'custom', view, sources) }); break
       case 'task': go({ page: 'delegate', call: suggestedCall('custom', view, [], args) }); break
-      case 'prepare': this.meeting(); go({ page: 'event', draft: meetingDraft(view.now, false, args) }); break
+      case 'prepare': {
+        this.meeting()
+        const draft = meetingDraft(view.now, false, args)
+        if (this.calendar) this.openCalendar({mode:'new',draft})
+        else go({page:'event',draft})
+        break
+      }
       case 'schedule': {
         this.meeting()
         const draft = meetingDraft(view.now, true, args)
@@ -726,7 +828,8 @@ export class GeniClient {
           draft.minutes = usual.minutes
           if (view.calendars.some(c => c.connected && c.id === usual.calendar)) draft.calendar = usual.calendar
         }
-        go({ page: 'event', draft })
+        if (this.calendar) this.openCalendar({mode:'new',draft})
+        else go({page:'event',draft})
         break
       }
     }
@@ -748,6 +851,7 @@ export class GeniClient {
     this.cancelPrivateReply()
     this.disposed = true
     this.listeners.clear()
+    this.reconnect = undefined
     this.chats.clear()
     this.drafts.clear()
     clearTimeout(this.toast)

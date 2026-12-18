@@ -1,5 +1,5 @@
 import { remoteTaskKey, type DeviceTasks } from '@shared/reach'
-import { isScreenQuestion, type TaskNotice } from '@shared/runner'
+import type { TaskNotice } from '@shared/runner'
 import { hideSecrets } from './share'
 
 export type RemoteNotice = TaskNotice & { online: boolean }
@@ -14,18 +14,17 @@ export function remoteWaitingNotices(devices: readonly DeviceTasks[]): RemoteNot
       const key = remoteTaskKey(device.device, task.key)
       const agent = typeof task.agent === 'string' ? hideSecrets(task.agent) : 'Agent'
       const title = typeof task.title === 'string' ? hideSecrets(task.title) : 'Agent task'
-      if (task.pending.length === 0 && typeof task.waitingFor === 'string' && task.waitingFor.trim() &&
-          (task.yolo?.enabled !== true || isScreenQuestion(task.waitingFor))) {
+      if (task.pending.length === 0) {
         notices.push({
           id: `${key}#screen`, key, kind: 'waiting', agent, title, deviceName,
           where: `${agent} on ${deviceName}`, online: device.online,
-          says: 'needs attention in Terminal', detail: hideSecrets(task.waitingFor.slice(0, 160)),
+          says: 'needs attention in Terminal', detail: typeof task.waitingFor === 'string' && task.waitingFor.trim()
+            ? hideSecrets(task.waitingFor.slice(0, 160)) : 'Open Terminal to continue.',
           detailKind: 'words', canAllow: false, canRefuse: false, others: 0
         })
       }
       for (const request of task.pending) {
         if (typeof request?.id !== 'string' || (request.kind !== 'command' && request.kind !== 'edit' && request.kind !== 'question')) continue
-        if (task.yolo?.enabled === true && request.kind !== 'question') continue
         const { kind } = request
         const detail = kind === 'edit' ? (Array.isArray(request.files) ? request.files.filter(file => typeof file === 'string').join('\n') : '')
           : kind === 'question' ? request.question : request.command

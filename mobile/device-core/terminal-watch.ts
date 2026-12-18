@@ -1,8 +1,7 @@
-// The phone's look at a terminal on another device. It asks for the screen as it is, follows what is printed, and says how
-// far it has drawn so that a busy program cannot run ahead of a slow phone. It has no way to type: the computer takes no
-// key from a phone here (Reach.watchFrom).
+// The phone draws one screen at a time. The host owns its size. Only the
+// current, separately authorized session may deliver keys to that screen.
 import {
-  TERMINAL_DISCONNECTED, TERMINAL_TIMED_OUT, terminalFrame,
+  TERMINAL_DISCONNECTED, TERMINAL_TIMED_OUT, TERMINAL_INPUT, terminalFrame,
   type RemoteTerminalFrame, type RemoteTerminalRequest, type TerminalSize
 } from '../../src/shared/remote-terminal'
 
@@ -16,6 +15,8 @@ export type TerminalPart = { data: string; compressed?: true; reset?: true; size
 
 /** Whoever shows the terminal. */
 export type TerminalViewer = {
+  /** The writer is scoped to one lease. It cannot follow a tab change or reconnect. */
+  input?(write?: (text: string) => void): void
   /** Settles when the part is on screen. */
   draw(part: TerminalPart): Promise<void>
   /** The computer can't be reached for now. What was drawn stays. */
@@ -26,13 +27,14 @@ export type TerminalViewer = {
 /** Whether the terminal can be asked for now, has to wait for the connection, or is gone. */
 export type TerminalReach = 'ready' | 'waiting' | 'gone'
 
-type View = { device: string; task: string; size: TerminalSize; viewer: TerminalViewer; reach: () => TerminalReach }
+type View = { device: string; task: string; shell?: string; writable?: () => boolean; size: TerminalSize; viewer: TerminalViewer; reach: () => TerminalReach }
 type Watching = View & {
   /** Each opening is another turn. What comes for an earlier one is dropped. */
   turn: number
   tries: number
   opening?: true
   lease?: string
+  typing?: boolean
   /** How far the output has come, and how far it is on screen. */
   received: number
   drawn: number
@@ -86,6 +88,11 @@ export class TerminalWatch {
     const reach = watching.reach()
     const open = watching.lease !== undefined || watching.opening
     if (reach === 'gone') this.end(watching, CLOSED)
+    else if (reach === 'ready' && watching.lease && watching.typing !== undefined &&
+      watching.typing !== !!watching.writable?.()) {
+      this.leave(watching)
+      void this.start(watching)
+    }
     else if (reach === 'ready' && !open) void this.start(watching)
     else if (reach === 'waiting' && open) {
       this.leave(watching)
@@ -119,6 +126,7 @@ export class TerminalWatch {
     watching.queued = 0
     try {
       const frame = await this.ask(watching.device, { op: 'open', task: watching.task, size: watching.size,
+        ...(watching.shell ? { shell: watching.shell } : {}),
         outputReceipts: true, screenCompression: true }, OPEN_MS)
       if (!current()) return this.tell(watching.device, { op: 'close', lease: frame.lease })
       watching.opening = undefined
@@ -128,10 +136,42 @@ export class TerminalWatch {
       await this.ask(watching.device, { op: 'watch', lease: frame.lease, from: frame.next })
       if (!current()) return
       watching.tries = 0
+      watching.typing = !!watching.writable?.()
+      if (watching.typing) this.enableInput(watching, frame.lease, current)
       this.keep(watching, KEEP_MS)
     } catch (error) {
       if (current()) this.lost(watching, (error as Error).message)
     }
+  }
+
+  // Coalesce keyboard events while awaiting a receipt. Never repeat a key if
+  // its receipt was lost, and drop queued keys if the tab or grant changes.
+  private enableInput(watching: Watching, lease: string, current: () => boolean) {
+    let sequence = 0, writing = false
+    let pending = ''
+    const live = () => current() && watching.lease === lease && watching.writable?.()
+    const send = async () => {
+      if (writing) return
+      writing = true
+      try {
+        while (live() && pending.length) {
+          let count = Math.min(TERMINAL_INPUT, pending.length)
+          if (count < pending.length && /[\ud800-\udbff]/.test(pending.charAt(count - 1))) count--
+          const input = pending.slice(0, count)
+          pending = pending.slice(count)
+          const receipt = await this.ask(watching.device, { op: 'sync', lease, sequence: ++sequence, from: watching.drawn, input })
+          if (receipt.lease !== lease) throw new Error(TERMINAL_DISCONNECTED)
+        }
+      } catch (error) {
+        if (current()) this.end(watching, (error as Error).message || 'Check Terminal before typing again.')
+      } finally { writing = false }
+    }
+    watching.viewer.input?.(text => {
+      if (!live() || !text) return
+      if (pending.length + text.length > 8 * TERMINAL_INPUT) return this.end(watching, 'Too much text. Check the terminal before continuing.')
+      pending += text
+      void send()
+    })
   }
 
   /** The terminal went away. A broken connection is tried again. What the computer refuses is said. */
@@ -151,6 +191,8 @@ export class TerminalWatch {
 
   private leave(watching: Watching): void {
     watching.turn++
+    if (watching.typing) watching.viewer.input?.()
+    watching.typing = undefined
     clearTimeout(watching.timer)
     clearTimeout(watching.receipt)
     // A terminal that is still opening is closed when its answer comes.

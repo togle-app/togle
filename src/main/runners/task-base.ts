@@ -2,6 +2,7 @@
 // agent is spoken to; this keeps the questions in one place so each is answered once and the state follows them.
 import { randomUUID } from 'node:crypto'
 import type { Decision, PendingRequest, RunnerKind, SessionYolo, TaskEvent, TaskState } from '@shared/runner'
+import { declineOnly, declineRequest } from '@shared/connector-signin'
 import type { TaskHandle } from './types'
 
 /** What the person answered a waiting request with, as the backend hears it. */
@@ -162,6 +163,11 @@ export abstract class TaskBase implements TaskHandle {
   reply(requestId: string, text: string): void {
     const wait = this.waits.get(requestId)
     if (!wait || wait.request.kind !== 'question') return
+    if (wait.request.appSignIn && !wait.request.questions?.[0]?.options.includes(text))
+      throw new Error('Use the sign-in choices in this session.')
+    const question = wait.request.questions?.[0]
+    if (wait.request.codexInputId && question && !question.free && declineOnly(question.options) && text !== declineRequest)
+      throw new Error('Use the decline button for this request.')
     this.waits.delete(requestId)
     wait.settle({ kind: 'text', text })
     this.emit({ type: 'request-ended', id: requestId, outcome: 'answered' })

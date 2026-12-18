@@ -366,6 +366,7 @@ async function serve(shutdown: AbortController): Promise<void> {
       console.error('Togle could not open an isolated agent profile. Check its configuration folder and permissions.')
     }
     const hostHub = hub = new RunnerHub({
+      requireShellIsolation: true,
       ...taskRecords,
       backends: [
         new CodexBackend({ version, told, pilotInputTool: true, keep: path.join(keep, 'codex'), wrapCommand,
@@ -410,8 +411,9 @@ async function serve(shutdown: AbortController): Promise<void> {
         decideApproval: (key, id, decision, matches) => running().hub.decideApproval(key, id, decision, matches),
         workIdentity: key => running().hub.workIdentity(key),
         setYolo: (key, enabled, version, allowed, lease) => running().hub.setYolo(key, enabled, version, allowed, lease),
-        terminal: (key, folder, size) => work(() => hostHub.acquireRemoteTerminal(key, folder, size)),
-        watchTerminal: (key, folder, size) => work(() => hostHub.watchTerminal(key, folder, size)),
+        terminal: (key, folder, size, pane, allowed) => work(() => hostHub.acquireRemoteTerminal(key, folder, size, pane, allowed)),
+        changePane: (key, folder, allowed, close) => work(() => hostHub.changeTerminalPane(key, folder, allowed, close)),
+        watchTerminal: (key, folder, size, pane, input) => work(() => hostHub.watchTerminal(key, folder, size, pane, input)),
         replyChoice: (key, id, choice) => running().hub.replyChoice(key, id, choice),
         stop: key => work(() => hostHub.stop(key)),
         endCommands: key => work(() => hostHub.endCommands(key)),

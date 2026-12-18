@@ -263,8 +263,8 @@ export class GeniSpaces {
     return this.desktop().shareImage(...args)
   }
   meetingIdentity(event?: string) { return this.active?.host.meetingIdentity(event) }
-  async meetingStarted(event: string | undefined, call: string, owner = this.meetingContext) {
-    if (owner && owner === this.meetingContext && !this.active?.locked()) await this.active?.host.meetingStarted(event, call)
+  async meetingStarted(event: string | undefined, call: string, owner = this.meetingContext, quickStart?: number) {
+    if (owner && owner === this.meetingContext && !this.active?.locked()) return this.active?.host.meetingStarted(event, call, quickStart)
   }
   async meetingEnded(call: string) { await this.active?.host.meetingEnded(call) }
   async forgetCall(call: string) {
@@ -337,7 +337,7 @@ export class GeniSpaces {
         return { op: 'change', data }
       } finally { this.busy = false; this.options.changed() }
     }
-    const call = value.op === 'ask' ? value.prompt.live ?? value.prompt.after :
+    const call = value.op === 'ask' ? value.prompt.live ?? value.prompt.after : value.op === 'history' ? value.call :
       command?.op === 'meeting-setup' ? command.call : undefined
     requireThat(!call || runtime.host.ownsCall(call), 'Open this meeting with its original Geni account.')
     const locked = runtime.locked()
@@ -353,7 +353,7 @@ export class GeniSpaces {
       const v = result.data
       if (runtime.locked() && runtime.host.available) {
         Object.assign(v, { enabled: true, paused: false, pausedAt: undefined, catchUp: undefined, reused: 0, historyVersion: undefined, activity: [], insights: [], workers: [], sessions: [], schedules: [],
-          calendars: [], todos: [], events: [], skills: [], runs: [], team: undefined, goal: undefined, checks: undefined, memory: undefined, phones: [], note: offlineMessage })
+          draftScope: undefined, work: undefined, calendars: [], todos: [], events: [], skills: [], runs: [], team: undefined, goal: undefined, checks: undefined, memory: undefined, phones: [], note: offlineMessage })
       }
       await this.decorate(runtime, v, phone)
     }

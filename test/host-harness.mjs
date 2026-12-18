@@ -28,22 +28,24 @@ export const until = async (check, what, ms = 8000) => {
 export class Tasks {
   constructor() {
     this.done = []
+    // One device snapshot. A clock tick between rows must not reorder this fixture.
+    const updatedAt = Date.now()
     this.tasks = [{
       key: 'codex:t1', id: 't1', runner: 'codex', agent: 'Codex', title: 'Apply the staging plan', folder: '/work/infra', state: 'waiting',
-      updatedAt: Date.now(), mine: true, commandsRunning: false, line: 'Wants to run terraform apply',
+      updatedAt, mine: true, commandsRunning: false, line: 'Wants to run terraform apply',
       pending: [{ id: 'r1', kind: 'command', command: 'terraform apply -var-file=staging.tfvars', offersAlways: false, danger: 'Changes what runs in production' }]
     }, {
       key: 'claude:s9', id: 's9', runner: 'claude', agent: 'Claude Code', title: 'Fix the login redirect', folder: '/work/website', state: 'working',
-      updatedAt: Date.now(), mine: false, commandsRunning: false, line: 'Working', pending: []
+      updatedAt, mine: false, commandsRunning: false, line: 'Working', pending: []
     }, {
       // A task in the background with the agent's own screen (Claude Code): its screen is open in Togle on that computer.
       key: 'claude:bg1', id: 'bg1', runner: 'claude', agent: 'Claude Code', title: 'Rebuild the pricing page', folder: '/work/website', state: 'waiting',
-      updatedAt: Date.now(), mine: true, commandsRunning: false, line: 'Wants to run npm run migrate', terminal: true, screen: true, job: 'abc12345',
+      updatedAt, mine: true, commandsRunning: false, line: 'Wants to run npm run migrate', terminal: true, screen: true, job: 'abc12345',
       pending: [{ id: 'r2', kind: 'command', command: 'npm run migrate', offersAlways: false }]
     }, {
       // An agent without a protocol, run in a terminal of Togle's own: Togle only watches it.
       key: 'term-aider:t1', id: 't1', runner: 'term-aider', agent: 'Aider', title: 'Rename the module', folder: '/work/api-server', state: 'working',
-      updatedAt: Date.now(), mine: true, commandsRunning: false, line: 'Working', terminal: true, pending: []
+      updatedAt, mine: true, commandsRunning: false, line: 'Working', terminal: true, pending: []
     }]
   }
   async list() { return structuredClone(this.tasks) }

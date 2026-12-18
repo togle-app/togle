@@ -394,6 +394,155 @@ test('an answer is taken once, and a question is not answered with Allow', { tim
   }
 })
 
+test('YOLO handles ordinary commands and leaves sign-in to a single explicit decision on Chat or Terminal', {timeout:30000}, async () => {
+  const calls = path.join(scratch(), 'calls.jsonl')
+  const backend = codex({FAKE_CALLS:calls})
+  const hub = new T.RunnerHub({backends:[backend], changed(){}})
+  let other
+  try {
+    const {key} = await hub.start({runner:'codex',folder:scratch(),prompt:'run focused',asks:true})
+    const read = async () => (await hub.detail(key)).task
+    const initial = await until(async () => { const t = await read(); if(t.pending.length) return t }, 'initial command')
+    hub.setYolo(key,true,initial.yolo.version)
+    await until(async () => (await read()).state === 'idle','eligible command handled')
+    assert.equal(answersIn(calls).length,1)
+    await hub.send(key,'connect notion')
+    const waiting = await until(async () => { const t = await read(); if(t.pending.length) return t }, 'app sign-in')
+    assert.equal(waiting.yolo.enabled,true)
+    const request = T.answerableQuestion(waiting)
+    assert.match(request.appSignIn,/^https:\/\/chatgpt\.com\/apps\/notion\//)
+    assert.equal(request.question,'Sign in to Notion on ChatGPT to use it in Codex.')
+    assert.deepEqual(request.choices,['I’ve signed in','Skip'])
+    const shared = T.shareTask(waiting,true)
+    assert.deepEqual(shared.pending[0],request)
+    const oversized = {...shared, pending:[{kind:'command',id:'big',command:'x'.repeat(180*1024)},request]}
+    const packed = T.prepareTaskReport({tasks:[oversized]})
+    assert.deepEqual(packed.report.tasks[0].pending,[request],'a large task list keeps the sign-in choices')
+    assert.ok(Buffer.byteLength(packed.snapshot)<160*1024)
+    assert.deepEqual(T.sharePhoneSummaries([waiting],true)[0].pending[0],request)
+    assert.doesNotMatch(JSON.stringify(T.shareTask(waiting,false)),/asdk_app_|example\.invalid|do-not-forward/)
+    assert.doesNotMatch(JSON.stringify(waiting),/example\.invalid|do-not-forward/)
+    assert.throws(() => hub.reply(key,waiting.pending[0].id,'an unrelated draft'),/sign-in choices/)
+    assert.equal(answersIn(calls).length,1,'opening the request or having YOLO on cannot answer')
+    hub.replyChoice(key,request.id,0)
+    assert.throws(() => hub.replyChoice(key,request.id,0),/no longer/)
+    await until(async () => (await read()).state === 'idle','confirmed')
+    assert.deepEqual(answersIn(calls).at(-1).result,{action:'accept',content:null,_meta:null})
+    await hub.send(key,'connect google-calendar')
+    const skip = await until(async () => T.answerableQuestion(await read()),'a second connector')
+    assert.match(skip.question,/Google Calendar/)
+    assert.notEqual(skip.id,request.id)
+    hub.replyChoice(key,skip.id,1)
+    await until(async () => (await read()).state === 'idle','declined')
+    assert.equal(answersIn(calls).at(-1).result.action,'decline')
+    other = await otherClient(backend.daemonFile)
+    await other.call('thread/resume', {threadId:waiting.id})
+    for (const name of ['slack','form','other','unsafe']) {
+      const previous = other.got.requests.length
+      const count = answersIn(calls).length
+      await hub.send(key,'connect ' + name)
+      const shown = await until(() => other.got.requests[previous],'request on original screen')
+      const task = await until(async () => { const t = await read(); if(t.state === 'waiting') return t },'actionable prompt without server flag')
+      if (name === 'slack') assert.match(T.answerableQuestion(task).question,/Slack/)
+      else {
+        assert.deepEqual(task.pending,[])
+        assert.equal(task.waitingFor,'your input')
+        assert.doesNotMatch(JSON.stringify(task),/example\.invalid|do-not-forward|asdk_app_/)
+      }
+      other.answer(shown,{action:'cancel',content:null,_meta:null})
+      await until(async () => (await read()).state === 'idle','original screen cleared the wait')
+      assert.equal((await read()).waitingFor,undefined)
+      assert.equal(answersIn(calls).length,count+1,'only Terminal submitted a decision')
+    }
+  } finally {
+    other?.close()
+    await hub.dispose()
+  }
+})
+
+test('isolated Codex separates tool review, browser sign-in, and unsupported requests under YOLO', { timeout: 30_000 }, async () => {
+  const calls = path.join(scratch(), 'calls.jsonl')
+  const backend = codex({ FAKE_CALLS: calls }, { backend: { isolated: true } })
+  const hub = new T.RunnerHub({ backends: [backend], changed() {} })
+  try {
+    const { key } = await hub.start({runner:'codex', folder:scratch(), prompt:'say ok', asks:true})
+    const read = async () => (await hub.detail(key)).task
+    const idle = () => until(async () => { const t = await read(); if (t.state === 'idle') return t }, 'finished')
+    const waiting = () => until(async () => { const t = await read(); if (t.state === 'waiting') return t }, 'waiting')
+    hub.setYolo(key, true, (await idle()).yolo.version)
+    await hub.send(key, 'review integration')
+    const approval = await waiting()
+    assert.ok(approval.yolo.enabled)
+    assert.ok(!approval.screen)
+    const [request] = approval.pending
+    assert.equal(request?.connector,'mcp__example__search')
+    assert.equal(request.command,'mcp__example__search\n{"query":"project"}')
+    assert.equal(answersIn(calls).length,0)
+    const [review] = T.sharePhoneSummaries([approval],true,true,{device:'phone',revision:1})[0].pending
+    assert.ok(review.approval)
+    assert.equal(review.command, request.command)
+    assert.throws(() => hub.answer(key,request.id,'allow-always'), /once/)
+    hub.answer(key,request.id,'allow-once')
+    const login = await until(async () => T.answerableQuestion(await read()), 'second prompt for sign-in')
+    assert.match(login.appSignIn,/^https:\/\/chatgpt\.com\/apps\/slack\//)
+    assert.deepEqual(answersIn(calls).map(r => r.result),[{action:'accept',content:{},_meta:null}])
+    hub.replyChoice(key, login.id, 1)
+    await idle()
+    assert.equal(answersIn(calls).at(-1).result.action,'decline')
+
+    for (const prompt of ['connect form','connect unsafe','connect other','review fields','new permissions']) {
+      const count = answersIn(calls).length
+      await hub.send(key, prompt)
+      const task = await waiting()
+      const q = T.answerableQuestion(task)
+      assert.deepEqual(q?.choices, ['Decline request'], prompt)
+      assert.equal(q.appSignIn, undefined)
+      assert.throws(() => hub.reply(key,task.pending[0].id,'another draft'), /decline button/)
+      assert.doesNotMatch(JSON.stringify(task.pending), /https:|example\.invalid|do-not-forward|Open Terminal/)
+      assert.equal(answersIn(calls).length, count)
+      hub.replyChoice(key, q.id, 0)
+      assert.equal((await idle()).yolo.enabled,true)
+      assert.deepEqual(answersIn(calls).at(-1).result, prompt === 'new permissions'
+        ? {permissions:{},scope:'turn'} : {action:'decline',content:null,_meta:null})
+    }
+  } finally {
+    await hub.dispose()
+  }
+})
+
+test('joining a Codex thread discards prompts resolved by Terminal or a completed turn before adoption', {timeout:30000}, async () => {
+  for (const resolved of ['terminal','turn']) {
+    const calls = path.join(scratch(),'calls.jsonl')
+    const backend = codex({FAKE_CALLS:calls,FAKE_EARLY_RESOLVED:resolved})
+    try {
+      const task = await backend.start({folder:scratch(),prompt:'say ok',asks:true})
+      await until(() => task.state === 'idle' || task.state === 'waiting','connection settled')
+      assert.deepEqual(task.pending, [], resolved)
+      assert.equal(task.state,'idle')
+      assert.equal(answersIn(calls).length,0)
+      task.turnCompleted({id:'late',status:'interrupted'})
+      task.turnStarted({id:'new'})
+      const answer = task.asked('mcpServer/elicitation/request',{
+        threadId:task.id,turnId:'late',serverName:'codex_apps',mode:'url',elicitationId:'codex_apps_auth_tool',
+        url:'https://chatgpt.com/apps/slack/asdk_app_test'
+      },'stale')
+      assert.deepEqual(task.pending,[])
+      assert.equal(typeof await answer,'symbol')
+    } finally {
+      await backend.close()
+    }
+  }
+})
+
+test('connector sign-in cannot promote terminal text or an arbitrary URL to a trusted action', () => {
+  const url = 'https://chatgpt.com/apps/slack/asdk_app_' + 'a'.repeat(32)
+  assert.equal(T.connectorSignIn(url).app,'Slack')
+  for (const bad of [null,{},url + '?code=a',url + '\n',url + '#help',url + '/..',
+    url.replace('chatgpt.com','chatgpt.com@evil.example'),url.replace('https','http'),
+    url.replace('slack','notion%2F..'),url.replace('/apps/','/login/'), url + '/more',
+    'https://chatgpt.com.evil.example/apps/slack/a','file:///tmp/local']) assert.equal(T.connectorSignIn(bad),undefined)
+})
+
 test('a phone choice resolves the live Codex input with isBlocking false once and the same thread continues', { timeout: 30_000 }, async () => {
   const hub = new T.RunnerHub({ backends: [codex()], changed() {} })
   try {

@@ -8,7 +8,7 @@ import path from 'node:path'
 import type { TodoItem, TodoRef } from '@shared/todo'
 import { writeFileAtomic } from './storage'
 
-const ITEM = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*?)(?:\s*<!--\s*togle:task=(\S+?)\s*-->)?\s*$/
+const ITEM = /^(\s*[-*+]\s+\[)([ xX])(\]\s+)(.*?)(?:\s*<!--\s*togle:task=(\S+?)\s*-->)?(?:\s*<!--\s*togle:id=([a-f0-9]{32})\s*-->)?\s*$/
 const LONGEST = 500
 
 /** What a person may type as an item: one line, no comment marks (they would break the line's own note). */
@@ -18,12 +18,12 @@ function parse(lines: readonly string[]): TodoItem[] {
   const items: TodoItem[] = []
   lines.forEach((line, at) => {
     const match = ITEM.exec(line)
-    if (match && match[4].trim()) items.push({ line: at, text: match[4].trim(), done: match[2] !== ' ', ...(match[5] ? { task: match[5] } : {}) })
+    if (match && match[4].trim()) items.push({ line: at, text: match[4].trim(), done: match[2] !== ' ', ...(match[5] ? { task: match[5] } : {}), ...(match[6] ? { workId: match[6] } : {}) })
   })
   return items
 }
 
-const note = (task: string | undefined): string => (task ? ` <!-- togle:task=${task} -->` : '')
+const note = (task?: string, workId?: string) => (task ? ` <!-- togle:task=${task} -->` : '') + (workId ? ` <!-- togle:id=${workId} -->` : '')
 const comparable = (text: string): string => clean(text).replace(/\.$/, '').normalize('NFC').toLowerCase()
 const reviewed = (call: string, text: string): string => `<!-- togle:reviewed=${createHash('sha256').update(call + '\0' + comparable(text)).digest('hex')} -->`
 
@@ -76,10 +76,35 @@ export class TodoFile {
     })
   }
 
+  /** Write the local ID with its checkbox. If the database write fails,
+   * retrying the same source after a restart finds the original checkbox. */
+  async ensureWork(id: string, text: string, ref?: TodoRef, check?: () => void): Promise<TodoItem> {
+    if (!/^[a-f0-9]{32}$/.test(id) || !clean(text)) throw new Error('Choose a task.')
+    let chosen = id
+    const result = await this.change(lines => {
+      check?.()
+      const existing = parse(lines).filter(row => row.workId === id)
+      if (existing.length > 1 || ref && existing.length && existing[0].line !== ref.line)
+        throw new Error('This source is already linked. Review the task again.')
+      if (ref) {
+        const match = this.match(lines, ref)
+        if (match[6]) {
+          chosen = match[6]
+          if (parse(lines).filter(row => row.workId === chosen).length !== 1)
+            throw new Error('Two checkboxes have the same task ID. Review the Markdown file.')
+        } else lines[ref.line] = lines[ref.line].trimEnd() + note(undefined, id)
+      } else if (!existing.length) {
+        if (!lines.length) lines.push('# To do', '')
+        lines.push('- [ ] ' + clean(text) + note(undefined, id))
+      }
+    })
+    return result.find(row => row.workId === chosen)!
+  }
+
   setDone(ref: TodoRef, done: boolean): Promise<TodoItem[]> {
     return this.change((lines) => {
       const match = this.match(lines, ref)
-      lines[ref.line] = `${match[1]}${done ? 'x' : ' '}${match[3]}${match[4].trim()}${note(match[5])}`
+      lines[ref.line] = `${match[1]}${done ? 'x' : ' '}${match[3]}${match[4].trim()}${note(match[5], match[6])}`
     })
   }
 
@@ -88,7 +113,7 @@ export class TodoFile {
     if (!words) return Promise.reject(new Error('Say what the item is.'))
     return this.change((lines) => {
       const match = this.match(lines, ref)
-      lines[ref.line] = `${match[1]}${match[2]}${match[3]}${words}${note(match[5])}`
+      lines[ref.line] = `${match[1]}${match[2]}${match[3]}${words}${note(match[5], match[6])}`
     })
   }
 
@@ -105,7 +130,7 @@ export class TodoFile {
     return this.change((lines) => {
       const match = this.match(lines, ref)
       if (onlyIfUnassigned && match[5] && match[5] !== task) throw new Error('This to-do was assigned to another task.')
-      lines[ref.line] = `${match[1]}${match[2]}${match[3]}${match[4].trim()}${note(task ?? undefined)}`
+      lines[ref.line] = `${match[1]}${match[2]}${match[3]}${match[4].trim()}${note(task ?? undefined, match[6])}`
     })
   }
 

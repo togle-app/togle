@@ -51,7 +51,9 @@ export function profiled(backend: Backend, profile: AgentProfile): Backend {
     get profile() { return profile.name || undefined },
     profileCommand: profile.name ? line => profileCommand(profile, line) : undefined,
     screens: backend.screens,
+    get shellContext() { return { ...backend.shellContext, env: profileEnv(profile) } },
     detect: () => run(() => backend.detect()),
+    resetProgram: backend.resetProgram && (() => run(() => backend.resetProgram!())),
     list: () => run(async () => (await backend.list()).map(row => ({ ...row, runner: id }))),
     start: options => run(async () => {
       const review = options.review

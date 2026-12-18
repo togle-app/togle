@@ -1,19 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  type LayoutChangeEvent,
   useWindowDimensions,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 import { canReopenChat, chatContinueToken, deviceUpdateInstructions } from '../../src/shared/reach';
-import { sessionStatus } from '../../src/shared/session-status';
-import { chatClock } from '../../src/shared/chat-display';
+import { needsTerminalDecision, sessionStatus, terminalDecisionText } from '../../src/shared/session-status';
+import { connectorSignIn, declineOnly, signInChoices } from '../../src/shared/connector-signin';
 import { cleanQuote, replyWords } from '../../src/shared/quote';
 import { approvalConfirmation, type ApprovalChoice } from '../../src/shared/remote-approval';
 import { ApprovalCard, useApproval } from './Approval';
@@ -29,8 +29,10 @@ import {
 } from './ChatDock';
 import { activityKey, ChatThread, type Answer, type LoadPicture } from './ChatThread';
 import type { Device, PhoneChatAction, PhoneChatResult, PhoneReply, QueuedRemoteReply, RemoteReplyConfirmation, Request, Task } from './device-client';
-import { AgentMark, agentName, Icon } from './icons';
-import { Appear, Spin, Turn, useStill } from './motion';
+import { agentName, Icon } from './icons';
+import { upgradeProblem } from '../../src/shared/agent-upgrade';
+import { SessionBar } from './SessionBar';
+import { Appear, Spin, useStill } from './motion';
 import type {
   PhoneActivity,
   PhoneSessionReport,
@@ -126,135 +128,10 @@ export function StatusPill({
   );
 }
 
-/** Keep the timer's renders local. Ticking must never refresh the report or scroll the conversation. */
-function TurnProgress({ since }: { since?: number }) {
-  const { colors, s } = useTheme();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!since) return;
-    setNow(Date.now());
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [since]);
-  return (
-    <View testID="turn-progress" style={styles.progress}>
-      <Spin on style={[styles.ring, styles.openRing, { borderColor: colors.accent }]} />
-      <Text style={s.meta}>Working…</Text>
-      {since !== undefined && since > 946684800000 && now >= since && (
-        <Text style={[s.meta, styles.duration]}>{chatClock(now - since)}</Text>
-      )}
-    </View>
-  );
-}
-
-function SessionNavigation({
-  host,
-  role,
-  folder,
-  title,
-  detailsOpen,
-  side,
-  onBack,
-  onTerminal,
-  onToggleDetails,
-}: {
-  host: string;
-  role: Device['role'];
-  folder?: string;
-  title: string;
-  detailsOpen: boolean;
-  side: number;
-  onBack(): void;
-  onTerminal?(): void;
-  onToggleDetails?(): void;
-}) {
-  const { s, colors } = useTheme();
-  const terminal = onTerminal && (
-    <Rounded radius={8}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={onTerminal}
-        android_ripple={{ color: colors.line }}
-        style={styles.back}
-      >
-        <Text style={[s.label, { color: colors.accent }]}>Terminal</Text>
-      </Pressable>
-    </Rounded>
-  );
-  return (
-    <View style={[styles.breadcrumb, { paddingHorizontal: side }]}>
-      <Rounded radius={8} style={styles.backFrame}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back to Agents"
-          onPress={onBack}
-          android_ripple={{ color: colors.line }}
-          style={styles.back}
-        >
-          <Icon name="left" color={colors.accent} size={19} />
-          <Text style={[s.label, { color: colors.accent }]}>Agents</Text>
-        </Pressable>
-      </Rounded>
-      {onToggleDetails ? (
-        <>
-          <Text accessibilityRole="header" numberOfLines={1} style={[s.strong, s.grow]}>{title}</Text>
-          {terminal}
-          <Rounded radius={8}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Session details"
-              accessibilityState={{ expanded: detailsOpen }}
-              onPress={onToggleDetails}
-              android_ripple={{ color: colors.line }}
-              style={styles.back}
-            >
-              <Text style={[s.label, { color: colors.accent }]}>Details</Text>
-              <Turn open={detailsOpen}>
-                <Icon name="right" color={colors.accent} size={14} />
-              </Turn>
-            </Pressable>
-          </Rounded>
-        </>
-      ) : (
-        <>
-          <View style={[styles.location, s.grow]}>
-            <View style={[styles.hostChip, { backgroundColor: colors.tint }]}>
-              <Icon name={role === 'server' ? 'server' : 'laptop'} size={14} color={colors.accent} />
-              <Text numberOfLines={1} style={[s.small, styles.model, { color: colors.accent }]}>{host}</Text>
-            </View>
-            {!!folder && <Text numberOfLines={1} style={[s.meta, styles.folder]}>{folder}</Text>}
-          </View>
-          {terminal}
-        </>
-      )}
-    </View>
-  );
-}
-
-function SessionHeader({
-  active,
-  host,
-  task,
-  title,
-  compact,
-  showStatus,
-  agent,
-  details,
-  updatedAt,
-  side,
-  onLayout,
-}: {
-  active: boolean;
+function SessionInfo({ host, details, updatedAt }: {
   host: Device;
-  task?: Task;
-  title: string;
-  compact: boolean;
-  showStatus: boolean;
-  agent: string;
   details?: PhoneSessionReport;
   updatedAt?: number;
-  side: number;
-  onLayout(event: LayoutChangeEvent): void;
 }) {
   const { s, colors } = useTheme();
   const { fontScale } = useWindowDimensions();
@@ -263,22 +140,8 @@ function SessionHeader({
   // Both captions take the room of the longer one, so the readings line up.
   const caption = { width: Math.round(104 * Math.min(fontScale, 1.6)) };
   return (
-    <View
-      onLayout={onLayout}
-      style={compact ? undefined : [styles.headerBand, { backgroundColor: colors.surface }]}
-    >
-      <View style={[styles.header, { paddingHorizontal: side }]}>
-        {!compact && (
-          <Text accessibilityRole="header" numberOfLines={2} style={[s.h1, styles.title]}>{title}</Text>
-        )}
-        <View testID="session-identity" style={styles.identity}>
-          {showStatus && <StatusPill task={task} online={host.online} active={active} announce />}
-          <View style={styles.agent}>
-            <AgentMark agent={agent} size={19} bare />
-            <Text style={[s.small, { color: colors.ink }]}>{agent}</Text>
-          </View>
-          {!!model && <Text style={[s.meta, styles.model]}>{model}</Text>}
-        </View>
+      <View>
+        {!!model && <Text style={s.meta}>{model}</Text>}
         <SessionUpdated at={updatedAt} />
         {!host.online && (
           <Text style={[s.meta, styles.offline]}>
@@ -310,7 +173,6 @@ function SessionHeader({
           </View>
         )}
       </View>
-    </View>
   );
 }
 
@@ -367,6 +229,8 @@ export function Session({
   onQueueReply,
   onCancelReply,
   onTerminal,
+  onChatView,
+  terminal,
 }: {
   host: Device;
   task: Task | undefined;
@@ -396,20 +260,14 @@ export function Session({
   onCancelReply?(reply: QueuedRemoteReply): Promise<void>;
   /** Shows the agent's own screen. Missing where this phone may not look at it, or cannot show it. */
   onTerminal?(): void;
+  onChatView?(): void;
+  terminal?: React.ReactNode;
 }) {
   const { s, colors } = useTheme();
   const keyboard = useKeyboardSpace();
   const still = useStill();
   const { width, height, fontScale } = useWindowDimensions();
-  const [headerHeight, setHeaderHeight] = useState(0);
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const compactHeader = width > height || height < 620;
-  // Large type and the keyboard can leave too little space for a pinned heading.
-  const fixedHeader =
-    !compactHeader &&
-    fontScale <= 1.35 &&
-    keyboard.space === 0 &&
-    headerHeight <= height / 3;
+  const compactHeader = width > height || height < 620 || fontScale > 1.35 || keyboard.space > 0;
   // The conversation keeps 14 beside it on a phone and up to 26 on a tablet, where it is a column with an edge each side.
   const side = Math.round(Math.min(26, Math.max(14, width * 0.03)));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -469,7 +327,6 @@ export function Session({
     ? chatContinueToken(task.handoff) : undefined;
   const needsReplyPermission = !canReply || host.phoneAccessViaManager === 'view' || host.phoneAccessViaManager === 'control';
   const queueBeforeSend = !host.updateRequired && !!onQueueReply && (!canSend || queuedReplies.some(reply => reply.state !== 'failed'));
-  const canCompose = canSend || queueBeforeSend;
   const currentAnswer = answers.find(answer => answer.request === request?.id);
   const pending =
     currentSnapshot &&
@@ -478,9 +335,17 @@ export function Session({
       ? request
       : undefined;
   const approval = useApproval(host, task, canReply && onChat ? act : undefined);
-  // The agent waits for something this phone was not given: the answer is made on its computer.
-  const handBack =
-    currentSnapshot && task?.state === 'waiting' && !pending && !currentAnswer && !approval.review;
+  const app = pending && canReply && task?.state === 'waiting' ? connectorSignIn(pending.appSignIn) : undefined;
+  const [openedApp, setOpenedApp] = useState<string>();
+  const [linkFailure, setLinkFailure] = useState<string>();
+  const handBack = currentSnapshot && !!task && needsTerminalDecision(task, !!pending || !!currentAnswer || !!approval.review);
+  const decline = canReply && declineOnly(pending?.choices);
+  const canCompose = !handBack && !app && !decline && (canSend || queueBeforeSend);
+  const openApp = () => {
+    if (!app || !pending) return;
+    setLinkFailure(undefined);
+    void Linking.openURL(app.url).then(() => setOpenedApp(pending.id), () => setLinkFailure(pending.id));
+  };
   const stopInCard = handBack && canSend && task?.canStop === true;
   const displayName = agentName(task?.agent ?? agent);
   const deviceIcon = host.role === 'server' ? 'server' : 'laptop';
@@ -521,33 +386,8 @@ export function Session({
       changeSentHere(list => unplaced(list, activity, queue));
   }, [waitingSent, sentHere, changeSentHere, activity, queue]);
   const lastEntry = activity.at(-1);
-  const turnPrompt = useMemo(() => {
-    for (let i = activity.length - 1; i >= 0; i--) {
-      if (activity[i].kind === 'you' && !activity[i].queued) return activity[i];
-    }
-  }, [activity]);
-  const promptKey = turnPrompt && place + ':' + activityKey(turnPrompt);
-  const completed = useRef<string | undefined>(undefined);
-  const working = sessionStatus(task, currentSnapshot).state === 'working';
-  useEffect(() => {
-    if (currentSnapshot && !working && task?.state !== 'waiting') completed.current = promptKey;
-  }, [currentSnapshot, working, task?.state, promptKey]);
   const sessionTitle = task?.title ?? title;
-  const header = (
-    <SessionHeader
-      active={active}
-      host={host}
-      task={task}
-      title={sessionTitle}
-      compact={compactHeader}
-      showStatus={fixedHeader}
-      agent={displayName}
-      details={details}
-      updatedAt={updatedAt}
-      side={side}
-      onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
-    />
-  );
+  const update = task?.state === 'failed' && upgradeProblem(task.key.split(':')[0], task.line);
   const error =
     currentAnswer?.error ?? (!pending ? answers.at(-1)?.error : undefined);
   const displayedAnswer = answers.some(answer => answer.phase !== 'failed');
@@ -813,41 +653,14 @@ export function Session({
           width > 800 && styles.column,
         ]}
       >
-        <View
-          testID="session-navigation-band"
-          style={!fixedHeader ? [styles.headerBand, { backgroundColor: colors.surface }] : undefined}
-        >
-          <SessionNavigation
-            host={host.name}
-            role={host.role}
-            folder={task?.folder}
-            title={sessionTitle}
-            detailsOpen={detailsOpen}
-            side={side}
-            onBack={onBack}
-            onTerminal={onTerminal}
-            onToggleDetails={compactHeader ? () => setDetailsOpen(open => !open) : undefined}
-          />
-          {!fixedHeader && (task || !host.online) && (
-            <View style={[styles.statusLine, { paddingHorizontal: side }]}>
-              <StatusPill task={task} online={host.online} active={active} announce />
-              {compactHeader && (
-                <View style={styles.hostIdentity}>
-                  <Icon name={host.role === 'server' ? 'server' : 'laptop'} color={colors.muted} size={15} />
-                  <Text numberOfLines={1} style={[s.small, styles.model]}>{host.name}</Text>
-                  {detailsOpen && !!task?.folder && <Text numberOfLines={1} style={[s.meta, styles.model]}> / {task.folder}</Text>}
-                </View>
-              )}
-            </View>
-          )}
-          {compactHeader && detailsOpen && (
-            <ScrollView style={[styles.detailsPanel, { maxHeight: Math.max(44, (height - keyboard.space) * 0.28) }]}
-              keyboardShouldPersistTaps="handled">
-              {header}
-            </ScrollView>
-          )}
-        </View>
-        {fixedHeader && header}
+        <SessionBar host={host} task={task} agent={displayName} side={side} active={active}
+          title={sessionTitle} compact={compactHeader} wide={width >= 600 && fontScale < 1.4} onBack={onBack} terminal={!!terminal}
+          status={<StatusPill task={task} online={host.online} active={active} announce />}
+          onTerminal={onTerminal} onChatView={onChatView} send={canReply && onChat ? act : undefined}>
+          <SessionInfo host={host} details={details} updatedAt={updatedAt} />
+        </SessionBar>
+        {terminal}
+        <View style={terminal ? styles.hiddenChat : s.grow}>
         <View style={s.grow}>
           <ScrollView
             ref={scroll}
@@ -872,7 +685,6 @@ export function Session({
               positionThread();
             }}
           >
-            {!compactHeader && !fixedHeader && header}
             <View
               style={[styles.thread, { paddingHorizontal: side }]}
               testID="session-conversation"
@@ -886,7 +698,10 @@ export function Session({
                   ) : null}
                 </>
               ) : null}
-              {!activity.length && !!task?.line && (
+              {update && <Text style={s.secondary} accessibilityLiveRegion="polite">
+                {update} Open this session on your managing computer to update the agent on {host.name}. Your message hasn’t been resent.
+              </Text>}
+              {!update && !activity.length && !!task?.line && (
                 <Text selectable style={s.message}>
                   {task.line}
                 </Text>
@@ -901,9 +716,6 @@ export function Session({
                 onRetry={canSend ? sendAgain : undefined}
                 onRemove={forget}
               />
-              {active && working && !pending && !approval.request && !unread && !loading && (
-                <TurnProgress since={completed.current === promptKey ? undefined : turnPrompt?.at} />
-              )}
               {onCancelReply && queuedReplies.length ? (
                 <QueuedReplies replies={queuedReplies} deviceName={() => host.name} onRemove={onCancelReply} />
               ) : null}
@@ -912,7 +724,7 @@ export function Session({
                   {confirmation.delivery === 'queued' ? `Reply queued on ${host.name}.` : `Queued reply sent to ${host.name}.`}
                 </Text>
               )}
-              {pending ? (
+              {pending && !app ? (
                 <Appear on={opened.current} testID="chat-question" style={card}>
                   <Text style={s.small}>{`On ${host.name}`}</Text>
                   <Text
@@ -1017,32 +829,6 @@ export function Session({
                         busy={approval.busy} onDecide={decideApproval} />
                     </Appear>
                   )}
-                  {handBack && (
-                    <Appear
-                      on={opened.current}
-                      testID="session-hand-back"
-                      style={card}
-                    >
-                      <Text
-                        accessibilityRole="header"
-                        style={[s.h2, styles.questionTitle]}
-                      >
-                        {'Continue on ' + host.name}
-                      </Text>
-                      <Text style={s.secondary}>
-                        {displayName + ' is waiting for an answer there.'}
-                      </Text>
-                      {stopInCard && (
-                        <Button
-                          title={stopping ? 'Stopping…' : 'Stop task'}
-                          danger
-                          disabled={stopping}
-                          style={styles.stopTask}
-                          onPress={stopTask}
-                        />
-                      )}
-                    </Appear>
-                  )}
                   {task?.setup && (
                     <View testID="session-agent-setup" style={card} accessibilityRole="alert">
                       <Text style={[s.h2, styles.questionTitle]}>Agent setup needed</Text>
@@ -1113,7 +899,19 @@ export function Session({
             </Appear>
           )}
         </View>
-        {host.updateRequired ? null : canCompose ? (
+        {host.updateRequired || app || decline ? null : handBack ? (
+          <View testID="session-hand-back" style={[styles.decision, {paddingHorizontal:side, borderColor:colors.line}]}>
+            <View style={styles.decisionInfo}>
+              <Text style={s.strong} accessibilityRole="header" accessibilityLiveRegion="polite">
+                {onTerminal ? terminalDecisionText(displayName, undefined, task?.yolo?.enabled) : 'Continue on ' + host.name}
+              </Text>
+              {!onTerminal && <Text style={s.secondary}>{displayName + ' is waiting for an answer there.'}</Text>}
+              {!!actionError && <ErrorMessage message={actionError}/>}
+            </View>
+            {onTerminal && <Button primary testID="answer-in-terminal" title="Open Terminal" onPress={onTerminal}/>}
+            {stopInCard && <Button title={stopping ? 'Stopping…' : 'Stop task'} danger disabled={stopping} onPress={stopTask}/>}
+          </View>
+        ) : canCompose ? (
           <ChatDock
             agent={displayName}
             draft={draft}
@@ -1156,12 +954,30 @@ export function Session({
             detail={replyPermissionHelp(host)}
             side={side}
           />
-        ) : handBack ? null : (
+        ) : (
           <ReplyNotice
             icon={deviceIcon}
             title={`Reply on ${host.name}`}
             side={side}
           />
+        )}
+        </View>
+        {app && pending && !host.updateRequired && (
+          <View testID="app-sign-in" style={[styles.decision,{paddingHorizontal:side, borderColor:colors.line}]}>
+            <View style={styles.decisionInfo}>
+              <Text style={s.strong} accessibilityRole="header" accessibilityLiveRegion="polite">
+                {openedApp === pending.id ? `Finish signing in to ${app.app}, then confirm here to let Codex retry.`
+                  : `Codex needs ${app.app}. ${task?.yolo?.enabled ? 'YOLO can’t sign you in. ' : ''}Use this session’s account on chatgpt.com.`}
+              </Text>
+              {linkFailure === pending.id && <Text selectable style={s.secondary}>Open {app.url} in your browser.</Text>}
+              {!!error && <ErrorMessage message={error}/>}
+            </View>
+            {(openedApp === pending.id || linkFailure === pending.id) && <Button primary title={signInChoices[0]}
+              testID="app-sign-in-continue" onPress={() => onReply(0, lastEntry ? activityKey(lastEntry) : undefined)}/>}
+            <Button primary={openedApp !== pending.id} testID="open-app-sign-in"
+              title={openedApp === pending.id ? 'Open again' : `Sign in to ${app.app}`} onPress={openApp}/>
+            <Button title={signInChoices[1]} testID="app-sign-in-skip" onPress={() => onReply(1, lastEntry ? activityKey(lastEntry) : undefined)}/>
+          </View>
         )}
       </View>
     </View>
@@ -1169,48 +985,12 @@ export function Session({
 }
 
 const styles = StyleSheet.create({
+  decision: { flexDirection: 'row', flexWrap:'wrap', alignItems:'center', gap:8, paddingVertical:10, borderTopWidth: StyleSheet.hairlineWidth },
+  decisionInfo: { flexGrow: 1, flexBasis: 220, flexShrink: 1, gap: 4 },
   continueButton: { alignSelf: 'flex-start', marginTop: 8 },
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
-  headerBand: {
-    zIndex: 1,
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.14,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 3 },
-  },
-  detailsPanel: { flexGrow: 0 },
-  header: { paddingBottom: 10 },
-  breadcrumb: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  statusLine: { paddingBottom: 7, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  hostIdentity: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  back: {
-    minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    // Room around the words for the touch ripple.
-    paddingHorizontal: 8,
-  },
-  // The room is taken back outside, so the words stay where they were.
-  backFrame: { marginHorizontal: -8 },
-  title: { fontSize: 21, letterSpacing: -0.55 },
-  location: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
-  hostChip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '75%', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7 },
-  folder: { flex: 1 },
-  progress: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 3, paddingVertical: 12 },
-  duration: { fontVariant: ['tabular-nums'] },
-  identity: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    columnGap: 8,
-    rowGap: 5,
-    marginTop: 7,
-  },
-  agent: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  model: { flexShrink: 1 },
+  hiddenChat: { display:'none' },
   offline: { marginTop: 6 },
   usage: { gap: 3, marginTop: 5 },
   usageRow: {
@@ -1221,7 +1001,7 @@ const styles = StyleSheet.create({
   },
   usageLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   wrapping: { flexShrink: 1 },
-  thread: { paddingTop: 8, paddingBottom: 12 },
+  thread: { paddingTop: 12, paddingBottom: 12 },
   question: {
     marginTop: 14,
     marginBottom: 6,

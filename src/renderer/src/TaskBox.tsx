@@ -1,4 +1,6 @@
 import { profileAgent, validProfileName, type ProfileAgent } from '@shared/agent-account'
+import { upgradeAction, sameUpgrade, upgradeChanged } from '@shared/agent-upgrade'
+import { offerFor, runUpgrade, UpgradeDetails, type UpgradeTarget } from './AgentUpgrade'
 import { readyFirst, setupAgent, setupProviders } from '@shared/agent-setup'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AgentMark, agentOf } from './AgentMark'
@@ -69,6 +71,7 @@ export function TaskBox() {
   const [installed, setInstalled] = useState<RunnerStatus[]>([])
   const [removed, setRemoved] = useState<string[]>([])
   const [setupStatus, setSetupStatus] = useState('')
+  const [upgrade, setUpgrade] = useState<UpgradeTarget>()
   const [rename, setRename] = useState<{ runner: string; name: string; device: string; token?: string }>()
   const [chooseTarget, setChooseTarget] = useState(true)
   const [tasks, setTasks] = useState<TaskView[]>([])
@@ -235,6 +238,7 @@ export function TaskBox() {
     let shownEvent = false
     const apply = (shown: TaskBoxOpen | null): void => {
       setSentNotice('')
+      setUpgrade(undefined)
       setRename(undefined)
       if (!shown) return // F10 reopens the draft, including its recipient.
       const next = JSON.stringify(shown)
@@ -761,6 +765,15 @@ export function TaskBox() {
       setRename({ runner, name: profile, device: deviceId, token: offer?.token })
     } })
   }
+  const update = pickedAgent && offerFor(pickedAgent.runner, remote ? offer?.setup?.upgrades : installed.map(row => row.upgrade))
+  if (update && (!remote || device && offer)) agentItems.push('divider', {
+    label: upgradeAction(update) + '…', note: update.from + ' → ' + update.to,
+    onSelect: () => {
+      setUpgrade({ plan:update, ...(device && offer ? { host:{device:device.device,name:device.name,token:offer.token} } : {}) })
+      setSetupStatus('')
+      setError('')
+    }
+  })
   const providers = remote ? offer?.setup?.profiles ?? []
     : setupProviders.filter(provider => installed.some(a => a.runner === provider))
   if (providers.length) agentItems.push('divider', ...providers.map(provider => ({
@@ -795,6 +808,41 @@ export function TaskBox() {
         </div>
       </form>
     )
+  }
+  if (upgrade) {
+    const valid = sameUpgrade(update,upgrade.plan) && (upgrade.host
+      ? device?.online && device.device === upgrade.host.device && offer?.token === upgrade.host.token : !remote)
+    const cancel = () => { if (!busy) { setUpgrade(undefined); setError('') } }
+    const apply = async () => {
+      if (busy || !valid) return
+      const origin = source.current
+      setError('')
+      setBusy(true)
+      try {
+        const message = await runUpgrade(upgrade)
+        if (origin !== source.current) return
+        setUpgrade(undefined)
+        setSetupStatus(message)
+      } catch (failure) {
+        if (origin === source.current) setError(errorText(failure))
+      } finally {
+        if (!upgrade.host) {
+          const rows = await api.runnerStatus(folder,true).catch(() => undefined)
+          if (rows && origin === source.current) setInstalled(readyFirst(rows.filter(item => item.installed)))
+        }
+        setBusy(false)
+      }
+    }
+    return <form ref={form} className="taskbox" aria-label={upgradeAction(upgrade.plan)}
+      onSubmit={event => { event.preventDefault(); void apply() }} onKeyDown={event => { if (event.key === 'Escape') cancel() }}>
+      <div className="taskbox-context"><UpgradeDetails {...upgrade} /></div>
+      {busy ? <p className="taskbox-context" role="status">Checking for active turns and updating…</p>
+        : (error || !valid) && <p className="taskbox-error" role="alert">{error || upgradeChanged}</p>}
+      <div className="taskbox-folder-field">
+        <button type="button" className="small" autoFocus disabled={busy} onClick={cancel}>Cancel</button>
+        <button type="submit" className="primary small" disabled={!valid || busy}>{upgradeAction(upgrade.plan)}</button>
+      </div>
+    </form>
   }
   if (rename) return (
     <form ref={form} className="taskbox" aria-label="Rename account" onSubmit={event => void renameAccount(event)}
@@ -918,7 +966,7 @@ export function TaskBox() {
           )}
           {todo && (
             <div className="taskbox-todo">
-              <span title={todo.text}>To-do: {todo.text}</span>
+              <span title={todo.text}>Task · {todo.text}</span>
               <button type="button" aria-label="Not for this to-do" title="Leave this to-do unlinked" onClick={() => setTodo(null)}>
                 <Icon name="close" size={10} />
               </button>

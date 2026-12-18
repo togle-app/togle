@@ -72,6 +72,10 @@ async function workspace(second = false) {
   const query = jest.fn(async (device: string, value: GeniQuery): Promise<GeniResponse> => {
     const view = views[device];
     switch (value.op) {
+      case 'discussion': {
+        const item = view.work?.inbox.find(row => row.id === value.thread && row.member === value.member);
+        return {op:'discussion',data:item ? [{id:'u1',run:item.run,at:item.at,role:'update',title:item.title,text:item.next}] : []};
+      }
       case 'models': return {op: 'models', data: [{id:'small', label:'Fast model', tools:true}]};
       case 'snapshot': return {op: value.op, data: {...view}};
       case 'updates': return {op: value.op, data: [{id:'session', version:'v1', text:'Draft release notes are ready.', kind:'agent', at:now}]};
@@ -82,6 +86,7 @@ async function workspace(second = false) {
         sources:['session'],
       }]};
       case 'ask': return {op: value.op, data: {id: 'a-' + value.prompt.id, role: 'assistant', at: now, text: 'The draft is waiting.',
+        ...(value.prompt.text === 'What is at risk?' ? {proposals:[{kind:'open' as const,id:'session'}]} : {}),
         ...(value.prompt.text === 'Where can I check my jobs?' ? {ui:{action:'open' as const,screen:'calls' as const}} : {}),
         ...(!value.prompt.text.startsWith('Get updates') ? {} : { sources: ['session'], progress: {
           query: value.prompt.text, total: 1, rows: [{version: 'v1', text: 'Draft release notes are ready.'}],
@@ -90,6 +95,8 @@ async function workspace(second = false) {
         const c = value.request.change;
         if (value.request.epoch !== view.epoch) throw Error('Stale action');
         switch (c.op) {
+          case 'inbox-handle': view.work!.inbox = view.work!.inbox.map(row => row.id === c.id ?
+            {...row,handled:c.handled,version:row.version+1} : row); break;
           case 'model': view.connection.chatModel = c.model; view.connection.model = c.model || 'planning-test'; break;
           case 'todo-checks': view.checks = {version:1, queued:[], frequency:c.frequency}; break;
           case 'assistant-name': view.assistant = c.name; break;
@@ -108,7 +115,8 @@ async function workspace(second = false) {
             view.memory = undefined;
             break;
           case 'save-event': view.events = [{...c.draft, id: 'evt', version: 1, sources: []}]; break;
-          case 'sources': view.events = [{...view.events[0], version: 2, sources: c.ids}]; break;
+          case 'sources': view.events = [{...view.events[0], version: 2, sources: c.ids, reports:c.reports, approved:c.reviewed}]; break;
+          case 'cancel-event': view.events = view.events.filter(e=>e.id!==c.id); break;
           case 'save-skill': view.skills = [{name: c.name, id: 'custom', key: c.key, instructions: c.instructions, version: 1}]; break;
         }
         return {op: 'change', data: {message: 'Updated', id: c.op === 'save-event' ? 'evt' : undefined}};
@@ -153,7 +161,71 @@ async function workspace(second = false) {
   return { query, button, press, field, change, writes, dispose, phone, emit, views, more, labels };
 }
 
-test('a team request stays in chat, and To-do shows and manages the selected host’s actual schedule', async () => {
+test('unconfigured AI gives a local desktop action and offers an already connected computer', async () => {
+  const {views,phone,emit,query,labels,press,button,field,dispose} = await workspace(true);
+  try {
+    views.work.connection.available = false;
+    phone.devices[1].geni!.badge = {status:'online',count:0};
+    await Renderer.act(async () => emit({...phone,devices:[...phone.devices]}));
+    await press('Ask Geni');
+    await press('Work laptop');
+    expect(labels().join(' ')).toContain('Open Ask Geni on Work laptop and choose Set up AI');
+    expect(field('Ask Geni a question')).toBeUndefined();
+    expect(button('Choose skill')).toBeUndefined();
+    await press('Use Mac mini');
+    expect(field('Ask Geni a question')).toBeDefined();
+    expect(query.mock.calls.every(([,q]) => ['snapshot','history'].includes(q.op))).toBe(true);
+  } finally {await dispose();}
+});
+
+test('a private Inbox thread, unsent text, related work and manual schedule run use the selected desktop',async () => {
+  const {views,change,query,press,field,writes,labels,dispose} = await workspace();
+  try {
+    const v = views.work;
+    v.context = 'work-context';
+    const member = {id:'mail',role:'email' as const,worker:'local/codex',scope:'scope1',
+      billing:'subscription' as const,auto:false,connector:'existing' as const};
+    v.workers[0].profile = 'Work';
+    v.team = [member];
+    v.work = {inbox:[{id:'thread',member:member.id,version:2,at:now,run:'brief',title:'Budget next step',next:'Reply by noon',handled:false}],
+      links:[{kind:'inbox',id:'thread',workId:'linked'}],suggestions:[]};
+    v.runs[0].teamId = member.id;
+    v.runs[0].job = 'check';
+    v.runs[0].findings![0].thread = 'thread';
+    v.schedules = [{id:'check',version:3,paused:false,due:now+60000,call:{kind:'inbox',timing:'weekdays',sources:[],
+      team:{id:member.id,role:member.role},target:member.worker}}];
+    v.todos = [{line:1,text:'Review budget FIN-12',done:false,workId:'linked'}];
+    await press('Inbox');
+    await press('Budget next step');
+    expect(query).toHaveBeenCalledWith('work',{op:'discussion',context:'work-context',member:'mail',thread:'thread'});
+    await change('Ask Email · Work','Private draft');
+    await press('Mark handled');
+    expect(writes()).toEqual([{op:'inbox-handle',id:'thread',version:2,handled:true}]);
+    await press('View task · FIN-12');
+    expect(labels()).toContain('Review budget FIN-12');
+    await press('Budget next step');
+    expect(field('Ask Email · Work')?.props.value).toBe('Private draft');
+    await press('View schedule');
+    expect(labels().join(' ')).toContain('Budget approval');
+    await press('Chat with email agent');
+    expect(field('Ask Email · Work')?.props.value).toBe('Private draft');
+    await press('Back to Inbox');
+    await press('Chat with Email · Work');
+    expect(field('Ask Email · Work')?.props.value).toBe('');
+    await press('Tasks');
+    await press('Scheduled');
+    await press('Search schedules');
+    await change('Search schedules','missing');
+    expect(labels()).toContain('No matching schedules.');
+    await press('Close search');
+    await press('Options for Email · Work');
+    await press('Run now');
+    expect(writes().at(-1)).toEqual({op:'run-job',id:'check',version:3});
+    expect(query.mock.calls.every(([device]) => device === 'work')).toBe(true);
+  } finally { await dispose(); }
+});
+
+test('a team request stays in chat, and Tasks shows and manages the selected host’s actual schedule', async () => {
   const {press,views,change,query,writes,dispose,labels,button,field} = await workspace();
   try {
     views.work.team = [];
@@ -168,10 +240,11 @@ test('a team request stays in chat, and To-do shows and manages the selected hos
     expect(button('Geni settings')).toBeUndefined();
     expect(button('Manage agents')).toBeUndefined();
     expect(writes()).toHaveLength(0);
-    await press('To-do');
-    expect(labels()).toContain('Scheduled jobs');
+    await press('Tasks');
+    expect(labels()).toContain('Scheduled');
     expect(labels()).toContain('Check queue');
-    await press('Pause schedule');
+    await press('Options for Check queue');
+    await press('Pause');
     expect(writes()).toEqual([{op:'schedule',id:'job1',version:4,action:'pause'}]);
   } finally { await dispose(); }
 });
@@ -181,7 +254,7 @@ test('a UI request opens the selected desktop’s jobs on this phone without mak
     await press('Ask Geni');
     await change('Ask Geni a question','Where can I check my jobs?');
     await press('Send to Geni');
-    expect(labels()).toContain('Scheduled jobs');
+    expect(labels()).toContain('No schedules yet. Ask Geni to schedule a task.');
     expect(writes()).toHaveLength(0);
     await press('Ask Geni');
     expect(labels()).toContain('The draft is waiting.');
@@ -254,7 +327,7 @@ test('a quiet desktop shows the original working session without asking agents f
     expect(button('Meeting help')).toBeUndefined();
 
     expect(button('Geni settings')).toBeUndefined();
-    expect(button('Schedule meeting')).toBeDefined();
+    expect(button('New meeting')).toBeDefined();
     expect(labels()).toContain('Togle app bar');
   } finally { await dispose(); }
 });
@@ -403,22 +476,119 @@ test('reads progress in chat, reviews the exact version in Agents and runs saved
   } finally { await dispose(); }
 });
 
+test('the Meetings tab searches calendar events, reviews agent and Inbox summaries, and keeps chat inline', async () => {
+  const {views,query,press,button,field,change,writes,labels,dispose} = await workspace();
+  try {
+    const v = views.work;
+    v.team = [{id:'mail',role:'email',worker:'local/codex',scope:'scope1',
+      billing:'subscription',auto:false,connector:'existing'}];
+    v.workers[0].profile = 'Work';
+    Object.assign(v.runs[0],{teamId:'mail',worker:'local/codex',reviewedService:true});
+    v.events.push({id:'weekly',title:'Weekly planning',calendar:'local',version:1,minutes:30,guests:[],
+      start:now+1800000,sources:[]});
+    await press('Meetings');
+    await press('Next week');
+    expect(button('Weekly planning')).toBeUndefined();
+    await press('Search meetings');
+    await change('Search meetings','Weekly');
+    await press('Weekly planning');
+    expect(field('Message Geni about this meeting')).toBeDefined();
+    await change('Message Geni about this meeting','add sources');
+    await press('Send to Geni');
+    await press('Release notes');
+    await press('Email · Work');
+    expect(labels().join(' ')).toContain('Togle · Work laptop');
+    expect(labels().join(' ')).not.toContain('Togle · This device');
+    await press('Review selection');
+    expect(labels().join(' ')).toContain('Preparing a draft');
+    expect(labels().join(' ')).toContain('Budget approval');
+    expect(labels().join(' ')).not.toContain('I will review the estimate.');
+    expect(writes()).toHaveLength(0);
+    await press('Prepare from sources');
+    expect(writes()[0]).toMatchObject({op:'sources',id:'weekly',version:1,ids:['session'],reports:['report/mail'],
+      reviewed:[{id:'session',version:'v1'},{id:'report/mail',version:'brief'}]});
+    expect(query).toHaveBeenCalledWith('work',expect.objectContaining({op:'ask',
+      prompt:expect.objectContaining({mode:'meeting',event:'weekly',brief:true})}));
+    expect(button('Back to meetings')).toBeDefined();
+    await change('Message Geni about this meeting','What is at risk?');
+    await press('Send to Geni');
+    expect(field('Message Geni about this meeting')?.props.value).toBe('');
+    expect(query).toHaveBeenCalledWith('work',expect.objectContaining({op:'ask',
+      prompt:expect.objectContaining({mode:'meeting',event:'weekly',text:'What is at risk?'})}));
+    expect(button('Open session')).toBeDefined();
+    expect(writes()).toHaveLength(1);
+    expect(button('Start notes')).toBeUndefined();
+  } finally {await dispose();}
+});
+
+test('phone invitation changes keep guest addresses with their calendar, and a cancellation needs review',async () => {
+  const {views,press,button,field,change,writes,labels,dispose} = await workspace();
+  try {
+    const v = views.work;
+    v.calendars[1].connected = true;
+    await press('Meetings');
+    await press('New meeting');
+    await change('Meeting title','Review build');
+    await change('Guests','dev@example.test');
+    await press('Outlook Calendar');
+    expect(field('Guests')?.props.value).toBe('');
+    await press('Google Calendar');
+    expect(field('Guests')?.props.value).toBe('dev@example.test');
+    await press('Review invitations');
+    expect(writes()).toHaveLength(0);
+    await press('Send invitations');
+    expect(writes()[0]).toMatchObject({op:'save-event',notifyGuests:true,draft:{title:'Review build',calendar:'google',guests:['dev@example.test']}});
+    expect(button('Back to meetings')).toBeDefined();
+    await press('Edit');
+    await press('Cancel meeting');
+    expect(labels().join(' ')).toContain('Send cancellation to dev@example.test');
+    expect(writes()).toHaveLength(1);
+    await press('Confirm cancellation');
+    expect(writes()[1]).toMatchObject({op:'cancel-event',id:'evt',version:1,notifyGuests:true});
+  } finally {await dispose();}
+});
+
+test('live meeting details are desktop-only. A phone can see an explicitly shared recap and follow-ups',async () => {
+  const {views,query,press,button,field,labels,dispose} = await workspace();
+  try {
+    const v = views.work;
+    v.events = [
+      {id:'weekly',title:'Weekly planning',calendar:'local',version:1,minutes:30,guests:[],live:true,start:now,sources:[]},
+      {id:'last',title:'Release sync',calendar:'local',version:2,minutes:30,guests:[],past:true,start:now-86400000,
+        sources:[],recap:{text:'Ship the mobile update tomorrow.',at:now-60000}},
+    ];
+    v.work = {inbox:[],links:[],suggestions:[{id:'action',event:'last',text:'Run the smoke tests'}]};
+    await press('Meetings');
+    await press('Weekly planning');
+    expect(labels().join(' ')).toContain('Open Togle on Work laptop');
+    expect(button('Edit')).toBeUndefined();
+    expect(field('Message Geni about this meeting')).toBeUndefined();
+    await press('Back to meetings');
+    await press('Release sync');
+    expect(labels().join(' ')).toContain('Ship the mobile update tomorrow.');
+    expect(labels().join(' ')).toContain('Run the smoke tests');
+    expect(query.mock.calls.flatMap(([,q])=>q.op==='history' && q.call?[q.call]:[])).toEqual([]);
+  } finally {await dispose();}
+});
+
 test('prepares a shared brief and reviews invitations without any live meeting controls or feed', async () => {
   const { query, button, press, change, writes, dispose } = await workspace();
   try {
     await press('Ask Geni');
-    await press('Choose skill'); await press('Meetings');
+    await change('Ask Geni a question','/prepare');
+    await press('Send to Geni');
     expect(button('Suggest reply')).toBeUndefined();
     expect(button('Start recording')).toBeUndefined();
-    await press('Prepare meeting');
     await change('Meeting title', 'Planning');
     await press('Choose sessions');
+    await press('Add sources');
     await press('Release notes');
-    await press('Save sources');
-    await press('Draft agenda');
+    await press('Review selection');
+    await press('Prepare from sources');
     expect(writes().at(-1)).toMatchObject({op: 'sources', ids: ['session'], version: 1});
     expect(query).toHaveBeenCalledWith('work', expect.objectContaining({op: 'ask', prompt: expect.objectContaining({event: 'evt', mode: 'meeting'})}));
-    await press('Ask Geni'); await press('Choose skill'); await press('Meetings');
+    await press('Back to meetings');
+    await press('Planning');
     await press('Schedule');
     await press('Google Calendar');
     await change('Guests', 'participant@example.test');
@@ -471,11 +641,11 @@ test('schedules a weekday call on the reviewed worker and moves a finding into l
       op: 'call', call: {kind: 'release', timing: 'weekdays', candidates: ['local/codex'],
         scopes: {'local/codex': 'scope1'}, sourceVersions: {session: 'v1'}},
     });
-    await press('To-do'); await press('Recent runs');
+    await press('Tasks'); await press('Recent runs');
     await press('Work briefing');
     await press('Edit draft');
-    await press('Add to-do');
-    await press('Add to-do');
+    await press('Add task');
+    await press('Add task');
     expect(mockWrite).toHaveBeenCalledWith('personal-todos-v1', [expect.objectContaining({title: 'Budget approval · Reply by noon'})]);
     expect(writes()).toHaveLength(1);
   } finally { await dispose(); }

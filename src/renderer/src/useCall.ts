@@ -39,7 +39,7 @@ export interface CallView {
   /** After a call: what the microphone picked up, when the room was loud. */
   noise: NoiseFinding | null
   warning: string
-  start(meeting?: string | false, preparedMeeting?: string, onStarted?: () => void): Promise<void>
+  start(meeting?: string | false, preparedMeeting?: string, onStarted?: () => void, quick?: boolean): Promise<void>
   stop(): Promise<void>
   reconnect(): Promise<void>
   clearNoise(): void
@@ -108,7 +108,7 @@ export function useCall(settings: Settings | null): CallView {
     }
   }, [load])
 
-  const start = useCallback(async (meeting?: string | false, preparedMeeting?: string, onStarted?: () => void) => {
+  const start = useCallback(async (meeting?: string | false, preparedMeeting?: string, onStarted?: () => void, quick?: boolean) => {
     if (busy.current || capture.current) {
       if (busy.current && typeof meeting === 'string' && (!capture.current || followed.current?.ended)) pendingMeeting.current = meeting
       return
@@ -140,7 +140,7 @@ export function useCall(settings: Settings | null): CallView {
         const paused = manualMicPaused.current || !!followed.current && followed.current.mic !== 'open'
         await session.start((speaker, pcm, startedAt, segmentId, kind) => api.pushAudio(speaker, pcm, startedAt, segmentId, kind), paused ? ['me'] : [], { measureNoise })
         if (stopAfterStart.current || followed.current?.ended) throw new Error('The meeting has ended.')
-        const info = await api.setListening(true, preparedMeeting)
+        const info = await api.setListening(true, preparedMeeting, quick)
         onStarted?.()
         setTitle(info?.meeting?.title ?? '')
         api.setToldOthers(true)

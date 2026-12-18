@@ -96,14 +96,14 @@ test('a failed save keeps the visible edits and offers a retry', async () => {
   await Renderer.act(async () => refuse(new Error('no room')));
   expect(words()).toContain('Send the notes');
   expect(words()).toContain('Review the copy');
-  expect(words()).toContain('Could not save your to-dos. Try again.');
+  expect(words()).toContain('Could not save your tasks. Try again.');
   mockStore.write.mockResolvedValue(undefined);
   await press('Retry save');
   expect(mockStore.write.mock.calls.at(-1)?.[1]).toEqual([
     expect.objectContaining({ title: 'Send the notes' }),
     expect.objectContaining({ title: 'Review the copy' }),
   ]);
-  expect(words()).not.toContain('Could not save your to-dos. Try again.');
+  expect(words()).not.toContain('Could not save your tasks. Try again.');
   await Renderer.act(() => tree.unmount());
 });
 
@@ -140,9 +140,9 @@ test('removing a to-do names the item and only commits after confirmation', asyn
   const { tree, press, box } = await show();
   try {
     await press('Options for Review the copy');
-    await press('Remove to-do');
+    await press('Remove task');
     const [title, item, buttons] = confirm.mock.calls[0];
-    expect([title, item]).toEqual(['Remove this to-do?', 'Review the copy']);
+    expect([title, item]).toEqual(['Remove this task?', 'Review the copy']);
     expect(mockStore.write).not.toHaveBeenCalled();
     await Renderer.act(async () =>
       buttons?.find(button => button.style === 'destructive')?.onPress?.(),
@@ -182,7 +182,7 @@ test('an unreadable stored entry offers recovery without overwriting the origina
   mockStore.read.mockResolvedValue([null]);
   const { tree, words } = await show();
   try {
-    expect(words()).toContain('Could not read your to-dos on this phone.');
+    expect(words()).toContain('Could not read your tasks on this phone.');
     expect(mockStore.write).not.toHaveBeenCalled();
   } finally { await Renderer.act(() => tree.unmount()); }
 });

@@ -6,7 +6,7 @@ import { chatWorkSummary, startsReply } from '../../src/shared/chat-display';
 import { checkTerminal, remoteDeliveryLabel, terminalCheckHelp } from '../../src/shared/chat-delivery';
 import type { ChatAttachment } from '../../src/shared/remote-attachments';
 import { ChatText } from './ChatText';
-import { AgentMark, DeliveryTicks } from './icons';
+import { Icon, DeliveryTicks } from './icons';
 import { Appear } from './motion';
 import type { PhoneActivity, PhoneReceipt } from './phone-report';
 import { activityKey, type SentMessage } from './sent';
@@ -142,28 +142,31 @@ function YouCard({
   return (
     <View
       testID="chat-prompt"
+      accessibilityHint={time || undefined}
+      accessibilityLabel={delivery === 'delivered' ? remoteDeliveryLabel.delivered : undefined}
       style={[
         styles.prompt,
-        { backgroundColor: uncertain ? colors.surface : colors.tint, borderColor: colors.line,
-          borderLeftColor: uncertain ? colors.wait : delivery === 'failed' ? colors.danger : colors.accent },
+        { backgroundColor: uncertain ? colors.surface : colors.tint },
+        delivery === 'failed' && { borderWidth: 1, borderColor: uncertain ? colors.wait : colors.danger },
       ]}
     >
-      <View style={styles.meta}>
-        <Text style={[s.small, { color: uncertain ? colors.wait : colors.accent }]}>You</Text>
-        {!!time && <Text style={s.meta}>{time}</Text>}
-        <View style={styles.receipt}>
-          {delivery === 'failed' ? (
-            <Text
-              accessibilityLiveRegion="polite"
-              style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
-            >
-              {remoteDeliveryLabel.unconfirmed}
-            </Text>
-          ) : (
-            queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />
-          )}
+      {(queued || delivery === 'sending' || delivery === 'sent' || delivery === 'failed') && (
+        <View style={styles.meta}>
+          {!!time && <Text style={s.meta}>{time}</Text>}
+          <View style={styles.receipt}>
+            {delivery === 'failed' ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[s.small, { color: uncertain ? colors.wait : colors.danger }]}
+              >
+                {remoteDeliveryLabel.unconfirmed}
+              </Text>
+            ) : (
+              queued ? <Text style={s.meta}>Queued</Text> : <DeliveryTicks state={delivery} />
+            )}
+          </View>
         </View>
-      </View>
+      )}
       {!!quote && (
         <Text
           selectable
@@ -197,7 +200,7 @@ function YouCard({
 }
 
 /** Use the clipboard bundled with this native runtime only in response to a tap. */
-function ReplyActions({ answer, onQuote }: { answer: string; onQuote?(text: string): void }) {
+function ReplyActions({ answer, time, onQuote, close }: { answer: string; time: string; close(): void; onQuote?(text: string): void }) {
   const { colors, s } = useTheme();
   const [status, setStatus] = useState<'Copied' | 'Select text'>();
   useEffect(() => {
@@ -214,10 +217,11 @@ function ReplyActions({ answer, onQuote }: { answer: string; onQuote?(text: stri
     }
   };
   return (
-    <View style={styles.replyActions}>
+    <View style={[styles.replyActions, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+      {!!time && <Text style={s.meta}>{time}</Text>}
       {onQuote && (
         <Pressable accessibilityRole="button" accessibilityLabel="Quote this reply"
-          style={styles.replyAction} hitSlop={4} onPress={() => onQuote(richPreview(answer))}>
+          style={styles.replyAction} hitSlop={4} onPress={() => { close(); onQuote(richPreview(answer)); }}>
           <Text style={[s.small, { color: colors.accent }]}>Quote</Text>
         </Pressable>
       )}
@@ -229,11 +233,33 @@ function ReplyActions({ answer, onQuote }: { answer: string; onQuote?(text: stri
   );
 }
 
+function Activity({ steps }: { steps: string[] }) {
+  const { colors, s } = useTheme();
+  const [open, setOpen] = useState(false);
+  return (
+    <View testID="chat-work" style={styles.work}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Activity"
+        accessibilityState={{ expanded: open }} style={styles.activityToggle}
+        onPress={() => setOpen(value => !value)}>
+        <Icon name={open ? 'down' : 'right'} size={13} color={colors.muted} />
+        <Text style={s.small}>Activity</Text>
+      </Pressable>
+      {open && steps.map((text, index) => {
+        const { count, detail } = chatWorkSummary(text);
+        return <Text key={index} selectable style={s.secondary}>
+          {count ? <><Text style={s.semibold}>{count}</Text>{' · ' + detail}</> : text}
+        </Text>;
+      })}
+    </View>
+  );
+}
+
 const Message = memo(function HostMessage({ entry, agent, answer, onQuote, openPicture, inlinePictures }: {
   entry: PhoneActivity; agent?: string; answer?: string; onQuote?(text: string): void;
   openPicture?: OpenPicture; inlinePictures?: InlinePictures;
 }) {
-  const { s } = useTheme();
+  const { colors } = useTheme();
+  const [options, setOptions] = useState(false);
   if (entry.kind === 'you') {
     const quoted = splitQuote(entry.text);
     return (
@@ -249,35 +275,19 @@ const Message = memo(function HostMessage({ entry, agent, answer, onQuote, openP
       />
     );
   }
-  if (entry.kind === 'work') {
-    const { count, detail } = chatWorkSummary(entry.text);
-    return (
-      <View testID="chat-work" style={styles.work}>
-        <Text style={s.secondary}>
-          {count ? (
-            <>
-              <Text style={s.semibold}>{count}</Text>
-              {' · ' + detail}
-            </>
-          ) : (
-            entry.text
-          )}
-        </Text>
-      </View>
-    );
-  }
-  const time = timeOf(entry.at);
   return (
-    <View testID="chat-agent" style={styles.reply}>
-      {!!answer && (
-        <View testID="reply-author" style={styles.author}>
-          {!!agent && <AgentMark agent={agent} size={19} bare />}
-          {!!agent && <Text style={s.small}>{agent}</Text>}
-          {!!time && <Text style={s.meta}>{time}</Text>}
-          <ReplyActions answer={answer} onQuote={onQuote} />
-        </View>
-      )}
+    <View testID="chat-agent" style={styles.reply} accessibilityHint={agent}>
       <ChatText text={entry.text} />
+      {!!answer && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Message options"
+          accessibilityState={{ expanded: options }} style={styles.more}
+          onPress={() => setOptions(value => !value)}>
+          <Icon name="more" color={colors.muted} size={18} />
+        </Pressable>
+      )}
+      {!!answer && options && (
+        <ReplyActions answer={answer} time={timeOf(entry.at)} onQuote={onQuote} close={() => setOptions(false)} />
+      )}
     </View>
   );
 });
@@ -323,8 +333,26 @@ const History = memo(function HostConversation({
       });
     }
   };
+  // Keep one activity disclosure per turn. An answered question also starts a turn.
+  let steps: string[] = [];
+  let firstStep = '';
+  let atStep = 0;
+  const addActivity = () => {
+    if (!steps.length) return;
+    items.splice(atStep, 0, { key: 'steps:' + firstStep, yours: false, moves: true, node: <Activity steps={steps} /> });
+    steps = [];
+  };
   activity.forEach((entry, index) => {
+    if (entry.kind === 'you' || receipts.has(index)) addActivity();
     addAnswers(index);
+    if (entry.kind === 'work') {
+      if (!steps.length) {
+        atStep = items.length;
+        firstStep = entry.id === undefined ? 'at:' + index : activityKey(entry);
+      }
+      steps.push(entry.text);
+      return;
+    }
     let answer: string | undefined;
     if (entry.kind === 'agent' && (receipts.has(index) || startsReply(activity[index - 1]))) {
       let end = index + 1;
@@ -339,6 +367,7 @@ const History = memo(function HostConversation({
         openPicture={openPicture} inlinePictures={entry.attachments?.length ? inlinePictures : undefined} />,
     });
   });
+  addActivity();
   addAnswers(activity.length);
   return <ThreadRows items={items} hasActivity={activity.length > 0} />;
 });
@@ -459,7 +488,6 @@ function ThreadRows({
   hasActivity?: boolean;
   followsHistory?: boolean;
 }) {
-  const { s } = useTheme();
   // What is there when the conversation first shows, or when the computer's record first arrives, is simply there.
   // What comes after settles in: a reply, a work line, a message written here. A line of yours from the record takes
   // the place of its own card without a movement. Each line is decided once, when it first shows, and only a line
@@ -487,7 +515,7 @@ function ThreadRows({
     <>
       {items.map((item, index) => {
         const turn = item.yours && (followsHistory || index > 0) && (
-          <View style={[s.divider, styles.turn]} />
+          <View style={styles.turn} />
         );
         return settles(item) ? (
           <Appear key={item.key} rise={item.yours ? 14 : 6}>
@@ -507,12 +535,13 @@ function ThreadRows({
 
 const styles = StyleSheet.create({
   prompt: {
-    borderWidth: 1,
-    borderLeftWidth: 3,
-    borderRadius: 10,
+    alignSelf: 'flex-end',
+    maxWidth: '87%',
+    borderRadius: 16,
+    borderBottomRightRadius: 4,
     gap: 4,
     paddingVertical: 9,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
   },
   meta: {
     flexDirection: 'row',
@@ -526,12 +555,14 @@ const styles = StyleSheet.create({
   attachments: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 4 },
   pictureThumb: { width: 192, maxWidth: '100%', height: 112, borderWidth: 1, borderRadius: 7, overflow: 'hidden' },
   pictureThumbImage: { width: '100%', height: '100%' },
-  reply: { gap: 4, paddingTop: 10, paddingBottom: 5, paddingHorizontal: 2 },
-  author: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 },
-  replyActions: { marginLeft: 'auto', flexDirection: 'row', gap: 8 },
-  replyAction: { minWidth: 48, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
-  work: { paddingTop: 10, paddingHorizontal: 2 },
-  turn: { marginVertical: 12 },
+  reply: { gap: 6, paddingTop: 12, paddingBottom: 6, paddingRight: 32 },
+  more: { position: 'absolute', top: 4, right: -7, width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  replyActions: { alignSelf: 'flex-end', borderRadius: 10, borderWidth: 1, paddingHorizontal: 12,
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginRight: -30 },
+  replyAction: { minWidth: 48, minHeight: 40, alignItems: 'center', justifyContent: 'center' },
+  work: { gap: 4 },
+  activityToggle: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 36 },
+  turn: { height: 16 },
   picturePage: { flex: 1, padding: 16, gap: 12 },
   pictureHeading: { flexDirection: 'row', alignItems: 'center', gap: 12 },
 });

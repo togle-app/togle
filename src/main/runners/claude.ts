@@ -1,5 +1,6 @@
 import { accountOf } from './account'
 import { claudeLogin } from './claude-login'
+import { cliVersion, upgradeChanged, type AgentUpgrade } from '@shared/agent-upgrade'
 import { managedProgram } from './agent-programs'
 // Claude Code on this computer. Togle runs each task as one of Claude Code's own background sessions (`claude --bg`) and
 // opens its screen when someone looks at it (`claude attach`, in a terminal of Togle's own): the person has the program
@@ -147,13 +148,13 @@ export async function findClaude(wrapCommand?: WrapRunnerCommand): Promise<strin
   const words = [process.platform === 'win32' ? 'where' : 'which', 'claude']
   const [program, ...args] = wrapCommand?.(words) ?? words
   const found = (await exec(program, args, {})).out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  if (process.platform !== 'win32') return found[0] ?? managedProgram('claude')
+  if (process.platform !== 'win32') return managedProgram('claude',found[0],wrapCommand)
   const exe = found.find((file) => /\.exe$/i.test(file))
-  if (exe) return exe
+  if (exe) return managedProgram('claude',exe)
   // npm's claude.cmd shim: Node cannot start it without a shell, so the program it starts is used.
   for (const file of found.filter((f) => /\.(cmd|bat)$/i.test(f))) {
     const native = path.join(path.dirname(file), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
-    if (await exists(native)) return native
+    if (await exists(native)) return managedProgram('claude',native)
   }
   return managedProgram('claude')
 }
@@ -211,6 +212,8 @@ function refusal(text: string): string {
 }
 
 export class ClaudeBackend implements Backend {
+  get shellContext() { return { env: this.options.env, wrapCommand: this.options.wrapCommand } }
+
   private readonly costs: SessionCosts
   readonly runner = 'claude' as const
   readonly screens = true
@@ -330,6 +333,20 @@ export class ClaudeBackend implements Backend {
       }
     }
     return this.costs.withTrackedApi(await this.tokens.read(id), id)
+  }
+
+  resetProgram() {
+    this.resolved = undefined
+    this.background = undefined
+    this.rowsAt = null
+  }
+
+  async upgrade(plan: AgentUpgrade, program: string, check: () => void) {
+    const command = [program,'--version']
+    const [file,...args] = this.options.wrapCommand?.(command) ?? command
+    const result = await exec(file,args,{env:claudeEnv(this.options.env ?? process.env)})
+    check()
+    if (!result.ok || cliVersion(firstLine(result.out)) !== plan.to) throw new Error(upgradeChanged)
   }
 
   async detect(): Promise<Detected> {

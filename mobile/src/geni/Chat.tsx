@@ -1,3 +1,5 @@
+import {calendarLabel,clock} from '../../../src/shared/calendar';
+import { useWork } from '../Work';
 import {serviceReport} from '../../../src/shared/geni-team';
 import React, { useRef, useState } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
@@ -12,18 +14,50 @@ import { Icon } from '../icons';
 import { Button, useGutter, useTheme } from '../ui';
 import { Card, Chip, Copy, Glyph, Item, Links, g, useGeni } from './Common';
 
-function Message({ message }: { message: GeniMessage }) {
-  const { s, colors } = useTheme();
-  const { client, view, open } = useGeni();
-  const report = !view.paused && progressRows(message, view.sessions);
-  const [all, expand] = useState(false);
+export function MessageActions({ message }: { message: GeniMessage }) {
+  const {client, view, open} = useGeni();
   const review = (p: GeniProposal) => {
     if (p.kind !== 'open') { client.review(p, message.epoch); return; }
     const session = view.sessions.find(row => row.id === p.id);
     if (session) open(session);
     else client.error('This session is no longer shared.');
   };
+  return <>
+    {!view.paused && message.calendar && <View style={g.stack}>
+      {message.calendar.items?.map(id => {
+        const event = view.events.find(e => e.id === id);
+        return event && <Item key={id} icon="calendar" title={event.title}
+          detail={[event.start && clock(event.start,view.zone),calendarLabel(event.calendar,view,view.host)].filter(Boolean).join(' · ')}
+          onPress={() => client.openCalendar({mode:'meeting',event:id})}/>;
+      })}
+      <Chip label={message.calendar.label} onPress={() => client.openCalendar(message.calendar!.route)}/>
+    </View>}
+    {!view.paused && !!message.confirmSchedule && client.get().messages.slice(-1)[0]?.id === message.id && !client.get().pending &&
+      <View style={g.wrap}>
+        <Chip label={message.confirmSchedule} onPress={() => void client.answerSchedule(message,true)} />
+        <Chip label="Cancel" onPress={() => void client.answerSchedule(message,false)} />
+      </View>}
+    {!view.paused && message.place && <Chip label={'Open ' + places[message.place]} onPress={() => client.show(message.place!)} />}
+    {!view.paused && (!message.goalId || message.goalId === view.goal?.id) && !!message.proposals?.length && (
+      <View style={g.wrap}>
+        {message.proposals.map((p, i) => {
+          const target = message.goalId && p.kind === 'session' && view.sessions.find(row => row.id === p.decision.id);
+          return <Chip key={i} label={target ? 'Review · ' + target.title : proposalLabel(p)} onPress={() => review(p)} />;
+        })}
+      </View>
+    )}
+  </>;
+}
+
+function Message({ message }: { message: GeniMessage }) {
+  const { s, colors } = useTheme();
+  const { client, view, open } = useGeni();
+  const report = !view.paused && progressRows(message, view.sessions);
+  const [all, expand] = useState(false);
+  const work = useWork();
   const service = !view.paused && serviceReport(message.serviceRun, view);
+  const run = view.runs.find(r => r.id === message.serviceRun && !r.stale);
+  const member = run && view.team?.find(m => m.id === run.teamId);
   if (message.role === 'user') return (
     <View style={[styles.mine, {backgroundColor: colors.tint}]}>
       <Text style={s.text} selectable>{message.text}</Text>
@@ -55,15 +89,9 @@ function Message({ message }: { message: GeniMessage }) {
         {!view.paused && !!message.sources?.length && <Links ids={message.sources} />}
       </>}
       {!!service && <Text style={s.text} selectable accessibilityLiveRegion="polite">{service}</Text>}
-      {!view.paused && message.place && <Chip label={'Open ' + places[message.place]} onPress={() => client.show(message.place!)} />}
-      {!view.paused && (!message.goalId || message.goalId === view.goal?.id) && !!message.proposals?.length && (
-        <View style={g.wrap}>
-          {message.proposals.map((p, i) => {
-            const target = message.goalId && p.kind === 'session' && view.sessions.find(row => row.id === p.decision.id);
-            return <Chip key={i} label={target ? 'Review · ' + target.title : proposalLabel(p)} onPress={() => review(p)} />;
-          })}
-        </View>
-      )}
+      {work && member && !view.paused && <Chip label={'Chat with '+member.role+' agent'}
+        onPress={() => work.follow({page:'inbox',member:member.id,thread:run?.findings?.find(f => f.thread)?.thread})}/>}
+      <MessageActions message={message}/>
     </Card>
   );
 }

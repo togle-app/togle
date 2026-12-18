@@ -1,3 +1,4 @@
+import { meetingData, type EvidenceGrant } from './meeting-sources'
 import { learnMeeting } from './learning'
 import type { GeniCalendar, GeniCalendarInfo, GeniCommand, GeniEvent, GeniEventDraft, GeniOwnerCommand, GeniResult } from '@shared/geni'
 import { GENI_CALENDARS } from '@shared/geni'
@@ -12,6 +13,7 @@ export type CalendarPage = { events: RemoteEvent[]; from: number; to: number; co
 export interface CalendarService {
   load(): Promise<void>
   status(): GeniCalendarInfo[]
+  binding?(id: GeniCalendar): string | undefined
   connect(options: CalendarSetup, check: Check): Promise<void>
   disconnect(calendar: GeniCalendar): Promise<void>
   cancel(calendar: GeniCalendar): void
@@ -32,18 +34,28 @@ function detached(event: GeniEvent): void {
 
 function detachOrDrop(data: GeniData, event: GeniEvent): void {
   delete data.links[event.id]
-  if (event.prepared || event.sources.length || Object.keys(data.chats).some(k => k === event.id || k.endsWith('/' + event.id)) || event.call) detached(event)
+  if (event.prepared || event.sources.length || Object.values(data.meetings ?? {}).some(state => state.events[event.id]) || Object.keys(data.chats).some(k => k === event.id || k.endsWith('/' + event.id)) || event.call) detached(event)
   else data.events.splice(data.events.indexOf(event), 1)
 }
 
 export function importEvents(data: GeniData, calendar: GeniCalendar, page: CalendarPage): void {
   const existing = new Map(Object.entries(data.links).filter(([, link]) => link.calendar === calendar).map(([id, link]) => [link.remote, id]))
+  const occurrences = new Map(Object.entries(data.links).filter(([, link]) =>
+    link.calendar === calendar && link.occurrence).map(([id, link]) => [link.occurrence, id]))
+  const seen = new Set<string>()
   for (const remote of page.events) {
-    const id = existing.get(remote.link.remote) || newId()
-    existing.delete(remote.link.remote)
+    const id = remote.link.occurrence && occurrences.get(remote.link.occurrence) || existing.get(remote.link.remote) || newId()
+    const unique = remote.link.occurrence ?? remote.link.remote
+    if (seen.has(unique)) continue
+    seen.add(unique)
+    const old = data.links[id]
+    if (old) existing.delete(old.remote)
     const current = data.events.find(row => row.id === id)
     if (current) {
-      if (data.links[id]?.revision === remote.link.revision) continue
+      if (old?.revision === remote.link.revision && old.remote === remote.link.remote) {
+        data.links[id] = remote.link
+        continue
+      }
       Object.assign(current, remote.draft, { readOnly: remote.readOnly, version: current.version + 1 })
     } else data.events.push({ ...remote.draft, id, sources: [], version: 1, readOnly: remote.readOnly })
     data.links[id] = remote.link
@@ -74,7 +86,7 @@ export class Planner {
     })
   }
 
-  async change(c: Planning, check: Check, requestId: string, account?: string): Promise<GeniResult> {
+  async change(c: Planning, check: Check, requestId: string, account?: string, grant?: EvidenceGrant): Promise<GeniResult> {
     if (c.op === 'calendar' && c.action === 'cancel') {
       this.service.cancel(c.calendar)
       return { message: 'Calendar sign-in cancelled.' }
@@ -92,6 +104,7 @@ export class Planner {
         await this.service.disconnect(c.calendar)
         return await this.store.update(data => {
           for (const row of [...data.events]) if (row.calendar === c.calendar) detachOrDrop(data, row)
+          for (const state of Object.values(data.meetings ?? {})) if (state.grants) delete state.grants[c.calendar]
           return { message: 'Disconnected. Your private preparation is still in Togle.' }
         })
       }
@@ -102,6 +115,11 @@ export class Planner {
         check()
         const event = data.events.find(e => e.id === id)
         requireThat(event && event.version === c.version, 'The meeting changed. Review the selected sessions.')
+        if (account && grant) {
+          const settings = meetingData(data, account)
+          const record = settings.events[id] ??= {}
+          record.selection = grant
+        }
         event.sources = c.ids
         if (account) learnMeeting(data, account, event, this.now(), 'sources')
         ++event.version
@@ -120,7 +138,7 @@ export class Planner {
           requireThat(event?.version === c.version, 'Refresh your meetings before continuing.')
           if (!link) check()
           delete data.links[id]
-          if (event.start || event.prepared || event.sources.length || Object.keys(data.chats).some(k => k === id || k.endsWith('/' + id))) detached(event)
+          if (event.start || event.call || event.prepared || event.sources.length || Object.values(data.meetings ?? {}).some(state => state.events[id]) || Object.keys(data.chats).some(k => k === id || k.endsWith('/' + id))) detached(event)
           else data.events.splice(data.events.indexOf(event), 1)
           recordActivity(data, this.now(), 'Cancelled meeting', event.title)
           return { message: 'Meeting cancelled.', id }

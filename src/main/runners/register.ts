@@ -3,6 +3,7 @@
 import path from 'node:path'
 import { setupAgent } from '@shared/agent-setup'
 import type { AgentPrograms } from './agent-programs'
+import { validUpgrade, upgradeChanged } from '@shared/agent-upgrade'
 import { installAgent } from './agent-setup'
 import { splitPictures } from '@shared/pasted-pictures'
 import { attachmentPictureType } from '@shared/remote-attachments'
@@ -129,6 +130,7 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
           : undefined
   const hidden = (): string[] => deps.hidden?.() ?? []
   const hub = new RunnerHub({
+    shellOutput: told,
     accounts: deps.profiles,
     limitsChanged: (runner, windows) => deps.send('runners:limits-changed', { runner, windows }),
     backends: [
@@ -206,6 +208,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
     if (!deps.profiles || typeof runner !== 'string' || !isProfile(runner) || typeof name !== 'string') throw new Error('Choose an agent profile.')
     await deps.profiles.rename(runner, name)
     await hub.rescanAgents()
+  })
+  handle('runners:upgrade', async plan => {
+    if (!deps.programs || !validUpgrade(plan)) throw new Error(upgradeChanged)
+    await hub.upgradeAgent(plan, deps.programs)
   })
   handle('runners:install', async agent => {
     if (!deps.programs || !setupAgent(agent)) throw new Error('Choose an available agent.')
@@ -290,6 +296,10 @@ export function registerRunners(deps: RunnerDeps): RunnerHub {
   handle('runners:reviewed-claude-start', key => hub.reviewedClaudeStart(word(key, 'The review')))
   handle('runners:close-draft-terminal', key => hub.closeDraftTerminal(word(key, 'The review')))
   // A task in a terminal of Togle's own: what it printed, the keys the person types, its size, and its words typed in.
+  handle('runners:session-shell', key => hub.openSessionShell(word(key, 'The task')))
+  handle('runners:terminal-panes', key => hub.terminalPanes(word(key, 'The task')))
+  handle('runners:open-terminal-pane', key => hub.openTerminalPane(word(key, 'The task'), told))
+  handle('runners:close-terminal-pane', (key, pane) => hub.closeTerminalPane(word(key, 'The task'), word(pane, 'The extra terminal')))
   handle('runners:terminal-read', (key) => hub.terminalRead(word(key, 'The task')))
   handle('runners:terminal-write', (key, data) => {
     if (typeof data !== 'string' || data.length > 65_536) throw new Error('That is not what a terminal is sent.')

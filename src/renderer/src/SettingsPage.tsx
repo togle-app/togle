@@ -36,6 +36,7 @@ interface Props {
   stt: SttStatus
   /** Opened to fix something: the part that does. */
   at?: SettingsPart
+  cancelSetup?(): void
   /** Saves a change: the window shows it at once, and the promise fails when Togle refused it. */
   onSave: (patch: SettingsPatch) => Promise<void>
 }
@@ -45,7 +46,7 @@ interface Props {
  * few rows of a name and its value. Every setting has a default that works, so nobody has to come here. A row that opens
  * something to change (names and terms, a key, an agent to add) widens its group while it is open.
  */
-export function SettingsPage({ settings, stt, at, onSave }: Props) {
+export function SettingsPage({ settings, stt, at, onSave, cancelSetup }: Props) {
   const [saveError, setSaveError] = useState('')
   const save = async (patch: SettingsPatch): Promise<void> => {
     setSaveError('')
@@ -61,7 +62,7 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
     ;(target?.tabIndex === -1 ? target : target?.querySelector<HTMLElement>('h3'))?.focus({ preventScroll: true })
   }, [at])
   return (
-    <div className="settings settings-one">
+    <div className="settings settings-one" data-guided={cancelSetup ? 'true' : undefined}>
       <div className="settings-content">
         {saveError && <p className="error" role="alert">{saveError}</p>}
         {/* Columns, each its own: a list or a question that opens in a group pushes down only what is under it in its column,
@@ -76,7 +77,7 @@ export function SettingsPage({ settings, stt, at, onSave }: Props) {
               <Meetings settings={settings} save={save} />
             </div>
             <div className="sets-part">
-              <Accounts settings={settings} save={save} saveAI={onSave} reveal={at === 'connections'} />
+              <Accounts settings={settings} save={save} saveAI={onSave} reveal={at === 'connections'} cancelSetup={cancelSetup}/>
             </div>
           </div>
           <div className="sets-col">
@@ -640,10 +641,10 @@ export function pickKeyModel(models: ModelOption[]): string | undefined {
 /** Every job on one model of the key's service. */
 const keyProfile = (sourceId: string, model: string): AIProfile => ({ tasks: Object.fromEntries(AI_TASKS.map(({ lane }) => [lane, { sourceId, model, effort: 'low' as const }])) as AIProfile['tasks'] })
 
-function Accounts({ settings, save, saveAI, reveal }: { settings: Settings; save: SaveAI; saveAI: SaveAI; reveal: boolean }) {
+function Accounts({ settings, save, saveAI, reveal, cancelSetup }: { settings: Settings; save: SaveAI; saveAI: SaveAI; reveal: boolean; cancelSetup?():void }) {
   return (
     <Section id="settings-accounts" title="Accounts">
-      <AIPlan settings={settings} save={saveAI} />
+      <AIPlan settings={settings} save={saveAI} cancelSetup={cancelSetup}/>
       <AIConnections settings={settings} save={saveAI} reveal={reveal} />
       <TogleAccountRow />
       <StudioApp />
@@ -752,7 +753,7 @@ function AIConnections({ settings, save, reveal }: { settings: Settings; save: S
   </div>
 }
 
-function AIPlan({ settings, save }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void> }) {
+function AIPlan({ settings, save, cancelSetup }: { settings: Settings; save: (patch: SettingsPatch) => Promise<void>; cancelSetup?():void }) {
   const { accounts } = useAccounts()
   const ai = useAI(settings)
   const [busy, setBusy] = useState(false)
@@ -766,6 +767,16 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
   const usePlan = (): Promise<void> => save({ ai: null, provider: 'chatgpt',
     subscriptionAccountId: chatgpt?.id === 'chatgpt-default' ? '' : chatgpt?.id || '' })
   const waiting = chatgpt && (chatgpt.signingIn || chatgpt.pending)
+  const signIn = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!cancelSetup || waiting || !chatgpt || keyForm || busy) return
+    const id = requestAnimationFrame(() => {
+      const field = signIn.current ?? document.querySelector<HTMLButtonElement>('#settings-accounts .ai-connections button:enabled')
+      field?.scrollIntoView({block:'nearest'})
+      field?.focus({preventScroll:true})
+    })
+    return () => cancelAnimationFrame(id)
+  },[!!cancelSetup,!!waiting,chatgpt?.id,keyForm,busy])
   return (
     <>
       <div className="setting ai-plan">
@@ -792,11 +803,11 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
         ) : waiting ? (
           <>
             <span className="note">Finish signing in in your browser.{chatgpt?.url && <> <button className="link" onClick={() => api.openExternal(chatgpt.url!)}>Open the sign-in page</button></>}</span>
-            <span className="control"><button className="ghost small" onClick={() => void run(() => api.cancelAccountSignIn(chatgpt!.id))}>Cancel</button></span>
+            <span className="control"><button className="ghost small" onClick={() => void run(async () => {await api.cancelAccountSignIn(chatgpt!.id);cancelSetup?.()})}>Cancel</button></span>
           </>
         ) : (
           <span className="control">
-            <button className="primary small continue-chatgpt" title="No key and no new bill. What Togle uses counts toward your plan's limit." disabled={busy || !chatgpt} onClick={() => void run(async () => { await usePlan(); await api.signInAccount(chatgpt!.id) })}>Sign in with {chatgpt?.label || 'ChatGPT'}</button>
+            <button ref={signIn} className="primary small continue-chatgpt" title="No key and no new bill. What Togle uses counts toward your plan's limit." disabled={busy || !chatgpt} onClick={() => void run(async () => { await usePlan(); await api.signInAccount(chatgpt!.id) })}>Sign in with {chatgpt?.label || 'ChatGPT'}</button>
           </span>
         )}
       </div>
@@ -807,6 +818,9 @@ function AIPlan({ settings, save }: { settings: Settings; save: (patch: Settings
       {ai.kind === 'key' && <KeyModel settings={settings} connection={ai.connection} save={save} />}
       {keyForm && <KeyForm save={save} replacing={ai.kind === 'key' ? ai.connection : undefined} onClose={() => setKeyForm(false)} />}
       {(error || chatgpt?.error) && <p className="error" role="alert">{error || chatgpt?.error}</p>}
+      {cancelSetup && !waiting && <div className="account-cancel">
+        <button type="button" className="small ghost" disabled={busy} onClick={cancelSetup}>Cancel setup</button>
+      </div>}
     </>
   )
 }

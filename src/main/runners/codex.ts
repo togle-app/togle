@@ -1,3 +1,4 @@
+import { connectorSignIn, declineRequest, signInChoices } from '@shared/connector-signin'
 import { accountOf } from './account'
 import { managedProgram } from './agent-programs'
 import { CodexAccountLogin } from './codex-login'
@@ -30,14 +31,15 @@ import { askedLine, compactLine } from './session-text'
 import type { RunnerUsage } from '@shared/runner-usage'
 import { codexPlan, codexThreadCost, codexThreadTokens, SessionCosts } from './usage'
 import { codexUsageFiles, TranscriptUsage } from './transcript-usage'
-import { daemonPid, daemonState, startDaemon } from './codex-daemon'
+import { cliVersion, newerVersion, upgradeBusy, upgradeChanged, upgradeProblem, type AgentUpgrade } from '@shared/agent-upgrade'
+import { daemonPid, daemonState, restartDaemon, startDaemon } from './codex-daemon'
 import { codexEntries, pendingCodexQuestions } from './codex-history'
 import { codexFormat, codexItemReply, codexNotification, codexPage, codexReply, codexState as stateOf, codexThreadReply, codexTurnReply, codexWaitingFor as waitingOf } from './session-formats/codex'
 import { codexPicturePosition, readCodexPicture } from './codex-pictures'
 import { isFileKey } from './file-changes'
 import { detailOf, diffOf } from './step-detail'
 import { WsRpcPeer } from './codex-link'
-import { type Id, JsonRpcPeer, NO_ANSWER, type PeerHandlers, RpcError, type RpcPeer, list, rec, text } from './jsonrpc'
+import { type Id, JsonRpcPeer, NO_ANSWER, type PeerHandlers, RpcError, type RpcPeer, isRecord, list, rec, text } from './jsonrpc'
 import { keepJson } from './keep'
 import { endCommandsMatching, unwrapShell } from './process-tree'
 import { type Answer, TaskBase } from './task-base'
@@ -101,16 +103,17 @@ export async function findCodex(wrapCommand?: WrapRunnerCommand): Promise<string
   if (forced && (await exists(forced))) return forced
   if (process.platform !== 'win32') {
     const [program, ...args] = wrapCommand?.(['which', 'codex']) ?? ['which', 'codex']
-    return (await run(program, args).catch(() => '')).split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? managedProgram('codex')
+    const native = (await run(program, args).catch(() => '')).split(/\r?\n/).map(line => line.trim()).find(Boolean)
+    return managedProgram('codex',native,wrapCommand)
   }
   // npm puts a codex.cmd shim by the real program, and the real program is what Node can start.
   const shim = await firstLine('where', 'codex.cmd')
   const native = NATIVE[`${process.platform}-${process.arch}`]
   if (shim && native) {
     const exe = path.join(path.dirname(shim), 'node_modules', '@openai', 'codex', 'node_modules', '@openai', native.pkg, 'vendor', native.triple, 'bin', 'codex.exe')
-    if (await exists(exe)) return exe
+    if (await exists(exe)) return managedProgram('codex',exe)
   }
-  return await firstLine('where', 'codex.exe') ?? managedProgram('codex')
+  return managedProgram('codex',await firstLine('where', 'codex.exe'))
 }
 
 const policy = (asks: boolean | undefined): Record<string, unknown> => (asks ? { approvalPolicy: 'untrusted', sandbox: 'workspace-write' } : {})
@@ -150,6 +153,24 @@ const decisionOf = (answer: Answer): 'accept' | 'decline' | 'cancel' => (answer.
  */
 const commandDecisionOf = (answer: Answer, amendment: string[]): unknown =>
   answer.kind === 'decision' && answer.decision === 'allow-always' && amendment.length ? { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } } : decisionOf(answer)
+
+/** Codex encodes a tool review as an empty MCP form. Only show the
+ * canonical server, tool, and complete JSON input. An MCP server can also
+ * send a form, so its metadata never gives it permission to run under YOLO. */
+function connectorReview(params: Record<string, unknown>) {
+  if (params.mode !== 'form' || params.url != null) return
+  const meta = rec(params._meta)
+  const schema = rec(params.requestedSchema)
+  if (meta.codex_approval_kind !== 'mcp_tool_call' || !isRecord(meta.tool_params) ||
+      schema.type !== 'object' || !isRecord(schema.properties) || Object.keys(schema.properties).length ||
+      Object.keys(schema).some(key => key !== 'type' && key !== 'properties')) return
+  const server = text(params.serverName)
+  const tool = text(meta.tool_name)
+  if (![server, tool].every(name => /^[\w.-]{1,120}$/.test(name) && !name.includes('__'))) return
+  const connector = `mcp__${server}__${tool}`
+  const raw = connector + '\n' + JSON.stringify(meta.tool_params)
+  return { connector, raw, command: raw }
+}
 
 /** The environment of a screen: this computer's, as a terminal gives it. */
 const screenEnv = (base: NodeJS.ProcessEnv): Record<string, string> => {
@@ -200,6 +221,9 @@ class CodexTask extends TaskBase implements ScreenSide {
   private releasing = false
   /** Requests someone else answered: nothing is sent for them. */
   private readonly elsewhere = new Set<string>()
+  /** Requests handled only by the CLI. These can arrive without a waiting
+   * status flag, or while a separate tool is still running on this turn. */
+  private readonly screenRequests = new Map<string, string>()
   /** Commands in progress: item id to the command as Codex sent it. */
   private readonly running = new Map<string, string>()
   /** The files each edit in progress changes: item id to paths. */
@@ -214,6 +238,7 @@ class CodexTask extends TaskBase implements ScreenSide {
     this.id = text(thread.id)
     this.title = titleOf(thread)
     this.folder = folderOf(thread)
+    this.waitingFor = waitingOf(thread.status)
     this.setBase(stateOf(thread.status))
   }
 
@@ -356,6 +381,7 @@ class CodexTask extends TaskBase implements ScreenSide {
   async stop(): Promise<void> {
     this.stopped = true
     this.stoppedTurn = this.turnId
+    this.screenRequests.clear()
     this.cancelRequests()
     if (this.turnId) await this.server.peer.request('turn/interrupt', { threadId: this.id, turnId: this.turnId }).catch(() => undefined)
     this.setBase('stopped')
@@ -375,6 +401,7 @@ class CodexTask extends TaskBase implements ScreenSide {
    */
   async close(): Promise<void> {
     this.releasing = true
+    this.screenRequests.clear()
     this.cancelRequests()
     await this.hide()
     if (!this.server.shared) await this.server.peer.request('thread/unsubscribe', { threadId: this.id }, 5_000).catch(() => undefined)
@@ -385,6 +412,7 @@ class CodexTask extends TaskBase implements ScreenSide {
   /** The connection ended under the task. On the shared server that says nothing of the thread, which goes on. */
   gone(): void {
     this.releasing = true
+    this.screenRequests.clear()
     this.cancelRequests()
     void this.hide()
     if (this.server.shared) {
@@ -403,6 +431,12 @@ class CodexTask extends TaskBase implements ScreenSide {
     if (next === 'idle' && this.stopped) return
     // `notLoaded` while a turn is known to run says the server let go of its copy of the thread, not that the work stopped.
     if (codexFormat.read.threadStatus(status).type === 'notLoaded' && this.turnId) return
+    if (this.screenRequests.size && (next === 'working' || next === 'waiting')) {
+      this.waitingFor = this.screenRequests.values().next().value
+      this.setBase('waiting')
+      return
+    }
+    this.waitingFor = waitingOf(status)
     this.setBase(next)
   }
 
@@ -418,7 +452,7 @@ class CodexTask extends TaskBase implements ScreenSide {
     // A turn that is another one than the one Stop interrupted is new (the person typed on the screen again): the task works
     // again, and ends as any other. The turn Stop interrupted can still be told as started after Stop was pressed.
     if (this.stopped && id !== this.stoppedTurn) this.stopped = false
-    if (!this.stopped) this.setBase('working')
+    if (!this.stopped) this.setBase(this.screenRequests.size ? 'waiting' : 'working')
   }
 
   turnCompleted(turn: Record<string, unknown>): void {
@@ -429,8 +463,12 @@ class CodexTask extends TaskBase implements ScreenSide {
     this.turnRevision++
     const status = text(turn.status)
     const failure = codexFormat.read.turnError(turn.error)
-    const error = Object.keys(failure).length ? text(failure.message) || 'The turn failed.' : null
+    const reason = text(failure.message)
+    const error = Object.keys(failure).length ? upgradeProblem('codex',reason) || reason || 'The turn failed.' : null
     this.turnId = null
+    this.waitingFor = undefined
+    this.screenRequests.clear()
+    for (const request of this.pending) if (request.appSignIn) this.resolvedElsewhere(request.id)
     this.emit({ type: 'turn-ended', outcome: status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'failed' : 'completed', error })
     if (error) this.emit({ type: 'error', message: error })
     this.setBase(this.stopped ? 'stopped' : 'idle')
@@ -495,6 +533,10 @@ class CodexTask extends TaskBase implements ScreenSide {
   resolvedElsewhere(requestId: Id): void {
     const id = String(requestId)
     this.elsewhere.add(id)
+    if (this.screenRequests.delete(id)) {
+      this.waitingFor = this.screenRequests.values().next().value
+      if (!this.waitingFor && !this.stopped && this.state === 'waiting') this.setBase(this.turnId ? 'working' : 'idle')
+    }
     this.dropRequest(id, 'cancelled')
     // A request that was not Togle's to answer (never asked here) leaves nothing behind.
     setTimeout(() => this.elsewhere.delete(id), 5_000).unref?.()
@@ -508,6 +550,7 @@ class CodexTask extends TaskBase implements ScreenSide {
   /** Something the agent asks, which waits for the person. */
   async asked(method: string, params: Record<string, unknown>, rpcId: Id): Promise<unknown> {
     const id = String(rpcId)
+    if (this.elsewhere.has(id) || this.endedTurns.has(text(params.turnId))) return NO_ANSWER
     if (method === 'item/commandExecution/requestApproval') {
       const raw = text(params.command)
       const amendment = list(params.proposedExecpolicyAmendment).map(text).filter(Boolean)
@@ -547,9 +590,58 @@ class CodexTask extends TaskBase implements ScreenSide {
       if (answer.kind !== 'text') throw new RpcError(NOT_ANSWERED, -32000)
       return { answers: Object.fromEntries(questions.map((q, at) => [q.id, { answers: at === 0 ? [answer.text] : [] }])) }
     }
-    // Something Togle has no card for (a question from a tool, a permission): it waits on the thread's screen. Togle sends the
-    // server nothing for it, so that nothing of Togle's can beat the person's own answer there.
-    this.emit({ type: 'error', message: `Codex asked for something Togle cannot answer yet (${method}). Answer it on its screen.` })
+    if (method === 'mcpServer/elicitation/request' && params.mode === 'form') {
+      const review = connectorReview(params)
+      if (review) {
+        const answer = await this.ask({
+          id, kind: 'command', ...review, folder: this.folder, offersAlways: false
+        }, { reviewRemotely: true })
+        if (this.unanswered(id, answer)) return NO_ANSWER
+        const action = decisionOf(answer)
+        return { action, content: action === 'accept' ? {} : null, _meta: null }
+      }
+    }
+    if (method === 'mcpServer/elicitation/request' && params.mode === 'url' && params.serverName === 'codex_apps') {
+      const page = connectorSignIn(params.url)
+      const auth = rec(rec(rec(params._meta)._codex_apps).connector_auth_failure)
+      if (page && (text(params.elicitationId).startsWith('codex_apps_auth_') || auth.is_auth_failure === true)) {
+        const input = randomUUID()
+        const answer = await this.ask({
+          id, kind: 'question', appSignIn: page.url, offersAlways: false, codexInputId: input,
+          questions: [{ id: input, text: page.question, options: [...signInChoices], free: false, secret: false }]
+        })
+        if (this.unanswered(id, answer)) return NO_ANSWER
+        const action = answer.kind !== 'text' ? 'cancel' : answer.text === signInChoices[0] ? 'accept' : 'decline'
+        return { action, content: null, _meta: null }
+      }
+    }
+    // Never turn arbitrary tool text into a link, send keys or fill a form.
+    // Route the person to the real screen even if the server has no status flag.
+    if (method === 'mcpServer/elicitation/request' || method === 'item/permissions/requestApproval') {
+      // Isolated profiles have a project shell, but no attached Codex UI.
+      // Declining is the only safe response here. Never put an unverified
+      // URL, form contents or a permission grant into the question.
+      if (!this.server.shared) {
+        const permissions = method === 'item/permissions/requestApproval'
+        const input = randomUUID()
+        const kind = permissions ? 'permission request' : params.mode === 'url' ? 'browser request' : 'form'
+        const question = `This Codex profile can’t display the ${kind}. Decline to continue without granting access.`
+        const answer = await this.ask({
+          id, kind: 'question', offersAlways: false, codexInputId: input,
+          questions: [{ id: input, text: question, options: [declineRequest], free: false, secret: false }]
+        })
+        if (this.unanswered(id, answer)) return NO_ANSWER
+        return permissions ? { permissions: {}, scope: 'turn' } :
+          { action: answer.kind === 'text' ? 'decline' : 'cancel', content: null, _meta: null }
+      }
+      if (!this.stopped) {
+        this.screenRequests.set(id, method === 'item/permissions/requestApproval' ? 'approval' : 'your input')
+        this.waitingFor = this.screenRequests.values().next().value
+        this.setBase('waiting')
+      }
+    } else {
+      this.emit({ type: 'error', message: 'Codex needs your input. Open Terminal to continue.' })
+    }
     return NO_ANSWER
   }
 }
@@ -652,7 +744,8 @@ class CodexServer {
       setTimeout(() => {
         const left = this.early.get(thread)
         if (!left?.includes(entry)) return
-        this.early.set(thread, left.filter((other) => other !== entry))
+        if (left.length === 1) this.early.delete(thread)
+        else this.early.set(thread, left.filter((other) => other !== entry))
         resolve(NO_ANSWER)
       }, EARLY_MS).unref?.()
     })
@@ -664,7 +757,22 @@ class CodexServer {
     const event = codexNotification(method, params)
     if (!event) return
     const task = this.tasks.get(event.threadId)
-    if (!task) return
+    if (!task) {
+      // Terminal may have answered while thread/resume is still in flight.
+      // Never replay a settled request into Chat or a new YOLO session.
+      const waiting = this.early.get(event.threadId)
+      if (!waiting || (event.kind !== 'requestResolved' && event.kind !== 'turnCompleted')) return
+      const left = waiting.filter(entry => {
+        const resolved = event.kind === 'requestResolved'
+          ? entry.id === event.requestId
+          : !!event.turn.id && entry.params.turnId === event.turn.id
+        if (resolved) entry.settle(Promise.resolve(NO_ANSWER))
+        return !resolved
+      })
+      if (left.length) this.early.set(event.threadId, left)
+      else this.early.delete(event.threadId)
+      return
+    }
     switch (event.kind) {
       case 'threadStatus': task.status(event.status); break
       case 'threadName': task.named(event.name); break
@@ -702,6 +810,8 @@ const NOT_LOADED_MS = 30 * 60_000
 const KEEP_MOST = 60
 
 export class CodexBackend implements Backend {
+  get shellContext() { return { env: this.options.env, wrapCommand: this.options.wrapCommand } }
+
   readonly runner = 'codex' as const
   // A profile has its own stdio app server. The terminal client only
   // connects to the system-wide daemon and must not attach to a profile.
@@ -779,8 +889,56 @@ export class CodexBackend implements Backend {
     if (!command) return { installed: false }
     const words = [command, ...(this.options.command?.slice(1) ?? []), '--version']
     const [program, ...args] = this.options.wrapCommand?.(words) ?? words
-    const version = (await run(program, args).catch(() => '')).trim()
-    return { installed: true, command, ...(version ? { version } : {}) }
+    const [version, daemon] = await Promise.all([
+      run(program, args).then(s => s.trim(), () => ''),
+      this.options.isolated || this.options.command ? undefined :
+        daemonState(this.options.wrapCommand?.([command]) ?? [command],this.options.env)
+    ])
+    return { installed: true, command, ...(version ? { version } : {}),
+      ...(daemon?.running ? { runningVersion:daemon.version || 'unknown', managedVersion:daemon.managed } : {}) }
+  }
+
+  resetProgram() {
+    this.resolved = undefined
+    this.dropOwn()
+  }
+
+  /** Check every loaded thread, including work started outside Togle. A
+   * partial list or an unavailable status is never evidence of idleness. */
+  async upgrade(plan: AgentUpgrade, program: string, check: () => void) {
+    const words = [program, ...(this.options.command?.slice(1) ?? [])]
+    const command = this.options.wrapCommand?.(words) ?? words
+    const env = this.options.env
+    const reported = await run(command[0],[...command.slice(1),'--version'])
+    if (cliVersion(reported) !== plan.to) throw new Error(upgradeChanged)
+    check()
+    if (this.options.isolated) return
+    const before = await daemonState(command,env)
+    if (!before.running && plan.kind === 'install' && !this.joined) return
+    if (!before.running || before.version !== plan.from) throw new Error(upgradeChanged)
+    const server = await this.join(false)
+    const context = await this.context()
+    if (this.options.wrapCommand && !await context.serverPid()) throw new Error(upgradeBusy)
+    try {
+      const page = rec(await server.peer.request('thread/loaded/list',{limit:100},10_000))
+      if (!Array.isArray(page.data) || page.nextCursor != null || page.data.length > 100) throw new Error()
+      await Promise.all(page.data.map(async id => {
+        if (typeof id !== 'string' || !id) throw new Error()
+        const result = rec(await server.peer.request('thread/read',{threadId:id,includeTurns:false},10_000))
+        const thread = rec(result.thread)
+        if (thread.id !== id || !['idle','notLoaded','systemError'].includes(text(rec(thread.status).type))) throw new Error()
+      }))
+    } catch { throw new Error(upgradeBusy) }
+    if (this.joined !== server || !server.peer.running) throw new Error(upgradeChanged)
+    check()
+    // A plain restart reuses the selected daemon package. Only change that
+    // selection when the person explicitly approved this precise package.
+    const latest = await daemonState(command,env)
+    if (!latest.running || latest.version !== before.version || latest.managed !== before.managed ||
+        !!plan.pin !== !!(latest.managed && newerVersion(plan.to,latest.managed))) throw new Error(upgradeChanged)
+    check()
+    await restartDaemon(command,env,plan.to,plan.pin)
+    if (this.options.wrapCommand && !await context.serverPid()) throw new Error(upgradeChanged)
   }
 
   private context(): Promise<ServerContext> {

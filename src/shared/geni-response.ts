@@ -38,11 +38,17 @@ const work = (w: Row) => typeof w.kind === 'string' && Object.prototype.hasOwnPr
   num(w.at) && opt(w, 'model connection scope') && (w.planning === undefined || bool(w.planning))
 const chat = (m: Row) => fields(m, 'id text') && (m.role === 'assistant' || m.role === 'user') && num(m.at) &&
   (m.ui === undefined || validUI(m.ui)) && (m.place === undefined || isPlace(m.place)) &&
-  opt(m, 'goalId serviceRun') &&
+  (m.calendar === undefined || row(m.calendar) && str(m.calendar.label) &&
+    (m.calendar.items === undefined || strings(m.calendar.items)) && (m.calendar.open === undefined || bool(m.calendar.open)) &&
+    row(m.calendar.route) && ['agenda','meeting','new','edit','cancel','calendars','sources'].includes(String(m.calendar.route.mode)) &&
+    opt(m.calendar.route,'event day filter') && (m.calendar.route.version === undefined || num(m.calendar.route.version)) &&
+    (m.calendar.route.draft === undefined || draft(m.calendar.route.draft))) &&
+  opt(m, 'goalId serviceRun inbox openWork') &&
+  (m.confirmSchedule === undefined || ['Schedule','Save changes','Remove'].includes(String(m.confirmSchedule))) &&
   (m.author === undefined || validAssistantName(m.author)) && (m.work === undefined || row(m.work) && work(m.work)) &&
   (m.progress === undefined || row(m.progress) && str(m.progress.query) && opt(m.progress, 'session') && num(m.progress.total) &&
     list(m.progress.rows, r => fields(r, 'version text'))) &&
-  (m.sources === undefined || strings(m.sources)) && (m.proposals === undefined || list(m.proposals, proposal))
+  m.phase === undefined && m.checked === undefined && (m.meetingScope === undefined || str(m.meetingScope)) && (m.sources === undefined || strings(m.sources)) && (m.proposals === undefined || list(m.proposals, proposal))
 
 function memory(m: unknown): boolean {
   return row(m) && bool(m.enabled) && strings(m.priorities) && strings(m.favoriteSkills) &&
@@ -61,11 +67,17 @@ function memory(m: unknown): boolean {
 function snapshot(data: Row): boolean {
   if (!fields(data, 'epoch host zone') || !num(data.now) || !num(data.revision) || !bool(data.enabled) || !bool(data.paused) ||
       !num(data.reserve) || data.phones !== undefined || !opt(data, 'note historyVersion context')) return false
-  if (data.setup !== undefined || data.profiles !== undefined || (data.memory !== undefined && !memory(data.memory)) ||
+  if (data.draftScope !== undefined || data.setup !== undefined || data.profiles !== undefined || (data.memory !== undefined && !memory(data.memory)) ||
       (data.spaces !== undefined && (!list(data.spaces, s => fields(s, 'id name status') && num(s.count) &&
         (s.current === undefined || bool(s.current)))))) return false
   try { new Intl.DateTimeFormat('en', { timeZone: String(data.zone) }) } catch { return false }
   if (data.assistant !== undefined && !validAssistantName(data.assistant)) return false
+  const workspace = data.work
+  if (workspace !== undefined && (!row(workspace) ||
+    !list(workspace.inbox, i => fields(i, 'id member run title next') && num(i.version) && num(i.at) && bool(i.handled) &&
+      opt(i,'sender due') && (i.urgent === undefined || bool(i.urgent))) ||
+    !list(workspace.links, l => fields(l, 'id workId kind') && ['inbox','session','meeting','run','followup'].includes(String(l.kind))) ||
+    !list(workspace.suggestions, f => fields(f,'id event text')))) return false
   const goal = data.goal
   if (data.team !== undefined && !list(data.team, item => fields(item, 'id worker scope') && isTeamRole(item.role) &&
       bool(item.auto) && (item.billing === 'subscription' || item.billing === 'api') &&
@@ -82,6 +94,7 @@ function snapshot(data: Row): boolean {
       (presence.latest !== undefined && (!row(presence.latest) || !work(presence.latest) || !num(presence.latest.ended) ||
         typeof presence.latest.outcome !== 'string' || !['completed', 'failed', 'stopped'].includes(presence.latest.outcome))))) return false
   const c = data.connection
+  if (row(c) && c.expired !== undefined && c.expired !== true) return false
   if (row(c) && c.chatModel != null && !str(c.chatModel)) return false
   if (!row(c) || !str(c.name) || !opt(c, 'model') || !bool(c.available) || !bool(c.tools) || !row(c.tokens) || !num(c.tokens.input) ||
       !num(c.tokens.output) || !num(c.tokens.cached) || !num(c.tokens.requests) ||
@@ -91,22 +104,28 @@ function snapshot(data: Row): boolean {
   return list(data.sessions, s => fields(s, 'id version key host device runner agent project title state status line') &&
     bool(s.online) && num(s.at) && list(s.requests, q => fields(q, 'id kind text') && opt(q, 'folder danger') &&
       (q.choices === undefined || strings(q.choices)))) &&
-    list(data.workers, w => fields(w, 'id host device runner name') && opt(w, 'account folder project scope root profile pool usageId') && (w.login === undefined || isAgentLogin(w.login)) &&
+    list(data.workers, w => fields(w, 'id host device runner name') && opt(w, 'account folder project scope root profile pool usageId meetingKey') && (w.login === undefined || isAgentLogin(w.login)) &&
       (w.teamOnly === undefined || bool(w.teamOnly)) &&
       num(w.busy) && isUsage({ readings: [], limits: w.windows, measured: w.usage })) &&
     list(data.schedules, j => str(j.id) && num(j.due) && num(j.version) && call(j.call) && (j.editable === undefined || bool(j.editable)) &&
       (j.last === undefined || row(j.last) && fields(j.last, 'status detail') && num(j.last.at))) &&
-    list(data.runs, r => fields(r, 'id title agent host status') && num(r.at) && opt(r, 'session result teamId') && strings(r.sources) &&
+    list(data.runs, r => fields(r, 'id title agent host status') && num(r.at) && opt(r, 'session result teamId') && (r.discussion === undefined || row(r.discussion) && opt(r.discussion,'thread')) && strings(r.sources) &&
       (r.reviewedService === undefined || bool(r.reviewedService)) &&
-      (r.findings === undefined || list(r.findings, f => fields(f, 'title next') && opt(f, 'sender source related due draft')))) &&
+      (r.findings === undefined || list(r.findings, f => fields(f, 'title next') && opt(f, 'sender source related due draft thread')))) &&
     list(data.insights, i => fields(i, 'id title detail kind') && strings(i.sources) &&
       (i.proposal === undefined || row(i.proposal) && proposal(i.proposal))) &&
-    list(data.events, e => draft(e) && str(e.id) && num(e.version) && strings(e.sources) && e.call === undefined && e.endedAt === undefined &&
+    list(data.events, e => draft(e) && str(e.id) && num(e.version) && strings(e.sources) &&
+      (e.reports === undefined || strings(e.reports)) && (e.approved === undefined || list(e.approved,t => fields(t,'id version'))) &&
+      (e.brief === undefined || row(e.brief) && str(e.brief.text) && num(e.brief.at) && bool(e.brief.stale)) &&
+      (e.recap === undefined || row(e.recap) && str(e.recap.text) && num(e.recap.at)) && e.call === undefined && e.endedAt === undefined && e.callSelection === undefined &&
       (e.hasChat === undefined || bool(e.hasChat))) &&
-    list(data.calendars, c => (c.id === 'google' || c.id === 'outlook') && opt(c, 'error account')) &&
+    (data.localHidden === undefined || bool(data.localHidden)) &&
+    list(data.calendars, c => (c.id === 'google' || c.id === 'outlook') && opt(c, 'error account') &&
+      (c.hidden === undefined || bool(c.hidden)) && (c.verified === undefined || bool(c.verified)) &&
+      (c.access === undefined || row(c.access) && str(c.access.revision) && strings(c.access.profiles))) &&
     list(data.skills, s => fields(s, 'id key name instructions') && num(s.version)) &&
     list(data.activity, a => fields(a, 'id label detail') && num(a.at)) &&
-    list(data.todos, t => str(t.text) && num(t.line) && bool(t.done) && opt(t, 'task'))
+    list(data.todos, t => str(t.text) && num(t.line) && bool(t.done) && opt(t, 'task workId'))
 }
 
 export function isGeniResponse(value: unknown): value is GeniResponse {
@@ -115,6 +134,8 @@ export function isGeniResponse(value: unknown): value is GeniResponse {
   switch (value.op) {
     case 'models': return list(d, model => fields(model, 'id label') && bool(model.tools))
     case 'snapshot': return row(d) && snapshot(d)
+    case 'discussion': return list(d,m => fields(m,'id run text role') && num(m.at) && opt(m,'title sender thread') &&
+      ['user','agent','draft','update','notice'].includes(String(m.role)))
     case 'history': return list(d, chat)
     case 'updates': return list(d, s => fields(s, 'id version text kind') && num(s.at))
     case 'ask': return row(d) && chat(d)

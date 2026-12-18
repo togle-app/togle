@@ -108,7 +108,7 @@ export interface TogleApi {
   /** Live captions; an empty text means the caption is gone (the final line replaces it, or it was noise). */
   onPartialTranscript(cb: (partial: PartialTranscript) => void): Unsubscribe
 
-  setListening(listening: boolean, preparedMeeting?: string): Promise<CallSessionInfo | void>
+  setListening(listening: boolean, preparedMeeting?: string, quick?: boolean): Promise<CallSessionInfo | void>
   meetingAccessibility(prompt?: boolean): Promise<boolean>
   followMeeting(request?: string | false, activeCall?: string): Promise<import('./call-apps').MeetingCaptureState | null>
   onMeetingCapture(cb: (state: import('./call-apps').MeetingCaptureState) => void): Unsubscribe
@@ -203,6 +203,11 @@ export interface TogleApi {
   terminalRead(key: string): Promise<{ text: string; end: number }>
   /** The keys the person types into that terminal. */
   terminalWrite(key: string, data: string): Promise<void>
+  /** Local shells belonging to an open agent. Only extra shells can be closed here. */
+  openSessionShell(key: string): Promise<void>
+  terminalPanes(key: string): Promise<string[]>
+  openTerminalPane(key: string): Promise<string>
+  closeTerminalPane(key: string, pane: string): Promise<void>
   /** The size that terminal is shown at, in characters. */
   terminalResize(key: string, cols: number, rows: number): Promise<void>
   copyTerminal(text: string): Promise<void>
@@ -307,6 +312,7 @@ export interface TogleApi {
   reachCodexLogin(device: string, request: import('./codex-login').CodexLoginRequest): Promise<string | undefined>
   reachAgentSetup(device: string, request: import('./agent-setup').AgentSetupRequest): Promise<string | undefined>
   renameAgentProfile(runner: string, name: string): Promise<void>
+  upgradeAgent(plan: import('./agent-upgrade').AgentUpgrade): Promise<void>
   installAgent(agent: import('./agent-account').ProfileAgent): Promise<void>
   reachChangeGroup(device: string, change: import('./reach').RemoteGroupChange): Promise<void>
   /** Recent conversation shared by an opted-in computer. */
@@ -342,6 +348,7 @@ export interface TogleApi {
   reachLoadMoreSessions(device: string): Promise<void>
   reachTerminalAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
   reachControlAccess(device: string, allow: boolean): Promise<import('./reach').ReachState>
+  reachPhoneTerminal(host: string, phone: string, allow: boolean): Promise<import('./reach').ReachState>
   reachHostPhoneAccess(host: string, phone: string, allow: boolean): Promise<import('./reach').ReachState>
   reachTerminal(device: string, request: import('./remote-terminal').RemoteTerminalRequest): Promise<import('./remote-terminal').RemoteTerminalFrame | undefined>
   onReachTerminalOutput(cb: (event: { device: string; frame: import('./remote-terminal').RemoteTerminalFrame }) => void): () => void
@@ -429,7 +436,7 @@ export interface TogleApi {
   pauseHotkeys(paused: boolean): void
   onHotkeysChanged(cb: (hotkeys: HotkeyInfo[]) => void): Unsubscribe
   onHotkey(cb: (action: HotkeyAction) => void): Unsubscribe
-  openExternal(url: string): void
+  openExternal(url: string): Promise<boolean>
   showChatFile(href: string): Promise<boolean>
   /** The system Togle runs on: "win32", "darwin" (macOS) or "linux". */
   platform: string

@@ -240,6 +240,75 @@ const hubOf = (backends, extra = {}) => {
   return { hub, changes, titles }
 }
 
+test('a chat-only agent gets one project shell and same-folder splits in the profile, never in chat', async t => {
+  const backend = new FakeBackend('acp-example')
+  const folder = scratch()
+  const chunks = [], wrapped = []
+  backend.shellContext = {
+    env: { ...process.env, TOGLE_TEST_HIDDEN: 'not-in-shell', PROFILE_TEST_ID: 'isolated-test-98134' },
+    wrapCommand: command => { wrapped.push(command); return command }
+  }
+  const { hub } = hubOf([backend], { requireShellIsolation: true, shellOutput: chunk => chunks.push(chunk) })
+  t.after(() => hub.dispose())
+  const task = await hub.start({ runner: backend.runner, folder, prompt: 'Read files' })
+  const key = task.key
+  assert.ok(task.folderTerminal)
+  assert.equal(task.terminal, undefined)
+  assert.equal(task.screen, undefined)
+  assert.deepEqual(task.paneKeys, [])
+  assert.throws(() => hub.terminalRead(key))
+  await Promise.all([hub.openSessionShell(key), hub.openSessionShell(key)])
+  assert.equal(wrapped.length, 1)
+  const pane = await hub.openTerminalPane(key)
+  assert.equal(wrapped.length, 2)
+  assert.deepEqual(hub.terminalPanes(key), [pane])
+  const plain = id => hub.terminalRead(id).text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+  for (const id of [key, pane]) {
+    await until(() => chunks.some(chunk => chunk.key === id), 'project shell', 15000)
+    const cmd = process.platform === 'win32' ? 'Write-Output "$env:PROFILE_TEST_ID|$env:TOGLE_TEST_HIDDEN|$pwd"' :
+      'echo "$PROFILE_TEST_ID|$TOGLE_TEST_HIDDEN|$PWD"'
+    hub.terminalWrite(id, cmd + '\r')
+    await until(() => plain(id).includes('isolated-test-98134||') && plain(id).includes(path.basename(folder)), 'profile and folder', 15000)
+    assert.ok(!plain(id).includes('not-in-shell'))
+    assert.deepEqual(hub.terminalSummary(id, 0), { available: false })
+  }
+  await assert.rejects(hub.closeTerminalPane(key, key))
+  await assert.rejects(hub.acquireRemoteTerminal(key, folder, undefined, 'pane/wrong'))
+  await assert.rejects(hub.acquireRemoteTerminal(key, folder, undefined, pane, () => false))
+  let allowed = true
+  const remote = await hub.acquireRemoteTerminal(key, folder, undefined, pane, () => allowed)
+  assert.equal(remote.active(), true)
+  allowed = false
+  assert.equal(remote.active(), false)
+  assert.throws(() => remote.write('pwd\r'))
+  remote.close()
+  await assert.rejects(hub.changeTerminalPane(key, folder, () => false))
+  await assert.rejects(hub.changeTerminalPane(key, os.tmpdir(), () => true, pane))
+  assert.equal(hub.terminalPanes(key).length, 1)
+  hub.terminalWrite(key, 'exit\r')
+  await until(() => plain(key).includes('[Shell ended'), 'shell exit', 15000)
+  assert.equal((await hub.detail(key)).task.shellEnded, true)
+  await hub.openSessionShell(key)
+  const restarted = (await hub.detail(key)).task
+  assert.ok(restarted.screenId)
+  assert.equal(restarted.shellEnded, undefined)
+  assert.equal(wrapped.length, 3)
+  assert.deepEqual(hub.terminalPanes(key), [pane])
+  await hub.close(key)
+  assert.throws(() => hub.terminalRead(key))
+  assert.throws(() => hub.terminalRead(pane))
+})
+
+test('a server never opens a project shell without its isolation wrapper', async t => {
+  const backend = new FakeBackend('acp-example')
+  const { hub } = hubOf([backend], { requireShellIsolation: true })
+  t.after(() => hub.dispose())
+  const { key } = await hub.start({ runner: backend.runner, folder: scratch(), prompt: 'Review' })
+  await assert.rejects(hub.openSessionShell(key), /cannot start a shell/)
+  await assert.rejects(hub.openTerminalPane(key), /cannot start a shell/)
+  assert.deepEqual(hub.terminalPanes(key), [])
+})
+
 test('YOLO approves pending and future permissions for one session, keeps questions, and stops on revocation', async () => {
   const backend = new FakeBackend('codex')
   const { hub } = hubOf([backend])

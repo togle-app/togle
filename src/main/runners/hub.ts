@@ -1,4 +1,7 @@
 import { RunnerSignins, type SessionAccounts } from './signins'
+import { sameUpgrade, upgradeProblem, upgradeBusy, upgradeChanged, upgradeFailed, type AgentUpgrade } from '@shared/agent-upgrade'
+import { setupAgent } from '@shared/agent-setup'
+import { upgradeFor, type AgentPrograms } from './agent-programs'
 import { isProfile, profileAgent, changedLogin } from '@shared/agent-account'
 // Every coding agent's tasks as one list for the window, and what the person can do with them. The agents' own
 // backends (codex.ts, claude.ts) know how to talk to their agent; this joins them: the tasks they keep on this computer,
@@ -6,6 +9,7 @@ import { isProfile, profileAgent, changedLogin } from '@shared/agent-account'
 import { promises as fs } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
+import { isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { GENI_YOLO_MS } from '@shared/geni'
 import { chatReply } from '@shared/chat'
@@ -26,7 +30,8 @@ import { carriedFlags } from './claude-job'
 import { askedLine } from './session-text'
 import { endTree, listProcesses } from './process-tree'
 import type { SortTask } from './subjects'
-import { refuseCommand } from './terminal'
+import { refuseCommand, type TerminalChunk } from './terminal'
+import { ShellPanes } from './shell-panes'
 import type { Backend, Detected, StartOptions, TaskHandle, TerminalSide } from './types'
 
 /** The agents Togle knows by name; an added agent is named by its backend. */
@@ -40,6 +45,7 @@ export interface TitleStore {
 
 /** A task Togle started or picked up, remembered: some agents cannot list their own sessions. */
 export interface TaskRecord {
+  background?: true
   runner: RunnerKind
   id: string
   title: string
@@ -60,6 +66,8 @@ export interface FreshStore {
 
 export interface HubOptions {
   backends: Backend[]
+  shellOutput?: (chunk: TerminalChunk) => void
+  requireShellIsolation?: boolean
   accounts?: SessionAccounts
   limitsChanged?: (runner: string, windows: UsageWindow[]) => void
   /** Something the window shows has changed. Called at most about every 100 ms. */
@@ -174,7 +182,9 @@ export class RunnerHub {
   private readonly checkingLimits = new WeakSet<Backend>()
   private readonly limitTimer?: NodeJS.Timeout
   private readonly owned = new Map<string, Owned>()
+  private readonly background = new Set<string>()
   private readonly resuming = new Map<string, Promise<TaskView>>()
+  private readonly panes = new ShellPanes(() => this.fresh())
   private readonly terminalLeases = new Map<string, symbol>()
   private readonly terminalReaders = new WeakMap<TerminalSide, string>()
   private readonly historyReads = new WeakMap<Backend, Map<string, Promise<TaskHistory | null>>>()
@@ -185,6 +195,9 @@ export class RunnerHub {
   private timer: NodeJS.Timeout | null = null
   private nextLog = 1
   private loginsInFlight = 0
+  private starts = new Set<{agent:string}>()
+  private preparingUpgrade = false
+  private switching?: string
   private disposed = false
   private disposing: Promise<void> | null = null
   private readonly cacheMs: number
@@ -195,6 +208,8 @@ export class RunnerHub {
   private listGeneration = 0
 
   constructor(private readonly options: HubOptions) {
+    for (const record of options.records?.all() ?? [])
+      if (record.background === true) this.background.add(keyOf(record.runner,record.id))
     this.signins = new RunnerSignins((backend, prior) => {
       const previous = this.limitReadings.has(backend)
       this.limitReadings.delete(backend)
@@ -266,6 +281,7 @@ export class RunnerHub {
   }
 
   async claudeLogin(runner: string, signal: AbortSignal) {
+    this.availableDuringUpgrade(runner)
     const backend = this.backend(runner)
     const active = () => !signal.aborted && !this.disposed && this.options.backends.includes(backend)
     if (!active() || profileAgent(runner) !== 'claude' || !backend.claudeLogin || !backend.account)
@@ -285,6 +301,64 @@ export class RunnerHub {
     }
   }
 
+  private availableDuringUpgrade(runner: string) {
+    if (this.switching && this.switching === profileAgent(runner)) throw new Error('This agent is updating. Try again in a moment.')
+  }
+
+  async upgradeAgent(plan: AgentUpgrade, programs: AgentPrograms, signal?: AbortSignal, allowed: () => boolean = () => true) {
+    const {agent} = plan
+    const backend = this.backend(agent)
+    if (!backend.upgrade || !setupAgent(agent) || this.preparingUpgrade) throw new Error(upgradeBusy)
+    const affected = (runner:string) => runner === agent || plan.kind === 'install' && profileAgent(runner) === agent
+    const check = () => {
+      if (this.disposed || signal?.aborted || !allowed() || !this.options.backends.includes(backend)) throw new Error(upgradeChanged)
+      if (this.loginsInFlight || [...this.starts].some(s=>affected(s.agent)) ||
+        this.options.backends.some(b=>affected(b.runner) && !this.canRemoveProfile(b.runner)))
+        throw new Error(upgradeBusy)
+    }
+    const current = async () => {
+      check()
+      const found = await backend.detect()
+      check()
+      if (!found.command || !sameUpgrade(plan,upgradeFor(agent,found))) throw new Error(upgradeChanged)
+      return found.command
+    }
+    this.preparingUpgrade = true
+    let stage: Awaited<ReturnType<AgentPrograms['stage']>> | undefined
+    let activated = false
+    try {
+      let program = await current()
+      // Leave the agent usable during a large download. Revalidate both
+      // the grant and all active turns immediately before switching.
+      if (plan.kind === 'install') {
+        stage = await programs.stage(plan,signal)
+        await current()
+        program = stage.file
+      }
+      check()
+      this.switching = agent
+      await backend.upgrade(plan,program,check)
+      check()
+      if (stage) await stage.publish(check)
+      activated = true
+      if (stage && agent === 'codex') {
+        // An isolated profile owns its stdio process. Let go of idle handles
+        // so the next reply reopens the saved thread on the updated binary.
+        for (const {key,handle} of [...this.owned.values()])
+          if (isProfile(handle.runner) && affected(handle.runner)) await this.close(key)
+      }
+      for (const item of this.options.backends) if (affected(item.runner)) item.resetProgram?.()
+    } catch (error) {
+      if (error instanceof Error && [upgradeBusy,upgradeChanged].includes(error.message)) throw error
+      throw new Error(upgradeFailed)
+    } finally {
+      this.switching = undefined
+      this.preparingUpgrade = false
+      if (stage && !activated) await stage.discard().catch(() => undefined)
+      if (!this.disposed) await this.rescanAgents().catch(() => undefined)
+    }
+  }
+
   async rescanAgents(): Promise<RunnerStatus[]> {
     this.agentsChanged()
     const rows = await this.status()
@@ -293,15 +367,17 @@ export class RunnerHub {
   }
 
   async codexLogin(runner: string, signal: AbortSignal, method: 'browser' | 'device' = 'device') {
+    this.availableDuringUpgrade(runner)
     const backend = this.backend(runner)
     if (this.disposed || profileAgent(runner) !== 'codex' || !backend.codexLogin || !backend.account || signal.aborted)
       throw new Error('Codex sign-in is unavailable for this profile.')
-    const login = await backend.codexLogin(signal, method).catch(async error => {
+    this.loginsInFlight++
+    const login = await Promise.resolve().then(() => backend.codexLogin!(signal, method)).catch(async error => {
+      this.loginsInFlight--
       // A terminal login may have finished since the last offer was sent.
       if (!signal.aborted && !this.disposed) await this.signins.read(backend, true)
       throw error
     })
-    this.loginsInFlight++
     return {
       ...login,
       completed: login.completed.then(ok => ok && this.confirmLogin(backend, signal))
@@ -329,7 +405,8 @@ export class RunnerHub {
       Promise.all(
         this.options.backends.map(async (backend): Promise<RunnerStatus> => {
           const detected: Detected = await backend.detect().catch(() => ({ installed: false }))
-          return { runner: backend.runner, name: this.nameOf(backend.runner), installed: detected.installed, ...(detected.version ? { version: detected.version } : {}), ...(isProfile(backend.runner) ? { profile: backend.profile } : backend.runner in KNOWN_AGENTS ? {} : { added: true }) }
+          const upgrade = backend.upgrade && setupAgent(backend.runner) ? upgradeFor(backend.runner,detected) : undefined
+          return { runner: backend.runner, name: this.nameOf(backend.runner), installed: detected.installed, ...(upgrade ? {upgrade} : {}), ...(detected.version ? { version: detected.version } : {}), ...(isProfile(backend.runner) ? { profile: backend.profile } : backend.runner in KNOWN_AGENTS ? {} : { added: true }) }
         })
       )
     const promise = (async (): Promise<RunnerStatus[]> => {
@@ -501,7 +578,7 @@ export class RunnerHub {
   canRemoveProfile(id: string): boolean {
     return !this.draftTerminal && ![...this.resuming.keys(), ...this.terminalLeases.keys()].some(key => key.startsWith(id + ':')) &&
       [...this.owned.values()].every(({ handle, running, held }) => handle.runner !== id ||
-        handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
+        !this.panes.has(handle) && handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
 
   /**
@@ -517,6 +594,7 @@ export class RunnerHub {
     for (const [key, owned] of [...this.owned]) {
       if (owned.handle.runner !== runner || !(profileAgent(runner) in KNOWN_AGENTS)) continue
       this.owned.delete(key)
+      await this.panes.release(owned.handle)
       owned.off()
       await owned.handle.close().catch(() => undefined)
     }
@@ -564,6 +642,14 @@ export class RunnerHub {
   }
 
   async start(request: StartRequest, checkAccess?: () => void, review?: StartOptions['review']): Promise<TaskView> {
+    this.availableDuringUpgrade(request.runner)
+    const active = {agent:request.runner}
+    this.starts.add(active)
+    try { return await this.startReadyAgent(request,checkAccess,review) }
+    finally { this.starts.delete(active) }
+  }
+
+  private async startReadyAgent(request: StartRequest, checkAccess?: () => void, review?: StartOptions['review']): Promise<TaskView> {
     const backend = this.backend(request.runner)
     const prompt = request.prompt.trim()
     if (!prompt) throw new Error('Say what the task is.')
@@ -581,7 +667,7 @@ export class RunnerHub {
     checkAccess?.()
     const handle = await backend.start({ folder: request.folder, prompt, title, asks: request.asks === true || !backend.screens,
       ...(checkAccess ? { checkAccess } : {}), ...(review ? { review } : {}) })
-    const owned = await this.adopt(handle, prompt)
+    const owned = await this.adopt(handle, prompt, request.background)
     this.signins.bind(owned.key, login)
     this.options.titles?.set(owned.key, title)
     this.fresh()
@@ -690,6 +776,7 @@ export class RunnerHub {
    * conversation Togle shows, which asks before every command.
    */
   async open(key: string, flags: string[] = []): Promise<TaskView> {
+    this.availableDuringUpgrade(key.split(':')[0])
     const known = this.owned.get(key)
     if (known) {
       // A task in the background whose screen is closed: opening it opens the screen.
@@ -819,12 +906,14 @@ export class RunnerHub {
 
   async send(key: string, text: string): Promise<void> {
     const owned = this.mine(key)
+    this.availableDuringUpgrade(owned.handle.runner)
     const message = text.trim()
     if (!message) return
     if (this.signins.origin(key)) {
       await this.checkSessionAccount(key)
       if (this.mine(key) !== owned) throw new Error(changedLogin)
     }
+    this.availableDuringUpgrade(owned.handle.runner)
     this.terminalLeases.delete(key)
     const replies = profileAgent(owned.handle.runner) === 'codex' ? codexQuestionReplies(message) : null
     const said = this.log(owned, 'you', replies ? replies.map(reply => withQuote(reply.question, reply.answer)).join('\n\n') : message)
@@ -1208,6 +1297,49 @@ export class RunnerHub {
       truncated: from > end || end - from > text.length, interactiveOnly: true }
   }
 
+  terminalPanes(key: string): string[] {
+    return this.panes.keys(this.mine(key).handle)
+  }
+
+  private shellAllowed(owned: Owned): boolean {
+    return !this.disposed && !owned.setup && !this.background.has(owned.key) &&
+      this.owned.get(owned.key) === owned && isAbsolute(owned.handle.folder) &&
+      !(this.switching && this.switching === profileAgent(owned.handle.runner))
+  }
+
+  private async openShell(owned: Owned, primary: boolean, allowed: () => boolean, size?: TerminalSize,
+    output: (chunk: TerminalChunk) => void = this.options.shellOutput ?? (() => {})): Promise<string> {
+    const { handle, key } = owned
+    const context = this.backend(handle.runner).shellContext ?? {}
+    const current = () => this.shellAllowed(owned) && allowed()
+    if (!current() || (this.options.requireShellIsolation && !context.wrapCommand)) throw new Error('This session cannot start a shell.')
+    const pane = await this.panes.open(handle, current, output, context, primary ? key : undefined, size)
+    this.fresh()
+    return pane
+  }
+
+  async openSessionShell(key: string): Promise<void> {
+    await this.openShell(this.mine(key), true, () => true)
+  }
+
+  openTerminalPane(key: string, output?: (chunk: TerminalChunk) => void): Promise<string> {
+    return this.openShell(this.mine(key), false, () => true, undefined, output)
+  }
+
+  async closeTerminalPane(key: string, pane: string): Promise<void> {
+    const closing = this.panes.close(this.mine(key).handle, pane)
+    this.fresh()
+    await closing
+  }
+
+  async changeTerminalPane(key: string, folder: string, allowed: () => boolean, close?: string): Promise<void> {
+    const owned = this.mine(key)
+    const current = () => owned.handle.folder === folder && this.shellAllowed(owned) && allowed()
+    if (!current()) throw new Error('Terminal access ended on the host.')
+    if (close !== undefined) await this.closeTerminalPane(key, close)
+    else await this.openShell(owned, false, current)
+  }
+
   terminalRead(key: string): { text: string; end: number } {
     const terminal = this.terminalOf(key)
     if (!this.terminalReaders.has(terminal)) this.terminalReaders.set(terminal, randomBytes(16).toString('base64url'))
@@ -1216,6 +1348,7 @@ export class RunnerHub {
   }
 
   terminalWrite(key: string, data: string): void {
+    this.availableDuringUpgrade(key.split(':')[0])
     if (data) this.terminalLeases.delete(key)
     this.terminalOf(key).write(data)
   }
@@ -1225,33 +1358,38 @@ export class RunnerHub {
     this.terminalOf(key).resize(cols, rows)
   }
 
-  async acquireRemoteTerminal(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal> {
+  async acquireRemoteTerminal(key: string, folder: string, size?: TerminalSize, pane?: string,
+    allowed: () => boolean = () => true): Promise<HostedTerminal> {
     const owned = this.mine(key)
     const { handle } = owned
-    if (handle.folder !== folder || this.disposed || this.terminalLeases.has(key)) throw new Error('This terminal is unavailable.')
+    this.availableDuringUpgrade(handle.runner)
+    const target = pane ?? key
+    const shell = !!pane || (!handle.terminal && !handle.screen)
+    const access = () => !this.disposed && this.owned.get(key) === owned && handle.folder === folder && allowed() &&
+      (!shell || this.shellAllowed(owned))
+    if (!access() || (pane !== undefined && !this.panes.keys(handle).includes(pane)) || this.terminalLeases.has(target))
+      throw new Error('This terminal is unavailable.')
     const lease = Symbol()
-    this.terminalLeases.set(key, lease)
-    const close = () => { if (this.terminalLeases.get(key) === lease) this.terminalLeases.delete(key) }
+    this.terminalLeases.set(target, lease)
+    const close = () => { if (this.terminalLeases.get(target) === lease) this.terminalLeases.delete(target) }
+    const held = () => this.terminalLeases.get(target) === lease && access()
+    const lookup = () => shell ? this.panes.get(target, handle) : handle.terminal
     try {
-      const opened = !!handle.terminal
-      if (!opened && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup))
-        await handle.screen?.show(() => {
-          if (this.disposed || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned)
-            throw new Error('This terminal is unavailable.')
-        }, size)
-      const terminal = handle.terminal
-      if (!terminal || this.terminalLeases.get(key) !== lease || this.owned.get(key) !== owned || handle.folder !== folder)
-        throw new Error('This agent has no open terminal.')
+      const opened = !!lookup()
+      if (shell && !pane) await this.openShell(owned, true, held, size)
+      else if (!opened && !pane && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup))
+        await handle.screen?.show(() => { if (!held()) throw new Error('This terminal is unavailable.') }, size)
+      const terminal = lookup()
+      if (!terminal || !held()) throw new Error('This agent has no open terminal.')
       if (opened && size) terminal.resize(size.cols, size.rows)
       const knownStream = this.terminalReaders.get(terminal)
       const stream = knownStream ?? randomBytes(16).toString('base64url')
       this.terminalReaders.set(terminal, stream)
-      if (owned.held?.length) {
+      if (!shell && owned.held?.length) {
         owned.heldPaused = true
         this.fresh()
       }
-      const active = () => this.terminalLeases.get(key) === lease && this.owned.get(key) === owned &&
-        handle.terminal === terminal && handle.folder === folder && !this.disposed
+      const active = () => held() && lookup() === terminal && (!shell || this.panes.get(target, handle)?.program !== null)
       const current = () => {
         if (!active()) throw new Error('Terminal control ended on the host.')
         return terminal
@@ -1273,32 +1411,44 @@ export class RunnerHub {
     }
   }
 
-  /**
-   * A task's screen for someone who only looks at it. Nothing can be typed through it, and nothing is held: the person at this
-   * computer keeps the keyboard, the size and what waits to be sent. A closed screen opens out of sight, in `size`, when that
-   * takes it from nobody.
-   */
-  async watchTerminal(key: string, folder: string, size?: TerminalSize): Promise<HostedTerminal> {
+  /** Phones share the existing screen size. A separate, live input grant is
+   * needed for a project shell or a keystroke. Never take a desktop's lease. */
+  async watchTerminal(key: string, folder: string, size?: TerminalSize, pane?: string, input?: () => boolean): Promise<HostedTerminal> {
+    this.availableDuringUpgrade(key.split(':')[0])
     const owned = this.mine(key)
     const { handle } = owned
     const { screen } = handle
-    const same = () => !this.disposed && this.owned.get(key) === owned && handle.folder === folder
-    if (screen && !handle.terminal && same() && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup) && await screen.free?.())
+    const target = pane ?? key
+    const shell = !!pane || (!screen && !handle.terminal)
+    const same = () => !this.disposed && !(this.switching && this.switching === profileAgent(handle.runner)) &&
+      this.owned.get(key) === owned && handle.folder === folder &&
+      (!shell || (this.shellAllowed(owned) && input?.() === true))
+    if (!same() || pane !== undefined && !this.panes.keys(handle).includes(pane))
+      throw new Error('This terminal is closed on the computer.')
+    if (shell && !pane) await this.openShell(owned, true, same, size)
+    else if (!pane && screen && !handle.terminal && canOpenRemoteTaskScreen(handle.runner, handle.state, owned.setup) && await screen.free?.())
       await screen.show(() => { if (!same()) throw new Error('This terminal is unavailable.') }, size)
-    const terminal = handle.terminal
+    const lookup = () => shell ? this.panes.get(target, handle) : handle.terminal
+    const terminal = lookup()
     if (!terminal || !same()) throw new Error('This terminal is closed on the computer.')
     const stream = this.terminalReaders.get(terminal) ?? randomBytes(16).toString('base64url')
     this.terminalReaders.set(terminal, stream)
-    const refuse = () => { throw new Error('This terminal can only be watched.') }
+    const refuse = (): never => { throw new Error('This terminal can only be watched.') }
+    const active = () => same() && lookup() === terminal && (!shell || this.panes.get(target, handle)?.program !== null)
     return {
       watching: true,
       stream,
-      active: () => same() && handle.terminal === terminal,
+      active,
       read: () => terminal.read(),
       ...(terminal.snapshot ? { snapshot: () => terminal.snapshot!() } : {}),
       ...(terminal.onOutput ? { onOutput: (listener: () => void) => terminal.onOutput!(listener) } : {}),
       ...(terminal.size ? { size: () => terminal.size!() } : {}),
-      write: refuse,
+      write: text => {
+        if (!text || !active() || !input?.()) return refuse()
+        if (this.terminalLeases.has(target)) throw new Error('A desktop is typing here. Switch it to Chat first.')
+        if (!shell && owned.held?.length) { owned.heldPaused = true; this.fresh() }
+        terminal.write(text)
+      },
       resize: refuse,
       close() {}
     }
@@ -1314,6 +1464,8 @@ export class RunnerHub {
   }
 
   private terminalOf(key: string): NonNullable<TaskHandle['terminal']> {
+    const pane = this.panes.get(key)
+    if (pane) return pane
     const review = this.draftTerminal?.task
     if (review?.id && review.terminal && keyOf(review.runner, review.id) === key) return review.terminal
     const side = this.mine(key).handle.terminal
@@ -1333,6 +1485,7 @@ export class RunnerHub {
     }
     owned.handle.setYolo?.()
     this.owned.delete(key)
+    await this.panes.release(owned.handle)
     owned.off()
     await owned.handle.close()
     this.fresh()
@@ -1457,7 +1610,7 @@ export class RunnerHub {
 
   /** Restart only when there is no running work, remote keyboard or reply held in memory. */
   idleForRestart(): boolean {
-    if (this.disposed || this.loginsInFlight || this.draftTerminal || this.resuming.size || this.terminalLeases.size) return false
+    if (this.disposed || this.preparingUpgrade || this.starts.size || this.loginsInFlight || this.draftTerminal || this.resuming.size || this.terminalLeases.size || this.panes.busy) return false
     return [...this.owned.values()].every(({ handle, running, held }) =>
       handle.state !== 'working' && handle.state !== 'waiting' && !handle.pending.length && !running && !held?.length)
   }
@@ -1490,6 +1643,7 @@ export class RunnerHub {
 
   private async shutDown(): Promise<void> {
     this.disposed = true
+    await this.panes.release()
     await this.closeDraftTerminal().catch(() => undefined)
     clearInterval(this.limitTimer)
     for (const key of this.leases.keys()) this.forgetLease(key)
@@ -1582,7 +1736,7 @@ export class RunnerHub {
   }
 
   /** Togle runs the task from now on. `first` is what the person asked it, logged before anything the agent says to it. */
-  private async adopt(handle: TaskHandle, first?: string): Promise<Owned> {
+  private async adopt(handle: TaskHandle, first?: string, background?: true): Promise<Owned> {
     // Claude Code tells a task's id with its first answer: wait for it, as the key is built from it.
     for (let waited = 0; !handle.id; waited += 50) {
       if (handle.state === 'failed' || waited > 20_000) throw new Error(`${this.nameOf(handle.runner)} did not start the task.`)
@@ -1595,7 +1749,11 @@ export class RunnerHub {
     this.owned.set(key, owned)
     // Kept for an agent that cannot list its tasks, to pick them up again; a task in a terminal ends with its program, and
     // one in the background is listed by its agent.
-    if (!handle.terminal && !handle.screen) this.options.records?.add({ runner: handle.runner, id: handle.id, title: this.titleOf(key, handle.title), folder: handle.folder, at: Date.now() })
+    if (background) this.background.add(key)
+    if (!handle.terminal && !handle.screen || this.background.has(key)) this.options.records?.add({
+      runner: handle.runner, id: handle.id, title: this.titleOf(key, handle.title), folder: handle.folder, at: Date.now(),
+      ...(this.background.has(key) ? {background:true} : {})
+    })
     // What the agent said while it started comes after the words it was given, though it is heard all at once below.
     if (first) {
       const message = this.log(owned, 'you', first)
@@ -1696,6 +1854,7 @@ export class RunnerHub {
         if (owned.handle.screen) {
           owned.off()
           this.owned.delete(owned.key)
+          void this.panes.release(owned.handle)
           this.fresh()
         }
         break
@@ -1722,7 +1881,7 @@ export class RunnerHub {
     const key = keyOf(info.runner, info.id)
     const where = info.job ? 'in the background' : 'in its own window'
     const line = info.waitingFor ? `Waiting ${where}: ${info.waitingFor}` : info.state === 'working' ? `Working ${where}` : ''
-    return { ...shown, ...this.accountStatus(key, info.runner), key, title: this.titleOf(key, info.title), mine: false, line, pending: [], commandsRunning: false }
+    return { ...shown, ...(this.background.has(key) ? {background:true} : {}), ...this.accountStatus(key, info.runner), key, title: this.titleOf(key, info.title), mine: false, line, pending: [], commandsRunning: false }
   }
 
   private viewOfOwned(owned: Owned, info: TaskView | undefined): TaskView {
@@ -1744,7 +1903,7 @@ export class RunnerHub {
       : signedOut
         ? `${this.nameOf(handle.runner)} is signed out.`
         : why
-          ? short(why, 160)
+          ? upgradeProblem(handle.runner,why) || short(why, 160)
           : handle.waitingFor
             ? `Waiting on its screen: ${handle.waitingFor}`
             : lastCommand
@@ -1756,6 +1915,7 @@ export class RunnerHub {
                 : ''
     return {
       key: owned.key,
+      ...(this.background.has(owned.key) ? {background:true} : {}),
       ...this.accountStatus(owned.key, handle.runner),
       runner: handle.runner,
       id: handle.id ?? '',
@@ -1772,8 +1932,10 @@ export class RunnerHub {
       ...(signedOut ? { signedOut: true } : {}),
       ...(fix ? { fix } : {}),
       ...(state === 'failed' && owned.setup ? { setup: owned.setup } : {}),
+      ...(!handle.terminal && !handle.screen && this.shellAllowed(owned) ? { folderTerminal: true as const, ...this.panes.primary(owned.key, handle) } : {}),
+      ...(this.shellAllowed(owned) ? { paneKeys: this.panes.keys(handle) } : {}),
       ...(handle.terminal ? { terminal: true, ...(handle.terminal.words ? { words: handle.terminal.words } : {}) } : {}),
-      ...(handle.waitingFor ? { waitingFor: handle.waitingFor } : {}),
+      ...(state === 'waiting' && !pending.length ? { waitingFor: handle.waitingFor || 'your input' } : {}),
       ...(handle.shells?.length ? { shells: handle.shells.map((shell) => ({ ...shell })) } : {}),
       ...(handle.monitors?.length ? { monitors: handle.monitors.map((monitor) => ({ ...monitor })) } : {}),
       ...(handle.turnOver ? { turnOver: true } : {}),

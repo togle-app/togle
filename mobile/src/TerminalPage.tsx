@@ -99,6 +99,9 @@ export function TerminalPage(props: {
   onOpen(id: string): void;
   /** Left out, there is no way to open another terminal here. */
   onAdd?(): void;
+  /** The parent session already shows its title, status, view switch and navigation. */
+  embedded?: boolean;
+  onRemove?(): void;
   onChat(): void;
   onClose(): void;
   onTextSize(step: 1 | -1): void;
@@ -125,6 +128,8 @@ function Page({
   card,
   onOpen,
   onAdd,
+  embedded = false,
+  onRemove,
   onChat,
   onClose,
   onTextSize,
@@ -165,7 +170,8 @@ function Page({
       away.remove();
     };
   }, []);
-  useEffect(() => setTyping(typeAtOnce), [open, typeAtOnce]);
+  const canType = !!feed?.input;
+  useEffect(() => setTyping(typeAtOnce && canType), [open, typeAtOnce, canType]);
   useEffect(() => {
     if (!typing) setHeld([]);
   }, [typing]);
@@ -208,22 +214,23 @@ function Page({
       ref={keyboard.ref}
       onLayout={keyboard.onLayout}
       style={[
-        StyleSheet.absoluteFill,
-        styles.page,
+        embedded ? s.fill : [StyleSheet.absoluteFill, styles.page],
         {
           backgroundColor: (isDark ? DARK_TERMINAL : LIGHT_TERMINAL).background,
-          paddingTop: insets.top,
-          paddingBottom: keyboard.space || insets.bottom,
-          paddingLeft: insets.left,
-          paddingRight: insets.right,
+          paddingTop: embedded ? 0 : insets.top,
+          paddingBottom: embedded ? 0 : keyboard.space || insets.bottom,
+          paddingLeft: embedded ? 0 : insets.left,
+          paddingRight: embedded ? 0 : insets.right,
         },
       ]}
     >
+      {!embedded && <>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
       <View style={styles.header}>
         <Corner icon="left" label="Close the terminal" onPress={onClose} />
-        {tab.agent ? <AgentMark agent={tab.agent} size={30} /> : null}
-        <View style={s.grow}>
+        <View style={[s.grow, styles.row, {alignItems:'center', gap:8}]}>
+          {tab.agent ? <AgentMark agent={tab.agent} size={30} /> : null}
+          <View style={s.grow}>
           <Text accessibilityRole="header" numberOfLines={1} style={s.title}>
             {tab.title}
           </Text>
@@ -237,6 +244,7 @@ function Page({
               {tab.note}
             </Text>
           </View>
+          </View>
         </View>
         <Corner
           icon="more"
@@ -244,6 +252,7 @@ function Page({
           onPress={() => setMenu(true)}
         />
       </View>
+      </>}
       <View style={[styles.body, sideways && styles.row]}>
         <View
           style={[
@@ -329,19 +338,22 @@ function Page({
                   pill.current?.scrollToEnd({ animated: false });
               }}
             >
-              <PillTab label="Chat" onPress={onChat}>
+              {!embedded && <PillTab label="Chat" onPress={onChat}>
                 <Icon name="geniChat" size={19} color={colors.muted} />
-              </PillTab>
+              </PillTab>}
               {tabs.map(item => (
                 <PillTab
                   key={item.id}
                   label={item.agent ? item.title : item.label}
                   selected={item.id === tab.id}
-                  state={item.id === tab.id ? undefined : item.state}
+                  state={embedded || item.id === tab.id ? undefined : item.state}
                   onPress={() => onOpen(item.id)}
                 >
                   {item.agent ? (
-                    <AgentMark agent={item.agent} size={22} bare />
+                    <View style={styles.tabLabel}>
+                      <AgentMark agent={item.agent} size={embedded ? 16 : 22} bare />
+                      {embedded && <Text numberOfLines={1} style={[s.small, {color: item.id === tab.id ? colors.accent : colors.ink}]}>{item.label}</Text>}
+                    </View>
                   ) : (
                     <Text
                       maxFontSizeMultiplier={1.3}
@@ -360,8 +372,11 @@ function Page({
               ))}
             </ScrollView>
           </View>
+          {!!onRemove && <Round label="Close pane" onPress={onRemove}>
+            <Icon name="close" size={17} color={colors.ink} />
+          </Round>}
           {onAdd ? (
-            <Round label="New terminal" onPress={onAdd}>
+            <Round label={embedded ? 'Add terminal' : 'New terminal'} onPress={onAdd}>
               <Icon name="plus" size={19} color={colors.ink} />
             </Round>
           ) : null}
@@ -640,6 +655,7 @@ function Corner({
 
 const styles = StyleSheet.create({
   page: { elevation: 24 },
+  tabLabel: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 165 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -13,6 +13,20 @@ export type SessionStatus = {
   waitingOn?: BackgroundWait
 }
 
+/** A waiting state is actionable even when an older host has no reason, or a
+ * CLI asks a question that only its own terminal can render. */
+export function needsTerminalDecision(task: SessionStatus, hasDecision: boolean): boolean {
+  return task.state === 'waiting' && !hasDecision && !task.signedOut && !task.accountChanged && !task.setup
+}
+
+/** Only render known reasons here. Never interpret a terminal line as a browser link or a command. */
+export function terminalDecisionText(agent: string, reason?: string, yolo = false): string {
+  const what = reason === 'approval' || reason === 'permission' ? 'approval'
+    : reason === 'an answer' || reason === 'user input' || reason === 'a question' ? 'an answer'
+    : reason === 'sign-in' ? 'sign-in' : 'your input'
+  return `${agent} needs ${what} in Terminal.` + (yolo ? ' YOLO can’t answer this prompt.' : '')
+}
+
 /** A finished turn can wait for background work before the agent has anything else to do. */
 export function waitingOnBackground(task: SessionStatus): BackgroundWait | undefined {
   if (task.signedOut || (task.state !== 'idle' && task.state !== 'working')) return

@@ -38,6 +38,92 @@ const hubWith = (rest) => {
 }
 const seen = async (hub, key) => (await hub.list()).find((task) => task.key === key)
 
+test('splitting and resizing preserves the main terminal and untouched columns', () => {
+  const main = { key: 'main', primary: true, title: 'Agent' }
+  const start = { root: main, expanded: false, active: main.key }
+  assert.equal(T.removePane(start, 'main'), start)
+  let layout = T.addPane(start, 'main', 'x', 'tests', 'Tests')
+  layout = T.addPane(layout, 'tests', 'y', 'logs', 'Logs')
+  assert.equal(layout.active, 'logs')
+  const { panes, dividers } = T.paneGeometry(layout.root)
+  assert.deepEqual(panes.map(p => p.box), [
+    { x: 0, y: 0, w: .5, h: 1 }, { x: .5, y: 0, w: .5, h: .5 }, { x: .5, y: .5, w: .5, h: .5 }
+  ])
+  assert.equal(panes[0].pane, main)
+  assert.equal(T.removePane(layout, 'main'), layout)
+  assert.equal(T.addPane(layout, 'logs', 'x', 'main', 'Copy'), layout)
+  const resized = T.resizeSplit(layout.root, dividers[1].split, 1)
+  assert.equal(resized.second.ratio, .85)
+  assert.equal(resized.ratio, .5)
+  const closed = T.removePane({ ...layout, root: resized, expanded: true }, 'tests')
+  assert.equal(closed.root.second.slot, 2)
+  const back = T.removePane(closed, 'logs')
+  assert.deepEqual(back, start)
+})
+
+test('extra panes use independent local shells in the agent folder and cannot close its terminal', async t => {
+  const { hub } = hubWith('--message={task}')
+  t.after(() => hub.dispose())
+  const folder = scratch()
+  const view = await hub.start({ runner: 'term-fake', folder, prompt: 'Primary' })
+  const other = await hub.start({ runner: 'term-fake', folder, prompt: 'Other' })
+  await until(() => plain(hub.terminalRead(view.key).text).includes('ready>'), 'the main terminal')
+  const chunks = []
+  const pane = await hub.openTerminalPane(view.key, chunk => chunks.push(chunk))
+  assert.deepEqual(hub.terminalPanes(view.key), [pane])
+  assert.deepEqual(hub.terminalPanes(other.key), [])
+  await assert.rejects(hub.closeTerminalPane(other.key, pane))
+  await assert.rejects(hub.closeTerminalPane(view.key, view.key))
+  assert.equal((await hub.list()).length, 2)
+  await assert.rejects(hub.acquireRemoteTerminal(pane, folder))
+  assert.deepEqual(hub.terminalSummary(pane, 0), { available: false })
+  const output = () => plain(hub.terminalRead(pane).text)
+  await until(() => chunks.length, 'the shell to start')
+  hub.terminalWrite(pane, 'pwd\r')
+  await until(() => output().includes(path.basename(folder)), 'the agent folder')
+  assert.ok(chunks.every(chunk => chunk.key === pane))
+  hub.terminalWrite(view.key, 'still running\r')
+  await until(() => plain(hub.terminalRead(view.key).text).includes('heard: still running'), 'the agent alone to receive its input')
+  assert.equal(output().includes('still running'), false)
+  hub.terminalWrite(pane, 'exit\r')
+  await until(() => output().includes('Shell ended'), 'the shell to exit')
+  await hub.closeTerminalPane(view.key, pane)
+  assert.throws(() => hub.terminalRead(pane))
+  assert.equal((await seen(hub, view.key)).state, 'working')
+  const second = await hub.openTerminalPane(view.key, () => {})
+  await hub.close(view.key)
+  assert.throws(() => hub.terminalRead(second))
+})
+
+test('all remote panes belong to one controlling desktop and independently lose their grants', async t => {
+  const group = new T.DesktopTerminals()
+  t.after(() => group.close())
+  const sent = [], closed = []
+  const acquire = (id, allowed = () => true) => async () => ({
+    allowed, terminal: {
+      active: () => true, read: () => ({ text: id, end: id.length }),
+      write(text) { sent.push([id,text]) }, resize() {}, close() { closed.push(id) }
+    }
+  })
+  let allowed = true
+  const one = await group.openFor('desktop').open('desktop', acquire('agent'))
+  const two = await group.openFor('desktop', 1).open('desktop', acquire('tests', () => allowed))
+  assert.throws(() => group.openFor('another', 2), /already using/)
+  const send = (frame, input) => group.forLease(frame.lease).sync('desktop', {
+    op: 'sync', lease: frame.lease, sequence: 1, from: frame.end, input
+  })
+  await send(two, 'two')
+  await send(one, 'one')
+  assert.deepEqual(sent, [['tests','two'], ['agent','one']])
+  allowed = false
+  group.check()
+  assert.deepEqual(closed, ['tests'])
+  assert.equal(group.forLease(one.lease).controller, 'desktop')
+  for (const pane of [-1, 0, 1.5, '2', 6, 100, null]) assert.equal(T.terminalRequest({ op:'open', task:'agent', pane }), false)
+  assert.equal(T.terminalRequest({ op:'open', task:'agent', pane: 2 }), true)
+  assert.equal(T.terminalRequest({ op:'open', review:'f'.repeat(24), pane: 1 }), false)
+})
+
 async function watchTerminal(t, send, outputReceipts = false) {
   const host = new T.TerminalHost()
   t.after(() => host.close())

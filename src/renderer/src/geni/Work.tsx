@@ -9,6 +9,8 @@ import { accountLimits, callInstructions, callPreview, capacities, fromLocalFiel
 import { Icon } from '../Icon'
 import { Copy, Heading, Links, Row, Section, SessionPicker, Toggle, ToolButton } from './Common'
 import { useGeni } from './desktop'
+import { LinkTask } from '../WorkLinks'
+import { threadForReport } from '@shared/work'
 
 export function DateTime({ at, onChange }: { at: number; onChange(at: number): void }) {
   const zone = useGeni().view!.zone
@@ -201,6 +203,8 @@ export function WorkerForm({ worker: w }: { worker: GeniWorker }) {
       <p className="g-line"><b>{loginLabel(w.login)}</b></p>
       {(changed || w.accountChanged) && <p className="g-note">{changed ? 'The sign-in changed. Reopen this profile.' :
         'The previous account is unavailable. Check the new sign-in before saving.'}</p>}
+      {w.sharedUsage && <small>Shared limit with {view!.workers.filter(other => other.id !== w.id && other.sharedUsage === w.sharedUsage)
+        .map(geniWorkerName).join(', ')}. Ask Geni to review this preference.</small>}
       <details className="g-detail"><summary>Nickname and shared limits</summary>
       <label>Account name<input value={account} onChange={e => setAccount(e.target.value)} maxLength={60} placeholder="Work Claude" /></label>
       {login ? <>
@@ -273,9 +277,9 @@ export function Delegate({ initial, edit }: { initial: GeniCall; edit?: { id: st
           !choice.automatic && !choice.limited && <small>Current subscription limits are unavailable. One-time calls can use paid tokens.</small>}
     </div>}
     <div className="g-line"><b>When</b><button className="link" onClick={() => client.push({ page: 'workers' })}>Worker settings</button></div>
-    <div className="g-segments">{(['now', 'once', 'weekdays'] as const).filter(t => !edit || t !== 'now').map(timing =>
+    <div className="g-segments">{(['now', 'once', 'weekdays', 'daily'] as const).filter(t => !edit || t !== 'now').map(timing =>
       <button key={timing} aria-pressed={timing === draft.timing} onClick={() => setDraft({ ...draft, timing })}>
-        {timing === 'now' ? 'Now' : timing === 'once' ? 'Once' : 'Weekdays'}</button>)}</div>
+        {timing === 'now' ? 'Now' : timing === 'once' ? 'Once' : timing === 'daily' ? 'Daily' : 'Weekdays'}</button>)}</div>
     {scheduled && <>
       <DateTime at={draft.when} onChange={when => setDraft({ ...draft, when })} />
       {draft.timing === 'weekdays' && Number.isFinite(draft.when) && draft.when > v.now &&
@@ -315,12 +319,19 @@ function Finding({ item }: { item: GeniFinding }) {
 }
 
 export function Report({ run }: { run: GeniRun }) {
-  const { view, client, openTask, state } = useGeni()
-  const session = view!.sessions.find(s => s.id === run.session)
+  const { view, client, openTask, state, nav } = useGeni()
+  const thread = threadForReport(view!,run)
+  const member = view?.team?.find(m => m.id === thread?.member)
+  const session = view!.sessions.find(s => s.id === run.session && (!s.inbox || run.status === 'waiting'))
   return <>
     <Heading>{run.title}</Heading>
     <small>{geniDate(run.at, view!.zone)} · {run.agent} on {run.host} · {run.status}</small>
     {run.stale && <p className="g-note">The sources have changed since this check. Review the latest session before acting.</p>}
+    {member && thread && !run.stale && <button type="button" onClick={() => {
+      client.home()
+      nav.follow({page:'inbox',...thread})
+    }}>Chat with {member.role} agent</button>}
+    {!run.teamId && <div className="work-actions"><LinkTask source={{kind:'run',id:run.id}}/></div>}
     {session && <button onClick={() => openTask(session.id)}>Open session <Icon name="chevron" /></button>}
     {!!run.sources.length && <Section title="Sources"><Links ids={run.sources} /></Section>}
     {run.findings?.length ? run.findings.map((item, i) => <Finding item={item} key={i} />) :

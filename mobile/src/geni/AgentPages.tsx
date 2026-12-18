@@ -338,9 +338,9 @@ function TodoReview({ change, epoch }: {change: GeniTodo; epoch: string}) {
   const { client, view, state, addTodo } = useGeni();
   const [text, edit] = useState('text' in change ? change.text : '');
   const current = 'ref' in change && view.todos.find(row => row.line === change.ref.line && row.text === change.ref.text);
-  const title = change.action === 'add' ? 'Add to-do' : change.action === 'remove' ? 'Remove to-do' :
+  const title = change.action === 'add' ? 'Add task' : change.action === 'remove' ? 'Remove task' :
     change.action === 'link' ? (change.task ? 'Link session' : 'Unlink session') :
-    change.action === 'edit' ? 'Edit to-do' : change.done ? 'Mark done' : 'Reopen to-do';
+    change.action === 'edit' ? 'Edit task' : change.done ? 'Mark done' : 'Reopen task';
   const apply = async () => {
     if (change.action === 'add') {
       if (!addTodo(text.trim())) { client.error('Open To-do and check your list on this phone.'); return; }
@@ -355,7 +355,7 @@ function TodoReview({ change, epoch }: {change: GeniTodo; epoch: string}) {
       {'ref' in change && <Text style={s.text}>{change.ref.text}</Text>}
       {change.action === 'link' && change.task && <Links ids={[change.task]} />}
       {'text' in change && <Field label="To-do" value={text} onChangeText={edit} maxLength={1000} />}
-      {'ref' in change && !current ? <Tip warn>This to-do changed. Review it on your desktop.</Tip> :
+      {'ref' in change && !current ? <Tip warn>This task changed. Review it on your desktop.</Tip> :
         <Button title={title} disabled={state.busy || ('text' in change && !text.trim())} primary={change.action !== 'remove'}
           danger={change.action === 'remove'} onPress={apply} />}
     </>

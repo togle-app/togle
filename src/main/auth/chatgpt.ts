@@ -37,6 +37,7 @@ const CLOCK_SKEW_S = 300
 const NOT_SIGNED_IN = 'Sign in with ChatGPT first, in Settings.'
 export { MANAGE_USAGE_URL }
 /** Refresh errors after which the tokens are no good: sign in again (with the same registration). */
+const EXPIRED = 'Your ChatGPT session expired. Please sign in again.'
 const DEAD_SESSION = /^(?:invalid_grant|invalid_refresh_token|token_expired|refresh_token_expired|refresh_token_invalidated|refresh_token_reused)$/
 
 /** The client OpenAI issued this account's registration, kept across sign-outs. */
@@ -247,6 +248,7 @@ export class ChatGPTAuth extends EventEmitter {
     const session = this.session
     return {
       signedIn: !!session,
+      ...(this.lastError === EXPIRED && !session ? {expired:true} : {}),
       email: session ? this.stored.registration?.email : undefined,
       name: session?.name,
       plan: session?.plan,
@@ -469,7 +471,7 @@ export class ChatGPTAuth extends EventEmitter {
       if (this.stored === before && dead) {
         // A client OpenAI no longer knows can't sign in again: the next sign-in registers Togle anew.
         await this.save({ version: 2, registration: (err as TokenError).code === 'invalid_client' ? undefined : registration })
-        this.lastError = 'Your ChatGPT session expired. Please sign in again.'
+        this.lastError = EXPIRED
         this.changed()
       }
       throw err

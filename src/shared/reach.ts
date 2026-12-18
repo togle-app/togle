@@ -10,7 +10,7 @@ import type { BackgroundWait } from './session-status'
 import type { HostUpdateStatus } from './updates'
 
 export type PhoneAccessLevel = 'view' | 'control' | 'chat'
-export type HostPhoneAccess = { device: string; access: PhoneAccessLevel }
+export type HostPhoneAccess = { device: string; access: PhoneAccessLevel; terminal?: boolean }
 
 export function isPhoneAccessLevel(value: unknown): value is PhoneAccessLevel {
   return value === 'view' || value === 'control' || value === 'chat'
@@ -49,6 +49,8 @@ export interface ReachDevice {
 /** A request on another device's task, as that device shares it: the command always whole. */
 export interface RemoteRequest {
   id: string
+  /** Public app page only. The host consumes a single live choice. */
+  appSignIn?: string
   kind: 'command' | 'edit' | 'question'
   command?: string
   /** The connector tool's name. If approval is offered, command also includes the exact arguments. */
@@ -68,6 +70,7 @@ export interface RemoteRequest {
 
 /** A task on another device: the least this device needs to see it and answer it. */
 export interface RemoteTask {
+  background?: true
   origin?: string
   accountChanged?: boolean
   key: string
@@ -103,6 +106,10 @@ export interface RemoteTask {
   takeOverToken?: string
   /** This desktop can open the live terminal of the session. */
   remoteTerminal?: boolean
+  /** Additional independently granted agent screens on this desktop host. */
+  terminalPanes?: true
+  /** Project shells on this session. Absent on older or watch-only hosts. */
+  panes?: { token: string; keys: string[]; mainShell?: true }
   /** For desktops with full history and Terminal access to this exact shared root. */
   work?: { instruction: string; progress: boolean }
   /** The host’s session mode. A token is present for desktops allowed to change it. */
@@ -258,12 +265,13 @@ export type RemoteAct = { ifUpdatedAt?: number; ifLogin?: string } & ({
   request?: string
 } | { what: 'reply-choice'; task: string; request: string; choice: number }
   | { what: 'allow-once' | 'refuse-approval'; task: string; request: string; token: string }
+  | { what: 'change-pane'; task: string; token: string; close?: string }
   | { what: 'set-yolo'; task: string; enabled: boolean; token: string; lease?: string }
   | { what: 'send-message'; task: string; id: string; createdAt?: number; text: string; quote?: string; attachments?: FileOffer[] }
   | { what: 'manage-queue'; task: string; revision: string; action: 'send' | 'remove'; index?: number }
   | { what: 'take-over'; task: string; token: string; interrupt?: true })
 
-export type RemoteStart = { what: 'start-task'; expectedLogin?: string; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
+export type RemoteStart = { what: 'start-task'; background?: true; expectedLogin?: string; id: string; runner: string; text: string; token: string; group?: string; folder?: string; attachments?: FileOffer[] }
 export type RemoteFolderRead = { what: 'list-folders'; folder: string; offset: number; token: string }
 export type RemoteFolderCreate = { what: 'create-folder'; parent: string; name: string; token: string }
 export type RemoteGroupAction = { what: 'task-group'; token: string; change: RemoteGroupChange }

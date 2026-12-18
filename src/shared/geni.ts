@@ -77,12 +77,16 @@ export type GeniTodo = { action: 'add'; text: string } |
   { action: 'link'; ref: TodoRef; task: string | null }
 
 export interface GeniWorker {
+  /** Opaque grant target for an exact, verified device profile and scope. */
+  meetingKey?: string
   teamOnly?: boolean
   login?: AgentLogin
   profile?: string
   /** A label is for display. Identical labels do not establish identity. */
   pool?: string
   usageId?: string
+  /** User-declared shared usage across independent device sign-ins. */
+  sharedUsage?: string
   accountChanged?: boolean
   confirmed?: boolean
   id: string
@@ -135,7 +139,7 @@ export type GeniCall = {
   instructions?: string
   sources: string[]
   /** Re-evaluate the local-time weekday schedule one date at a time across DST. */
-  timing: 'now' | 'once' | 'weekdays'
+  timing: 'now' | 'once' | 'weekdays' | 'daily'
   when?: number
   event?: string
 }
@@ -150,8 +154,9 @@ export type GeniJob = {
   finished?: boolean
   last?: { at: number; status: 'skipped' | 'reused' | 'started' | 'pending'; detail: string; run?: string }
 }
-export type GeniFinding = { title: string; next: string; due?: string; sender?: string; source?: string; related?: string; draft?: string; urgent?: boolean }
+export type GeniFinding = { thread?: string; title: string; next: string; due?: string; sender?: string; source?: string; related?: string; draft?: string; urgent?: boolean }
 export interface GeniRun {
+  discussion?: { thread?: string }
   teamId?: string
   reviewedService?: boolean
   id: string
@@ -173,7 +178,7 @@ export interface GeniRun {
 }
 export type GeniSkill = { id: string; version: number; name: string; key: string; instructions: string }
 export type GeniCalendar = 'google' | 'outlook'
-export type GeniCalendarInfo = { id: GeniCalendar; connected: boolean; configured: boolean; account?: string; syncedAt?: number; error?: string }
+export type GeniCalendarInfo = { id: GeniCalendar; connected: boolean; configured: boolean; account?: string; verified?: boolean; hidden?: boolean; access?: { revision: string; profiles: string[] }; syncedAt?: number; error?: string }
 export type GeniEventDraft = {
   title: string
   start?: number
@@ -187,11 +192,22 @@ export type GeniEvent = GeniEventDraft & {
   id: string
   version: number
   sources: string[]
+  /** Inbox report references are independent of the CLI session limit. */
+  reports?: string[]
+  /** Only the capturing desktop receives the last live selection. */
+  callSelection?: GeniTarget[]
+  approved?: GeniTarget[]
+  brief?: { text: string; at: number; stale: boolean }
+  recap?: { text: string; at: number }
   prepared?: boolean
   cancelled?: boolean
   readOnly?: boolean
+  /** A local Quick notes entry follows the recording's lifetime until a recap is shared. */
+  quick?: true
   /** External event links and provider-side revision tokens are retained on the host. */
   past?: boolean
+  /** A phone can offer shared preparation without receiving the desktop call ID. */
+  live?: true
   call?: string
   endedAt?: number
 }
@@ -241,6 +257,8 @@ export interface GeniRoute {
 }
 
 export interface GeniConnection extends GeniRoute {
+  /** A previously usable ChatGPT session was rejected during renewal. */
+  expired?: true
   /** Set only when the host supports a separate selection for Geni. */
   chatModel?: string | null
   tools: boolean
@@ -269,6 +287,9 @@ export interface GeniChecks {
   worker?: string
 }
 export interface GeniSnapshot {
+  /** Opaque to the renderer and valid only for this running desktop. */
+  draftScope?: string
+  work?: import('./work').WorkView
   team?: TeamAgent[]
   checks?: GeniChecks
   /** Older hosts omit this. A host with no active goal returns null. */
@@ -303,6 +324,7 @@ export interface GeniSnapshot {
   reused: number
   events: GeniEvent[]
   calendars: GeniCalendarInfo[]
+  localHidden?: boolean
   skills: GeniSkill[]
   todos: TodoItem[]
   /** Only the desktop owner receives the grant editor. */
@@ -320,6 +342,17 @@ export type GeniProposal =
   | { kind: 'native'; operation: string; fields: Record<string, string | number | boolean> }
 
 export interface GeniMessage {
+  /** Only the adjacent unanswered local question can confirm an operation. */
+  confirmSchedule?: 'Schedule' | 'Save changes' | 'Remove'
+  openWork?: string
+  /** Opaque, owner-reviewed evidence scope used to isolate meeting history. */
+  calendar?: import('./calendar').CalendarAnswer
+  meetingScope?: string
+  phase?: 'live' | 'after'
+  /** An agent answer is private until the owner explicitly includes it for this call. */
+  checked?: GeniTarget
+  /** An explicit navigation request to an existing background agent. */
+  inbox?: string
   ui?: import('./geni-navigation').GeniUICommand
   serviceRun?: string
   place?: import('./geni-navigation').GeniPlace
@@ -339,6 +372,13 @@ export interface GeniMessage {
   epoch?: string
 }
 export interface GeniPrompt {
+  /** Exact call-scoped selection. An empty list is transcript-only. */
+  selected?: GeniTarget[]
+  checkAgent?: GeniTarget
+  acceptedChecks?: string[]
+  /** Explicit preparation refresh. */
+  brief?: boolean
+  answerTo?: string
   screen?: import('./geni-navigation').GeniPlace | 'chat'
   id: string
   text: string
@@ -363,6 +403,7 @@ export interface GeniPrompt {
   turn?: string
 }
 export type GeniCommand =
+  | import('./work').WorkChange
   | { op: 'team-run'; id: string }
   | { op: 'todo-checks'; version: number; frequency: CheckFrequency; batch?: { worker: string; scope: string; items: TodoRef[] } }
   | { op: 'model'; model: string | null; previous: string | null }
@@ -385,7 +426,8 @@ export type GeniCommand =
   | { op: 'delete-skill'; id: string; version: number }
   | { op: 'save-event'; id?: string; version?: number; draft: GeniEventDraft; notifyGuests?: true }
   | { op: 'cancel-event'; id: string; version: number; notifyGuests?: true }
-  | { op: 'sources'; id: string; version: number; ids: string[] }
+  | { op: 'sources'; id: string; version: number; ids: string[]; reports?: string[]; reviewed?: GeniTarget[] }
+  | { op: 'calendar-visibility'; calendar: GeniEventDraft['calendar']; hidden: boolean }
   | { op: 'clear'; event?: string; mode?: GeniMode }
   | { op: 'cancel'; id: string }
   | { op: 'sync'; calendar: GeniCalendar }
@@ -400,6 +442,7 @@ export type GeniOwnerCommand =
   | { op: 'team-schedule'; id: string; when: number; edit?: { id: string; version: number } }
   | GeniDesktopCommand
   | import('./geni-space').SpaceChange
+  | { op: 'enable-live'; call: string }
   | { op: 'meeting-setup'; call: string; replies: boolean; screen?: string }
   | { op: 'profile-add'; agent: ProfileAgent; name: string; directory?: string }
   | { op: 'profile-remove' | 'profile-signin'; id: string }
@@ -407,17 +450,21 @@ export type GeniOwnerCommand =
   | { op: 'proactive'; enabled: boolean }
   | { op: 'allow-phone'; id: string; allowed: boolean }
   | { op: 'worker'; worker: WorkerPolicy }
+  | { op: 'meeting-recap'; id: string; version: number; call: string; text: string; followUps: string[] }
+  | { op: 'calendar-access'; calendar: GeniCalendar; revision: string; profiles: string[] }
   | { op: 'calendar'; calendar: GeniCalendar; action: 'connect' | 'disconnect' | 'cancel'; clientId?: string; clientSecret?: string }
 
 export type GeniWrite = { id: string; epoch: string; change: GeniCommand | GeniOwnerCommand }
 export type GeniResult = { message: string; id?: string; session?: string; reused?: boolean; failed?: string[] }
 export type GeniRead =
+  | ({ op: 'discussion'; context: string } & import('./work').InboxTarget)
   | { op: 'models'; epoch: string }
   | { op: 'snapshot'; refresh?: boolean }
   | { op: 'updates'; context?: string; ids?: string[] }
-  | { op: 'history'; context?: string; event?: string; mode?: GeniMode }
+  | { op: 'history'; context?: string; event?: string; mode?: GeniMode; call?: string }
 export type GeniQuery = GeniRead | { op: 'ask'; prompt: GeniPrompt; epoch: string } | { op: 'change'; request: GeniWrite }
 export type GeniResponse =
+  | { op: 'discussion'; data: import('./work').DiscussionTurn[] }
   | { op: 'models'; data: { id: string; label: string; tools: boolean }[] }
   | { op: 'snapshot'; data: GeniSnapshot }
   | { op: 'history'; data: GeniMessage[] }

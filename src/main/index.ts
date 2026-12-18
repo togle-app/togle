@@ -47,6 +47,7 @@ import { appRunning, CallDetector, readMicrophoneUse, readWindowTitles } from '.
 import { DesktopMeetings, DesktopMeetingReader } from './desktop-meetings'
 import { callAppName, isCallApp, type CallApp } from '@shared/call-apps'
 import { Attention } from './runners/attention'
+import { PendingNotices } from './runners/pending-notices'
 import type { RunnerHub } from './runners/hub'
 import type { Backend } from './runners/types'
 import { needsYou, type GiveCall, type GiveResult, type StartRequest, type TaskBoxOpen, type TaskView } from '@shared/runner'
@@ -346,6 +347,8 @@ const callDetector = new CallDetector({
 // The small notice in a corner of the screen, and what it tells: a task waits for the person, or one finished.
 const noticeWindow = new NoticeWindow()
 const attention = new Attention()
+const localWaits = new PendingNotices(refreshNotices)
+const remoteWaits = new PendingNotices(refreshNotices)
 
 const send = (channel: string, payload: unknown): void => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
@@ -427,7 +430,10 @@ function geniProvider(pinned?: string): GeniProvider {
           label: minutes >= 1440 ? minutes / 1440 + 'd' : minutes >= 60 ? minutes / 60 + 'h' : minutes + 'm', usedPercent, resetsAt
         })), limitedUntil: plan.limitedUntil, saving: !!plan.saving }
     }
-    const connection = geniRoutes(settings, source, profile, route, provider.supportsTools)
+    const mainSource = profile?.tasks.deep.sourceId ?? source
+    const expired = !isApiSource(mainSource) && accounts.get(mainSource).auth.status().expired
+    const connection = { ...geniRoutes(settings, source, profile, route, provider.supportsTools),
+      ...(expired ? {expired: true as const} : {}) }
     const account = managerAccount(source, profile, sourceAccount)
     return { account, identity, provider, connection, chat: () => pinSource(profile?.tasks.deep.sourceId ?? source) }
   } catch {
@@ -866,8 +872,12 @@ const dismissedRemoteNotices = new Set<string>()
 let taskOnScreen: string | null = null
 function refreshNotices(): void {
   if (quitting || !runners) return
-  const look = attention.look(runners.attention())
-  const remote = remoteWaitingNotices(reach?.notificationTasks() ?? [])
+  const local = runners.attention()
+  const devices = reach?.notificationTasks() ?? []
+  const look = attention.look(local)
+  look.notices = localWaits.ready(look.notices, new Set(local.filter(task => task.yolo?.enabled).map(task => task.key)))
+  const remote = remoteWaits.ready(remoteWaitingNotices(devices), new Set(devices.flatMap(device =>
+    device.tasks.filter(task => task.yolo?.enabled).map(task => remoteTaskKey(device.device, task.key)))))
   // A task that finished is new in the list until the person has it on screen (not while they look at it already).
   if (look.finished.map((ending) => freshTasks.finished(ending.key)).includes(true)) send('runners:changed', null)
   tray?.setWaiting(look.waiting + new Set(remote.filter(item => item.online).map(item => item.key)).size)
@@ -1818,7 +1828,7 @@ function registerIpc(): void {
     void onSegment(speaker, pcm, startedAt, segmentId, kind)
   })
 
-  ipcMain.handle('session:listening', async (_e, value: boolean, event?: string) => {
+  ipcMain.handle('session:listening', async (_e, value: boolean, event?: string, quick?: boolean) => {
     if (typeof value !== 'boolean') throw new Error('Say whether to write the call down.')
     if (value && desktopMeetings.capture?.ended) throw new Error('This call has ended.')
     if (value) { meetingNotes.pauseAutomatic(); callTitles.pause() }
@@ -1846,8 +1856,16 @@ function registerIpc(): void {
     }
     ongoing.setListening(value)
     if (currentSession && geni) {
-      const binding = value ? geni.meetingStarted(currentSession.meeting?.id, currentCallKey, currentSession.geniContext || '') : geni.meetingEnded(currentCallKey)
-      await binding.catch(() => console.warn('[Geni] Could not update the meeting link.'))
+      const session = currentSession
+      const quickStart = quick === true && !event && getSettings().assist.rememberCalls !== false ? session.startedAt : undefined
+      try {
+        if (value) {
+          const binding = await geni.meetingStarted(session.meeting?.id, currentCallKey, session.geniContext || '', quickStart)
+          if (binding && currentSession === session) currentSession.meeting = binding
+        } else await geni.meetingEnded(currentCallKey)
+      } catch {
+        console.warn('[Geni] Could not update the meeting link.')
+      }
     }
     if (!value) {
       desktopMeetings.release()
@@ -2197,12 +2215,17 @@ function registerIpc(): void {
     clearTimeout(hotkeysOff)
     hotkeysOff = setTimeout(registerHotkeys, HOTKEYS_OFF_MS)
   })
-  ipcMain.on('shell:open', (event, url: string) => {
+  ipcMain.handle('shell:open', async (event, url: string) => {
     const target = externalUrl(url)
-    if (!target) return
+    if (!target) return false
     const open = () => shell.openExternal(target)
-    const visit = taskBox.owns(event.sender) ? taskBox.visitVerificationPage(open) : open()
-    void visit.catch(() => undefined)
+    try {
+      if (taskBox.owns(event.sender)) await taskBox.visitVerificationPage(open)
+      else await open()
+      return true
+    } catch {
+      return false
+    }
   })
   ipcMain.handle('shell:show-chat-file', async (event, href: unknown) => {
     if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return false
@@ -2620,8 +2643,8 @@ if (process.argv.includes('--togle-hook')) {
       // A task in a terminal of Togle's own is seen and answered only there: Togle opens on it.
       started: (task, request, remote, reviewed) => {
         if (request.group) runnerGroups.change({ kind: 'place', task: task.key, group: request.group })
-        if (!request.linkTodoAfterStart) void putOnTodo(task, request)
-        if (!remote) geni?.manualStart(task.key, task.runner)
+        if (!request.background && !request.linkTodoAfterStart) void putOnTodo(task, request)
+        if (!remote && !request.background) geni?.manualStart(task.key, task.runner)
         // The task box opens a reviewed task after it has cleared the sent draft.
         if (!remote && !reviewed && task.terminal) showTask(task.key)
       }
@@ -2674,8 +2697,9 @@ if (process.argv.includes('--togle-hook')) {
         checkSessionAccount: (key, expected) => hubForReach.checkSessionAccount(key, expected),
         start: (request, checkAccess) => hubForReach.start(request, checkAccess),
         reviewFolder: (folder, checkAccess, runner) => hubForReach.reviewRemoteClaudeFolder(folder, checkAccess, runner),
-        terminal: (key, folder, size) => hubForReach.acquireRemoteTerminal(key, folder, size),
-        watchTerminal: (key, folder, size) => hubForReach.watchTerminal(key, folder, size),
+        terminal: (key, folder, size, pane, allowed) => hubForReach.acquireRemoteTerminal(key, folder, size, pane, allowed),
+        changePane: (key, folder, allowed, close) => hubForReach.changeTerminalPane(key, folder, allowed, close),
+        watchTerminal: (key, folder, size, pane, input) => hubForReach.watchTerminal(key, folder, size, pane, input),
         answer: (key, request, decision) => hubForReach.answer(key, request, decision),
         decideApproval: (key, request, decision, matches) => hubForReach.decideApproval(key, request, decision, matches),
         workIdentity: key => hubForReach.workIdentity(key),

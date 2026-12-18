@@ -28,6 +28,7 @@ export function agentSetup(hub: RunnerHub, programs: AgentPrograms, profiles?: R
   work: <T>(start: () => Promise<T>) => Promise<T> = start => start()): SetupActions {
   return {
     available: programs.available,
+    upgrade: (plan, cancel, allowed) => work(() => hub.upgradeAgent(plan, programs, cancel, allowed)),
     install: (agent, cancel) => work(() => installAgent(hub, programs, agent, cancel)),
     add: profiles && ((agent, allowed) => work(async () => {
       if (!allowed()) throw new Error('Access changed.')

@@ -141,6 +141,98 @@ test('UI tool can inspect, prefill and back out of a native form. A late reply c
   assert.equal(changes.length,0)
 })
 
+test('chat schedules require the current device, profile, wall time and a fresh confirmation', async t => {
+  const {ask,snapshot,grant,change,starts,requests,worker} = await teamFixture(t)
+  await grant()
+  const draft = {text:'Review storefront changes every weekday at 9 AM'}
+  const first = await ask(draft)
+  assert.equal(first.confirmSchedule,'Schedule',first.text)
+  assert.match(first.text,/Codex.*Desktop/)
+  assert.equal(T.isGeniResponse({op:'ask',data:first}),true)
+  assert.equal((await snapshot()).schedules.length,0)
+  const wrong = await ask({text:'Confirm',answerTo:first.id},'phone')
+  assert.match(wrong.text,/expired|changed/)
+  await ask({text:'Confirm',answerTo:first.id})
+  assert.equal((await snapshot()).schedules.length,0)
+  const next = await ask(draft)
+  await ask({text:'Cancel',answerTo:next.id})
+  assert.equal((await snapshot()).schedules.length,0)
+  const selection = await ask(draft)
+  const original = worker.scope
+  worker.scope = key()
+  assert.match((await ask({text:'Confirm',answerTo:selection.id})).text,/worker|unavailable|changed/)
+  assert.equal((await snapshot()).schedules.length,0)
+  worker.scope = original
+  await ask(draft)
+  assert.match((await ask({text:'Confirm'})).text,/scheduled/)
+  const [job] = (await snapshot()).schedules
+  assert.equal(job.call.instructions,'Review storefront changes')
+  assert.equal(job.call.timing,'weekdays')
+  assert.equal(job.call.target,worker.id)
+  assert.equal(new Date(job.due).getHours(),9)
+  assert.ok(![0,6].includes(new Date(job.due).getDay()))
+  const move = {text:'Move Review storefront changes to 10:30 AM'}
+  const update = await ask(move)
+  assert.equal(update.confirmSchedule,'Save changes',update.text)
+  await ask({text:'Confirm',answerTo:update.id})
+  const [later] = (await snapshot()).schedules
+  assert.equal(later.id,job.id)
+  assert.equal(later.call.target,worker.id)
+  assert.equal(new Date(later.due).getMinutes(),30)
+  assert.equal(new Date(later.due).getHours(),10)
+  assert.equal(later.call.timing,'weekdays')
+  const remove = {text:'Remove Review storefront changes'}
+  const removeReview = await ask(remove)
+  assert.equal(removeReview.confirmSchedule,'Remove')
+  await change({op:'schedule',action:'pause',version:later.version,id:later.id},'phone')
+  assert.match((await ask({text:'Confirm'})).text,/changed/)
+  assert.equal((await snapshot()).schedules.length,1)
+  await ask(remove)
+  await ask({text:'Confirm'})
+  assert.equal((await snapshot()).schedules.length,0)
+  assert.equal(starts.length,0)
+  assert.equal(requests.length,0)
+})
+
+test('daily jobs use named profiles, ask for ambiguous targets, and respect the reviewed scope on Run now', async t => {
+  const {workspace,worker,starts,ask,snapshot,grant,change,advance} = await teamFixture(t)
+  await grant()
+  worker.profile = 'Work'
+  const personal = {...worker,id:'other/codex',host:'Laptop',device:'other',profile:'Personal',scope:key()}
+  workspace.workers = async () => [{...worker},{...personal}]
+  const job = {text:'Review changes every day at 14:00'}
+  const choose = await ask(job)
+  assert.match(choose.text,/Which profile/)
+  const review = await ask({text:'2'})
+  assert.match(review.text,/Laptop/)
+  await ask({text:'Cancel'})
+  const unavailable = await ask({text:'Have Personal Codex on Anywhere review changes tomorrow at 10 AM'})
+  assert.ok(!unavailable.confirmSchedule)
+  const explicit = await ask({text:'Have Personal Codex review volunteer changes daily at 10 AM'})
+  assert.equal(explicit.confirmSchedule,'Schedule',explicit.text)
+  assert.match(explicit.text,/Laptop/)
+  await ask({text:'Confirm'})
+  const [saved] = (await snapshot()).schedules
+  assert.equal(saved.call.target,personal.id)
+  assert.equal(saved.call.instructions,'review volunteer changes')
+  assert.equal(saved.call.timing,'daily')
+  const run = {op:'run-job',id:saved.id,version:saved.version}
+  const result = await change(run,'phone')
+  assert.ok(result.id)
+  assert.equal(starts.length,1)
+  assert.equal(starts[0].target.id,personal.id)
+  assert.equal((await snapshot()).schedules[0].due,saved.due)
+  assert.equal((await snapshot()).runs[0].job,saved.id)
+  personal.scope = key()
+  await assert.rejects(change(run,'phone'), /worker|unavailable|changed/)
+  assert.equal(starts.length,1)
+  await ask(job)
+  const old = await ask({text:'1'})
+  advance(16*60000)
+  assert.match((await ask({text:'Confirm',answerTo:old.id})).text,/expired/)
+  assert.equal((await snapshot()).schedules.length,1)
+})
+
 async function teamFixture(t, extra) {
   const state = await setup(t, { currentCall: () => undefined, ...extra })
   const { workspace, sessions, snapshot } = state
@@ -247,6 +339,162 @@ test('setup distinguishes profiles of the same CLI and preserves assignments unt
   assert.equal((await snapshot()).team[0].id,first.id)
 })
 
+test('an empty profile list and an unavailable sign-in lead to different chat recovery paths',async t => {
+  const {workspace,worker,ask,starts,snapshot,requests} = await teamFixture(t)
+  workspace.workers = async () => []
+  assert.match((await ask({text:'Check my email'})).text,/need a CLI profile/)
+  assert.match((await ask({text:'I don’t have one'})).text,/install a CLI/)
+  assert.equal((await ask({text:'I already use multiple accounts'})).place,'existingProfile')
+  workspace.workers = async () => [{...worker,login:{state:'unknown'}}]
+  assert.match((await ask({text:'Check my email'})).text,/retry/)
+  let refreshed = 0
+  workspace.refreshLogins = async () => {refreshed++;workspace.workers = async () => [worker]}
+  const reply = await ask({text:'Retry'})
+  assert.equal(refreshed,1)
+  assert.match(reply.text,/Use Codex.*Email/)
+  assert.equal((await snapshot()).team.length,0)
+  assert.equal(starts.length + requests.length,0)
+  await ask({text:'done'})
+  assert.equal((await snapshot()).team.length,1)
+  const run = await ask({text:'Check my email'})
+  assert.ok(run.serviceRun)
+  assert.match((await ask({text:'What about personal?'})).text,/personal profile/)
+  assert.equal(starts.length,1)
+})
+
+test('a cross-device limit preference never grants access or follows a changed sign-in',async t => {
+  const {workspace,worker,snapshot,ask,starts,requests,grant} = await teamFixture(t)
+  worker.profile = 'Work'
+  worker.name = 'Codex · Work'
+  const other = {...worker,id:'other/codex',device:'other',host:'Studio',scope:key(),login:{state:'verified',tag:key()}}
+  workspace.workers = async () => [worker,other]
+  const question = {text:'Do my Work Codex profiles share a subscription?'}
+  assert.match((await ask(question)).text,/can’t verify/)
+  await ask({text:'I’m not sure'})
+  assert.ok((await snapshot()).workers.every(w => !w.sharedUsage))
+  await ask(question)
+  await ask({text:'Shared'})
+  const {workers} = await snapshot()
+  assert.ok(workers[0].sharedUsage)
+  assert.equal(workers[0].sharedUsage,workers[1].sharedUsage)
+  assert.equal(workers[0].scope,worker.scope)
+  assert.equal(workers[1].scope,other.scope)
+  assert.match((await ask(question)).text,/together/)
+  await ask({text:'Separate'})
+  assert.ok((await snapshot()).workers.every(w => !w.sharedUsage))
+  await ask(question)
+  await ask({text:'yes'})
+  other.login.tag = key()
+  assert.ok((await snapshot()).workers.every(w => !w.sharedUsage))
+  await grant()
+  assert.match((await ask(question,'phone')).text,/Desktop/)
+  assert.equal(starts.length+requests.length,0)
+})
+
+test('two mailboxes keep their assignments and schedules, direct questions use the named profile', async t => {
+  const {worker,workspace,snapshot,ask,starts,change,host,save} = await teamFixture(t)
+  Object.assign(worker,{profile:'Work',name:'Codex · Work'})
+  const other={...worker,id:'remote/personal',runner:'codex',device:'remote',name:'Codex · Personal',profile:'Personal',scope:key(),host:'Laptop'}
+  workspace.workers=async()=>[worker,other]
+  const first=await change({...save,role:'email'})
+  await change({op:'team-run',id:first.id})
+  await host.tick()
+  await change({op:'team-schedule',id:first.id,when:(await snapshot()).now+3600000})
+  const second=await change({...save,role:'email',worker:other.id,scope:other.scope})
+  const view=await snapshot()
+  assert.deepEqual(view.team.map(m=>m.id),[first.id,second.id])
+  assert.equal(view.schedules[0].call.team.id,first.id)
+  await assert.rejects(change({...save,role:'email',worker:other.id,scope:other.scope,previous:first.id}),/team changed/)
+  assert.match((await ask({text:'Check my email'})).text,/Which Email agent/)
+  assert.equal(starts.length,1)
+  assert.ok((await ask({text:'Personal'})).serviceRun)
+  assert.equal(starts.at(-1).target.id,other.id)
+  assert.ok((await ask({text:'Check my personal email'})).serviceRun)
+  assert.equal((await ask({text:'Talk to my work email agent'})).inbox,first.id)
+  assert.match((await ask({text:'Check my other email'})).text,/Which Email agent/)
+  await change({op:'team-remove',id:second.id})
+  assert.equal((await snapshot()).schedules.length,1)
+  assert.equal((await snapshot()).team[0].id,first.id)
+})
+
+test('Inbox uses stable service IDs across checks, shares private drafts, and keeps linked task state independent', async t => {
+  const rows=[]
+  const todo={list:async()=>rows,ensureWork:async(workId,text,ref,check)=>{
+    check()
+    if (!rows.some(t=>t.workId===workId)) rows.push({workId,text,line:rows.length,done:false})
+    return rows.find(t=>t.workId===workId)
+  }}
+  const {save,worker,workspace,change,snapshot,host,grant,query,ai,starts,advance}=await teamFixture(t,{todo})
+  await grant()
+  const {id:member}=await change({...save,role:'email'})
+  let next='Decide before 3 PM'
+  const report=()=>({kind:'agent',text:JSON.stringify([{tenantId:'provider-429',threadId:'thread-297',
+    sender:'A colleague',title:'Release date',next}])})
+  workspace.evidence=async()=>report()
+  await change({op:'team-run',id:member})
+  await host.tick()
+  const v=await snapshot()
+  const item=v.work.inbox[0]
+  assert.equal(item.title,'Release date')
+  assert.equal(item.handled,false)
+  assert.equal(v.runs[0].findings[0].thread,item.id)
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /provider-429|thread-297/)
+  assert.ok(T.isGeniResponse({op:'snapshot',data:await snapshot('phone')}))
+  const target={thread:item.id,member}
+  const conversation={op:'discussion',...target,context:v.context}
+  await assert.rejects(query({...conversation,member:key()},'phone'))
+  const request={op:'inbox-ask',...target,version:item.version,text:'Draft a reply',draft:true}
+  await change(request,'phone')
+  assert.equal(starts[1].target.id,worker.id)
+  assert.match(starts[1].text,/thread-297/)
+  assert.match(starts[1].text,/Never send/)
+  await assert.rejects(change(request),/Wait for this agent/)
+  workspace.evidence=async()=>({kind:'agent',text:JSON.stringify({draft:'I can check by three.'})})
+  await host.tick()
+  const turns=await query(conversation,'phone')
+  assert.deepEqual(turns.map(row=>row.role),['update','user','draft'])
+  assert.equal(turns.at(-1).text,'I can check by three.')
+  assert.deepEqual(turns,await query(conversation))
+  assert.ok(T.isGeniResponse({op:'discussion',data:turns}))
+  assert.doesNotMatch(JSON.stringify(await query({...conversation,thread:undefined})),/by three/)
+  const link={op:'link-work',source:{kind:'inbox',id:item.id},version:String(item.version)}
+  await Promise.all([change(link,'phone'),change(link)])
+  assert.equal(rows.length,1)
+  assert.equal((await snapshot()).work.links.length,1)
+  await change({op:'inbox-handle',id:item.id,version:item.version,handled:true})
+  assert.equal(rows[0].done,false)
+  await assert.rejects(change(request),/changed/)
+  await change({op:'team-schedule',id:member,when:v.now+3600000})
+  const [job]=(await snapshot()).schedules
+  workspace.evidence=async()=>report()
+  const runNow={op:'run-job',id:job.id,version:job.version}
+  advance(6000)
+  await change(runNow)
+  await host.tick()
+  const after=await snapshot()
+  assert.equal(after.schedules[0].due,job.due)
+  assert.equal(after.runs[0].job,job.id)
+  assert.equal(after.work.inbox[0].handled,true)
+  assert.equal(starts.length,3)
+  next='Decide by 4 PM'
+  advance(6000)
+  await change(runNow,'phone')
+  await host.tick()
+  const refreshed=(await snapshot()).work
+  assert.equal(refreshed.inbox.length,1)
+  assert.equal(refreshed.inbox[0].id,item.id)
+  assert.equal(refreshed.inbox[0].handled,false)
+  assert.equal(refreshed.inbox[0].next,next)
+  assert.equal((await query(conversation,'phone')).at(-2).role,'draft')
+  ai.identity='other'
+  assert.deepEqual((await snapshot()).work.inbox,[])
+  await assert.rejects(query(conversation,'phone'))
+  ai.identity='one'
+  worker.scope=key()
+  assert.deepEqual((await snapshot()).work.inbox,[])
+  assert.equal((await snapshot()).runs.length,0)
+})
+
 test('the UI tool presents a single proposed operation in the native tab without applying it', async t=>{
   const {host,ai,changes} = await setup(t)
   const client = new T.GeniClient(q=>host.query(q))
@@ -349,6 +597,15 @@ test('a team role belongs to one account and exact profile, including phone runs
   const [scheduled] = (await snapshot()).schedules
   const remove = {op:'schedule', id:scheduled.id, version:scheduled.version, action:'remove'}
   await assert.rejects(change(remove, 'phone'), /desktop/)
+  await change({...remove,action:'pause'},'phone')
+  const [paused] = (await snapshot()).schedules
+  assert.equal(paused.paused,true)
+  await assert.rejects(change({...remove,action:'resume'},'phone'), /schedule changed/)
+  await change({...remove,action:'resume',version:paused.version},'phone')
+  const [resumed] = (await snapshot()).schedules
+  assert.equal(resumed.paused,false)
+  assert.equal(resumed.due,scheduled.due)
+  remove.version = resumed.version
   ai.identity = 'different subscription'
   assert.deepEqual((await snapshot()).team, [])
   assert.deepEqual((await snapshot()).schedules, [])
@@ -821,10 +1078,11 @@ test('prepare from selected sessions only. Live context and answers are never st
   const message = { mode: 'meeting', text: 'Prepare my agenda', event: id }
   await ask(message, 'phone')
   assert.equal(streams.length, 0)
-  assert.match(requests[0].user, /Update for Export/)
-  assert.doesNotMatch(requests[0].user, /Pricing/)
+  assert.match(requests[0].user, /Doing work/)
+  assert.doesNotMatch(requests[0].user, /Pricing|Update for Export/)
   assert.equal(requests[0].tools.some(tool => tool.name === 'session_stop'), false)
   await host.meetingStarted(id, 'live1')
+  await change({op:'enable-live',call:'live1'})
   const live = { ...message, live: 'live1', intent: 'reply', turn: 'utterance', text: 'Suggest' }
   await assert.rejects(ask(live, 'phone'), /desktop/)
   await ask(live)
@@ -838,6 +1096,166 @@ test('prepare from selected sessions only. Live context and answers are never st
   assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /Confidential question|live1/)
   assert.doesNotMatch(JSON.stringify(host.store.data.chats), /Confidential question|live1/)
   assert.equal((await snapshot()).connection.tokens.input, 1560)
+})
+
+test('an external calendar uses explicit per-credential profile grants, including on the phone', async t => {
+  const {host,calendar,workspace,sessions,snapshot,grant,change,ask,requests} = await setup(t)
+  await grant()
+  let binding = key()
+  calendar.binding = () => binding
+  calendar.status = () => [{id:'google',configured:true,connected:true,verified:true,account:'work@example.test'}]
+  const event = {id:key(),title:'Work',calendar:'google',guests:[],minutes:30,version:1,sources:[]}
+  await host.store.update(d => d.events.push(event))
+  const workers = sessions.map(s => ({id:'local/'+s.runner, name:s.agent, device:s.device, host:s.host,
+    runner:s.runner,scope:key(),profile:'work@example.test',online:true,windows:[],login:{state:'verified',tag:key()}}))
+  workspace.workers = async () => workers
+  const choices = view => T.meetingSource.meetingSources(view,view.events[0])
+  const before = await snapshot()
+  assert.deepEqual(choices(before), [])
+  const access = {op:'calendar-access',calendar:'google',profiles:[before.workers[0].meetingKey],revision:before.calendars[0].access.revision}
+  await assert.rejects(change(access,'phone'),/desktop/)
+  await change(access)
+  await assert.rejects(change(access),/changed/)
+  const allowed = await snapshot('phone')
+  assert.deepEqual(choices(allowed).map(s => s.id), ['one'])
+  await change(T.meetingSource.sourceEdit(allowed.events[0], choices(allowed)), 'phone')
+  await ask({mode:'meeting',text:'Plan',event:event.id})
+  assert.match(requests.at(-1).user,/Export/)
+  assert.doesNotMatch(requests.at(-1).user,/Pricing/)
+  workers[0].login = {state:'verified',tag:key()}
+  assert.deepEqual(choices(await snapshot()),[])
+  await ask({mode:'meeting',text:'Plan',event:event.id})
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)),/Update for Export|Private answer/)
+  binding = key()
+  assert.deepEqual((await snapshot()).calendars[0].access.profiles,[])
+  await change({op:'calendar-visibility',calendar:'google',hidden:true},'phone')
+  assert.equal((await snapshot()).calendars[0].hidden,true)
+})
+
+test('one ordered meeting thread, exact live selection, stale evidence and private expiry', async t => {
+  let current = 'live1'
+  const {host,requests,query,sessions,prepare,grant,change,snapshot,ask,advance} = await setup(t,{
+    currentCall:() => current,
+    savedMeeting:async call => ({call, sources:['two'], notes:'Personal notes', transcript:[]}),
+    live:() => ({call:'live1', sources:['two'], brief:'Must not leak', transcript:[{id:'t1',speaker:'them',text:'Hello there'}]})
+  })
+  await grant()
+  const {id} = await prepare()
+  sessions[0].line = 'Selected excerpt'
+  const view = await snapshot()
+  const selected = T.meetingSource.meetingSources(view,view.events[0]).slice(0,1)
+  const cmd = T.meetingSource.sourceEdit(view.events[0],selected)
+  await change(cmd)
+  await ask({mode:'meeting',event:id,brief:true,text:'Prepare a brief'})
+  assert.match(requests[0].user,/Selected excerpt/)
+  assert.equal((await snapshot()).events[0].brief.stale,false)
+  await host.meetingStarted(id,current)
+  await change({op:'enable-live',call:current})
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  client.startLive(current,id,cmd.reviewed)
+  await client.ask('My private live question')
+  assert.match(requests[1].user,/Selected excerpt/)
+  assert.doesNotMatch(requests[1].user,/Pricing|Must not leak/)
+  client.selectCallSources([])
+  await client.ask('Transcript only')
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)),/Selected excerpt|Export|Pricing|My private live question|Private answer|Prepare a brief/)
+  assert.match(requests.at(-1).user,/Hello there/)
+  const context = (await snapshot()).context
+  const history = {op:'history',context,mode:'meeting',event:id,call:'live1'}
+  await assert.rejects(query(history,'phone'))
+  assert.equal((await query(history)).length,6)
+  assert.equal((await query({op:'history',event:id},'phone')).length,2)
+  sessions[0].version=key()
+  assert.equal((await snapshot()).events[0].brief.stale,true)
+  await assert.rejects(ask({mode:'meeting',live:current,event:id,text:'stale',selected:cmd.reviewed}),/source changed/)
+  current = undefined
+  await host.meetingEnded('live1')
+  client.endLive(true)
+  await client.refresh()
+  await client.ask('What did we discuss?')
+  assert.doesNotMatch(requests.at(-1).user,/Export|Pricing/)
+  assert.ok(requests.at(-1).history.some(m=>m.text==='Transcript only'))
+  assert.equal((await query(history)).length,8)
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')),/My private live question|Personal notes|Transcript only/)
+  assert.doesNotMatch(JSON.stringify(host.store.data),/My private live question|Personal notes|Transcript only/)
+  advance(3600001)
+  assert.equal((await query(history)).length,2)
+})
+
+test('a live agent check sends only the question, then Geni requires deliberate use of the reply',async t => {
+  let current='live1'
+  const capture=()=>({call:current, transcript:[{id:'abc',speaker:'them',text:'private speech'}],sources:[]})
+  let reads=0
+  const {host,workspace,sessions,requests,changes,prepare,ask,snapshot,grant,change} = await setup(t,{
+    currentCall:()=>current,live:()=>{reads++;return capture()}
+  })
+  await grant()
+  const {id}=await prepare()
+  await host.meetingStarted(id,current)
+  await change({op:'enable-live',call:current})
+  const agent=sessions[0]
+  agent.state='idle'
+  workspace.decide=async d=>{changes.push(d);agent.version=key();return 'Sent a message'}
+  workspace.meetingReply=async()=> 'Only the chosen agent knows this'
+  const client = new T.GeniClient(q=>host.query(q))
+  t.after(()=>client.dispose())
+  await client.refresh()
+  client.startLive(current,id)
+  const checkAgent = {id:agent.id,version:agent.version}
+  await assert.rejects(ask({mode:'meeting',live:current,event:id,text:'Ask',checkAgent},'phone'))
+  const message=await client.ask('Is it done?',{checkAgent})
+  assert.equal(message?.text,'Only the chosen agent knows this')
+  assert.equal(reads,0)
+  assert.deepEqual(changes,[{action:'send',id:agent.id,version:checkAgent.version,text:'Is it done?'}])
+  assert.equal(requests.length,0)
+  await client.ask('What next?')
+  assert.doesNotMatch(JSON.stringify(requests[0]),/Only the chosen agent|Is it done/)
+  client.includeAnswer(message)
+  await client.ask('What did they find?')
+  assert.match(requests[1].user,/Only the chosen agent/)
+  assert.doesNotMatch(requests[1].user,/Is it done/)
+  client.selectCallSources([])
+  await client.ask('What was the last thing said?')
+  assert.doesNotMatch(JSON.stringify(requests[2]),/Only the chosen agent/)
+  assert.doesNotMatch(JSON.stringify(await snapshot('phone')),/Only the chosen agent|private speech|Is it done/)
+  workspace.meetingReply=async()=>{current=undefined;return 'Too late'}
+  await assert.rejects(ask({mode:'meeting',live:'live1',event:id,text:'Another?',checkAgent:{...checkAgent,version:agent.version}}), /no longer live/)
+})
+
+test('a reviewed recap shares only the chosen text and accepts each follow-up once across both devices', async t => {
+  let current = 'call-1'
+  const todos=[]
+  const {host,snapshot,prepare,grant,change}=await setup(t,{currentCall:()=>current,todo:{
+    list:async()=>todos, ensureWork:async(workId,text,ref,check)=>{
+      check()
+      if (!todos.some(row=>row.workId===workId)) todos.push({workId, text, line:todos.length+1,done:false})
+      return todos.find(row=>row.workId===workId)
+    }
+  }})
+  await grant()
+  const {id}=await prepare()
+  await host.meetingStarted(id,current)
+  const recap={op:'meeting-recap',id,call:current,version:2,text:'Open the beta to the team.',followUps:['Refresh docs','Review metrics','Refresh docs']}
+  await assert.rejects(change(recap),/finished meeting/)
+  current=undefined
+  await host.meetingEnded('call-1')
+  recap.version=3
+  await assert.rejects(change(recap,'phone'),/desktop/)
+  await change(recap)
+  await assert.rejects(change(recap),/finished meeting/)
+  const phone=await snapshot('phone')
+  assert.equal(phone.events[0].recap.text,recap.text)
+  assert.equal(phone.work.suggestions.length,2)
+  const item=phone.work.suggestions[0]
+  const accept={op:'link-work',source:{kind:'followup',id:item.id},version:item.id}
+  const created=await change(accept,'phone')
+  const repeated=await change(accept)
+  assert.equal(repeated.id,created.id)
+  assert.equal(todos.length,1)
+  assert.equal((await snapshot()).work.suggestions.length,1)
+  assert.ok((await snapshot('phone')).work.links.some(l=>l.kind==='meeting'&&l.id===id&&l.workId===created.id))
 })
 
 test('phone grant is explicit, revocable while answering, and cannot be restored by a phone', async t => {
@@ -1000,6 +1418,38 @@ test('visible progress follows changed reports only, no worker turn, AI request 
   assert.equal(client.get().messages.at(-1).text, latest.text)
 })
 
+test('an expired ChatGPT draft returns only to the same account, never to a replacement or paired client',async t => {
+  const {host,ai,grant,snapshot} = await setup(t)
+  await grant()
+  const client = new T.GeniClient(q => host.query(q))
+  t.after(() => client.dispose())
+  await client.refresh()
+  assert.ok(client.get().view.draftScope)
+  assert.ok(!(await snapshot('phone')).draftScope)
+  client.setDraft('Unsent private question')
+  const expire = async () => {
+    ai.identity = 'logged out'
+    ai.connection.expired = true
+    ai.connection.available = false
+    await client.refresh()
+    assert.equal(client.get().draft,'')
+  }
+  const reconnect = async (identity) => {
+    ai.identity = identity
+    delete ai.connection.expired
+    ai.connection.available = true
+    await client.refresh()
+  }
+  await expire()
+  await reconnect('one')
+  assert.equal(client.get().draft,'Unsent private question')
+  await expire()
+  await reconnect('two')
+  assert.equal(client.get().draft,'')
+  await reconnect('one')
+  assert.equal(client.get().draft,'')
+})
+
 test('queued refresh follows a stale snapshot and preserves force', async () => {
   const backlog = []
   const client = new T.GeniClient(q => new Promise(done => backlog.push({ q, done })))
@@ -1140,19 +1590,27 @@ test('desktop follow-up uses only linked and explicitly selected sources with te
   t.after(() => client.dispose())
   await client.refresh()
   client.followUp(prompt.after, id)
+  assert.deepEqual(client.callSources(), [])
   await client.ask(prompt.text)
   assert.match(requests[0].user, /Contract deadline Friday/)
-  assert.match(requests[0].user, /Update for Export/)
-  assert.doesNotMatch(requests[0].user, /Pricing/)
+  assert.doesNotMatch(requests[0].user, /Export|Pricing|Doing work/)
   assert.equal(requests[0].tools.some(tool => /^(meeting_|event_edit)/.test(tool.name)), false)
-  client.meetingSources(['two'])
+  const view = client.get().view
+  const pricing = T.meetingSource.meetingSources(view,view.events[0]).filter(row => row.id === 'two')
+  client.selectCallSources(T.meetingSource.asTargets(pricing))
   await client.run('/compare')
-  assert.match(requests[1].user, /Update for Pricing/)
-  assert.equal(requests[1].history[0].text, prompt.text)
+  assert.match(requests[1].user, /Pricing/)
+  assert.match(requests[1].user, /Doing work/)
+  assert.doesNotMatch(requests[1].user, /Export|Update for Pricing/)
+  assert.equal(requests[1].history[0].text, prompt.text, 'transcript-only exchanges stay in context')
+  client.selectCallSources([])
+  await client.ask('Any open questions?')
+  assert.equal(requests[2].history.length, 2, 'dropping an agent also drops exchanges that relied on it')
+  assert.doesNotMatch(JSON.stringify(requests[2]), /Export|Pricing|Doing work/)
   client.setDraft('Temporary question')
   client.meeting(id)
   assert.equal(client.get().draft, '')
-  assert.equal(client.get().additional, undefined)
+  assert.equal(client.callSources(), undefined)
   assert.equal(client.get().messages.length, 0)
   assert.deepEqual(await query({ op: 'history', event: id }, 'phone'), [])
   assert.doesNotMatch(JSON.stringify(await snapshot('phone')), /Contract deadline|obligations|meeting-1/)
@@ -1163,12 +1621,75 @@ test('desktop follow-up uses only linked and explicitly selected sources with te
   await assert.rejects(ask(prompt), /linked/)
 })
 
+test('Quick notes creates one local meeting only after capture starts, with no external calendar writes', async t => {
+  let current
+  const {host,snapshot,grant,requests,advance}=await setup(t,{currentCall:()=>current})
+  await grant()
+  const started=(await snapshot()).now
+  await host.meetingStarted(undefined,'failed',started)
+  assert.equal((await snapshot()).events.length,0)
+  current='temporary'
+  await host.meetingStarted(undefined,current)
+  assert.equal((await snapshot()).events.length,0,'a call without history has no calendar row')
+  current='quick-1'
+  const info=await host.meetingStarted(undefined,current,started)
+  assert.equal(info.title,'Quick meeting')
+  assert.deepEqual(await host.meetingStarted(undefined,current,started),info)
+  assert.equal((await snapshot()).events.length,1)
+  const [entry]=(await snapshot()).events
+  assert.equal(entry.call,current)
+  assert.equal(entry.calendar,'local')
+  assert.equal(entry.live,true)
+  assert.deepEqual(entry.guests,[])
+  const remote=(await snapshot('phone')).events[0]
+  assert.equal(remote.call,undefined)
+  assert.equal(remote.live,true)
+  advance(67_000)
+  await host.meetingEnded(current)
+  const [ended]=(await snapshot()).events
+  assert.equal(ended.minutes,2)
+  assert.equal(ended.past,true)
+  assert.equal(requests.length,0)
+  await host.forgetCall(current)
+  assert.equal((await snapshot()).events.length,0)
+})
+
+test('notes-only mode forbids transcript access until desktop consent, then expires on end or account change', async t => {
+  let current='private-1', reads=0
+  const {host,change,ask,grant,requests}=await setup(t,{
+    currentCall:()=>current,
+    live:()=>{reads++;return {call:current,sources:[],transcript:[{speaker:'them',text:'Do we ship?'}]}}
+  })
+  await grant()
+  await host.meetingStarted(undefined,current)
+  const prompt=()=>ask({mode:'meeting',live:current,text:'What should I say?',selected:[]})
+  await assert.rejects(prompt(),/Enable Geni/)
+  await assert.rejects(change({op:'enable-live',call:current},'phone'),/desktop/)
+  await assert.rejects(change({op:'enable-live',call:'another'}),/desktop/)
+  assert.equal(reads,0)
+  assert.equal(requests.length,0)
+  await change({op:'enable-live',call:current})
+  await prompt()
+  assert.equal(reads,1)
+  await host.meetingEnded(current)
+  await assert.rejects(prompt(),/Enable Geni/)
+  current='private-2'
+  await host.meetingStarted(undefined,current)
+  await assert.rejects(prompt(),/Enable Geni/)
+  await change({op:'enable-live',call:current})
+  host.invalidate()
+  await assert.rejects(prompt(),/Enable Geni/)
+  assert.equal(reads,1)
+})
+
 test('progress with a monitored display stays passive, image questions use the selected vision capability', async t => {
   const captures = []
-  const { ask, ai, requests, reads } = await setup(t, { live: (_, passive) => {
+  const { host, change, ask, ai, requests, reads } = await setup(t, { live: (_, passive) => {
     if (!passive) captures.push('one')
     return { call: 'live1', transcript: [], sources: ['one'], image: passive ? undefined : { url: 'data:image/png;base64,YQ==' } }
   } })
+  await host.meetingStarted(undefined,'live1')
+  await change({op:'enable-live',call:'live1'})
   const prompt = { live: 'live1', mode: 'meeting' }
   await ask({ ...prompt, text: 'Get updates' })
   await ask({ ...prompt, text: 'Get updates from Urgent', intent: 'updates' })
@@ -1198,6 +1719,7 @@ test('changing preparation or linked sessions mid-answer discards stale deltas, 
   await grant()
   const { id } = await prepare()
   await host.meetingStarted(id, 'live1')
+  await change({op:'enable-live',call:'live1'})
   const prompt = { mode: 'meeting', text: 'Review our progress for the call', event: id, live: 'live1' }
   ai.provider.stream = async (_, options) => {
     await change({ op: 'sources', id, version: 2, ids: ['one'] }, 'phone')
@@ -1305,7 +1827,9 @@ test('startup closes interrupted event links and keeps a paid suggestion across 
 })
 
 test('cancelling an automatic reply aborts just its model request and preserves a simultaneous private question', async t => {
-  const { host, ai } = await setup(t)
+  const { host, ai, change } = await setup(t)
+  await host.meetingStarted(undefined,'live1')
+  await change({op:'enable-live',call:'live1'})
   const client = new T.GeniClient(q => host.query(q))
   t.after(() => client.dispose())
   await client.refresh()
@@ -1778,7 +2302,7 @@ test('an interrupted, failed or completed request leaves the right activity and 
 })
 
 test('the manager identifies itself and reports live and past model choices without leaking live meetings', async t => {
-  const { ai, ask, grant, change, snapshot, query, requests, reads } = await setup(t)
+  const { host, ai, ask, grant, change, snapshot, query, requests, reads } = await setup(t)
   ai.connection.model = 'main-model'
   ai.connection.routes = { quick: {name: 'Same sign-in', model: 'fast-model', available: true, windows: []} }
   await grant()
@@ -1819,6 +2343,8 @@ test('the manager identifies itself and reports live and past model choices with
   const prior = (await snapshot('phone')).presence.latest
   assert.equal(prior.kind, 'chat')
   assert.equal(prior.outcome, 'completed')
+  await host.meetingStarted(undefined,'live1')
+  await change({op:'enable-live',call:'live1'})
   await ask({ mode:'meeting', live:'live1', intent:'reply', text:'Can you answer?', turn:'utterance' })
   assert.equal((await snapshot()).presence.latest.kind, 'reply')
   assert.deepEqual((await snapshot('phone')).presence.latest, prior)

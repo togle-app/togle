@@ -5,15 +5,21 @@ import { assistantName, workModel } from '@shared/geni-presence'
 import { progressRows } from '@shared/geni-logic'
 import { proposalLabel } from '@shared/geni-review'
 import { places } from '@shared/geni-navigation'
+import { calendarLabel, clock } from '@shared/calendar'
+import { meetingSources, sourceCount, type MeetingSource } from '@shared/meeting-sources'
+import { SourcesSheet } from '../MeetingSources'
+import { Sheet } from '../Calendar'
 import { serviceReport } from '@shared/geni-team'
 import { Icon } from '../Icon'
+import { greeting } from '@shared/work'
+import { useAccounts, useKeyConnectionsRead } from '../Accounts'
 import { Markdown } from '../Markdown'
 import { useGeni } from './desktop'
 import { Copy, GeniMark, Links, ToolButton } from './Common'
 import { SuggestedReply } from './Live'
 
 function ChatRow({ row }: { row: GeniMessage }) {
-  const { client, openTask, view } = useGeni()
+  const { client, openTask, view, state, nav } = useGeni()
   const mine = row.role === 'user'
   const readOnly = !!view?.paused
   const service = !readOnly && serviceReport(row.serviceRun, view!)
@@ -44,7 +50,36 @@ function ChatRow({ row }: { row: GeniMessage }) {
       {mine ? <p className="g-body">{row.text}</p> : <div className="g-body g-response"><Markdown text={row.text} /></div>}
       {!readOnly && !!row.sources?.length && <Links ids={row.sources} />}
     </>}
+    {!readOnly && row.checked && state.live && state.mode === 'meeting' && <div className="g-actions">
+      {state.acceptedChecks?.includes(row.id) && client.callSources()?.some(t => t.id === row.checked?.id && t.version === row.checked.version)
+        ? <small>Included in Geni’s answers</small>
+        : <button type="button" className="small" disabled={!!state.pending} onClick={() => client.includeAnswer(row)}>Use with Geni</button>}
+    </div>}
     {service && <p className="g-body" aria-live="polite">{service}</p>}
+    {!readOnly && row.calendar && view && <div className="chat-agenda">
+      {row.calendar.items?.map(id => {
+        const event = view.events.find(e => e.id === id)
+        return event && <button className="chat-event" key={id} onClick={() => client.openCalendar({mode:'meeting',event:id})}>
+          <time>{event.start && clock(event.start,view.zone)}</time>
+          <span><b>{event.title}</b><small>{calendarLabel(event.calendar,view)}</small></span><Icon name="chevron" size={12}/>
+        </button>
+      })}
+      <button type="button" className="link" onClick={() => client.openCalendar(row.calendar!.route)}>{row.calendar.label}</button>
+    </div>}
+    {!readOnly && row.confirmSchedule && state.messages.at(-1)?.id === row.id && !state.pending &&
+      <div className="g-actions">
+        <button type="button" className="primary small" onClick={() => void client.answerSchedule(row,true)}>{row.confirmSchedule}</button>
+        <button type="button" className="small" onClick={() => void client.answerSchedule(row,false)}>Cancel</button>
+      </div>}
+    {!readOnly && row.serviceRun && (() => {
+      const run = view?.runs.find(r => r.id === row.serviceRun)
+      const member = view?.team?.find(m => m.id === run?.teamId)
+      if (!member || !run || run.stale) return null
+      return <button type="button" className="link" onClick={() => {
+        client.home()
+        nav.follow({page:'inbox',member:member.id,thread:run.findings?.find(f => f.thread)?.thread})
+      }}>Chat with {member.role} agent</button>
+    })()}
     {!readOnly && row.place && <button className="link" onClick={() => client.show(row.place!)}>
       Open {places[row.place]} <Icon name="geniExternal" size={13} /></button>}
     {!readOnly && (!row.goalId || row.goalId === view?.goal?.id) && !!row.proposals?.length &&
@@ -66,6 +101,47 @@ function Conversation() {
         <Markdown text={state.pending.answer} streaming />
       </div></article>}
     </>}
+  </div>
+}
+
+/** This question goes to one agent. Keep it separate from the private draft,
+ * screenshots and transcript, even if the user opens and cancels the picker. */
+function MeetingActions({live}: {live:boolean}) {
+  const { view, client, state, open } = useGeni()
+  const [sheet,setSheet] = useState<'sources' | 'check'>()
+  const [recipient,pick] = useState<MeetingSource>()
+  const [text,type] = useState('')
+  const event = view?.events.find(e => e.id === state.event)
+  const count = client.callSources()?.length ?? 0
+  const busy = !!state.pending
+  const close = () => {setSheet(undefined); pick(undefined); type('')}
+  useEffect(() => {if (!open) close()},[open])
+  const current = recipient && view && meetingSources(view,event).find(s =>
+    s.id === recipient.id && s.version === recipient.version && s.canAsk)
+  const submit = () => {
+    if (!live || !current || busy || !text.trim()) return
+    const request = client.ask(text, {checkAgent:{id:current.id,version:current.version}})
+    close()
+    void request
+  }
+  return <div className="g-meeting-actions">
+    <button type="button" disabled={busy} onClick={()=>setSheet('sources')}>
+      <Icon name="paperclip" size={13}/>{count ? sourceCount(count) : 'Add sources'}</button>
+    {live && <button type="button" disabled={busy} onClick={()=>setSheet('check')}>Check with an agent</button>}
+    {sheet && <SourcesSheet live row={event} done={close} close={close} checkWith={sheet==='check' ? item => {
+      setSheet(undefined); pick(item)
+    } : undefined}/>}
+    {live && recipient && <Sheet className="agent-question" title={'Ask '+recipient.title} close={close}>
+      <form onSubmit={e=>{e.preventDefault();submit()}}>
+        <small>{recipient.detail}</small>
+        <textarea autoFocus rows={4} aria-label="Question for agent" maxLength={2000} value={text}
+          placeholder="What do you want to check?" onChange={e=>type(e.target.value)}/>
+        <p>Only this question goes to the agent. It will appear in that agent’s chat.</p>
+        {!current && <p role="alert">The agent changed or is busy. Choose an available agent again.</p>}
+        <footer><button type="button" onClick={close}>Cancel</button>
+          <button type="submit" className="primary" disabled={!current || busy || !text.trim()}>Send question</button></footer>
+      </form>
+    </Sheet>}
   </div>
 }
 
@@ -94,6 +170,9 @@ function Composer() {
   useEffect(() => {
     if (menu) document.getElementById('g-option-' + active)?.scrollIntoView({ block: 'nearest' })
   }, [active, menu])
+  useEffect(() => {
+    if (open) field.current?.focus({preventScroll:true})
+  },[open])
   function submit(value = text) {
     hide(false)
     force(false)
@@ -119,6 +198,7 @@ function Composer() {
         client.push({ page: 'skill', name: text.slice(1) })
       }}>Create a skill for {text}</button>}
     </div>}
+    {(live || after) && <MeetingActions live={live} />}
     {image && attached && <div className="g-attached g-line">
       <img src={attached.preview} alt="Screenshot ready to attach" /><b className="g-grow">{attached.screen}</b>
       <ToolButton icon="close" title="Remove screenshot" onClick={discard} />
@@ -152,20 +232,58 @@ function Composer() {
   </div>
 }
 
+/** A missing AI connection is a local chat message. Never ask the model, or
+ * treat an unfinished or failed connection check as an empty account list. */
+function ConnectAI() {
+  const {open,client,view,nav} = useGeni()
+  const accounts = useAccounts()
+  const keys = useKeyConnectionsRead()
+  const ready = accounts.read && keys.read
+  const failed = !!(accounts.error || keys.error)
+  const expired = !!view?.connection.expired
+  const usable = accounts.accounts.some(a => a.signedIn) || keys.connections.some(c => c.hasKey || c.kind === 'local')
+  const active = accounts.accounts.find(a => a.id === view?.setup?.source) || accounts.accounts.find(a => a.id === 'chatgpt-default')
+  const signing = active?.pending || active?.signingIn
+  const button = useRef<HTMLButtonElement>(null)
+  const label = !ready ? '' : failed ? 'Try again' : nav.guided ? '' : expired ? 'Reconnect ChatGPT' :
+    signing ? 'Finish signing in' : usable || view?.setup?.locked ? 'Review connections' : 'Set up AI'
+  useEffect(() => {
+    if (open && label) button.current?.focus({preventScroll:true})
+  },[open,label])
+  return <article className="g-message g-start">
+    <b>{assistantName(view)}</b>
+    <p className="g-body" role="status">{!ready ? 'Checking your AI connections…' :
+      failed ? 'I couldn’t check your AI connections. Try again to see which accounts are available.' :
+      signing ? 'Finish signing in with ChatGPT in your browser.' :
+      nav.guided ? active?.error && !expired ? 'I couldn’t verify the connection. Try again in Accounts or choose another option.' :
+        'Choose ChatGPT or an API key in Accounts. I’ll bring you back here when you’re connected.' :
+      expired ? 'Your ChatGPT sign-in expired. Sign in again to continue our conversation.' :
+      view?.setup?.locked ? 'Reconnect the original AI account for this workspace.' :
+      usable ? 'Choose a working AI connection for this workspace in Accounts.' :
+      'To get started, connect your ChatGPT account or add an API key.'}</p>
+    {label && <div className="g-actions">
+      <button type="button" className="primary" ref={button} onClick={() => {
+        if (failed) { accounts.refresh(); keys.refresh(); void client.refresh(); return }
+        nav.connectAI(usable || !!view?.setup?.locked)
+      }}>{label}<Icon name="arrowRight" size={15}/></button>
+      {view?.setup?.locked && <button type="button" onClick={() => client.push({page:'spaces'})}>Geni workspaces</button>}
+    </div>}
+  </article>
+}
+
 function Offline() {
-  const { status, state, view, client, settings, setOpen } = useGeni()
+  const { status, state, view, client, setOpen } = useGeni()
   const unavailable = !view || state.offline
   if (unavailable) return <div className="g-welcome">
     <h3>{state.offline ? 'Can’t reach ' + assistantName(view) : 'Connecting…'}</h3>
     {state.offline && <button onClick={() => void client.refresh()}>Try again</button>}
   </div>
-  if (view.setup?.locked || view.setup?.unreadable) return <div className="g-welcome">
-    <GeniMark state="offline" />
-    <h3>{view.setup.unreadable ? 'Workspace unavailable' : 'Reconnect this workspace'}</h3>
+  if (view.setup?.unreadable) return <div className="g-message">
+    <b>Workspace unavailable</b>
+    <p className="g-body">Togle couldn’t read this workspace. Check your system keychain and try again.</p>
     <div className="g-actions">
-      {!view.setup.unreadable && <button className="primary" onClick={() => settings('connections')}>Open AI settings</button>}
-      {(!view.setup.unreadable || (view.spaces?.length ?? 0) > 1) &&
-        <button onClick={() => client.push({ page: 'spaces' })}>Geni workspaces</button>}
+      <button onClick={() => void client.refresh()}>Try again</button>
+      {(view.spaces?.length ?? 0) > 1 && <button onClick={() => client.push({ page: 'spaces' })}>Geni workspaces</button>}
     </div>
   </div>
   const name = assistantName(view)
@@ -190,20 +308,15 @@ function Offline() {
       <button className="link" onClick={() => setOpen(false)}>Continue in Togle <Icon name="arrowRight" /></button>
     </>
   }
-  return <div className="g-welcome">
-    <GeniMark state={status} />
-    <h3>{!view.enabled ? name + ' is off' : 'Connect your AI'}</h3>
-    <p>{!view.enabled ? 'Turn on ' + name + ' to follow agents and prepare for meetings.' :
-      'Sign in with ChatGPT or choose an API connection to get help with your agents and meetings.'}</p>
-    <button className="primary" disabled={state.busy} onClick={() => {
-      if (!view.enabled) void client.change({ op: 'enable', enabled: true })
-      else settings('ai')
-    }}>{!view.enabled ? 'Turn on ' + name : 'Open AI settings'}</button>
-  </div>
+  if (!view.enabled) return <article className="g-message">
+    <b>{name} is off</b><p className="g-body">Turn on {name} to follow agents and prepare for meetings.</p>
+    <button className="primary" disabled={state.busy} onClick={() => void client.change({op:'enable',enabled:true})}>Turn on {name}</button>
+  </article>
+  return <ConnectAI/>
 }
 
 export function Panel() {
-  const { open, state, client, status, view, setOpen, auto, now } = useGeni()
+  const { open, state, client, status, view, setOpen, auto, now, nav } = useGeni()
   const name = assistantName(view)
   const display = state.offline ? 'offline' : status
   const scroller = useRef<HTMLDivElement>(null)
@@ -219,7 +332,7 @@ export function Panel() {
   const current = view?.spaces?.find(s => s.current)
   const context = state.mode === 'meeting' ? state.live ? 'Live meeting' : state.after ? 'Meeting notes' : 'Meetings' : current?.name
   return <aside className="g-panel" aria-label={'Ask ' + name} hidden={!open} id="geni-panel" onKeyDown={e => {
-    if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) { e.preventDefault(); setOpen(false) }
+    if (!nav.guided && e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) { e.preventDefault(); setOpen(false) }
   }}>
     <header className="g-head">
       <GeniMark state={display} />
@@ -236,9 +349,13 @@ export function Panel() {
     }}>
       {view?.note && <p className="g-note">{view.note}</p>}
       {display !== 'online' ? <Offline /> : <>
-        {!state.messages.length && !state.pending && <p className="g-chat-greeting">{state.mode === 'meeting'
+        {state.mode === 'meeting' && state.live && !state.messages.length && !state.pending && <div className="g-actions">
+          <button onClick={() => void client.run('/reply')}>What should I say?</button>
+          <button onClick={() => void client.run('/recap')}>Catch me up</button>
+        </div>}
+        {!state.messages.length && !state.pending && !state.live && <p className="g-chat-greeting">{state.mode === 'meeting'
           ? 'What would you like to know about this meeting?'
-          : 'What can I help with? You can ask me to set up an agent or schedule a job.'}</p>}
+          : greeting(view)}</p>}
         <Conversation />
         {state.pending && !state.pending.answer && <small role="status">{now?.active.length ? [now.headline,now.caption].join(' · ') : 'Working…'}</small>}
         {open && auto && state.live && state.mode === 'meeting' && <SuggestedReply />}

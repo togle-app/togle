@@ -1,4 +1,4 @@
-// The window of the product design, with isolated accounts, silent audio and a fake IPC API: To-do at home, a call
+// The window of the product design, with isolated accounts, silent audio and a fake IPC API: Tasks at home, a call
 // written down from Meetings, its words and names as people speak, and after it, who spoke and its notes.
 // No real account, microphone, downloads or model requests are used.
 const { app, BrowserWindow, nativeImage } = require('electron')
@@ -135,8 +135,8 @@ const place = ui => ui.evaluate("document.querySelector('.workspace-nav button[a
 /** The window's places, home, and a call written down from start to its page afterwards. */
 async function checkCall(T, agent) {
   const ui = await open(T, agent, 'ready')
-  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.workspace-nav button')].map(b=>b.getAttribute('aria-label'))"), ['To-do', 'Agents', 'Meetings', 'Settings'])
-  assert.equal(await place(ui), 'To-do', 'To-do is home')
+  assert.deepEqual(await ui.evaluate("[...document.querySelectorAll('.workspace-nav button')].map(b=>b.getAttribute('aria-label'))"), ['Tasks', 'Agents', 'Inbox', 'Meetings', 'Settings'])
+  assert.equal(await place(ui), 'Tasks', 'Tasks is home')
   assert.equal(await ui.evaluate("!!document.querySelector('.todo')"), true)
   await ui.capture('home')
 
@@ -349,7 +349,7 @@ async function checkCall(T, agent) {
   await ui.wait("document.querySelectorAll('.agent-chip').length===0")
 
   // From another place, Meetings in the rail (with the call's dot) leads back to the call.
-  await ui.click('.workspace-nav button', 'To-do')
+  await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo')")
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait('!!' + LIVE)
@@ -401,7 +401,7 @@ async function checkCall(T, agent) {
   assert.deepEqual(await unseen.calls('setListening'), [[true], [false]])
   assert.deepEqual(unseen.errors, [])
   unseen.window.destroy()
-  console.log('Window and call: To-do at home, write down now, the line to tell the others, names and guesses, Mark, captions, naming a voice, the way back from another place, narrow sizes, Stop to the call page, and the call app notice passed.')
+  console.log('Window and call: Tasks at home, write down now, the line to tell the others, names and guesses, Mark, captions, naming a voice, the way back from another place, narrow sizes, Stop to the call page, and the call app notice passed.')
 }
 
 /** The first call says two things plainly, once. */
@@ -586,7 +586,7 @@ async function checkMeetings(T, agent) {
   await ui.fill('[aria-label="Search what was said"]', 'zebra')
   await ui.wait("document.querySelector('[aria-label=\"Search results\"]').textContent.includes('Nothing said in your recent calls')")
   // What is searched stays when another place is shown and Meetings again.
-  await ui.click('.workspace-nav button', 'To-do')
+  await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo')")
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait("!!document.querySelector('[aria-label=\"Search results\"]')")
@@ -625,7 +625,7 @@ async function checkMeetings(T, agent) {
   // The call that is open, and its tab, stay when another place is shown and Meetings again; Meetings pressed while it shows goes to the list.
   await ui.click('.meeting-detail [role=tab]', 'Transcript')
   await ui.wait("document.querySelector('.meeting-detail [role=tab][aria-selected=true]')?.textContent==='Transcript'")
-  await ui.click('.workspace-nav button', 'To-do')
+  await ui.click('.workspace-nav button', 'Tasks')
   await ui.wait("!!document.querySelector('.todo')")
   await ui.click('.workspace-nav button', 'Meetings')
   await ui.wait("!!document.querySelector('.meeting-detail .call-detail-tabs')")
@@ -819,8 +819,8 @@ async function checkNoAgents(T, agent) {
   assert.deepEqual(await texts(ui, '.no-agents-line code'), windows
     ? ['irm https://claude.ai/install.ps1 | iex', 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"', 'iex (irm https://hermes-agent.nousresearch.com/install.ps1)']
     : ['curl -fsSL https://claude.ai/install.sh | bash', 'curl -fsSL https://chatgpt.com/codex/install.sh | sh', 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash'], 'the line for this system')
-  assert.ok((await ui.evaluate("document.querySelector('.no-agents p').textContent")).includes(windows ? 'Paste one line into PowerShell' : 'Paste one line into a terminal'))
-  assert.equal(await ui.evaluate("document.querySelector('.tasks-head-actions .primary').disabled"), true, 'no task can start without an agent')
+  assert.match(await ui.evaluate("document.querySelector('.no-agents p').textContent"), /New task to install an agent and sign in/)
+  assert.equal(await ui.evaluate("document.querySelector('.tasks-head-actions .primary').disabled"), false, 'New task offers guided setup before an agent is installed')
   // The computer's own clipboard is left alone: the page's is a stand-in here.
   await ui.evaluate("Object.defineProperty(navigator.clipboard,'writeText',{value:async text=>{window.__copied=text}})")
   await ui.evaluate("[...document.querySelectorAll('.no-agents-row')][1].querySelector('button.small').click()")

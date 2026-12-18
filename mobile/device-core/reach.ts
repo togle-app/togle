@@ -826,16 +826,22 @@ export class Reach extends EventEmitter<{ changed: [] }> {
     if (this.chatFollower.open({ token, device, task, pictures: true, allowed, decode, update }, recent)) return () => this.chatFollower.close(token)
   }
 
-  /** Shows an agent's screen on a page of this phone. It can only be looked at. */
-  watchTerminal(device: string, task: string, size: TerminalSize, viewer: TerminalViewer): () => void {
-    return this.terminalWatch.open({ device, task, size, viewer, reach: () => this.terminalReach(device, task) })
+  /** A look at the shared screen. Typing requires both an explicit host grant and a live lease. */
+  watchTerminal(device: string, task: string, size: TerminalSize, viewer: TerminalViewer, shell?: string): () => void {
+    const writable = () => {
+      const snapshot = this.remote.get(device)
+      return !!snapshot?.canAct && this.hasCurrentReport(device) && this.sessionPages.view(snapshot).tasks.some(item =>
+        item.key === task && item.mine && item.remoteTerminal && item.panes && (!shell || item.panes.keys.includes(shell)))
+    }
+    return this.terminalWatch.open({ device, task, size, viewer, shell, writable, reach: () => this.terminalReach(device, task, shell) })
   }
 
-  private terminalReach(device: string, task: string): TerminalReach {
+  private terminalReach(device: string, task: string, shell?: string): TerminalReach {
     if (this.stopped || this.standing !== 'member') return 'gone'
     if (!this.hasCurrentReport(device)) return 'waiting'
     const snapshot = this.remote.get(device)
-    return snapshot && this.sessionPages.view(snapshot).tasks.some(item => item.key === task && item.remoteTerminal) ? 'ready' : 'gone'
+    return snapshot && this.sessionPages.view(snapshot).tasks.some(item => item.key === task && item.remoteTerminal &&
+      (shell === undefined || item.panes?.keys.includes(shell))) ? 'ready' : 'gone'
   }
 
   /** The device is connected, and its task list is the one of this connection. */

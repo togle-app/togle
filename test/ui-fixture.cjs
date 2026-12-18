@@ -350,11 +350,11 @@ module.exports = function install(fixture) {
     if (patch.transcription || patch.subscriptionAccountId || patch.provider) emit('onSttStatus', await api.sttStatus())
     return clone(fixture.settings)
   }
-  api.setListening = async (active, meetingId) => {
+  api.setListening = async (active, meetingId, quick) => {
     record('setListening', meetingId ? [active, meetingId] : [active]); if (active && rejectStart) { rejectStart = false; throw new Error('Call service could not start') }
     if (active) { currentInfo = { id: currentKey, agentId: fixture.settings.activeAgentId, agentName: needAgent(fixture.settings.activeAgentId).name, startedAt: currentInfo?.startedAt ?? Date.now(), status: 'live', meeting: currentInfo?.meeting }; capture() }
     else if (currentInfo) { currentInfo = { ...currentInfo, status: 'ended', endedAt: Date.now() }; capture() }
-    if (fixture.scenario === 'geni' && currentInfo) await require('electron').ipcRenderer.invoke('test:geni-call', active, meetingId, current(), fixture.settings.assist.rememberCalls !== false)
+    if (fixture.scenario === 'geni' && currentInfo) await require('electron').ipcRenderer.invoke('test:geni-call', active, meetingId, current(), fixture.settings.assist.rememberCalls !== false, quick)
     return clone(currentInfo || null)
   }
   api.installLocalSpeech = async models => { record('installLocalSpeech', models); local = { ...local, installed: models }; emit('onLocalSpeech', clone(local)); emit('onSttStatus', { state: 'ready' }); return clone(local) }
@@ -440,7 +440,14 @@ module.exports = function install(fixture) {
     if (!fixture.emptyLocal) throw new Error('Unexpected install')
     localSetup.push({ runner, name: runner === 'claude' ? 'Claude Code' : 'Codex', installed: true, login: { state: 'signed-out' } })
   }
+  api.upgradeAgent = async plan => {
+    record('upgradeAgent',[plan])
+    if (!fixture.localUpgrade || plan.to !== fixture.localUpgrade.to) throw new Error('Unexpected version')
+    fixture.localUpgrade = undefined
+    runnerChanged()
+  }
   api.runnerStatus = async folder => [...(fixture.emptyLocal ? clone(localSetup) : knownAgents()), ...clone(addedAgents)].map(agent =>
+    fixture.localUpgrade?.agent === agent.runner ? {...agent,upgrade:clone(fixture.localUpgrade)} :
     folder && fixture.preferred?.[folder.split(/[\\/]/).at(-1)] === agent.runner ? {...agent, preferred:true} : agent)
   api.attachmentPath = file => webUtils.getPathForFile(file)
   api.showChatFile = async href => { record('showChatFile', [href]); return !href.endsWith('/missing.log') }
@@ -596,6 +603,13 @@ module.exports = function install(fixture) {
       const original = { runner: 'codex', name: 'Codex', login: { state:'signed-out' } }
       const claude = { runner: 'claude', name: 'Claude Code', login: { state:'signed-out' } }
       host.start = { token: 'j'.repeat(43), folder: 'workspace', agents: [], setup: { install: ['claude','codex'], profiles: [] } }
+      if (fixture.agentSetup === 'upgrade') {
+        original.login = { state:'verified', tag:'c'.repeat(32) }
+        host.start.agents = [original]
+        host.start.setup = { install:[],profiles:['codex'],upgrades:[{agent:'codex',kind:'restart',from:'0.148.0',to:'0.178.0'}] }
+        Object.assign(host.tasks[0], {state:'failed',pending:[],canSend:true,canRead:true,remoteTerminal:true,
+          line:'400 {"message":"The \'gpt-6-astra\' model requires a newer version of Codex. Please upgrade","detail":"sample-request-id"}'})
+      }
       if (fixture.agentSetup === 'hermes') {
         host.start.agents = [{ runner: 'hermes', name: 'Hermes' }]
         host.start.setup.hermes = true
@@ -624,6 +638,13 @@ module.exports = function install(fixture) {
         record('reachAgentSetup', [device, safe])
         if (device !== 'srv' || request.token !== host.start.token) throw new Error('Wrong device or grant')
         const {runner,action,id} = request
+        if (action === 'upgrade') {
+          if (!host.start.setup.upgrades?.some(plan => plan.to === request.plan?.to)) throw new Error('Wrong version')
+          delete host.start.setup.upgrades
+          Object.assign(host.tasks[0], { state:'idle',line:'' })
+          reachChanged()
+          return runner
+        }
         if (action === 'install') {
           if (fixture.agentSetup === 'retry' && !host.retry) { host.retry = true; throw new Error('Installation didn’t finish.') }
           host.start.agents.push(runner === 'claude' ? claude : original)
@@ -875,7 +896,7 @@ module.exports = function install(fixture) {
       const at = task.updatedAt
       if (String(fixture.remoteCodexLogin).startsWith('history') && key === 'codex:apply' && !task.mine)
         return { kind: 'session', task: key, activity: [], usage: { readings: [], limits: [] } }
-      if (fixture.remoteCodexLogin && key === 'codex:apply') return { kind: 'session', task: key,
+      if ((fixture.remoteCodexLogin || fixture.agentSetup === 'upgrade') && key === 'codex:apply') return { kind: 'session', task: key,
         activity: [{ id: 1, at, kind: 'you', text: 'Review the staging plan', delivery: 'delivered' }],
         usage: { readings: [], limits: [] } }
       if (fixture.remoteLiveHistory && key === 'hermes:report') {
@@ -1221,10 +1242,16 @@ module.exports = function install(fixture) {
     record('setRunnerYolo', [key, enabled, version])
     const task = runnerFind(key)
     task.yolo = { enabled, version: enabled ? 'local-on' : 'local-off' }
-    if (enabled) task.pending = task.pending.filter(request => request.kind === 'question')
+    if (enabled && task.pending.length) {
+      task.pending = task.pending.filter(request => request.kind === 'question')
+      if (!task.pending.length && task.state === 'waiting' && !task.waitingFor) {
+        task.state = 'working'
+        task.line = 'Working…'
+      }
+    }
     runnerChanged()
   }
-  api.replyRunnerTask = async (key, requestId, text) => { record('replyRunnerTask', [key, requestId, text]); runnerFind(key).pending = []; runnerChanged() }
+  api.replyRunnerTask = async (key, requestId, text) => { record('replyRunnerTask', [key, requestId, text]); Object.assign(runnerFind(key), { pending:[], state:'working' }); runnerChanged() }
   // What an agent offers for the reply box, in the words Claude Code 2.1.323 tells them; Codex tells none.
   api.runnerOffers = async key => {
     record('runnerOffers', [key])
@@ -1253,6 +1280,33 @@ module.exports = function install(fixture) {
   api.closeRunnerTask = async key => { record('closeRunnerTask', [key]); runnerFind(key).mine = false; runnerChanged() }
   // A task in a terminal of Togle's own: what it printed (a test adds to it with onTerminalData), and what is sent to it.
   const terminals = new Map()
+  let paneSequence = 0
+  api.openSessionShell = async key => {
+    const task = runnerFind(key)
+    record('openSessionShell',[key,task.folder])
+    if (!task.folderTerminal) throw new Error('Not a project shell')
+    const text = task.folder + '> '
+    terminals.set(key,{text,end:text.length})
+  }
+  api.openTerminalPane = async key => {
+    const task = runnerFind(key)
+    if (!task.paneKeys) throw new Error('No access to this folder')
+    const pane = 'pane/' + String(++paneSequence).padStart(22,'0')
+    record('openTerminalPane',[key,task.folder])
+    const text = task.folder + '> '
+    terminals.set(pane,{text,end:text.length})
+    task.paneKeys.push(pane)
+    runnerChanged()
+    return pane
+  }
+  api.closeTerminalPane = async (key,pane) => {
+    const task = runnerFind(key)
+    if (!task.paneKeys?.includes(pane)) throw new Error('Not an extra pane')
+    task.paneKeys = task.paneKeys.filter(id => id !== pane)
+    record('closeTerminalPane',[key,pane])
+    terminals.delete(pane)
+    runnerChanged()
+  }
   api.terminalRead = async key => { record('terminalRead', [key]); return clone(terminals.get(key) ?? { text: '', end: 0 }) }
   api.copyTerminal = async text => { record('copyTerminal', [text]) }
   api.pasteTerminal = async () => {

@@ -1,7 +1,7 @@
 import type { PhoneChatAction, Request, Task } from '../src/device-client'
 import { canReopenChat, chatContinueToken } from '../../src/shared/reach'
 import { canReviewApproval, readApproval } from '../../src/shared/remote-approval'
-import { isRemoteRequest, isTaskList, readBackgroundWait } from '../../src/shared/task-summaries'
+import { isRemoteRequest, isTaskList, readBackgroundWait, validPanes } from '../../src/shared/task-summaries'
 
 type Summary = Task & { commandsRunning: boolean; updatedAt: number }
 
@@ -23,7 +23,9 @@ function request(value: unknown): Request[] {
   if (kind !== 'question' || !text(value.question, 1000) || !value.question.trim() ||
     !Array.isArray(value.choices) || !value.choices.length || value.choices.length > 10 ||
     !value.choices.every(label => text(label, 200) && !!label.trim())) return []
-  return [{ id: value.id, kind, question: value.question, choices: value.choices }]
+  if (value.appSignIn !== undefined && !isRemoteRequest(value)) return []
+  return [{ id: value.id, kind, question: value.question, choices: value.choices,
+    ...(typeof value.appSignIn === 'string' ? { appSignIn: value.appSignIn } : {}) }]
 }
 
 /** Pairing authenticates the sender. Only known, bounded fields enter a phone screen or action. */
@@ -46,10 +48,18 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
     const commandsRunning = item.commandsRunning === true
     const continueToken = item.canRead === true && canReopenChat({ state: item.state, mine: item.mine, pending: item.pending, commandsRunning, waitingOn })
       ? chatContinueToken(item.handoff) : undefined
+    const controlled = item.mine && item.background !== true
+    const panes = controlled && item.remoteTerminal === true && item.terminalPanes === true && validPanes(item.panes)
+      ? { keys: [...item.panes.keys], token: item.panes.token, ...(item.panes.mainShell ? { mainShell: true as const } : {}) } : undefined
+    const yolo = controlled && record(item.yolo) && typeof item.yolo.enabled === 'boolean'
+      ? { enabled: item.yolo.enabled, ...(typeof item.yolo.token === 'string' && /^[\w-]{43}$/.test(item.yolo.token)
+        ? { token: item.yolo.token } : {}) } : undefined
     result.set(item.key, {
       key: item.key, title: item.title, agent: item.agent, folder: item.folder, state: item.state,
       ...(item.setup === 'model-provider' || item.setup === 'terminal-build' ? { setup: item.setup } : {}),
       ...(waitingOn ? { waitingOn } : {}),
+      ...(item.background === true ? { background: true } : {}),
+      ...(panes ? { panes } : {}), ...(yolo ? { yolo } : {}),
       line: item.line, mine: item.mine, updatedAt, commandsRunning,
       pending: pending.filter(entry => pending.filter(other => other.id === entry.id).length === 1),
       ...(item.canRead === true ? { canRead: true } : {}),
@@ -64,6 +74,10 @@ export function readTaskSummaries(values: unknown[]): Summary[] {
 
 export function canUsePhoneChat(task: Task | undefined, action: PhoneChatAction): boolean {
   if (!task) return false
+  if (action.what === 'set-yolo') return task.mine && !!action.token && task.yolo?.token === action.token &&
+    typeof action.enabled === 'boolean' && task.yolo.enabled !== action.enabled
+  if (action.what === 'change-pane') return task.mine && !!task.remoteTerminal && !!task.panes && task.panes.token === action.token &&
+    (action.close === undefined || task.panes.keys.includes(action.close))
   if (action.what === 'take-over') return canReopenChat(task) && task.canRead === true && !!action.token && chatContinueToken(task.handoff) === action.token
   if (action.what === 'allow-once' || action.what === 'refuse-approval') {
     return task.mine && task.canSend === true && task.state === 'waiting' &&

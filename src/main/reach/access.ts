@@ -212,9 +212,16 @@ export class HostAccess {
       !this.host.legacyBinding && !this.host.accountPaused && this.mayRead(pass) && this.mayReply(pass)
   }
 
-  /** A phone that may tell an agent what to do may also look at its screen. It can't type there. */
+  /** Chat access lets a phone see the agent’s screen. Keyboard input requires a separate grant. */
   mayWatchTerminal(pass: Pass): boolean {
     return !!this.options.tasks?.watchTerminal && this.mayApproveFromPhone(pass)
+  }
+
+  /** Separate, non-inherited grant. Phones never gain the desktop’s setup, file or device controls. */
+  mayDrivePhoneTerminal(pass: Pass): boolean {
+    return this.mayWatchTerminal(pass) && !!this.options.tasks?.terminal && !!this.sharingFolder() &&
+      this.host.terminalPeers.has(pass.device) && this.host.terminalOwner === this.host.managingDesktop &&
+      this.host.book?.trusted(pass.device, this.host.now)?.role === 'phone'
   }
 
   /** Its controls are a phone's (no Refuse, no End commands): it is a phone, or holds Control through one without Terminal of its own. */
@@ -275,9 +282,10 @@ export class HostAccess {
   }
 
   /** The phones of the group whose passes hold, with what each may do here. */
-  phoneAccessRoster(): HostPhoneAccess[] {
+  phoneAccessRoster(terminal = false): HostPhoneAccess[] {
     const book = this.host.book
     return (book?.list() ?? []).filter(peer => peer.role === 'phone' && book?.trusted(peer.device, this.host.now))
-      .slice(0, 60).map(peer => ({ device: peer.device, access: this.phoneAccessLevel(peer.device) }))
+      .slice(0, 60).map(peer => ({ device: peer.device, access: this.phoneAccessLevel(peer.device),
+        ...(terminal ? { terminal: this.host.terminalPeers.has(peer.device) && this.host.terminalOwner === this.host.managingDesktop } : {}) }))
   }
 }

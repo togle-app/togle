@@ -1,4 +1,7 @@
-import { ScheduledJobs } from './ScheduledJobs'
+import { TaskViews } from './ScheduledJobs'
+import { TaskSources } from './WorkLinks'
+import { useGeni } from './geni/desktop'
+import { backgroundKeys } from '@shared/work'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { isFresh, needsYou, taskHandoffProblem, type RunnerStatus, type TaskView, type ViewRequest } from '@shared/runner'
 import { canAllowHere, shownPart } from '@shared/runner-command'
@@ -203,7 +206,16 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
   const waiting = tasks.filter(needsYou)
   const items = list?.items ?? []
   const linkedTasks = new Set(items.map(item => item.task))
-  const unread = tasks.filter(task => isFresh(task) && !linkedTasks.has(task.key))
+  const {view,nav} = useGeni()
+  const selected = nav.work?.page === 'tasks' ? nav.work.workId : undefined
+  const background = backgroundKeys(view)
+  const unread = tasks.filter(task => !task.background && isFresh(task) && !linkedTasks.has(task.key) && !background.has(task.key))
+  const focused = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!selected) return
+    const handle = requestAnimationFrame(() => focused.current?.scrollIntoView({block:'nearest'}))
+    return () => cancelAnimationFrame(handle)
+  },[nav.work,selected,list?.items.length])
   const open = items.filter((item) => !item.done)
   const ticked = items.filter((item) => item.done)
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })
@@ -218,8 +230,9 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
     const remote = item.task ? shared.get(item.task) : undefined
     const chip = item.task ? chipOf(task ?? remote?.task) : null
     const isEditing = editing?.line === item.line
+    const picked = !!selected && (item.workId === selected || item.task === selected)
     return (
-      <div key={item.line} className={`todo-item ${item.done ? 'done' : ''}`}>
+      <div ref={picked ? focused : undefined} data-focus={picked} key={item.workId ?? item.line} className={`todo-item ${item.done ? 'done' : ''}`}>
         <div className="todo-row" role="listitem">
           {/* A small square, green once ticked, as the design draws it. */}
           <button className="todo-box" role="checkbox" aria-checked={item.done} aria-label={`${item.done ? 'Untick' : 'Tick'}: ${item.text}`} onClick={() => void change(() => api.setTodoDone({ line: item.line, text: item.text }, !item.done))} />
@@ -255,19 +268,42 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
               Give to an agent
             </button>
           )}
-          <button className="ghost icon-only todo-remove" aria-label={`Remove ${item.text}`} title="Remove from To-do" onClick={() => void change(() => api.removeTodo({ line: item.line, text: item.text }))}><Icon name="close" size={16} /></button>
+          <button className="ghost icon-only todo-remove" aria-label={`Remove ${item.text}`} title="Remove from Tasks" onClick={() => void change(() => api.removeTodo({ line: item.line, text: item.text }))}><Icon name="close" size={16} /></button>
         </div>
+        <TaskSources item={item}/>
       </div>
     )
   }
 
   return (
-    <div className="todo" aria-label="To-do">
+    <div className="todo" aria-label="Tasks">
       <header className="todo-head">
         <h2>{today}</h2>
       </header>
+      <TaskViews suggestions={(!!callsToConfirm.length || !!fromCalls.length) && (
+        <section className="todo-group" aria-label="From your calls">
+          <h3 className="tasks-label">From your calls</h3>
+          <div role="list">
+            {callsToConfirm.map((call) => (
+              <div key={call.id} className="todo-row" role="listitem">
+                <span className="todo-dot done" aria-hidden="true" />
+                <span className="todo-grow">
+                  <b>{meetingTitle(call)}</b>
+                  <small>
+                    {[call.notes && 'Notes are ready', call.toConfirm > 0 && `${call.toConfirm} ${call.toConfirm === 1 ? 'name' : 'names'} to confirm`].filter(Boolean).join(' · ')}
+                  </small>
+                </span>
+                <button className="small" onClick={() => onOpenCall(call.id)}>
+                  Confirm names
+                </button>
+              </div>
+            ))}
+            {fromCalls.map(offer => <MeetingTodo key={offer.callId + offer.text} offer={offer} onReviewed={next => { setList(next); void refreshOffers() }} />)}
+          </div>
+        </section>
+      )}>
       <form className="todo-add" onSubmit={(event) => void add(event)}>
-        <input aria-label="Add a to-do" placeholder={`Add a to-do, or hold ${keys} and say it`} value={draft} onChange={(event) => setDraft(event.target.value)} />
+        <input aria-label="Add a task" placeholder={`Add a task, or hold ${keys} and say it`} value={draft} onChange={(event) => setDraft(event.target.value)} />
         <kbd>{keys}</kbd>
       </form>
       {error && (
@@ -331,7 +367,6 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
           <button className="small" onClick={() => onOpenTask(task.key)}>Open</button>
         </div>)}
       </section>}
-      <ScheduledJobs />
       <section className="todo-group" aria-label="To do">
         <div className="todo-list-head"><h3 className="tasks-label">To do</h3>
           {!!items.length && !clearing && <button className="quiet-action" onClick={() => setClearing(items)}>Clear list</button>}
@@ -347,28 +382,7 @@ export function Todo({ onOpenTask, onOpenCall }: { onOpenTask: (key: string) => 
         </div>
         {list && !items.length && <p className="empty">Nothing on your list. Add what you need to do today.</p>}
       </section>
-      {(!!callsToConfirm.length || !!fromCalls.length) && (
-        <section className="todo-group" aria-label="From your calls">
-          <h3 className="tasks-label">From your calls</h3>
-          <div role="list">
-            {callsToConfirm.map((call) => (
-              <div key={call.id} className="todo-row" role="listitem">
-                <span className="todo-dot done" aria-hidden="true" />
-                <span className="todo-grow">
-                  <b>{meetingTitle(call)}</b>
-                  <small>
-                    {[call.notes && 'Notes are ready', call.toConfirm > 0 && `${call.toConfirm} ${call.toConfirm === 1 ? 'name' : 'names'} to confirm`].filter(Boolean).join(' · ')}
-                  </small>
-                </span>
-                <button className="small" onClick={() => onOpenCall(call.id)}>
-                  Confirm names
-                </button>
-              </div>
-            ))}
-            {fromCalls.map(offer => <MeetingTodo key={offer.callId + offer.text} offer={offer} onReviewed={next => { setList(next); void refreshOffers() }} />)}
-          </div>
-        </section>
-      )}
+      </TaskViews>
     </div>
   )
 }

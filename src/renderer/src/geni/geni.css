@@ -491,7 +491,11 @@ button.g-send:disabled { opacity: .85; cursor: default; }
 .g-attached { font-size: 12px; }
 .g-attached img { width: 47px; height: 34px; object-fit: cover; border-radius: 5px; }
 
+.g-meeting-actions { display:flex; flex-flow:row wrap; gap:6px; margin-bottom:4px; }
 .g-meeting-actions button { flex: 1 0 auto; }
+.g-composer .g-meeting-actions button { display:inline-flex; align-items:center; justify-content:center; gap:4px; font-size:12px; padding:5px 7px; }
+.cal-sheet.agent-question h2 { overflow-wrap:anywhere; }
+.cal-sheet.agent-question textarea { width:100%; margin:10px 0; resize:vertical; min-height:96px; max-height:40vh; }
 .g-upcoming {
   display: grid; gap: 12px; padding: 14px; margin-top: 4px;
   border: 1px solid color-mix(in srgb, var(--togle) 22%, var(--line));
@@ -608,3 +612,13 @@ button.g-send:disabled { opacity: .85; cursor: default; }
 .g-chat-greeting { color: var(--muted); max-width: 34ch; }
 .todo-history summary { color: var(--muted); cursor: pointer; font-size: 12px; margin-block: 4px; }
 .todo-history .todo-row { margin-top: 6px; }
+.settings-one[data-guided] #settings-accounts { outline:2px solid var(--togle); outline-offset:-2px; }
+.account-cancel { display:flex; justify-content:end; padding:0 12px 8px; }
+.g-start .g-actions { margin-top:6px; }
+.g-start .g-actions .primary { gap:10px; padding:8px 12px; }
+.g-start .g-body { font-size:14px; }
+@media (max-width:1159px) {
+  .settings-one[data-guided] .sets { display:block; }
+  .settings-one[data-guided] :is(.sets-col,.sets-part):not(:has(#settings-accounts)) { display:none; }
+  .settings-one[data-guided] #settings-accounts { width:100%; max-width:none; }
+}

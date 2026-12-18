@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GENI_CALENDARS, geniDate, type GeniEvent, type GeniEventDraft } from '../../../src/shared/geni';
 import { meetingDraft, type GeniPage } from '../../../src/shared/geni-client';
+import { addresses, eventError, guestReview, timeSuggestion } from '../../../src/shared/calendar';
 import { conflicts, meetingTime, suggestedCall, upcoming } from '../../../src/shared/geni-logic';
 import { AgentMark, Icon } from '../icons';
 import { Button, useTheme } from '../ui';
@@ -30,7 +31,9 @@ function Calendars() {
   );
 }
 
-function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: GeniEvent }) {
+export function MeetingEditor({ initial, event, saved, cancel }: {
+  initial: GeniEventDraft; event?: GeniEvent; saved?(id:string):void; cancel?():void
+}) {
   const { state, client, view } = useGeni();
   const { s } = useTheme();
   const [original] = useState(event);
@@ -38,30 +41,35 @@ function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: Ge
   const [start, setStart] = useState(initial.start);
   const [minutes, setMinutes] = useState(String(initial.minutes));
   const [calendar, setCalendar] = useState(initial.calendar);
-  const [guests, setGuests] = useState(initial.guests.join(', '));
+  const [lists,setLists] = useState<Record<string,string>>({[initial.calendar]:initial.guests.join(', ')});
+  const guests = lists[calendar] ?? '';
+  const setGuests = (text:string) => setLists({...lists,[calendar]:text});
+  const [timeKey,resetTime] = useState(0);
   const [review, setReview] = useState(false);
   const external = calendar !== 'local';
   const dated = start !== undefined;
   const draft: GeniEventDraft = {
     title: title.trim(), start, calendar, minutes: Number(minutes),
-    guests: external ? guests.split(/[\n,;]+/).map(address => address.trim()).filter(Boolean) : [],
+    guests: external ? addresses(guests) : [],
   };
-  const removed = original?.guests.filter(address => !draft.guests.includes(address)) || [];
+  const {invite,update,remove:removed} = guestReview(original,draft);
   const notify = external && !!(draft.guests.length || removed.length);
   const changed = original?.version !== event?.version;
   const overlap = conflicts(draft, view.events, original?.id);
   const connected = view.calendars.filter(row => row.connected);
-  const invalidDate = dated && (!Number.isFinite(start) || start + draft.minutes * 60000 <= view.now);
+  const free = overlap.length ? timeSuggestion(draft,view,original?.id) : undefined;
   const problem = changed ? 'This meeting changed. Reopen it to edit the latest version.' :
+    original?.readOnly ? 'This meeting is managed by the organizer.' :
     external && !connected.some(row => row.id === calendar) ? 'This calendar is disconnected.' :
-    !Number.isInteger(draft.minutes) || draft.minutes < 5 || draft.minutes > 1440 ? 'Use 5 to 1,440 minutes.' :
-    invalidDate ? 'Choose a future time.' : '';
+    title.trim() ? eventError(draft,view.now) : '';
   const submit = async () => {
-    if (notify && !review) { setReview(true); return; }
+    if (problem || !draft.title || state.busy || state.offline) return;
+    if ((notify || overlap.length) && !review) { setReview(true); return; }
     const result = await client.change({
       op: 'save-event', id: original?.id, version: original?.version, draft, notifyGuests: notify && review ? true : undefined,
     });
     if (result?.id) {
+      if (saved) return saved(result.id);
       client.meeting(result.id);
       if (!original && !dated) client.push({ page: 'sources', id: result.id });
     }
@@ -69,15 +77,16 @@ function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: Ge
   const action = !original && !dated ? 'Choose sessions' : original?.start || !dated ? 'Save changes' : 'Schedule meeting';
   return (
     <>
-      <Text style={s.h2}>{review ? 'Review invitations' : !dated ? 'Prepare a meeting' : original?.start ? 'Edit meeting' : 'Schedule a meeting'}</Text>
+      <Text style={s.h2}>{review ? notify ? 'Review invitations' : 'Review meeting' : !dated ? 'Prepare a meeting' : original?.start ? 'Edit meeting' : 'Schedule a meeting'}</Text>
       {!original && !review && dated && view.memory?.defaultMeeting && Number(minutes) === view.memory.defaultMeeting.minutes &&
         <Text style={s.meta}>Usual length · {minutes} minutes{external && calendar === view.memory.defaultMeeting.calendar && ' · ' + GENI_CALENDARS[calendar]}</Text>}
       {review ? (
         <Card>
           <Text style={s.title}>{draft.title}</Text>
           <Text style={s.text}>{geniDate(start!, view.zone)} · {view.zone} · {draft.minutes} min</Text>
-          <Text style={s.secondary}>{GENI_CALENDARS[calendar]} will notify affected guests.</Text>
-          {!!draft.guests.length && <Text selectable style={s.text}>Invited · {draft.guests.join(', ')}</Text>}
+          <Text style={s.secondary}>{GENI_CALENDARS[calendar]}{notify?' will notify affected guests.':''}</Text>
+          {!!invite.length && <Text selectable style={s.text}>Invited · {invite.join(', ')}</Text>}
+          {!!update.length && <Text selectable style={s.text}>Updated · {update.join(', ')}</Text>}
           {!!removed.length && <Text selectable style={s.text}>Removed · {removed.join(', ')}</Text>}
           <Button title="Edit details" onPress={() => setReview(false)} />
         </Card>
@@ -86,7 +95,7 @@ function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: Ge
           <Field label="Meeting title" value={title} onChangeText={setTitle} placeholder="What are you discussing?" maxLength={160} />
           {dated ? (
             <>
-              <TimeFields at={start} onChange={setStart} />
+              <TimeFields key={timeKey} at={start} onChange={setStart} />
               <Field label="Duration in minutes" value={minutes} onChangeText={setMinutes} keyboardType="number-pad" maxLength={4} />
               <Card>
                 <Text style={s.section}>Calendar</Text>
@@ -104,10 +113,12 @@ function MeetingEditor({ initial, event }: { initial: GeniEventDraft; event?: Ge
         </>
       )}
       {!!overlap.length && <Tip warn>Overlaps with {overlap.map(row => row.title).join(', ')}.</Tip>}
+      {!!free && !review && <Chip label={'Use '+geniDate(free,view.zone)} onPress={() => {setStart(free);resetTime(k=>k+1);}}/>}
       {!!problem && <Tip warn>{problem}</Tip>}
       <Button primary disabled={!draft.title || !!problem || state.busy}
-        title={state.busy ? 'Saving…' : review ? original?.start ? 'Save & notify guests' : 'Send invitations' :
-          notify ? 'Review invitations' : action} onPress={submit} />
+        title={state.busy ? 'Saving…' : review ? !notify ? 'Confirm meeting' : original?.start ? 'Save & notify guests' : 'Send invitations' :
+          notify ? 'Review invitations' : overlap.length ? 'Review meeting' : action} onPress={submit} />
+      {cancel && !review && <Chip label="Cancel meeting" danger disabled={changed || state.busy || original?.readOnly} onPress={cancel}/>}
     </>
   );
 }

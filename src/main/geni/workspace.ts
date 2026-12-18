@@ -47,7 +47,7 @@ function requestItem(q: RemoteRequest, task: RemoteTask, canAct: boolean, local?
     text: q.kind === 'question' ? q.question || 'Answer this question in the agent’s session.' :
       q.command || q.files?.join('\n') || 'Review the full request in the agent’s session.',
     danger: q.danger, folder: q.folder }
-  if (!canAct) return item
+  if (!canAct || q.appSignIn) return item
   if (q.kind !== 'question') {
     // A review must include the entire command / file list, never the one-line preview.
     item.canDecide = !!q.approval
@@ -145,7 +145,7 @@ export class GeniWorkspace {
     const send = canAct && task.canSend === true
     const stop = canAct && task.canStop !== false && (active.state === 'working' || active.state === 'waiting') && !task.turnOver
     const version = digest(device, task, local?.sessionId, local?.held, local?.pending, host, online, stop, read, send, projectId, work)
-    return { id, key: task.key, host, device, runner, origin: task.origin, accountChanged: task.accountChanged, agent: task.agent, project: task.folder, title: task.title,
+    return { id, key: task.key, host, device, runner, ...(task.background ? {inbox:true as const} : {}), origin: task.origin, accountChanged: task.accountChanged, agent: task.agent, project: task.folder, title: task.title,
       online, line: task.line, state: active.state, status: active.label, at: task.updatedAt, version, requests, read, send, stop, files: send && (!peer || !!peer.attachments),
       ...(task.terminal ? { terminal: true } : {}), yolo: mode, projectId,
       instructionId: work?.instruction, progress: work?.progress, fresh: local?.fresh, queue: local?.held?.length }
@@ -202,6 +202,17 @@ export class GeniWorkspace {
       return (await this.network()?.readSession(session.device, session.key))?.usage.measured
     const task = this.hub.managedView(session.key)
     if (task) return this.hub.usage(task.runner, task.sessionId || task.id, 'chat')
+  }
+
+  /** Correlate a single answer with the exact last typed question. Never
+   * return other messages, even when the source is an Inbox agent. */
+  async meetingReply(session: GeniSession, question: string, assistant?: string) {
+    if (!session.read || !session.online || session.terminal || session.state !== 'idle') return
+    const rows = (await this.rows(session)).filter(r => !r.queued)
+    const i = rows.findLastIndex(r => r.kind === 'you')
+    if (i < 0 || rows[i].text.trim() !== onBehalf(assistant) + '\n' + question.trim()) return
+    const answer = rows.slice(i+1).findLast(r => r.kind === 'agent' && r.text.trim())
+    return answer ? asData(answer.text, 2500) : undefined
   }
 
   async evidence(session: GeniSession, length?: number): Promise<GeniEvidence> {
@@ -354,7 +365,7 @@ export class GeniWorkspace {
   }
 
   async start(worker: GeniWorker, title: string, text: string, id: string, check: Check, assistant?: string,
-    linkTodoAfterStart = false): Promise<string> {
+    linkTodoAfterStart = false, background = false): Promise<string> {
     if (!this.mayUse(worker.id, worker.login?.tag)) return stale()
     if (worker.accountChanged) throw new Error(changedLogin)
     if ((worker.mailbox || worker.auto) && (!worker.login?.tag || !worker.confirmed)) throw new Error(unknownLogin)
@@ -365,7 +376,7 @@ export class GeniWorkspace {
       if (digest(localFolder(folder)) !== worker.root) return stale()
       check()
       const task = await this.hub.start({ runner: worker.runner, folder, title, prompt, asks: true,
-        expectedLogin: worker.login?.tag, linkTodoAfterStart: linkTodoAfterStart || undefined }, check)
+        expectedLogin: worker.login?.tag, linkTodoAfterStart: linkTodoAfterStart || undefined, background:background || undefined }, check)
       return task.key
     }
     const network = this.network()
@@ -374,7 +385,7 @@ export class GeniWorkspace {
         peer.start.workspace !== worker.root || !peer.start.agents.some(a => a.runner === worker.runner && a.login?.tag === worker.login?.tag)) return stale()
     check()
     const key = await network.startRemoteTask(worker.device, { what: 'start-task', id, runner: worker.runner,
-      text: prompt, token: peer.start.token, expectedLogin: worker.login?.tag })
+      text: prompt, token: peer.start.token, expectedLogin: worker.login?.tag, ...(background ? {background:true as const} : {}) })
     return remoteTaskKey(worker.device, key)
   }
 

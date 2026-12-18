@@ -25,6 +25,8 @@ const version = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v)
 const timestamp = (at: number) => version(at) && at <= 8_640_000_000_000_000
 const ids = (v: unknown, max = GENI_SOURCE_LIMIT): v is string[] => Array.isArray(v) && v.length <= max &&
   new Set(v).size === v.length && v.every(id => word(id))
+const reviewedSources = (v: unknown) => Array.isArray(v) && v.length <= 36 &&
+  v.every(item => object(item) && word(item.id) && word(item.version)) && ids(v.map(row => row.id), 36)
 const calendar = (value: unknown) => value === 'google' || value === 'outlook'
 const id = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{24,32}$/.test(value)
 
@@ -56,9 +58,9 @@ function checkTodo(c: GeniTodo): void {
 
 export function checkCall(call: GeniCall): void {
   if (call?.team !== undefined) requireThat(object(call.team) && id(call.team.id) && isTeamRole(call.team.role) &&
-    call.kind === 'inbox' && call.target !== 'auto' && !call.event && !call.instructions && call.timing !== 'once')
+    call.kind === 'inbox' && call.target !== 'auto' && !call.event && !call.instructions && (call.timing === 'now' || call.timing === 'weekdays'))
   requireThat(object(call) && ['release', 'inbox', 'custom'].includes(call.kind) && word(call.target) &&
-    ['now', 'once', 'weekdays'].includes(call.timing) && ids(call.sources) && optional(call.event, id) &&
+    ['now', 'once', 'weekdays', 'daily'].includes(call.timing) && ids(call.sources) && optional(call.event, id) &&
     optional(call.folder, value => word(value, 4096)), 'Choose a task and an agent.')
   if (call.timing !== 'now') requireThat(call.when && timestamp(call.when) && call.when < Date.UTC(2200, 0, 1),
     'Choose a date and time.')
@@ -94,6 +96,20 @@ export function checkEvent(d: GeniEventDraft): void {
 function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
   requireThat(object(c))
   switch (c.op) {
+    case 'inbox-handle': return requireThat(id(c.id) && version(c.version) && bool(c.handled))
+    case 'inbox-ask':
+      return requireThat(id(c.member) && (c.thread === undefined ? c.version === undefined : id(c.thread) && version(c.version)) &&
+        prose(c.text, 2000) && hideSecrets(c.text) === c.text && (c.draft === true || c.draft === undefined),
+        'Choose the conversation again and leave out passwords, keys and private codes.')
+    case 'link-work':
+    case 'unlink-work':
+      requireThat(object(c.source) && ['session','meeting','inbox','run','followup'].includes(c.source.kind) &&
+        (c.source.kind === 'session' ? word(c.source.id) : id(c.source.id)))
+      if (c.op === 'unlink-work') return requireThat(id(c.workId))
+      return requireThat(word(c.version, 80) && (c.todo === undefined || object(c.todo) &&
+        Number.isSafeInteger(c.todo.line) && c.todo.line >= 0 && word(c.todo.text, 500)))
+    case 'run-job': return requireThat(id(c.id) && version(c.version))
+    case 'dismiss-followup':
     case 'team-run': return requireThat(id(c.id))
     case 'todo-checks': {
       requireThat(Number.isSafeInteger(c.version) && c.version >= 0 && ['hourly', 'daily', 'off'].includes(c.frequency))
@@ -161,7 +177,10 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
     case 'save-event':
       requireThat(c.id === undefined || id(c.id) && version(c.version))
       return checkEvent(c.draft)
-    case 'sources': return requireThat(id(c.id) && version(c.version) && ids(c.ids))
+    case 'calendar-visibility': return requireThat((calendar(c.calendar) || c.calendar === 'local') && bool(c.hidden))
+    case 'sources': return requireThat(id(c.id) && version(c.version) && ids(c.ids) &&
+      (c.reports === undefined || ids(c.reports, 24) && c.reports.every(r => /^report\/[a-f0-9]{24,32}$/.test(r))) &&
+      optional(c.reviewed, reviewedSources))
     case 'clear': return requireThat(optional(c.event, id))
     case 'sync': return requireThat(calendar(c.calendar))
   }
@@ -183,6 +202,7 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
       return
     }
     case 'space-archive': case 'space-restore': return requireThat(id(c.id) && id(c.revision))
+    case 'enable-live': return requireThat(word(c.call))
     case 'meeting-setup': return requireThat(word(c.call) && bool(c.replies) && optional(c.screen, v => word(v, 100)))
     case 'profile-add':
       return requireThat((c.agent === 'claude' || c.agent === 'codex') && word(c.name, 50) &&
@@ -202,6 +222,12 @@ function checkChange(c: GeniCommand | GeniOwnerCommand, owner: boolean): void {
         optional(w.account, value => word(value, 60)) && optional(w.project, value => word(value, 80)),
       'Check the folder, project, and account label.')
     }
+    case 'meeting-recap': return requireThat(id(c.id) && version(c.version) && word(c.call) &&
+      prose(c.text, 6000) && hideSecrets(c.text) === c.text && Array.isArray(c.followUps) && c.followUps.length <= 20 &&
+      c.followUps.every(text => word(text,300) && !/[\r\n]/.test(text) && hideSecrets(text) === text),
+      'Review the recap and follow-ups. Leave out passwords and private codes.')
+    case 'calendar-access': return requireThat(calendar(c.calendar) && id(c.revision) &&
+      ids(c.profiles, 64) && c.profiles.every(id))
     case 'calendar':
       return requireThat(calendar(c.calendar) && ['connect', 'disconnect', 'cancel'].includes(c.action) &&
         optional(c.clientId, item => word(item, 500)) && optional(c.clientSecret, item => word(item, 500)))
@@ -216,17 +242,28 @@ export function checkQuery(value: unknown, owner: boolean): asserts value is Gen
   switch (query.op) {
     case 'models': return requireThat(id(query.epoch))
     case 'snapshot': return requireThat(optional(query.refresh, bool))
-    case 'history': return requireThat(optional(query.event, id) && optional(query.context, id))
+    case 'discussion': return requireThat(id(query.context) && id(query.member) && optional(query.thread,id))
+    case 'history': return requireThat(optional(query.event, id) && optional(query.context, id) &&
+      (query.call === undefined || owner && word(query.call) && id(query.context) && query.mode === 'meeting'))
     case 'updates': return requireThat(optional(query.context, id) && (query.ids === undefined || ids(query.ids, 40)))
     case 'ask': {
       const p = query.prompt
       requireThat(id(query.epoch) && object(p) && id(p.id) && (p.mode === 'agents' || p.mode === 'meeting') && prose(p.text) &&
         (p.screen === undefined || p.screen === 'chat' || isPlace(p.screen)) && optional(p.skill, id) && optional(p.event, id) && optional(p.session, word) &&
         (p.intent === undefined || ['reply', 'recap', 'impact', 'draft', 'updates', 'goal'].includes(p.intent)))
+      if (p.answerTo !== undefined) requireThat(id(p.answerTo) && p.mode === 'agents' && !p.skill && !p.session &&
+        !p.intent && /^(Confirm|Cancel)$/.test(p.text))
       if (p.intent === 'goal') requireThat(p.mode === 'agents' && id(p.goalId) && !p.skill && !p.session)
       else requireThat(p.goalId === undefined)
       if (p.intent === 'updates') requireThat(!p.image && !p.turn && !p.skill)
       if (p.mode === 'agents') requireThat(!p.event && !p.live && !p.after && !p.turn && !p.image)
+      if (p.checkAgent !== undefined) requireThat(owner && p.live && !p.after && !p.turn && !p.image &&
+        !p.intent && !p.session && !p.skill && !p.acceptedChecks && !p.selected && !p.additional && !p.context &&
+        object(p.checkAgent) && word(p.checkAgent.id) && word(p.checkAgent.version) &&
+        prose(p.text, 2000) && hideSecrets(p.text) === p.text && !/^\s*\//.test(p.text), 'Choose a live agent and type only your question.')
+      if (p.acceptedChecks !== undefined) requireThat(owner && (p.live || p.after) && p.selected && ids(p.acceptedChecks, 36) && p.acceptedChecks.every(id))
+      if (p.selected !== undefined) requireThat(owner && (p.live || p.after) && !p.additional && reviewedSources(p.selected))
+      if (p.brief !== undefined) requireThat(p.brief === true && p.event && !p.live && !p.after && !p.skill)
       if (p.additional !== undefined) requireThat(owner && (p.live || p.after) && ids(p.additional, GENI_SOURCE_LIMIT))
       if (p.context !== undefined) requireThat(owner && (p.live || p.after) && !p.turn && Array.isArray(p.context) &&
         p.context.length <= 8 && p.context.every(row => object(row) && ['user', 'assistant'].includes(row.role) && prose(row.text, 800)))

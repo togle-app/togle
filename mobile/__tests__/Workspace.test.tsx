@@ -103,19 +103,19 @@ test('opens a To-do reply in Agents and keeps the list filter and usage fold', a
   expect(button('Agent usage')?.props.accessibilityState.expanded).toBe(false);
   await press('Agent usage');
   await press('Waiting 1');
-  await press('To-do');
+  await press('Tasks');
   await press('Reply to Review a release');
   expect(button('Agents')?.props.accessibilityState.selected).toBe(true);
   expect(button('Back to Agents')).toBeDefined();
 
-  await press('To-do');
+  await press('Tasks');
   await press('Agents');
   await press('Stable');
   expect(answer).toHaveBeenCalledWith('host', 'session', 'question', 1);
   await press('Back to Agents');
   expect(button('Agent usage')?.props.accessibilityState.expanded).toBe(true);
   expect(button('Waiting 1')?.props.accessibilityState.selected).toBe(true);
-  await press('To-do');
+  await press('Tasks');
   expect(button('Reply to Review a release')).toBeUndefined();
   await Renderer.act(() => tree.unmount());
 });
@@ -218,7 +218,7 @@ test('refreshes an open usage group every three minutes and hides it when report
     expect(usageReads()).toBe(1);
     await Renderer.act(async () => jest.advanceTimersByTime(120_000));
     expect(usageReads()).toBe(2);
-    await Renderer.act(async () => button('To-do').props.onPress());
+    await Renderer.act(async () => button('Tasks').props.onPress());
     await Renderer.act(async () => jest.advanceTimersByTime(180_000));
     expect(usageReads()).toBe(2);
     await Renderer.act(async () =>
@@ -307,7 +307,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     await Renderer.act(async () =>
       draft().props.onChangeText('Check both routes'),
     );
-    await press('To-do');
+    await press('Tasks');
     await press('Agents');
     expect(draft().props.value).toBe('Check both routes');
 
@@ -328,7 +328,7 @@ test('shows a sent message at once, keeps it across tabs, and sends the same mes
     expect(said('Check both routes')).toBe(1);
 
     // It is still there after a look at another tab, and Try again sends the very same message.
-    await press('To-do');
+    await press('Tasks');
     await press('Agents');
     expect(shows('Delivery unconfirmed')).toBe(true);
     conversation.activity = [];
@@ -491,7 +491,7 @@ test('a To-do reply reads only its conversation and keeps it ready for the next 
       tree.root
         .findAllByType(Text)
         .some(node => [node.props.children].flat().join('') === words);
-    await press('To-do');
+    await press('Tasks');
     await press('Reply to Review a release');
     expect(readReport).toHaveBeenCalledTimes(1);
     expect(readReport).toHaveBeenLastCalledWith('host', {
@@ -872,21 +872,29 @@ test('pairs with a scanned or pasted invitation and waits for computer approval'
   }
 });
 
-test('a session whose screen this phone may see has a Terminal button, which shows it over the app', async () => {
+test('the session switches between Chat and a single same-folder pane, with explicit YOLO confirmation', async () => {
   const stop = jest.fn();
   const watchTerminal = jest.fn(() => stop);
+  const chat = jest.fn().mockResolvedValue({});
+  const pane = 'pane/' + 'd'.repeat(22);
   let update!: (next: PhoneState) => void;
   jest.mocked(createPhoneClient).mockImplementation(({ onChange }) => {
     update = onChange;
     onChange(withScreen(true));
     return {
       ready: Promise.resolve(), watchTerminal, close: jest.fn(),
-      joinInvitation: jest.fn(), cancelPair: jest.fn(), answer: jest.fn(), chat: jest.fn(), readReport: jest.fn(),
+      joinInvitation: jest.fn(), cancelPair: jest.fn(), answer: jest.fn(), chat, readReport: jest.fn(),
     };
   });
-  const withScreen = (remoteTerminal: boolean): PhoneState => ({
+  const withScreen = (remoteTerminal: boolean, keys: string[] = [], enabled = false): PhoneState => ({
     ...state,
-    devices: [{ ...state.devices[0], tasks: [{ ...state.devices[0].tasks[0], remoteTerminal }] }],
+    devices: [{ ...state.devices[0], tasks: [
+      { ...state.devices[0].tasks[0], remoteTerminal, ...(remoteTerminal && {
+        panes: {token: 'panes-' + keys.length, keys}, yolo: {enabled,token:'yolo-' + enabled},
+      }) },
+      { ...state.devices[0].tasks[0], key: 'api', title: 'Review API', folder: 'api', pending: [], state: 'working', remoteTerminal },
+      { ...state.devices[0].tasks[0], key: 'hidden', title: 'Closed', folder: 'hidden', pending: [], state: 'idle' },
+    ] }],
   });
   let tree!: Renderer.ReactTestRenderer;
   const named = (label: string) => tree.root.findAll(node => typeof node.props.onPress === 'function' &&
@@ -906,7 +914,7 @@ test('a session whose screen this phone may see has a Terminal button, which sho
     await Renderer.act(async () => {
       tree = Renderer.create(<Workspace userId="account" email="test@example.test" plan="pro" />);
     });
-    await press('To-do');
+    await press('Tasks');
     await press('Reply to Review a release');
     expect(named('Close the terminal')).toHaveLength(0);
     await openTerminal();
@@ -918,17 +926,52 @@ test('a session whose screen this phone may see has a Terminal button, which sho
     expect(named('Back to Agents').length).toBeGreaterThan(0);
 
     await openTerminal();
-    await press('Back to Agents');
-    await press('To-do');
-    await press('Reply to Review a release');
-    expect(named('Close the terminal')).toHaveLength(0);
-
-    // Taking control away takes the button. A terminal that shows says itself why it stopped.
+    const layoutTab = async () => {
+      await layOut();
+      expect(terminals()).toHaveLength(1);
+      await Renderer.act(async () => terminals()[0].props.onGrid({ nativeEvent: { cols: terminals()[0].props.cols, rows: 40 } }));
+    };
+    expect(named('Terminal options')).toHaveLength(0);
+    expect(named('Close pane')).toHaveLength(0);
+    expect(terminals()).toHaveLength(1);
+    await press('YOLO mode');
+    expect(chat).not.toHaveBeenCalled();
+    await press('Enable YOLO');
+    expect(chat).toHaveBeenLastCalledWith('host', 'session', { what: 'set-yolo', enabled: true, token: 'yolo-false' });
+    await Renderer.act(async () => update(withScreen(true, [], true)));
+    expect(named('YOLO mode')[0].props.accessibilityState.checked).toBe(true);
+    await press('YOLO mode');
+    expect(chat).toHaveBeenLastCalledWith('host', 'session', { what: 'set-yolo', enabled: false, token: 'yolo-true' });
+    await press('Add terminal');
+    expect(chat).toHaveBeenLastCalledWith('host', 'session', { what: 'change-pane', token: 'panes-0' });
+    await Renderer.act(async () => update(withScreen(true, [pane])));
+    await layoutTab();
+    expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything(), pane);
+    expect(named('Codex · Review API · api')).toHaveLength(0);
+    await Renderer.act(async () => named('Codex · website').find(node => node.props.accessibilityRole === 'tab')!.props.onPress());
+    await layoutTab();
+    expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything());
+    expect(named('Close pane')).toHaveLength(0);
+    await press('Terminal 2');
+    await layoutTab();
+    await press('Chat');
+    await openTerminal();
+    expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything(), pane);
+    await press('Close pane');
+    expect(chat).toHaveBeenLastCalledWith('host', 'session', { what: 'change-pane', token: 'panes-1', close: pane });
+    await Renderer.act(async () => update(withScreen(true)));
+    await layoutTab();
+    expect(watchTerminal).toHaveBeenLastCalledWith('host', 'session', expect.anything(), expect.anything());
     await Renderer.act(async () => update(withScreen(false)));
-    expect(named('Terminal')).toHaveLength(0);
+    expect(terminals()).toHaveLength(0);
+    await press('Terminal');
+    expect(tree.root.findAllByType(Text).some(node => String(node.props.children).includes('Settings → Devices'))).toBe(true);
+    await press('Done');
     mockShowsTerminals = false;
     await Renderer.act(async () => update(withScreen(true)));
-    expect(named('Terminal')).toHaveLength(0);
+    await press('Terminal');
+    expect(terminals()).toHaveLength(0);
+    expect(tree.root.findAllByType(Text).some(node => String(node.props.children).includes('Update Togle'))).toBe(true);
   } finally {
     mockShowsTerminals = true;
     await Renderer.act(() => tree.unmount());

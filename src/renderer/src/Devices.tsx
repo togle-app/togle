@@ -156,6 +156,8 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
   const hosts = reach.canManageDevices ? reach.devices.filter(peer => !peer.me && peer.role !== 'phone' &&
     peer.phoneAccess?.some(entry => entry.device === device.device)) : []
   const host = selected && hosts.find(peer => peer.device === selected.device)
+  const targetHost = selected ? host : reach.devices.find(item => item.me)
+  const terminal = targetHost?.phoneAccess?.find(entry => entry.device === device.device)?.terminal
   const access = host?.phoneAccess?.find(entry => entry.device === device.device)?.access
   const unavailable = !!selected && (!host?.online || !access || reach.link !== 'member' || reach.connection !== 'on')
   const allowed = selected ? unavailable ? selected.lastAllowed : access === 'chat' || access === 'control' : device.remoteControl
@@ -181,7 +183,7 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
   const hostName = targets.find(target => target.value === selected?.device)?.label
   const status = unavailable ? 'Host unavailable' : confirming ? 'Confirming access…'
     : awaiting ? 'Access unconfirmed. Check the host.'
-    : !allowed ? 'View only' : chat === false ? 'Task controls only' : 'Chat and task controls'
+    : !allowed ? 'View only' : chat === false ? 'Task controls only' : terminal ? 'Chat, Terminal and YOLO' : 'Chat and task controls'
   const note = device.updateRequired || (!selected && allowed === undefined) ? deviceNote(device) : `Phone${device.online ? '' : ' · offline'} · ${status}${encryptionNote(device)}`
   const control = (selected || allowed !== undefined) &&
     <ControlSwitch name={selected ? `${device.name} on ${hostName}` : device.name}
@@ -191,8 +193,14 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
         await api.reachHostPhoneAccess(selected.device, device.device, on)
         setRequested({ level: on ? 'chat' : 'view' })
       })} />
+  const terminalAction = targetHost && terminal !== undefined && (terminal || (chat && allowed)) &&
+    <button type="button" className="link reach-phone-terminal" disabled={!!busy || unavailable || confirming}
+      onClick={() => void run('phone-terminal-' + device.device,
+        () => api.reachPhoneTerminal(targetHost.device, device.device, !terminal))}>
+      {terminal ? 'Revoke Terminal and YOLO' : 'Allow Terminal and YOLO'}
+    </button>
   if (targets.length === 1) return (
-    <Row label={false} name={<DeviceName device={device} />} note={note}>{control}{remove}</Row>
+    <Row label={false} name={<DeviceName device={device} />} note={note}>{terminalAction}{control}{remove}</Row>
   )
   return (
     <div className="setting noted" role="group" aria-label={`Access for ${device.name}`}>
@@ -210,6 +218,7 @@ function PhoneAccess({ device, reach, busy, run, remove }: PartProps & { device:
               if (target) setSelected({ device: target.value, name: target.label })
             }} />
         </div>
+        {terminalAction}
         {control}
       </div>
     </div>

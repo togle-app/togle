@@ -636,6 +636,8 @@ const SESSION_WORD = /^[\w][\w.:-]{0,200}$/
 const MODEL_KEPT_MS = 60_000
 
 export class HermesBackend implements Backend {
+  get shellContext() { return { env: this.options.env, wrapCommand: this.options.wrapCommand } }
+
   readonly runner = 'hermes' as const
   readonly screens = true
   private readonly tasks = new Set<HermesTask>()

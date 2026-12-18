@@ -1,9 +1,11 @@
+import { LinkTask, useWork } from '../Work';
+import { threadForReport } from '../../../src/shared/work';
 import { assistantName } from '../../../src/shared/geni-presence';
 import { accountGroups } from '../../../src/shared/geni-accounts';
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
-  GENI_RESERVES, geniDate, geniJobTitle, geniWorkerName, type GeniCall, type GeniFinding,
+  GENI_RESERVES, geniDate, geniWorkerName, type GeniCall, type GeniFinding,
   type GeniJobKind, type GeniRun, type GeniWorker,
 } from '../../../src/shared/geni';
 import { type GeniPage } from '../../../src/shared/geni-client';
@@ -180,7 +182,7 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
         </Card>
       )}
       <Text style={s.title}>When</Text>
-      <SwitchBar value={draft.timing} options={edit ? [['once', 'Once'], ['weekdays', 'Weekdays']] : [['now', 'Now'], ['once', 'Once'], ['weekdays', 'Weekdays']]}
+      <SwitchBar value={draft.timing} options={edit ? [['once', 'Once'], ['weekdays', 'Weekdays'], ['daily', 'Daily']] : [['now', 'Now'], ['once', 'Once'], ['weekdays', 'Weekdays'], ['daily', 'Daily']]}
         onSelect={timing => set({...draft, timing})} />
       {scheduled && (
         <>
@@ -196,52 +198,6 @@ function Delegate({ initial, edit }: { initial: GeniCall; edit?: {id: string; ve
         disabled={!!problem || state.busy} onPress={submit} /> :
         <Button title="Worker settings" onPress={() => client.push({page: 'workers'})} />}
     </>
-  );
-}
-
-export function ScheduledJobs() {
-  const { s } = useTheme();
-  const { view, client, state } = useGeni();
-  const [remove, askRemove] = useState<string>();
-  const [history, showHistory] = useState(false);
-  const jobs = view.schedules.filter(j => !j.finished).sort((a,b) => a.due - b.due);
-  return (
-    <View style={g.stack}>
-      <Text style={s.section} accessibilityRole="header">Scheduled jobs</Text>
-      <Text style={s.meta}>{view.host} · {view.zone}{view.paused ? ' · Paused' : ''}</Text>
-      <View style={g.wrap}>
-        <Chip label="Schedule job" icon="plus" disabled={view.paused || state.busy} onPress={() => { client.run('/schedule-agent'); }} />
-        {!!view.checks && <Chip label="To-do checks" disabled={view.paused} onPress={() => client.push({page:'checks'})} />}
-      </View>
-      {jobs.map(job => {
-        const worker = view.workers.find(row => row.id === job.call.target);
-        const key = job.id + '/' + job.version;
-        const change = async (action: 'pause' | 'resume' | 'remove') => {
-          if (await client.change({op: 'schedule', id: job.id, version: job.version, action})) askRemove(undefined);
-        };
-        return <Card key={job.id}>
-          <Text style={s.title}>{geniJobTitle(job.call)}</Text>
-          <Text style={s.secondary}>{worker ? geniWorkerName(worker) : job.call.target === 'auto' ? 'Automatic' : 'Worker unavailable'}</Text>
-          <Text style={s.text}>{job.paused ? 'Paused' : job.finished ? 'Finished' : job.call.timing === 'once' ? 'Once' : 'Weekdays'} · {geniDate(job.due, view.zone)}</Text>
-          {job.last && <Text style={s.meta}>{job.last.status} · {geniDate(job.last.at, view.zone)} · {job.last.detail}</Text>}
-          {job.last?.run && <Item title="View report" onPress={() => client.push({page: 'report', id: job.last!.run!})} />}
-          {job.call.team ? <Tip>Manage this team review on {view.host}.</Tip> : <View style={g.wrap}>
-            {!job.finished && job.editable !== false && <Chip label="Edit schedule" onPress={() => client.reschedule(job)} disabled={state.busy} />}
-            {!job.finished && <Chip label={job.paused ? 'Resume schedule' : 'Pause schedule'} disabled={state.busy}
-              onPress={() => { change(job.paused ? 'resume' : 'pause'); }} />}
-            <Chip label={remove === key ? 'Confirm removal' : 'Remove'} danger disabled={state.busy}
-              onPress={() => { if (remove === key) change('remove'); else askRemove(key); }} />
-            {remove === key && <Chip label="Cancel" onPress={() => askRemove(undefined)} />}
-          </View>}
-        </Card>;
-      })}
-      {!!view.runs.length && <Chip label={history ? 'Hide recent runs' : 'Recent runs'} onPress={() => showHistory(!history)} />}
-      {history && <Card>
-        {view.runs.map((run, i) => <Item key={run.id} divider={i > 0} title={run.title} agent={run.agent}
-          detail={[run.agent, run.host, run.status, geniDate(run.at)].join(' · ')}
-          onPress={() => client.push({page: 'report', id: run.id})} />)}
-      </Card>}
-    </View>
   );
 }
 
@@ -264,7 +220,7 @@ function Finding({ item }: {item: GeniFinding}) {
       {show && <Field label="Private draft" multiline value={draft} onChangeText={edit} />}
       <View style={g.wrap}>
         {!!item.draft && (show ? <Copy text={draft} /> : <Chip label="Edit draft" onPress={() => reveal(true)} />)}
-        <Chip icon="todo" label="Add to-do" onPress={() => client.review({ kind: 'todo', change: {
+        <Chip icon="todo" label="Add task" onPress={() => client.review({ kind: 'todo', change: {
           action: 'add', text: [item.title, item.next, item.due].filter(Boolean).join(' · '),
         }})} />
       </View>
@@ -275,12 +231,18 @@ function Finding({ item }: {item: GeniFinding}) {
 function Report({ run }: {run: GeniRun}) {
   const { s } = useTheme();
   const { view, client, state, open } = useGeni();
-  const session = view.sessions.find(row => row.id === run.session);
+  const work = useWork();
+  const thread = threadForReport(view,run);
+  const member = view.team?.find(m => m.id === thread?.member);
+  const session = view.sessions.find(row => row.id === run.session && (!row.inbox || run.status === 'waiting'));
   return (
     <>
       <Text style={s.h2}>{run.title}</Text>
       <Text style={s.meta}>{[run.agent, run.host, geniDate(run.at), run.status].join(' · ')}</Text>
       {run.stale && <Tip warn>Sources have changed. Review the latest sessions before acting.</Tip>}
+      {!!work && !!thread && !!member && !run.stale &&
+        <Chip label={'Chat with '+member.role+' agent'} onPress={() => work.follow({page:'inbox',...thread})}/>}
+      {!run.teamId && <View style={g.wrap}><LinkTask source={{kind:'run',id:run.id}}/></View>}
       {session && <Button title="Open session" onPress={() => open(session)} />}
       {!!run.sources.length && <Card><Text style={s.section}>Sources</Text><Links ids={run.sources} /></Card>}
       {run.findings?.length ? run.findings.map((item, i) => <Finding key={i} item={item} />) :
@@ -299,7 +261,6 @@ export function CallPage({page}: {page: GeniPage}) {
   switch (page.page) {
     case 'delegate': return <Delegate initial={page.call} edit={page.edit} />;
     case 'usage': return <Usage />;
-    case 'calls': return <ScheduledJobs />;
     case 'workers': return <Workers />;
     case 'worker': return <Workers id={page.id} />;
     case 'report': {
