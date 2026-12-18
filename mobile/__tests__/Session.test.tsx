@@ -1261,6 +1261,12 @@ describe('reading a conversation', () => {
           .findAllByType(Text)
           .some(node => node.props.children === task.title);
       expect(headingScrolls()).toBe(false);
+      // Changing the stacking order can detach a focused native text view even if React keeps its instance.
+      const navigationLayer = () =>
+        StyleSheet.flatten(tree!.root.findByProps({ testID: 'session-navigation-band' }).props.style)?.zIndex ?? 0;
+      const beforeKeyboard = navigationLayer();
+      const composer = () => tree!.root.findByProps({ testID: 'chat-message' });
+      const originalComposer = composer();
       const shown =
         listeners.keyboardWillChangeFrame ?? listeners.keyboardDidShow;
       const hidden = listeners.keyboardWillHide ?? listeners.keyboardDidHide;
@@ -1269,6 +1275,8 @@ describe('reading a conversation', () => {
         shown({ endCoordinates: { screenY: 500 } }),
       );
       expect(root().paddingBottom).toBe(284);
+      expect(composer()).toBe(originalComposer);
+      expect(navigationLayer()).toBe(beforeKeyboard);
       // While the keys are up the heading scrolls with the conversation, and it is back in its place after.
       expect(headingScrolls()).toBe(true);
       expect(
@@ -1277,6 +1285,8 @@ describe('reading a conversation', () => {
       expect(labelled(tree!, 'Back to Agents').length).toBeGreaterThan(0);
       await Renderer.act(async () => hidden());
       expect(root().paddingBottom).toBe(0);
+      expect(composer()).toBe(originalComposer);
+      expect(navigationLayer()).toBe(beforeKeyboard);
       expect(headingScrolls()).toBe(false);
       // Several reported providers can make the summary taller than the available chat space.
       const header = tree!.root

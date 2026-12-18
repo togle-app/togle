@@ -815,7 +815,7 @@ export function Session({
       >
         <View
           testID="session-navigation-band"
-          style={!fixedHeader ? [styles.headerBand, { backgroundColor: colors.surface }] : undefined}
+          style={fixedHeader ? headerLayer : [styles.headerBand, { backgroundColor: colors.surface }]}
         >
           <SessionNavigation
             host={host.name}
@@ -1168,12 +1168,16 @@ export function Session({
   );
 }
 
+// Keep navigation above the conversation even before the keyboard opens. Changing its stacking
+// order can make Fabric detach the focused iOS text view while moving the heading into the thread.
+const headerLayer = { zIndex: 1 };
+
 const styles = StyleSheet.create({
   continueButton: { alignSelf: 'flex-start', marginTop: 8 },
   screen: { flex: 1, width: '100%', maxWidth: 820, alignSelf: 'center' },
   column: { borderLeftWidth: 1, borderRightWidth: 1 },
   headerBand: {
-    zIndex: 1,
+    ...headerLayer,
     elevation: 4,
     shadowColor: '#000',
     shadowOpacity: 0.14,
