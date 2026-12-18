@@ -5,6 +5,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const rendererProduct = require('./ui-product.cjs')
 app.disableHardwareAcceleration()
 
 const project = path.resolve(__dirname, '..')
@@ -1718,7 +1719,7 @@ async function checkReach(T, agent) {
     'Togle Beta': 'Update Togle Beta on this device to reconnect.',
     Togle: 'Update Togle on this device to reconnect.'
   }
-  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), [upgradeHelp[await ui.evaluate('document.title')]])
+  assert.deepEqual(await texts(ui, '.task-device[aria-label="Agent tasks on Travel laptop"] .empty'), [upgradeHelp[rendererProduct.name]])
   await ui.click('.device-fold', 'MacBookOnline')
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-mac').hidden"), true)
   assert.equal(await ui.evaluate("document.querySelector('#device-tasks-srv').hidden"), false)
@@ -4090,13 +4091,7 @@ async function checkWindowBar(T, agent) {
   const ui = await open(T, agent, 1024)
   await ui.wait("!!document.querySelector('.titlebar .window-buttons')")
   assert.ok(await ui.evaluate("!!document.querySelector('.titlebar .brand .brand-mark')"), 'its mark in the bar')
-  let expected = 'Togle'
-  if (process.env.TOGLE_UI_RENDERER) {
-    const manifest = path.resolve(path.dirname(process.env.TOGLE_UI_RENDERER), '../build-info.json')
-    const { appId } = JSON.parse(fs.readFileSync(manifest, 'utf8'))
-    expected = Object.values(require('../scripts/channels.cjs').channels).find(c => c.id === appId)?.name
-    assert.ok(expected, 'the packaged renderer identifies a known Togle app')
-  }
+  const expected = rendererProduct.name
   assert.equal(await ui.evaluate("document.querySelector('.titlebar .brand').textContent"), expected)
   assert.equal(await ui.evaluate('document.title'), expected)
   const buttons = () => ui.evaluate("[...document.querySelectorAll('.titlebar .window-buttons button')].map(b=>b.getAttribute('aria-label'))")

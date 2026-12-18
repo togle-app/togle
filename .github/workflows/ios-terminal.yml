@@ -5,6 +5,7 @@ on:
     branches: [build]
     paths:
       - .github/workflows/ios-terminal.yml
+      - mobile/scripts/check-dev-ios.sh
       - mobile/modules/terminal/*
       - mobile/modules/terminal/core/**
       - mobile/modules/terminal/ios/**
@@ -38,6 +39,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     env:
+      TOGLE_RELEASE_CHANNEL: dev
       TOGLE_TERMINAL_TRIAL: '1'
     defaults:
       run:
@@ -59,7 +61,7 @@ jobs:
           bundle config set --local path vendor/bundle
           bundle install --jobs 4 --retry 2
           bundle exec pod install
-      - name: Build the app with recorded terminals
+      - name: Build Togle Dev with recorded terminals
         working-directory: mobile/ios
         run: |
           set -o pipefail
@@ -79,7 +81,9 @@ jobs:
           ')
           brew install --quiet xcodegen
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$RUNNER_TEMP/togle-ios/Build/Products/Release-iphonesimulator/Togle.app"
+          app="$RUNNER_TEMP/togle-ios/Build/Products/Release-iphonesimulator/Togle.app"
+          bash scripts/check-dev-ios.sh "$app"
+          xcrun simctl install "$device" "$app"
           bash modules/terminal/ios/check/phone.sh "$device" "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@v7.0.2
         if: always()

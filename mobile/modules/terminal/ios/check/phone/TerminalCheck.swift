@@ -4,7 +4,7 @@ import XCTest
 /// checks what the terminal says and keeps a picture of each step.
 @MainActor
 final class TerminalCheck: XCTestCase {
-  private lazy var app = XCUIApplication(bundleIdentifier: "app.togle.mobile")
+  private lazy var app = XCUIApplication(bundleIdentifier: "app.togle.mobile.dev")
   private var pictures = 0
 
   func testRecordedTerminals() {

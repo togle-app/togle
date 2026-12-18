@@ -6,6 +6,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const rendererProduct = require('./ui-product.cjs')
 // Hosted Intel Macs have no usable EGL display; these fixtures render in software, as the other window tests do.
 app.disableHardwareAcceleration()
 
@@ -153,7 +154,7 @@ async function checkCall(T, agent) {
   const order = await ui.evaluate("window.togleUITest.calls().map(call=>call.name).filter(name=>['clearTranscript','prepareCallMicrophone','setListening'].includes(name))")
   assert.deepEqual(order, ['clearTranscript', 'prepareCallMicrophone', 'setListening'], 'a new call each time; Togle Studio is asked before the audio opens')
   assert.equal(await ui.evaluate('window.togleUITest.settings().assist.auto'), false, 'nothing is suggested during a call unasked')
-  assert.equal(await ui.evaluate("document.querySelector('.titlebar .brand').textContent.trim()"), 'Togle', "the title bar keeps the window's name")
+  assert.equal(await ui.evaluate("document.querySelector('.titlebar .brand').textContent.trim()"), rendererProduct.name, "the title bar keeps the window's name")
   assert.deepEqual(await texts(ui, '.titlebar .g-trigger'), ['Ask Geni'], 'one manager entry in the title bar')
   assert.ok(await ui.evaluate("!!document.querySelector('.workspace-nav button[aria-label=\"Meetings\"] .dot.live')"))
   assert.deepEqual(await texts(ui, '.live-sources > span'), ['You', 'Call'])

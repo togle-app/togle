@@ -17,6 +17,7 @@ on:
       - mobile/package.json
       - mobile/package-lock.json
       - mobile/scripts/bundle-ios.sh
+      - mobile/scripts/check-dev-ios.sh
       - mobile/scripts/configure.mjs
       - mobile/scripts/ios-update-plist.mjs
       - mobile/src/**
@@ -74,13 +75,8 @@ jobs:
           ')
           app="$RUNNER_TEMP/togle-ios/Build/Products/Release-iphonesimulator/Togle.app"
           xcrun simctl bootstatus "$device" -b
+          bash scripts/check-dev-ios.sh "$app"
           xcrun simctl install "$device" "$app"
-          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = app.togle.mobile.dev
-          test "$(plutil -extract EXUpdatesEnabled raw -o - "$app/Expo.plist")" = false
-          if plutil -extract EXUpdatesURL raw -o - "$app/Expo.plist" >/dev/null 2>&1; then
-            echo "Unexpected release update URL in the Dev app"
-            exit 1
-          fi
           launch=$(xcrun simctl launch "$device" app.togle.mobile.dev)
           printf '%s\n' "$launch"
           sleep 5

@@ -31,10 +31,10 @@ Both phones have the same functions under the name `TogleTerminal`. The app asks
 Two checks need a Mac. `.github/workflows/ios-terminal.yml` runs both and keeps the pictures:
 
 - `ios/check/draw.sh <folder>` compiles the view, draws the recorded terminals into pictures and compares where letters stand. It needs neither the app nor a phone.
-- `ios/check/phone.sh <simulator> <folder>` uses the terminal in the installed app: it answers a question, scrolls, pinches, types, copies and pastes, and compares what the terminal says.
+- `ios/check/phone.sh <simulator> <folder>` opens the installed Togle Dev app (`app.togle.mobile.dev`). It answers a question, scrolls, pinches, types, copies and pastes, and compares what the terminal says.
 
 ## Recorded terminals
 
 `recordings/terminal` lets you try the view without a computer. Each one is what a real program printed in a Windows terminal, at three widths: Claude Code in a scripted conversation, `npm test` and a Vite server. The project in them is a sample.
 
-Android's development builds carry them. An iPhone build carries them when `TOGLE_TERMINAL_TRIAL=1` is set at `pod install`. Other builds have none, so they show no way into the trial.
+Android's development builds carry them. For the iPhone simulator, export `TOGLE_RELEASE_CHANNEL=dev` before running `npm ci` in `mobile/`, and set `TOGLE_TERMINAL_TRIAL=1` at `pod install` to include the recordings. Other builds have none, so they show no way into the trial.
