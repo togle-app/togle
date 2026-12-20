@@ -245,6 +245,34 @@ async function verifyCopiedRollout(id, profile, config) {
   }
 }
 
+async function checkServiceProfiles(client, profileId) {
+  const findJob = async id => (await client.request('scheduled_jobs')).data.jobs.find(job => job.id === id)
+  const connect = (profile, recurring) => client.request('connect_service', {service: 'calendar', profile, folder: project, recurring})
+  const jobs = {}
+  for (const provider of ['hermes', 'claude']) {
+    const key = `${provider}:${profileId}`
+    const recurring = provider === 'hermes'
+    const started = await connect(key, recurring)
+    assert.equal(started.result, 'service_connected', JSON.stringify(started))
+    const job = await until(`${provider} checks the calendar`, async () => {
+      const row = await findJob(started.data.job)
+      return row?.latest && !['starting', 'working'].includes(row.latest.state) && row
+    })
+    assert.equal(job.latest.state, 'finished', JSON.stringify(job.latest))
+    assert.equal(job.enabled, recurring)
+    assert.equal(job.schedule.profile, key)
+    const report = (await client.request('service_reports', {job: job.id})).data[0]
+    assert.equal(report.rows.events.length, 24)
+    assert.equal(report.rows.events[0].title.split(' ')[0], provider)
+    assert.equal((await client.request('list')).data.find(row => row.id === job.latest.session).background_job, job.id)
+    assert.equal((await connect(key, recurring)).result, 'error')
+    jobs[provider] = job
+  }
+  assert.notEqual(jobs.hermes.id, jobs.claude.id)
+  assert.equal(calls.length, 5, 'checking ACP profiles must not dispatch the similarly named Codex profile')
+  return jobs
+}
+
 async function verifyGeniIsolation(config) {
   const home = path.join(root, 'geni-fixture')
   fs.mkdirSync(home)
@@ -322,11 +350,27 @@ async function run() {
       '',
     ].join('\n')
   await verifyGeniIsolation(config)
+  const claudeFixture = path.join(project, 'claude-acp.cjs')
+  const claudeCommand = path.join(project, win ? 'claude-acp.cmd' : 'claude-acp')
+  fs.writeFileSync(claudeFixture, `
+    const assert = require('node:assert/strict')
+    const path = require('node:path')
+    assert.equal(process.cwd(), ${JSON.stringify(project)})
+    assert.equal(process.env.CLAUDE_CONFIG_DIR, path.join(${JSON.stringify(root)}, 'claude', 'profile-1'))
+    assert.equal(process.env.ANTHROPIC_API_KEY, undefined)
+    process.env.TOGLE_ACP_FIXTURE_PROFILE = 'claude'
+    require(${JSON.stringify(path.resolve('native/tests/acp-fixture.cjs'))})
+  `)
+  const shQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+  fs.writeFileSync(claudeCommand, win
+    ? `@echo off\r\n"${process.execPath}" "${claudeFixture}"\r\n`
+    : `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(claudeFixture)}\n`, {mode: 0o700})
   const startHost = () => cp.spawn(hostExe, [endpoint, 'serve'], {
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'inherit'],
     env: { ...process.env, TOGLE_NATIVE_DEV_DATA: root, CODEX_HOME: path.join(root, 'ambient-home'),
-      TOGLE_NATIVE_HERMES: process.execPath, OPENROUTER_API_KEY: 'ambient-fixture-key' },
+      TOGLE_NATIVE_HERMES: process.execPath, TOGLE_NATIVE_CLAUDE_ACP: claudeCommand,
+      OPENROUTER_API_KEY: 'ambient-fixture-key', ANTHROPIC_API_KEY: 'ambient-fixture-key' },
   })
   let host = startHost()
   let exited = new Promise((resolve) => host.once('exit', resolve))
@@ -636,6 +680,7 @@ async function run() {
       assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(${JSON.stringify(project)}))
       assert.equal(fs.realpathSync(process.env.HERMES_HOME), fs.realpathSync(${JSON.stringify(expectedHome)}))
       assert.equal(process.env.OPENROUTER_API_KEY, undefined)
+      process.env.TOGLE_ACP_FIXTURE_PROFILE = 'hermes'
       require(${JSON.stringify(path.resolve('native/tests/acp-fixture.cjs'))})
     `)
     const named = await second.request('launch_profile_chat', {provider: 'hermes', id: hermes.data.id, folder: project})
@@ -646,6 +691,91 @@ async function run() {
     })
     assert.equal((await second.request('sign_in_profile', {provider: 'hermes', id: hermes.data.id})).result, 'error')
     assert.equal((await second.request('stop_acp', {session: named.data.id})).result, 'ok')
+    const claude = await second.request('save_profile', {provider: 'claude', name: 'Claude fixture'})
+    assert.equal(claude.result, 'profile', JSON.stringify(claude))
+    assert.equal(hermes.data.id, personal.id)
+    assert.equal(claude.data.id, personal.id)
+    const connected = await checkServiceProfiles(second, personal.id)
+
+    const scheduleReport = (await second.request('scheduled_jobs')).data
+    const tomorrow = new Date(Date.parse(`${scheduleReport.today}T12:00:00Z`) + 86400_000).toISOString().slice(0, 10)
+    const queuedJob = await second.request('save_scheduled_job', {schedule: {
+      title: 'Review a scheduled command', instructions: 'Check the ACP background fixture',
+      profile: `hermes:${hermes.data.id}`, folder: project, first_day: tomorrow, time: '09:00',
+      timezone: scheduleReport.timezone, repeat: 'once',
+    }})
+    assert.equal(queuedJob.result, 'scheduled_job', JSON.stringify(queuedJob))
+    const taskRun = await second.request('run_scheduled_job', {id: queuedJob.data.id, version: queuedJob.data.version})
+    assert.equal(taskRun.result, 'job_run', JSON.stringify(taskRun))
+    const humanReview = await until('the background task is waiting for a human decision', async () => {
+      return (await second.request('codex_chat', {session: taskRun.data.session})).data.pending[0]
+    })
+    await delay(350)
+    assert.equal((await second.request('codex_chat', {session: taskRun.data.session})).data.pending[0].id, humanReview.id)
+    const reject = {session: taskRun.data.session, request: humanReview.id, allow: false}
+    assert.equal((await second.request('codex_decide', reject)).result, 'queued')
+    assert.equal((await second.request('codex_decide', reject)).result, 'error')
+    await until('the scheduled task recorded the human denial', async () => {
+      const chat = (await second.request('codex_chat', {session: taskRun.data.session})).data
+      return !chat.working && chat.messages.some(message => message.text.includes('Denied.'))
+    })
+
+    fs.writeFileSync(path.join(project, 'claude-partial-report'), '')
+    const retry = await second.request('run_scheduled_job', {id: connected.claude.id, version: connected.claude.version})
+    assert.equal(retry.result, 'job_run', JSON.stringify(retry))
+    await until('an incomplete Claude response is marked failed', async () => {
+      const jobs = (await second.request('scheduled_jobs')).data.jobs
+      const job = jobs.find(row => row.id === connected.claude.id)
+      return job?.latest?.id === retry.data.id && job.latest.state === 'failed'
+    })
+    const priorReport = (await second.request('service_reports', {job: connected.claude.id})).data[0]
+    assert.equal(priorReport.rows.events.length, 24)
+    fs.unlinkSync(path.join(project, 'claude-partial-report'))
+    const meetingDetail = await second.request('meeting', {id: meeting.data.id})
+    const prepareWithHermes = await second.request('prepare_meeting', {
+      id: meeting.data.id, version: meetingDetail.data.version, profile: `hermes:${hermes.data.id}`, folder: project,
+    })
+    assert.equal(prepareWithHermes.result, 'job_run', JSON.stringify(prepareWithHermes))
+    await until('Hermes prepares the meeting with the selected sources', async () => {
+      const result = await second.request('meeting', {id: meeting.data.id})
+      return result.data?.preparation === 'Fixture agenda prepared by hermes.' && result.data.sources.length === 2
+    })
+
+    const ledger = path.join(project, 'acp-service-runs.jsonl')
+    const runs = () => fs.readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(runs().map(run => run.provider), ['hermes', 'claude', 'claude'])
+    await until('idle host stops before advancing the isolated fixture schedule', async () => (await second.request('shutdown')).result === 'ok')
+    second.close()
+    assert.equal(await exited, 0)
+    const copyPath = path.join(root, 'workspace.json')
+    const workspace = JSON.parse(fs.readFileSync(copyPath, 'utf8'))
+    const recurring = workspace.jobs.find(job => job.id === connected.hermes.id)
+    assert.equal(recurring.enabled, true)
+    recurring.next_at = Math.floor(Date.now() / 1000) - 1
+    fs.writeFileSync(copyPath, JSON.stringify(workspace))
+    host = startHost()
+    exited = new Promise(resolve => host.once('exit', resolve))
+    second = await until('the isolated recurring host starts', connect)
+    const occurrence = await until('Hermes checks its own recurring calendar', async () => {
+      const jobs = (await second.request('scheduled_jobs')).data.jobs
+      const job = jobs.find(row => row.id === recurring.id)
+      return job?.latest?.id !== connected.hermes.latest.id && job?.latest?.state === 'finished' && job
+    })
+    assert(occurrence.next_at > Math.floor(Date.now() / 1000))
+    assert.deepEqual(runs().map(run => run.provider), ['hermes', 'claude', 'claude', 'hermes'])
+    assert.equal(new Set(runs().map(run => run.id)).size, 4)
+    await until('idle host stops after the occurrence is recorded', async () => (await second.request('shutdown')).result === 'ok')
+    second.close()
+    assert.equal(await exited, 0)
+    host = startHost()
+    exited = new Promise(resolve => host.once('exit', resolve))
+    second = await until('the completed occurrence is recovered', connect)
+    await delay(550)
+    const recoveredOccurrence = (await second.request('scheduled_jobs')).data.jobs.find(job => job.id === recurring.id)
+    assert.equal(recoveredOccurrence.latest.id, occurrence.latest.id)
+    assert.equal(recoveredOccurrence.latest.state, 'finished')
+    assert.equal(runs().length, 4)
+    assert.equal(calls.length, 5)
     console.log(
       'Two named profiles started independently in the same project. Codex received the attached image, restored the waiting question, draft and terminal after reconnect, and accepted one answer.',
     )
@@ -656,6 +786,9 @@ async function run() {
     console.log('The installed Codex discovered the copied rollout in the isolated profile and kept its original thread ID without sending a prompt.')
     console.log('The ACP fixture opened in the requested folder and delivered one structured approval.')
     console.log('The named Hermes ACP fixture kept its project, profile directory and isolated provider environment.')
+    console.log('Claude and Hermes checked separate calendars with the same profile ID. An incomplete turn kept the previously verified report.')
+    console.log('Hermes prepared the meeting and ran its recurring calendar check once across two host restarts.')
+    console.log('A scheduled task used its Hermes profile and waited for one human command decision.')
   } catch (error) {
     console.error(
       'Scripted model calls',

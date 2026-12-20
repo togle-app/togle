@@ -23,7 +23,7 @@ impl TaskPanel {
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
-        profiles: &[AgentProfile],
+        profiles: &[&AgentProfile],
         folder: &str,
         sessions: &[Session],
     ) -> Option<u64> {

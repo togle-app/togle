@@ -66,10 +66,6 @@ pub struct Geni {
 }
 
 impl Geni {
-    pub fn subscription_profile(&self) -> Option<String> {
-        self.connection.as_ref()?.profile.clone()
-    }
-
     pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);

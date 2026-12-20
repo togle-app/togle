@@ -19,7 +19,7 @@ impl JobPanel {
         &mut self,
         ui: &mut egui::Ui,
         client: &mut Client,
-        profiles: &[AgentProfile],
+        profiles: &[&AgentProfile],
         folder: &str,
     ) -> Option<u64> {
         let interval = Duration::from_secs(1);
@@ -36,10 +36,6 @@ impl JobPanel {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         let report = self.report.as_ref()?;
-        let profiles: Vec<_> = profiles
-            .iter()
-            .filter(|profile| profile.provider == Provider::Codex)
-            .collect();
         if self.editor.is_none()
             && ui
                 .add_enabled(!profiles.is_empty(), egui::Button::new("Schedule a job"))
@@ -51,7 +47,7 @@ impl JobPanel {
                 Schedule {
                     title: String::new(),
                     instructions: String::new(),
-                    profile: profiles[0].id.clone(),
+                    profile: profiles[0].schedule_key(),
                     folder: PathBuf::from(folder),
                     first_day: report.today.clone(),
                     time: "09:00".into(),
@@ -78,16 +74,16 @@ impl JobPanel {
                     ui.label("Profile");
                     let name = profiles
                         .iter()
-                        .find(|profile| profile.id == schedule.profile)
-                        .map_or("Choose a profile", |profile| profile.name.as_str());
+                        .find(|profile| profile.schedule_key() == schedule.profile)
+                        .map_or_else(|| "Choose a profile".into(), |profile| profile.label());
                     egui::ComboBox::from_id_salt("job-profile")
                         .selected_text(name)
                         .show_ui(ui, |ui| {
-                            for profile in &profiles {
+                            for profile in profiles {
                                 ui.selectable_value(
                                     &mut schedule.profile,
-                                    profile.id.clone(),
-                                    &profile.name,
+                                    profile.schedule_key(),
+                                    profile.label(),
                                 );
                             }
                         });
@@ -126,7 +122,13 @@ impl JobPanel {
                     ui.small(&schedule.timezone);
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Save schedule").clicked() {
+                    let profile = profiles
+                        .iter()
+                        .find(|profile| profile.schedule_key() == schedule.profile);
+                    if ui
+                        .add_enabled(profile.is_some(), egui::Button::new("Save schedule"))
+                        .clicked()
+                    {
                         action = Some(Action::SaveScheduledJob {
                             id: *id,
                             version: *version,
@@ -134,6 +136,9 @@ impl JobPanel {
                         });
                     }
                     cancel = ui.button("Cancel").clicked();
+                    if profile.is_some_and(|profile| profile.provider != Provider::Codex) {
+                        ui.small("Runs use this profile’s configured model and billing.");
+                    }
                 });
             });
             if cancel {
@@ -159,8 +164,8 @@ impl JobPanel {
                 ui.push_id(job.id, |ui| {
                     let profile = profiles
                         .iter()
-                        .find(|profile| profile.id == job.schedule.profile)
-                        .map_or("Profile unavailable", |profile| profile.name.as_str());
+                        .find(|profile| profile.schedule_key() == job.schedule.profile)
+                        .map_or_else(|| "Profile unavailable".into(), |profile| profile.label());
                     ui.strong(&job.schedule.title);
                     ui.small(format!(
                         "{profile} · {} at {} · {}",

@@ -527,7 +527,7 @@ impl Host {
                 profile,
                 folder,
             } => {
-                local::profile(Provider::Codex, &profile)?;
+                local::scheduled_profile(&profile)?;
                 let job = self
                     .workspace
                     .prepare_meeting(id, version, profile, folder)?;
@@ -597,7 +597,7 @@ impl Host {
                 folder,
                 recurring,
             } => {
-                let profile = local::profile(Provider::Codex, &profile)?;
+                let profile = local::scheduled_profile(&profile)?;
                 let now = crate::workspace::now();
                 let job = self
                     .workspace
@@ -611,7 +611,7 @@ impl Host {
                 schedule,
             } => {
                 anyhow::ensure!(schedule.meeting.is_none(), "Prepare the job from Meetings");
-                local::profile(Provider::Codex, &schedule.profile)?;
+                local::scheduled_profile(&schedule.profile)?;
                 Ok(Reply::ScheduledJob(self.workspace.save_job(
                     id,
                     version,
@@ -1254,8 +1254,17 @@ impl Host {
         if provider == Provider::Codex {
             return self.launch_profile(provider, id, folder);
         }
-        let profile = local::profile(provider, &id)?;
-        let home = local::home(provider, &id)?;
+        self.launch_acp_profile(local::profile(provider, &id)?, folder, None)
+    }
+
+    fn launch_acp_profile(
+        &mut self,
+        profile: togle_session::AgentProfile,
+        folder: PathBuf,
+        background: Option<(u64, String)>,
+    ) -> Result<Reply> {
+        let provider = profile.provider;
+        let home = local::home(provider, &profile.id)?;
         self.ensure_sign_in_idle(&home)?;
         anyhow::ensure!(
             local::acp_profile_program(provider).is_some(),
@@ -1271,13 +1280,17 @@ impl Host {
                 "profile-adapter".into(),
                 "serve".into(),
                 provider.key().into(),
-                id,
+                profile.id,
                 folder_arg,
             ],
             folder,
             Some(crate::acp::ProfileLaunch {
                 home,
-                label: format!("{} · {}", provider.label(), profile.name),
+                background_job: background.as_ref().map(|(job, _)| *job),
+                label: background.map_or_else(
+                    || format!("{} · {}", provider.label(), profile.name),
+                    |(_, title)| title,
+                ),
             }),
         )
     }
@@ -1813,10 +1826,12 @@ impl Host {
         {
             let folder = acp.folder.clone();
             let imported = acp.imported.clone();
+            let background = acp.background_job;
             let (program, args) = project_shell();
             self.make_room()?;
             let mut process = Process::spawn(session, program, args, folder)?;
             process.session.imported = imported;
+            process.session.background_job = background;
             return Ok(self.insert(process));
         }
         let codex = self.codex(session)?;
@@ -2052,17 +2067,19 @@ impl Host {
                 sources.insert(entry.0.id.clone(), entry);
             }
         }
-        for agent in self.acp.values() {
+        for agent in self
+            .acp
+            .values()
+            .filter(|agent| agent.session.background_job.is_none())
+        {
             if let Some(entry) = summarize_source(&agent.session, &agent.chat().messages) {
                 sources.insert(entry.0.id.clone(), entry);
             }
         }
         if let Ok(root) = crate::codex::dev_home() {
-            for session in self
-                .saved
-                .iter()
-                .filter(|session| session.acp || session.imported.is_some())
-            {
+            for session in self.saved.iter().filter(|session| {
+                session.background_job.is_none() && (session.acp || session.imported.is_some())
+            }) {
                 let id = MeetingSourceId::Agent(session.id);
                 if self.acp.contains_key(&session.id) {
                     continue;
@@ -2143,20 +2160,47 @@ impl Host {
                     .is_some_and(|pane| !pane.process.ended())
                 || self.jobs.values().any(|job| job.run.session == Some(id))
         });
+        self.acp.retain(|&session, agent| {
+            let retain = agent.session.background_job.is_none()
+                || agent.busy()
+                || self
+                    .sessions
+                    .get(&session)
+                    .is_some_and(|pane| !pane.process.ended())
+                || self
+                    .jobs
+                    .values()
+                    .any(|job| job.run.session == Some(session));
+            if !retain {
+                let mut archived = agent.live();
+                archived.ended = true;
+                self.saved.push(archived);
+            }
+            retain
+        });
         let started = (|| {
-            let program =
-                local::executable(Provider::Codex).context("Install Codex on this device first")?;
-            let profile = local::profile(Provider::Codex, &schedule.profile)?;
-            self.start_codex(program, profile.id, schedule.folder, Some(profile.name))
+            let profile = local::scheduled_profile(&schedule.profile)?;
+            if profile.provider == Provider::Codex {
+                let program = local::executable(Provider::Codex)
+                    .context("Install Codex on this device first")?;
+                self.start_codex(program, profile.id, schedule.folder, Some(profile.name))
+            } else {
+                self.launch_acp_profile(
+                    profile,
+                    schedule.folder,
+                    Some((id, schedule.title.clone())),
+                )
+            }
         })();
         let mut prompt = None;
         let mut check = None;
         match started {
             Ok(Reply::Started(session)) => {
-                let codex = self.codex.get_mut(&session.id).unwrap();
-                codex.session.background_job = Some(id);
-                codex.session.label = Some(schedule.title);
-                let _ = codex.update_session_label();
+                if let Some(codex) = self.codex.get_mut(&session.id) {
+                    codex.session.background_job = Some(id);
+                    codex.session.label = Some(schedule.title);
+                    let _ = codex.update_session_label();
+                }
                 run.session = Some(session.id);
                 if let Some(service) = schedule.service {
                     match Check::new(service, id, at).and_then(|check| {
@@ -2225,7 +2269,7 @@ impl Host {
                 && job.run.state.active()
             {
                 let before = job.run.state;
-                job.advance(self.codex.get(&session), at);
+                job.advance(JobAgent::find(&self.codex, &self.acp, session), at);
                 if job.run.state != before {
                     job.persist = true;
                 }
@@ -2237,8 +2281,8 @@ impl Host {
                     let answer = job
                         .run
                         .session
-                        .and_then(|id| self.codex.get(&id))
-                        .and_then(Codex::final_text);
+                        .and_then(|id| JobAgent::find(&self.codex, &self.acp, id))
+                        .and_then(JobAgent::final_text);
                     match answer
                         .context("The service agent did not return a final report")
                         .and_then(|text| request.parse(&text))
@@ -2266,8 +2310,8 @@ impl Host {
                     let answer = job
                         .run
                         .session
-                        .and_then(|id| self.codex.get(&id))
-                        .and_then(Codex::final_text);
+                        .and_then(|id| JobAgent::find(&self.codex, &self.acp, id))
+                        .and_then(JobAgent::final_text);
                     if let Some(answer) = answer.filter(|answer| !answer.trim().is_empty()) {
                         self.workspace
                             .publish_preparation(meeting, job.run.clone(), &answer)
@@ -2288,16 +2332,22 @@ impl Host {
         self.jobs
             .retain(|_, job| job.run.state.active() || job.persist);
         if let Some(job) = self.workspace.due(at) {
-            let allowance = self.codex.values().any(|codex| {
-                codex.session.codex_profile.as_ref() == Some(&job.schedule.profile)
-                    && codex.automatic_ready(at)
-            });
             let skip = if job.next_at.is_some_and(|due| at - due > 900) {
                 Some("The scheduled time passed while the host was away.".into())
-            } else if !allowance {
-                Some("The assigned profile has no recent subscription allowance.".into())
             } else {
-                None
+                match local::scheduled_profile(&job.schedule.profile) {
+                    Err(error) => Some(error.to_string()),
+                    Ok(profile)
+                        if profile.provider == Provider::Codex
+                            && !self.codex.values().any(|codex| {
+                                codex.session.codex_profile.as_ref() == Some(&profile.id)
+                                    && codex.automatic_ready(at)
+                            }) =>
+                    {
+                        Some("The assigned profile has no recent subscription allowance.".into())
+                    }
+                    Ok(_) => None,
+                }
             };
             let _ = self.dispatch_job(job.id, job.version, at, true, skip);
         }
@@ -2545,15 +2595,72 @@ fn summarize_source(
     })
 }
 
+enum JobAgent<'a> {
+    Codex(&'a Codex),
+    Acp(&'a crate::acp::Agent),
+}
+
+impl<'a> JobAgent<'a> {
+    fn find(
+        codex: &'a BTreeMap<u64, Codex>,
+        acp: &'a BTreeMap<u64, crate::acp::Agent>,
+        id: u64,
+    ) -> Option<Self> {
+        codex
+            .get(&id)
+            .map(Self::Codex)
+            .or_else(|| acp.get(&id).map(Self::Acp))
+    }
+
+    fn progress(&self) -> (bool, Option<JobState>) {
+        match self {
+            Self::Codex(agent) => agent.job_progress(),
+            Self::Acp(agent) => agent.job_progress(),
+        }
+    }
+
+    fn automatic_ready(&self, at: i64) -> bool {
+        match self {
+            Self::Codex(agent) => agent.automatic_ready(at),
+            // The enabled schedule already authorizes use of the configured ACP profile.
+            Self::Acp(_) => true,
+        }
+    }
+
+    fn send(&self, prompt: String) -> Result<()> {
+        match self {
+            Self::Codex(agent) => agent.send(&prompt, None),
+            Self::Acp(agent) => agent.send(prompt, None),
+        }
+    }
+
+    fn final_text(self) -> Option<String> {
+        match self {
+            Self::Codex(agent) => agent.final_text(),
+            Self::Acp(agent) => agent.final_text(),
+        }
+    }
+
+    fn failure_notice(&self) -> Option<String> {
+        match self {
+            Self::Codex(_) => None,
+            Self::Acp(agent) => agent.notice(),
+        }
+    }
+}
+
 impl JobDispatch {
-    fn advance(&mut self, codex: Option<&Codex>, at: i64) {
-        let Some(codex) = codex else {
+    fn advance(&mut self, agent: Option<JobAgent<'_>>, at: i64) {
+        let Some(agent) = agent else {
             self.run.state = JobState::Interrupted;
             return;
         };
-        let (ready, outcome) = codex.job_progress();
+        let (ready, outcome) = agent.progress();
         if let Some(outcome) = outcome {
             self.run.state = outcome;
+            if outcome == JobState::Failed {
+                self.run.notice = agent.failure_notice();
+            }
             return;
         }
         if self.run.state != JobState::Starting {
@@ -2563,10 +2670,10 @@ impl JobDispatch {
             self.run.state = JobState::Failed;
             self.run.notice = Some("The assigned profile did not become ready.".into());
         } else if ready
-            && (!self.automatic || codex.automatic_ready(at))
+            && (!self.automatic || agent.automatic_ready(at))
             && let Some(prompt) = self.prompt.take()
         {
-            match codex.send(&prompt, None) {
+            match agent.send(prompt) {
                 Ok(()) => self.run.state = JobState::Working,
                 Err(error) => {
                     self.run.state = JobState::Failed;

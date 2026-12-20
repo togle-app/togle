@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use togle_session::{
-    Chat, ChatMessage, ChatRequest, Delivery, Draft, Prompt, QueuedMessage, Session,
+    Chat, ChatMessage, ChatRequest, Delivery, Draft, JobState, Prompt, QueuedMessage, Session,
 };
 
 mod import;
@@ -27,6 +27,7 @@ pub struct Agent {
 pub struct ProfileLaunch {
     pub home: PathBuf,
     pub label: String,
+    pub background_job: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -46,6 +47,8 @@ struct State {
     next_review: u64,
     inflight: Option<u64>,
     answer: Option<String>,
+    truncated_answer: bool,
+    job_outcome: Option<JobState>,
     ended: bool,
     notice: Option<String>,
 }
@@ -91,7 +94,7 @@ impl Agent {
             sign_in: false,
             waiting: 0,
             working: false,
-            background_job: None,
+            background_job: profile.as_ref().and_then(|profile| profile.background_job),
             can_resume: false,
             acp: true,
             imported: None,
@@ -113,6 +116,8 @@ impl Agent {
             next_review: 0,
             inflight: None,
             answer: None,
+            truncated_answer: false,
+            job_outcome: None,
             ended: false,
             notice: None,
         };
@@ -134,6 +139,13 @@ impl Agent {
                 state.inflight = None;
                 for reply in &mut state.archive.queue {
                     reply.state = Delivery::Unconfirmed;
+                }
+                if state.archive.session.background_job.is_some() && state.job_outcome.is_none() {
+                    state.job_outcome = Some(if outcome.is_ok() {
+                        JobState::Interrupted
+                    } else {
+                        JobState::Failed
+                    });
                 }
                 state.notice = Some(
                     if outcome.is_ok() {
@@ -185,6 +197,30 @@ impl Agent {
                     .any(|reply| reply.state != Delivery::Unconfirmed))
     }
 
+    pub fn job_progress(&self) -> (bool, Option<JobState>) {
+        let state = self.state.lock().unwrap();
+        (
+            state.thread.is_some() && !state.ended,
+            state
+                .job_outcome
+                .or(state.ended.then_some(JobState::Interrupted)),
+        )
+    }
+
+    pub fn final_text(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .archive
+            .messages
+            .last()
+            .filter(|row| !row.user)
+            .map(|row| row.text.clone())
+    }
+
+    pub fn notice(&self) -> Option<String> {
+        self.state.lock().unwrap().notice.clone()
+    }
+
     pub fn draft(&self, text: String, version: u64) -> Result<Draft> {
         ensure!(text.len() <= 16_000, "Draft is too long");
         let mut state = self.state.lock().unwrap();
@@ -200,9 +236,14 @@ impl Agent {
     }
 
     pub fn send(&self, text: String, version: Option<u64>) -> Result<()> {
+        let limit = if self.session.background_job.is_some() {
+            16_000
+        } else {
+            4_000
+        };
         ensure!(
-            !text.trim().is_empty() && text.len() <= 4000,
-            "Enter a message up to 4 KB"
+            !text.trim().is_empty() && text.len() <= limit,
+            "Enter a message up to {limit} bytes"
         );
         let mut state = self.state.lock().unwrap();
         ensure!(
@@ -316,6 +357,7 @@ impl State {
         let reply = reply.clone();
         self.replace(next)?;
         self.inflight = Some(reply.id);
+        self.truncated_answer = false;
         Ok(Some(reply))
     }
 
@@ -348,20 +390,51 @@ impl State {
         let Some(id) = &self.answer else {
             return Ok(());
         };
+        let limit = if self.archive.session.background_job.is_some() {
+            24_000
+        } else {
+            4_000
+        };
         let text: String = text
             .chars()
             .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-            .take(8000)
+            .take(limit + 1)
             .collect();
         if let Some(last) = self.archive.messages.last_mut().filter(|row| row.id == *id) {
-            last.text.push_str(&text);
-            last.text.truncate(last.text.floor_char_boundary(4000));
+            let remaining = limit.saturating_sub(last.text.len());
+            self.truncated_answer |= text.len() > remaining;
+            last.text
+                .push_str(&text[..text.floor_char_boundary(remaining)]);
         } else {
+            self.truncated_answer |= text.len() > limit;
             self.push(ChatMessage {
                 id: id.clone(),
-                text: text[..text.floor_char_boundary(4000)].into(),
+                text: text[..text.floor_char_boundary(limit)].into(),
                 user: false,
                 images: Vec::new(),
+            });
+        }
+        self.persist()
+    }
+
+    fn complete(&mut self, reason: &StopReason) -> Result<()> {
+        self.acknowledge();
+        self.answer = None;
+        if self.archive.session.background_job.is_some() {
+            self.job_outcome = Some(match reason {
+                StopReason::EndTurn if !self.truncated_answer => JobState::Finished,
+                StopReason::Cancelled => JobState::Interrupted,
+                _ => {
+                    self.notice = Some(
+                        if self.truncated_answer {
+                            "The agent’s report exceeded 24 KB."
+                        } else {
+                            "The agent stopped before finishing its report."
+                        }
+                        .into(),
+                    );
+                    JobState::Failed
+                }
             });
         }
         self.persist()
@@ -564,7 +637,7 @@ async fn run(
                             .begin()
                             .map_err(|_| Error::internal_error())?;
                         if let Some(reply) = reply {
-                            connection
+                            let response = connection
                                 .send_request(PromptRequest::new(
                                     thread.clone(),
                                     vec![ContentBlock::Text(TextContent::new(reply.text))],
@@ -572,9 +645,9 @@ async fn run(
                                 .block_task()
                                 .await?;
                             let mut state = state.lock().unwrap();
-                            state.acknowledge();
-                            state.answer = None;
-                            state.persist().map_err(|_| Error::internal_error())?;
+                            state
+                                .complete(&response.stop_reason)
+                                .map_err(|_| Error::internal_error())?;
                         } else if work.recv().await.is_err() {
                             return Ok(());
                         }

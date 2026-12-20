@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{
-    Action, AgentProfile, JobState, MeetingCalendar, Provider, Reply, ScheduledJobs, Service,
-    ServiceReport, ServiceRows,
+    Action, AgentProfile, JobState, MeetingCalendar, Reply, ScheduledJobs, Service, ServiceReport,
+    ServiceRows,
 };
 
 pub enum ServiceDestination {
@@ -32,10 +32,10 @@ pub struct ServicePanel {
 }
 
 impl ServicePanel {
-    pub fn configure(&mut self, service: Service, profile: Option<String>) {
+    pub fn configure(&mut self, service: Service) {
         self.editor = Some(ConnectionDraft {
             service,
-            profile: profile.unwrap_or_default(),
+            profile: String::new(),
             recurring: false,
         });
         self.error = None;
@@ -45,7 +45,7 @@ impl ServicePanel {
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
-        profiles: &[AgentProfile],
+        workers: &[&AgentProfile],
         folder: &str,
         calendar: bool,
     ) -> Option<ServiceDestination> {
@@ -79,10 +79,6 @@ impl ServicePanel {
                         .is_some_and(|service| (service == Service::Calendar) == calendar)
                 })
                 .collect();
-            let workers: Vec<_> = profiles
-                .iter()
-                .filter(|profile| profile.provider == Provider::Codex)
-                .collect();
             if self.selected.is_none()
                 && let Some(first) = connections.first()
             {
@@ -101,18 +97,13 @@ impl ServicePanel {
                 }
                 if ui.button("Add connection").clicked() {
                     if !workers.is_empty() {
-                        let profile = if workers.len() == 1 {
-                            workers[0].id.clone()
-                        } else {
-                            String::new()
-                        };
                         self.editor = Some(ConnectionDraft {
                             service: if calendar {
                                 Service::Calendar
                             } else {
                                 Service::Email
                             },
-                            profile,
+                            profile: String::new(),
                             recurring: false,
                         });
                         self.error = None;
@@ -130,6 +121,11 @@ impl ServicePanel {
                 recurring,
             }) = &mut self.editor
             {
+                if profile.is_empty()
+                    && let [worker] = workers
+                {
+                    *profile = worker.schedule_key();
+                }
                 let mut cancel = false;
                 ui.group(|ui| {
                     if !calendar {
@@ -140,19 +136,19 @@ impl ServicePanel {
                         });
                     }
                     ui.label("Use a profile with an authorized MCP connection.");
-                    if workers.is_empty() && ui.button("Set up a Codex profile").clicked() {
+                    if workers.is_empty() && ui.button("Set up an agent profile").clicked() {
                         destination = Some(ServiceDestination::Profiles);
                     }
                     egui::ComboBox::from_id_salt("service-profile")
                         .selected_text(
                             workers
                                 .iter()
-                                .find(|worker| &worker.id == profile)
-                                .map_or("Choose a profile", |worker| worker.name.as_str()),
+                                .find(|worker| worker.schedule_key() == *profile)
+                                .map_or_else(|| "Choose a profile".into(), |worker| worker.label()),
                         )
                         .show_ui(ui, |ui| {
-                            for worker in &workers {
-                                ui.selectable_value(profile, worker.id.clone(), &worker.name);
+                            for worker in workers {
+                                ui.selectable_value(profile, worker.schedule_key(), worker.label());
                             }
                         });
                     ui.checkbox(
@@ -163,11 +159,16 @@ impl ServicePanel {
                             "Check at 9:00 on weekdays after setup"
                         },
                     )
-                    .on_hover_text(&jobs.timezone);
+                    .on_hover_text(format!(
+                        "{} · Uses the selected profile’s configured model and billing",
+                        jobs.timezone
+                    ));
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                workers.iter().any(|worker| &worker.id == profile),
+                                workers
+                                    .iter()
+                                    .any(|worker| worker.schedule_key() == *profile),
                                 egui::Button::new("Connect and check"),
                             )
                             .clicked()

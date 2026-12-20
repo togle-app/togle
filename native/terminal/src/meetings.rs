@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{
     Action, AgentProfile, JobRun, Meeting, MeetingAudio, MeetingCalendar, MeetingSource,
-    MeetingSourceId, Provider, Reply,
+    MeetingSourceId, Reply,
 };
 
 #[derive(Default)]
@@ -183,7 +183,7 @@ impl Preparation {
         &mut self,
         ctx: &egui::Context,
         client: &mut Client,
-        profiles: &[AgentProfile],
+        agents: &[&AgentProfile],
         folder: &str,
     ) -> Option<u64> {
         self.poll_geni(client);
@@ -422,27 +422,22 @@ impl Preparation {
                 }
             }
             ui.separator();
-            let agents: Vec<_> = profiles
-                .iter()
-                .filter(|profile| profile.provider == Provider::Codex)
-                .collect();
             let selected = agents
                 .iter()
-                .find(|profile| profile.id == self.profile)
-                .map_or("Choose a profile", |profile| profile.name.as_str());
+                .find(|profile| profile.schedule_key() == self.profile);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Prepare with");
                 egui::ComboBox::from_id_salt("meeting-prep-agent")
-                    .selected_text(selected)
+                    .selected_text(selected.map_or_else(|| "Choose a profile".into(), |profile| profile.label()))
                     .show_ui(ui, |ui| {
-                        for agent in &agents {
-                            ui.selectable_value(&mut self.profile, agent.id.clone(), &agent.name);
+                        for agent in agents {
+                            ui.selectable_value(&mut self.profile, agent.schedule_key(), agent.label());
                         }
                     });
                 let running = self.run.as_ref().is_some_and(|run| run.state.active());
                 if ui
                     .add_enabled(
-                        !self.profile.is_empty() && !running,
+                        selected.is_some() && !running,
                         egui::Button::new("Prepare meeting"),
                     )
                     .on_hover_text("Send the selected source summaries to this profile")

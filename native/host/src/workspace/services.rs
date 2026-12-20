@@ -18,13 +18,14 @@ impl Workspace {
         at: i64,
     ) -> Result<ScheduledJob> {
         let folder = std::fs::canonicalize(folder).context("Choose an existing project folder")?;
+        let key = profile.schedule_key();
         ensure!(
             !self
                 .records
                 .jobs
                 .iter()
                 .any(|job| job.schedule.service == Some(service)
-                    && job.schedule.profile == profile.id
+                    && job.schedule.profile == key
                     && (job.schedule.folder == folder
                         || std::fs::canonicalize(&job.schedule.folder)
                             .is_ok_and(|previous| previous == folder))),
@@ -40,9 +41,9 @@ impl Workspace {
             None,
             None,
             Schedule {
-                title: format!("{} · {}", service.label(), profile.name),
+                title: format!("{} · {}", service.label(), profile.label()),
                 instructions: "Review unresolved requests and upcoming deadlines.".into(),
-                profile: profile.id,
+                profile: key,
                 folder,
                 first_day: date.today,
                 time: time.into(),

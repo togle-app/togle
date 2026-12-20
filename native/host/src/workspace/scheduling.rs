@@ -130,7 +130,8 @@ impl Workspace {
         );
         if enabled && job.schedule.service.is_some() {
             ensure!(
-                records.reports.contains_key(&id)
+                records.bindings.contains_key(&id)
+                    && records.reports.contains_key(&id)
                     && job
                         .latest
                         .as_ref()

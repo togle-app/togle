@@ -455,10 +455,40 @@ pub struct AgentProfile {
     pub name: String,
 }
 
+impl AgentProfile {
+    pub fn label(&self) -> String {
+        format!("{} · {}", self.name, self.provider.label())
+    }
+
+    pub fn schedule_key(&self) -> String {
+        match self.provider {
+            Provider::Codex => self.id.clone(),
+            provider => format!("{}:{}", provider.key(), self.id),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LocalSetup {
     pub agents: Vec<InstalledAgent>,
     pub profiles: Vec<AgentProfile>,
+}
+
+impl LocalSetup {
+    pub fn background_profiles(&self) -> Vec<&AgentProfile> {
+        self.profiles
+            .iter()
+            .filter(|profile| {
+                self.agents.iter().any(|agent| {
+                    agent.provider == profile.provider
+                        && match agent.provider {
+                            Provider::Codex => agent.executable.is_some(),
+                            _ => agent.profile_chat,
+                        }
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

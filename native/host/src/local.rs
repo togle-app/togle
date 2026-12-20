@@ -81,6 +81,16 @@ pub fn profile(provider: Provider, id: &str) -> Result<AgentProfile> {
     Ok(profile)
 }
 
+pub fn scheduled_profile(key: &str) -> Result<AgentProfile> {
+    let (provider, id) = match key.split_once(':') {
+        None => (Provider::Codex, key),
+        Some(("claude", id)) => (Provider::Claude, id),
+        Some(("hermes", id)) => (Provider::Hermes, id),
+        _ => anyhow::bail!("Choose a supported agent profile"),
+    };
+    profile(provider, id)
+}
+
 pub fn save(provider: Provider, id: Option<String>, name: &str) -> Result<AgentProfile> {
     let name = name.trim();
     ensure!(

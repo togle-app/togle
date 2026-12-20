@@ -541,12 +541,10 @@ impl eframe::App for Launcher {
                     if service == togle_session::Service::Calendar {
                         self.page = Page::Meetings;
                         self.preparation.show_agenda();
-                        self.meetings
-                            .configure(service, self.geni.subscription_profile());
+                        self.meetings.configure(service);
                     } else {
                         self.page = Page::Inbox;
-                        self.inbox
-                            .configure(service, self.geni.subscription_profile());
+                        self.inbox.configure(service);
                     }
                 }
                 crate::geni::Destination::Scheduled => {
@@ -589,11 +587,12 @@ impl eframe::App for Launcher {
             return;
         }
         if matches!(self.page, Page::Inbox | Page::Meetings) {
+            let workers = self.setup.background_profiles();
             let calendar = self.page == Page::Meetings;
             if calendar && self.preparation.header(ctx, &mut self.client) {
                 if let Some(id) =
                     self.preparation
-                        .show(ctx, &mut self.client, &self.setup.profiles, &self.folder)
+                        .show(ctx, &mut self.client, &workers, &self.folder)
                 {
                     self.page = Page::Agents;
                     self.error = self
@@ -609,13 +608,7 @@ impl eframe::App for Launcher {
             } else {
                 &mut self.inbox
             };
-            match panel.show(
-                ctx,
-                &mut self.client,
-                &self.setup.profiles,
-                &self.folder,
-                calendar,
-            ) {
+            match panel.show(ctx, &mut self.client, &workers, &self.folder, calendar) {
                 Some(crate::services::ServiceDestination::Profiles) => {
                     self.page = Page::Agents;
                     self.active = None;
@@ -648,7 +641,7 @@ impl eframe::App for Launcher {
             if let Some(id) = self.tasks.show(
                 ctx,
                 &mut self.client,
-                &self.setup.profiles,
+                &self.setup.background_profiles(),
                 &self.folder,
                 &self.sessions,
             ) {

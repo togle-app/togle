@@ -83,7 +83,7 @@ To exercise the full flow with Codex and a local scripted model, build the host 
 
 ## Tasks and Ask Geni
 
-**Tasks → Scheduled** can run a job once, daily, or on weekdays. Choose the profile and project folder when saving it. **Run now** starts a separate background conversation. Automatic runs require a verified subscription and a recent included-usage reading above the host's reserve. An interrupted run stays in the job's record for review.
+**Tasks → Scheduled** can run a job once, daily, or on weekdays. Choose the profile and project folder when saving it. **Run now** starts a separate background conversation. The picker shows installed Codex profiles and Claude Code or Hermes profiles with an available ACP adapter. Automatic Codex runs require a verified subscription and a recent included-usage reading above the host's reserve. Claude Code and Hermes schedules use the selected profile's configured model and billing. An interrupted run stays in the job's record for review.
 
 Open a task to link a saved agent conversation. A link opens the conversation from either the Open or Done list. To import a copy of a Markdown checklist, use the local host command `import-tasks <absolute-path> --preview`. Use `--apply` to add its checkboxes and keep their original agent references. A task links to a copied conversation once the original profile and thread both match. Importing the same copy again leaves existing edits and link choices intact.
 
@@ -113,7 +113,7 @@ On Linux desktops with the Global Shortcuts portal, **Settings → Enable system
 
 **Ask Geni** shows active agent questions and approvals. Reading an alert clears its unread badge. **Answer** or **Review** opens the same session in Chat. The alert disappears after the request resolves.
 
-Connect an OpenAI API model in **Settings** to ask Geni open-ended questions. Native Dev saves the key in the system credential store. Type `/` for setup skills. **Connect profile**, **Email**, **Slack**, **Jira** and **Calendar** open the corresponding setup forms. Confirm the named Codex profile that already has the service's MCP connection. Choose automatic checks during setup to schedule them after the first successful check verifies the service account.
+Connect an OpenAI API model in **Settings** to ask Geni open-ended questions. Native Dev saves the key in the system credential store. Type `/` for setup skills. **Connect profile**, **Email**, **Slack**, **Jira** and **Calendar** open the corresponding setup forms. Confirm the named worker that already has the service's authorized MCP connection. You can choose a different profile for each service. Choose automatic checks during setup to schedule them after the first successful check verifies the service account. The host publishes ACP reports after a completed turn and a valid structured response. [ACP prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn)
 
 Choose **Codex subscription** in the AI connection settings to use a named Codex profile for Ask Geni. The host verifies the account and requires Codex to confirm an isolated thread before sending the question. Meeting Chat and voice use the OpenAI API connection.
 
