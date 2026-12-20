@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-gnu]
+# The system GNU linker produces a window binary that faults during startup.
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld"]

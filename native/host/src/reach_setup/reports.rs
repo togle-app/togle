@@ -1,0 +1,1112 @@
+use super::access::Access;
+use crate::server::SessionState;
+use crate::{
+    acp,
+    codex::{self, Codex},
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::LazyLock;
+use togle_native_reach::{Pass, Roster};
+use togle_session::{
+    Chat, ChatMessage, ChatPage, ChatRequest, Prompt, Question, Service, ServiceRows, Session,
+    WorkspaceView,
+};
+
+const REQUEST_WINDOW: u64 = 60_000;
+static FORMATTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)|\b(?:(?:sk|pk|rk|gh[pousr]|github_pat|glpat|hf|npm|pypi)[-_][A-Za-z0-9_-]{16,}|xox[aboprs][-_][A-Za-z0-9_-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{16,}|whsec_[A-Za-z0-9+/=]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|GOCSPX-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
+).expect("credential formats are constant")
+});
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+    r#"(?i)\b(?:password|passwd|pwd|secret|token|(?:api|access|private|signing)[-_]?key|client[-_]?secret|service[-_]?role[-_]?key|authorization|cookie)"?[ \t]*(?:=|:)|\b(?:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}|https://(?:hooks\.slack\.com/services/|(?:discord|discordapp)\.com/api/webhooks/)|\b(?:Account|SharedAccess)Key=|\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:[^\s/@]+@|\b(?:curl|mysql|mysqldump|mysqladmin|docker)\b[^\r\n]{0,200}?(?:--password|--user|[ \t]-[pu])[ \t=]+"#
+).expect("credential labels are constant")
+});
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum Query {
+    Want {
+        at: u64,
+    },
+    PhoneRead {
+        n: String,
+        at: u64,
+        query: ReadQuery,
+    },
+    Act {
+        n: String,
+        at: u64,
+        act: Value,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum ReadQuery {
+    Session {
+        task: String,
+        #[serde(default)]
+        native_history: bool,
+        before: Option<String>,
+    },
+}
+
+pub struct Shared<'a> {
+    pub folder: &'a Path,
+    pub sessions: Vec<Session>,
+    pub active: &'a BTreeMap<u64, Codex>,
+    pub acp: &'a BTreeMap<u64, acp::Agent>,
+    pub terminals: Option<&'a BTreeMap<u64, SessionState>>,
+}
+
+enum Agent<'a> {
+    Codex(&'a Codex),
+    Acp(&'a acp::Agent),
+}
+
+impl Agent<'_> {
+    fn session(&self) -> &Session {
+        match self {
+            Self::Codex(agent) => &agent.session,
+            Self::Acp(agent) => &agent.session,
+        }
+    }
+
+    fn chat(&self) -> Chat {
+        match self {
+            Self::Codex(agent) => agent.chat(),
+            Self::Acp(agent) => agent.chat(),
+        }
+    }
+
+    fn earlier(&self, before: &str) -> Result<ChatPage> {
+        match self {
+            Self::Codex(agent) => agent.earlier(before),
+            Self::Acp(agent) => agent.earlier(before),
+        }
+    }
+
+    fn send(&self, text: String) -> Result<()> {
+        match self {
+            Self::Codex(agent) => agent.send(&text, None),
+            Self::Acp(agent) => agent.send(text, None),
+        }
+    }
+
+    fn decide(&self, request: u64, allow: bool) -> Result<()> {
+        match self {
+            Self::Codex(agent) => agent.decide(request, allow),
+            Self::Acp(agent) => agent.decide(request, allow),
+        }
+    }
+}
+
+impl Shared<'_> {
+    fn agent(&self, session: u64) -> Option<Agent<'_>> {
+        self.active
+            .get(&session)
+            .map(Agent::Codex)
+            .or_else(|| self.acp.get(&session).map(Agent::Acp))
+            .filter(|agent| in_scope(agent.session(), self.folder))
+    }
+}
+
+pub struct Peer<'a> {
+    pub book: &'a Roster,
+    pub pass: &'a Pass,
+    pub now: u64,
+    pub connection: &'a str,
+}
+
+#[derive(Default)]
+pub struct Control {
+    reviews: BTreeMap<(String, u64, u64), Review>,
+}
+
+struct Review {
+    token: String,
+    revision: u64,
+    until: u64,
+}
+
+impl Control {
+    pub fn clear(&mut self, device: &str) {
+        self.reviews.retain(|(peer, _, _), _| peer != device);
+    }
+}
+
+pub fn response(
+    access: &mut Access,
+    control: &mut Control,
+    mut shared: Shared<'_>,
+    peer: Peer<'_>,
+    request: Value,
+) -> Result<Option<Value>> {
+    let Ok(query) = serde_json::from_value(request) else {
+        return Ok(None);
+    };
+    let now = peer.now;
+    let at = match &query {
+        Query::Want { at } | Query::PhoneRead { at, .. } | Query::Act { at, .. } => *at,
+    };
+    ensure!(
+        now.saturating_sub(at) <= REQUEST_WINDOW && at <= now.saturating_add(10_000),
+        "The paired device request expired"
+    );
+    let can_act = access.allowed(peer.book, peer.pass)?;
+    let result = match query {
+        Query::Act { n, act, .. } => {
+            ensure!(receipt(&n), "Invalid device action ID");
+            let dispatch = if can_act {
+                control.dispatch(access, &shared, &peer, act)
+            } else {
+                Err(anyhow::anyhow!("This phone can only view shared sessions"))
+            };
+            match dispatch {
+                Ok(delivery) => {
+                    json!({"kind": "acted", "n": n, "ok": true, "delivery": delivery, "at": now})
+                }
+                Err(error) => {
+                    json!({"kind": "acted", "n": n, "ok": false, "message": error.to_string(), "at": now})
+                }
+            }
+        }
+        Query::Want { .. } => {
+            let project_tasks =
+                access.project(peer.book, peer.pass, shared.folder, WorkspaceView::Tasks)?;
+            let inbox =
+                access.project(peer.book, peer.pass, shared.folder, WorkspaceView::Inbox)?;
+            let calendar =
+                access.project(peer.book, peer.pass, shared.folder, WorkspaceView::Calendar)?;
+            let agent_setup = access.project(
+                peer.book,
+                peer.pass,
+                shared.folder,
+                WorkspaceView::AgentSetup,
+            )?;
+            let mut tasks = Vec::new();
+            shared
+                .sessions
+                .retain(|session| in_scope(session, shared.folder));
+            shared
+                .sessions
+                .sort_by_key(|session| std::cmp::Reverse(session.id));
+            for session in shared.sessions.iter().take(60) {
+                let mut row = task(session, now);
+                if can_act && let Some(agent) = shared.agent(session.id) {
+                    let chat = agent.chat();
+                    row["mine"] = json!(chat.ready && !chat.disconnected);
+                    row["canSend"] = json!(chat.ready && !chat.disconnected);
+                    row["pending"] =
+                        json!(control.pending(session.id, &peer, shared.folder, chat.pending));
+                }
+                if let Some(terminals) = shared.terminals
+                    && (terminals
+                        .get(&session.id)
+                        .is_some_and(|state| !state.process.ended())
+                        || shared
+                            .active
+                            .get(&session.id)
+                            .is_some_and(|agent| agent.thread().is_ok())
+                        || shared
+                            .acp
+                            .get(&session.id)
+                            .is_some_and(|agent| !agent.live().ended))
+                {
+                    row["remoteTerminal"] = json!(true);
+                    row["nativePanes"] = json!(terminals.iter().filter(|(_, state)| {
+                        state.process.session.parent == Some(session.id) && !state.process.ended()
+                    }).map(|(id, state)| json!({
+                        "id": super::terminal::pane_key(*id), "label": state.process.session.label
+                    })).collect::<Vec<_>>());
+                }
+                tasks.push(row);
+            }
+            json!({"kind": "tasks", "at": now, "canAct": can_act, "phoneReports": true,
+                "desktopReports": true, "nativeProjectTasks": project_tasks, "nativeProjectInbox": inbox,
+                "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup, "tasks": tasks})
+        }
+        Query::PhoneRead {
+            n,
+            query:
+                ReadQuery::Session {
+                    task,
+                    native_history,
+                    before,
+                },
+            ..
+        } => {
+            ensure!(receipt(&n) && task.len() <= 20, "Invalid chat request");
+            let Ok(id) = task.parse::<u64>() else {
+                return Ok(None);
+            };
+            let shared_session = shared
+                .sessions
+                .iter()
+                .find(|session| {
+                    session.id == id
+                        && (session.codex_profile.is_some() || session.acp)
+                        && in_scope(session, shared.folder)
+                })
+                .context("This conversation is outside the shared folder")?;
+            let agent = shared.agent(id);
+            let runner = if shared_session.acp { "acp" } else { "codex" };
+            let history_allowed = native_history && can_act;
+            if let Some(before) = before {
+                let mut report = json!({"kind": "session", "task": task, "runner": runner,
+                    "activity": [], "usage": {"readings": [], "limits": []}, "history_allowed": history_allowed});
+                if history_allowed {
+                    match read_earlier(agent, shared_session, &before) {
+                        Ok(page) => {
+                            let start = page.messages.len().saturating_sub(24);
+                            let recent = &page.messages[start..];
+                            report["activity"] = json!(activity(recent, true));
+                            if start > 0 || page.earlier {
+                                report["earlier"] = json!(cursor(recent));
+                            }
+                        }
+                        Err(_) => {
+                            report["history_notice"] =
+                                json!("This part of Chat is no longer available.");
+                        }
+                    }
+                }
+                return Ok(Some(
+                    json!({"kind": "phone-report", "n": n, "report": report}),
+                ));
+            }
+            let chat = if let Some(agent) = agent {
+                agent.chat()
+            } else if shared_session.acp {
+                acp::saved_chat(&codex::dev_home()?, id)?
+            } else {
+                codex::saved_chat(id)?
+            };
+            let mut report = conversation(&task, &chat, runner, history_allowed);
+            report["canSend"] = json!(can_act && chat.ready && !chat.disconnected);
+            report["pending"] = json!(if can_act {
+                control.pending(id, &peer, shared.folder, chat.pending)
+            } else {
+                Vec::new()
+            });
+            json!({"kind": "phone-report", "n": n, "report": report})
+        }
+    };
+    Ok(Some(result))
+}
+
+pub fn project_report(
+    workspace: &crate::workspace::Workspace,
+    folder: &Path,
+    sessions: &[Session],
+    allowed: bool,
+    now: u64,
+    request: Value,
+    view: WorkspaceView,
+) -> Result<Value> {
+    let id = request["n"]
+        .as_str()
+        .filter(|n| receipt(n))
+        .context("Invalid project request")?;
+    let at = request["at"]
+        .as_u64()
+        .context("Missing project request time")?;
+    ensure!(
+        now.saturating_sub(at) <= REQUEST_WINDOW && at <= now.saturating_add(10_000),
+        "The project request expired"
+    );
+    let kind = match view {
+        WorkspaceView::Tasks => "project-tasks-report",
+        WorkspaceView::Inbox => "project-inbox-report",
+        WorkspaceView::Calendar => "project-calendar-report",
+        WorkspaceView::AgentSetup => anyhow::bail!("Invalid project report"),
+    };
+    let base = json!({"kind": kind, "n": id, "allowed": allowed});
+    if !allowed {
+        return Ok(base);
+    }
+    if view != WorkspaceView::Tasks {
+        return Ok(service_view(
+            workspace,
+            folder,
+            base,
+            view,
+            (now / 1000) as i64,
+        ));
+    }
+    let tasks = workspace
+        .tasks()
+        .into_iter()
+        .filter(|task| {
+            !task.sessions.is_empty()
+                && task.sessions.iter().all(|id| {
+                    sessions
+                        .iter()
+                        .any(|session| session.id == *id && in_scope(session, folder))
+                })
+        })
+        .take(32)
+        .map(|task| {
+            json!({
+                "id": task.id, "title": redacted(&task.title, 180), "done": task.done,
+            })
+        })
+        .collect::<Vec<_>>();
+    let jobs = workspace.scheduled_jobs((now / 1_000) as i64).jobs.into_iter().filter(|job| {
+        job.schedule.service.is_none() && job.schedule.meeting.is_none()
+            && job.schedule.folder.canonicalize().is_ok_and(|path| path.starts_with(folder))
+    }).take(24).map(|job| json!({
+        "title": redacted(&job.schedule.title, 180), "enabled": job.enabled, "next": job.next_at,
+        "state": job.latest.map(|run| run.state),
+    })).collect::<Vec<_>>();
+    let mut report = base;
+    report["tasks"] = json!(tasks);
+    report["scheduled"] = json!(jobs);
+    Ok(report)
+}
+
+fn service_view(
+    workspace: &crate::workspace::Workspace,
+    folder: &Path,
+    mut report: Value,
+    view: WorkspaceView,
+    now: i64,
+) -> Value {
+    let jobs = workspace
+        .scheduled_jobs(now)
+        .jobs
+        .into_iter()
+        .filter(|job| {
+            let matches = match view {
+                WorkspaceView::Inbox => matches!(
+                    job.schedule.service,
+                    Some(Service::Email | Service::Slack | Service::Jira)
+                ),
+                WorkspaceView::Calendar => job.schedule.service == Some(Service::Calendar),
+                WorkspaceView::Tasks | WorkspaceView::AgentSetup => false,
+            };
+            matches
+                && job
+                    .schedule
+                    .folder
+                    .canonicalize()
+                    .is_ok_and(|path| path.starts_with(folder))
+        });
+    let mut rows = Vec::new();
+    for job in jobs {
+        let Some(service) = job.schedule.service else {
+            continue;
+        };
+        let profile = crate::local::profile(togle_session::Provider::Codex, &job.schedule.profile)
+            .map_or_else(|_| job.schedule.title.clone(), |profile| profile.name);
+        let source = redacted(&format!("{} · {profile}", service.label()), 120);
+        for snapshot in workspace.service_report(job.id) {
+            match snapshot.rows {
+                ServiceRows::Inbox { items } if view == WorkspaceView::Inbox => {
+                    rows.extend(items.into_iter().take(20).map(|item| {
+                        json!({
+                            "title": redacted(&item.title, 200), "source": source,
+                            "next": redacted(&item.next, 360), "urgent": item.urgent,
+                        })
+                    }));
+                }
+                ServiceRows::Calendar { events, .. } if view == WorkspaceView::Calendar => {
+                    let zone = job
+                        .schedule
+                        .timezone
+                        .parse::<chrono_tz::Tz>()
+                        .unwrap_or(chrono_tz::UTC);
+                    rows.extend(
+                        events
+                            .into_iter()
+                            .filter(|event| event.end >= now)
+                            .take(40)
+                            .filter_map(|event| {
+                                let start = chrono::DateTime::from_timestamp(event.start, 0)?;
+                                let when = start
+                                    .with_timezone(&zone)
+                                    .format("%a, %b %-d · %H:%M %Z")
+                                    .to_string();
+                                let preparation = workspace
+                                    .shared_preparation(job.id, &event.remote)
+                                    .map(|text| {
+                                        redacted(text, 1_500)
+                                            .chars()
+                                            .filter(|ch| {
+                                                !ch.is_control() || matches!(*ch, '\t' | '\n')
+                                            })
+                                            .collect::<String>()
+                                    });
+                                let meeting_chat = workspace.shared_meeting(job.id, &event.remote);
+                                #[cfg(feature = "voice-transcription")]
+                                let captions = workspace.shared_captions(job.id, &event.remote);
+                                #[cfg(not(feature = "voice-transcription"))]
+                                let captions = false;
+                                let prepare = workspace.calendar_preparation(job.id, &event.remote, folder)
+                                    .map(|(meeting, state)| json!({
+                                        "meeting": meeting,
+                                        "working": state.is_some_and(|state| state.active()),
+                                        "ready_for_review": state == Some(togle_session::JobState::Finished) && preparation.is_none(),
+                                        "failed": matches!(state, Some(togle_session::JobState::Failed | togle_session::JobState::Interrupted)),
+                                    }));
+                                Some(json!({
+                                    "title": redacted(&event.title, 200), "source": source,
+                                    "start": event.start, "when": when, "preparation": preparation, "meeting_chat": meeting_chat, "prepare": prepare, "captions": captions,
+                                }))
+                            }),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    if view == WorkspaceView::Calendar {
+        rows.sort_by_key(|row| row["start"].as_i64());
+    } else {
+        rows.sort_by_key(|row| row["urgent"] != true);
+    }
+    rows.truncate(40);
+    report["items"] = json!(rows);
+    report
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "what",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum RemoteAct {
+    SendMessage {
+        id: String,
+        created_at: u64,
+        text: String,
+    },
+    ReplyChoice {
+        request: u64,
+        choice: usize,
+    },
+    AllowOnce {
+        request: u64,
+        token: String,
+    },
+    RefuseApproval {
+        request: u64,
+        token: String,
+    },
+}
+
+impl Control {
+    fn pending(
+        &mut self,
+        session: u64,
+        peer: &Peer<'_>,
+        root: &Path,
+        requests: Vec<ChatRequest>,
+    ) -> Vec<Value> {
+        self.reviews
+            .retain(|_, review| review.until > peer.now && review.revision == peer.book.revision());
+        requests
+            .into_iter()
+            .filter_map(|request| {
+                let id = request.id.to_string();
+                let question = single_question(&request);
+                let command = command_review(&request, root);
+                if question.is_none() && command.is_none() {
+                    return None;
+                }
+                let key = (peer.pass.keys.device.clone(), session, request.id);
+                if !self.reviews.contains_key(&key) {
+                    if self.reviews.len() >= 2048 {
+                        return None;
+                    }
+                    let mut random = [0; 32];
+                    getrandom::fill(&mut random).ok()?;
+                    self.reviews.insert(
+                        key.clone(),
+                        Review {
+                            token: URL_SAFE_NO_PAD.encode(random),
+                            revision: peer.book.revision(),
+                            until: peer.now.saturating_add(REQUEST_WINDOW),
+                        },
+                    );
+                }
+                if let Some(question) = question {
+                    Some(
+                        json!({"kind": "question", "id": id, "question": question.text,
+                        "choices": question.options}),
+                    )
+                } else {
+                    let (command, folder) = command?;
+                    Some(json!({"kind": "command", "id": id, "command": command,
+                        "folder": folder, "approval": self.reviews.get(&key)?.token}))
+                }
+            })
+            .collect()
+    }
+
+    fn dispatch(
+        &mut self,
+        access: &mut Access,
+        shared: &Shared<'_>,
+        peer: &Peer<'_>,
+        mut act: Value,
+    ) -> Result<Option<&'static str>> {
+        let session = read_id(&act, "task").context("Unknown shared conversation")?;
+        let agent = shared
+            .agent(session)
+            .context("This conversation is unavailable or outside the shared folder")?;
+        ensure!(
+            act["attachments"].is_null() && act["quote"].is_null() && act["ifLogin"].is_null(),
+            "This host cannot accept that type of reply"
+        );
+        // The Reach wire encodes request and task IDs as strings.
+        if let Some(request) = read_id(&act, "request") {
+            act["request"] = json!(request);
+        }
+        let operation: RemoteAct =
+            serde_json::from_value(act).context("This phone action is unavailable")?;
+        let request_id = match operation {
+            RemoteAct::SendMessage {
+                id,
+                created_at,
+                text,
+            } => {
+                ensure!(
+                    !text.trim().is_empty()
+                        && text.len() <= 4000
+                        && text
+                            .chars()
+                            .all(|ch| !ch.is_control() || matches!(ch, '\t' | '\n' | '\r')),
+                    "Enter a message up to 4 KB"
+                );
+                ensure!(agent.chat().ready, "This agent is not ready");
+                ensure!(
+                    access.reserve_reply(peer.pass, &id, created_at, peer.now)?,
+                    "This message was already received. Check Chat for delivery."
+                );
+                agent.send(text)?;
+                return Ok(Some("queued"));
+            }
+            RemoteAct::ReplyChoice { request, .. }
+            | RemoteAct::AllowOnce { request, .. }
+            | RemoteAct::RefuseApproval { request, .. } => request,
+        };
+        let chat = agent.chat();
+        let pending = chat
+            .pending
+            .iter()
+            .find(|pending| pending.id == request_id)
+            .context("This request was already resolved")?;
+        let key = (peer.pass.keys.device.clone(), session, request_id);
+        let review = self
+            .reviews
+            .get(&key)
+            .filter(|review| review.revision == peer.book.revision() && review.until > peer.now)
+            .context("Refresh Chat and review the current request")?;
+        match operation {
+            RemoteAct::ReplyChoice { choice, .. } => {
+                let Agent::Codex(agent) = agent else {
+                    anyhow::bail!("Answer this question in the ACP session");
+                };
+                let question =
+                    single_question(pending).context("Read this question in desktop Chat")?;
+                let option = question.options.get(choice).context("Unknown answer")?;
+                self.reviews.remove(&key);
+                agent.answer(request_id, vec![(question.id.clone(), option.clone())])?;
+            }
+            RemoteAct::AllowOnce { ref token, .. }
+            | RemoteAct::RefuseApproval { ref token, .. } => {
+                command_review(pending, shared.folder)
+                    .context("Review this command on the host")?;
+                ensure!(
+                    review.token == *token,
+                    "Refresh Chat and review the current command"
+                );
+                self.reviews.remove(&key);
+                agent.decide(request_id, matches!(operation, RemoteAct::AllowOnce { .. }))?;
+            }
+            RemoteAct::SendMessage { .. } => unreachable!("reply handled before review"),
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) fn read_id(value: &Value, key: &str) -> Option<u64> {
+    let text = value[key].as_str()?;
+    let id: u64 = text.parse().ok()?;
+    (id.to_string() == text).then_some(id)
+}
+
+fn single_question(request: &ChatRequest) -> Option<&Question> {
+    let Prompt::Questions { questions } = &request.prompt else {
+        return None;
+    };
+    let [question] = questions.as_slice() else {
+        return None;
+    };
+    (!question.secret
+        && !question.text.trim().is_empty()
+        && question.text == redacted(&question.text, 1000)
+        && (1..=10).contains(&question.options.len())
+        && question
+            .options
+            .iter()
+            .all(|choice| !choice.trim().is_empty() && *choice == redacted(choice, 200)))
+    .then_some(question)
+}
+
+fn command_review<'a>(request: &'a ChatRequest, root: &Path) -> Option<(&'a str, &'a str)> {
+    let Prompt::Command {
+        command,
+        folder,
+        approve: true,
+        deny: true,
+    } = &request.prompt
+    else {
+        return None;
+    };
+    (!command.trim().is_empty()
+        && *command == redacted(command, 2400)
+        && *folder == redacted(folder, 400)
+        && Path::new(folder)
+            .canonicalize()
+            .is_ok_and(|folder| folder.starts_with(root)))
+    .then_some((command, folder))
+}
+
+pub(crate) fn in_scope(session: &Session, root: &Path) -> bool {
+    !session.sign_in
+        && session.imported.is_none()
+        && session.parent.is_none()
+        && session.background_job.is_none()
+        && session
+            .folder
+            .canonicalize()
+            .is_ok_and(|folder| folder.starts_with(root))
+}
+
+fn task(session: &Session, observed_at: u64) -> Value {
+    let folder = session
+        .folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Project");
+    let title = session.label.as_deref().unwrap_or("Project terminal");
+    let state = if session.waiting > 0 {
+        "waiting"
+    } else if session.working {
+        "working"
+    } else if session.ended {
+        "stopped"
+    } else {
+        "idle"
+    };
+    json!({"key": session.id.to_string(), "title": redacted(title, 150), "folder": redacted(folder, 120),
+        "agent": if session.codex_profile.is_some() { "codex" } else if session.acp { "acp" } else { "terminal" },
+        "state": state, "line": "", "pending": [], "mine": false, "commandsRunning": false,
+        "updatedAt": observed_at,
+        "canRead": session.codex_profile.is_some() || session.acp})
+}
+
+fn read_earlier(agent: Option<Agent<'_>>, session: &Session, cursor: &str) -> Result<ChatPage> {
+    ensure!(cursor.len() <= 172, "Invalid conversation cursor");
+    let before = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor)?)?;
+    if let Some(agent) = agent {
+        agent.earlier(&before)
+    } else if session.acp {
+        acp::earlier_saved_chat(&codex::dev_home()?, session.id, &before)
+    } else {
+        anyhow::bail!("Open the saved conversation on the host to view its earlier messages");
+    }
+}
+
+fn cursor(messages: &[ChatMessage]) -> Option<String> {
+    messages
+        .first()
+        .map(|message| URL_SAFE_NO_PAD.encode(&message.id))
+}
+
+fn activity(messages: &[ChatMessage], include_id: bool) -> Vec<Value> {
+    messages
+        .iter()
+        .filter(|message| !message.text.is_empty())
+        .map(|message| {
+            let mut row = json!({"kind": if message.user { "you" } else { "agent" },
+                "text": redacted(&message.text, 2400)});
+            if include_id {
+                row["cursor"] = json!(URL_SAFE_NO_PAD.encode(&message.id));
+            }
+            row
+        })
+        .collect()
+}
+
+fn conversation(task: &str, chat: &Chat, runner: &str, history_allowed: bool) -> Value {
+    let start = chat
+        .messages
+        .len()
+        .saturating_sub(if history_allowed { 24 } else { 16 });
+    let recent = &chat.messages[start..];
+    let mut report = json!({"kind": "session", "task": task, "runner": runner,
+        "activity": activity(recent, history_allowed), "usage": {"readings": [], "limits": []}});
+    if history_allowed {
+        report["history_allowed"] = json!(true);
+        if start > 0 || chat.earlier {
+            report["earlier"] = json!(cursor(recent));
+        }
+    }
+    report
+}
+
+fn receipt(message: &str) -> bool {
+    (1..=40).contains(&message.len())
+        && message
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+pub(crate) fn redacted(text: &str, limit: usize) -> String {
+    let masked = FORMATTED.replace_all(text, "••••");
+    let mut cleaned = String::new();
+    for line in masked.lines() {
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        if LABEL.is_match(line) {
+            cleaned.push_str("••••");
+        } else {
+            cleaned.push_str(line);
+        }
+        if cleaned.len() >= limit {
+            cleaned.truncate(cleaned.floor_char_boundary(limit));
+            break;
+        }
+    }
+    cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_reports_require_explicit_sharing_of_current_preparation() -> Result<()> {
+        use togle_session::{CalendarEvent, JobState, MeetingCalendar, Repeat, Schedule};
+        let root = tempfile::tempdir()?;
+        let folder = root.path().canonicalize()?;
+        let mut workspace = crate::workspace::Workspace::load(root.path())?;
+        let at = 1_797_811_200;
+        let calendar = workspace.save_job(
+            None,
+            None,
+            Schedule {
+                title: "Calendar fixture".into(),
+                instructions: "Read calendar".into(),
+                profile: "project-profile".into(),
+                folder: folder.clone(),
+                first_day: "2026-12-21".into(),
+                time: "09:00".into(),
+                timezone: "UTC".into(),
+                repeat: Repeat::Daily,
+                service: Some(Service::Calendar),
+                meeting: None,
+            },
+            at,
+        )?;
+        let (_, mut update) = workspace.claim(calendar.id, calendar.version, at, false, None)?;
+        update.state = JobState::Finished;
+        workspace.publish_service_check(
+            calendar.id,
+            update,
+            &crate::services::Check::new(Service::Calendar, calendar.id, at)?,
+            crate::services::Checked {
+                rows: ServiceRows::Calendar {
+                    complete: true,
+                    events: vec![CalendarEvent {
+                        remote: "event-fixture".into(),
+                        title: "Planning".into(),
+                        start: at + 600,
+                        end: at + 3600,
+                    }],
+                },
+                binding: Some("calendar-fixture".into()),
+            },
+            at,
+        )?;
+        let meeting = workspace.save_meeting(
+            None,
+            None,
+            String::new(),
+            None,
+            Some(MeetingCalendar {
+                job: calendar.id,
+                event: "event-fixture".into(),
+            }),
+        )?;
+        fn prepare(
+            workspace: &mut crate::workspace::Workspace,
+            folder: &Path,
+            meeting: &togle_session::Meeting,
+            at: i64,
+        ) -> Result<()> {
+            let job = workspace.prepare_meeting(
+                meeting.id,
+                meeting.version,
+                "project-profile".into(),
+                folder.into(),
+            )?;
+            let (_, mut run) = workspace.claim(job.id, job.version, at, false, None)?;
+            run.state = JobState::Finished;
+            workspace.publish_preparation(
+                meeting.id,
+                run,
+                "Decide on the timeline\napi_key = private-value",
+            )
+        }
+        prepare(&mut workspace, &folder, &meeting, at)?;
+        let report = |workspace: &crate::workspace::Workspace, allowed| {
+            project_report(
+                workspace,
+                &folder,
+                &[],
+                allowed,
+                at as u64 * 1000,
+                json!({"n":"calendarFixture","at":at * 1000}),
+                WorkspaceView::Calendar,
+            )
+        };
+        assert!(report(&workspace, true)?["items"][0]["preparation"].is_null());
+        assert!(report(&workspace, true)?["items"][0]["meeting_chat"].is_null());
+        assert!(
+            workspace
+                .share_preparation(meeting.id, meeting.version, true)
+                .is_err()
+        );
+        let current = workspace.meeting(meeting.id)?;
+        let shared = workspace.share_preparation(current.id, current.version, true)?;
+        assert_eq!(
+            report(&workspace, true)?["items"][0]["preparation"],
+            "Decide on the timeline\n••••"
+        );
+        assert!(report(&workspace, false)?.get("items").is_none());
+        prepare(&mut workspace, &folder, &shared, at)?;
+        assert!(report(&workspace, true)?["items"][0]["preparation"].is_null());
+        assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
+        let current = workspace.meeting(meeting.id)?;
+        let paired_preparation =
+            workspace.allow_device_preparation(current.id, current.version, true)?;
+        assert_eq!(
+            report(&workspace, true)?["items"][0]["prepare"]["meeting"],
+            paired_preparation.id
+        );
+        assert!(
+            workspace
+                .paired_preparation(&paired_preparation, &folder.join("other-project"))
+                .is_none()
+        );
+        let changed = workspace.set_meeting_sources(
+            paired_preparation.id,
+            paired_preparation.version,
+            Vec::new(),
+        )?;
+        assert!(!changed.device_preparation);
+        assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
+        let current = workspace.meeting(meeting.id)?;
+        let shared = workspace.share_meeting_chat(current.id, current.version, true)?;
+        assert_eq!(
+            report(&workspace, true)?["items"][0]["meeting_chat"],
+            shared.id
+        );
+        assert!(report(&workspace, false)?.get("items").is_none());
+        assert!(workspace.can_share_meeting_chat(&shared, &folder));
+        assert!(!workspace.can_share_meeting_chat(&shared, &folder.join("different-project")));
+        assert!(workspace.keep_meeting_chat_private(shared.id).is_err());
+        let unshared = workspace.share_meeting_chat(shared.id, shared.version, false)?;
+        workspace.keep_meeting_chat_private(unshared.id)?;
+        workspace.add_meeting_exchange(
+            unshared.id,
+            "Private question".into(),
+            "Private answer".into(),
+            "fixture-connection".into(),
+        )?;
+        let current = workspace.meeting(unshared.id)?;
+        assert!(
+            workspace
+                .share_meeting_chat(current.id, current.version, true)
+                .is_err()
+        );
+        assert!(report(&workspace, true)?["items"][0]["meeting_chat"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_chat_masks_credential_formats_and_labeled_lines_before_truncation() {
+        let text = redacted(
+            "Useful context\napi_key = actual-value\nuse sk-proj-0000000000000000 to verify\n",
+            200,
+        );
+        assert_eq!(text, "Useful context\n••••\nuse •••• to verify");
+    }
+
+    #[test]
+    fn project_report_requires_a_grant_and_hides_unscoped_links_and_service_jobs() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shared = root.path().join("shared");
+        let private = root.path().join("private");
+        std::fs::create_dir(&shared)?;
+        std::fs::create_dir(&private)?;
+        let shared = shared.canonicalize()?;
+        let mut workspace = crate::workspace::Workspace::load(root.path())?;
+        let sessions = [
+            serde_json::from_value(json!({"id": 1, "pid": 0, "folder": shared}))?,
+            serde_json::from_value(json!({"id": 2, "pid": 0, "folder": private}))?,
+        ];
+        for (title, links) in [
+            ("Shared task", &[1][..]),
+            ("Mixed accounts", &[1, 2]),
+            ("Unlinked", &[]),
+        ] {
+            let mut task =
+                workspace.save_task(None, None, title.into(), "Private notes".into(), false)?;
+            for link in links {
+                task = workspace.link_session(
+                    task.id,
+                    task.version,
+                    task.links_version,
+                    *link,
+                    true,
+                )?;
+            }
+        }
+        let mut schedule = togle_session::Schedule {
+            title: "Project build".into(),
+            instructions: "Unshared job prompt".into(),
+            profile: "profile-1".into(),
+            folder: shared.clone(),
+            first_day: "2026-12-21".into(),
+            time: "09:00".into(),
+            timezone: "UTC".into(),
+            repeat: togle_session::Repeat::Daily,
+            service: None,
+            meeting: None,
+        };
+        workspace.save_job(None, None, schedule.clone(), 1_797_811_200)?;
+        schedule.title = "Company email".into();
+        schedule.service = Some(togle_session::Service::Email);
+        let at = 1_797_811_200;
+        let mailbox = workspace.save_job(None, None, schedule.clone(), at)?;
+        let publish = |workspace: &mut crate::workspace::Workspace,
+                       job: &togle_session::ScheduledJob,
+                       title: &str| {
+            let (_, mut run) = workspace.claim(job.id, job.version, at, false, None)?;
+            run.state = togle_session::JobState::Finished;
+            let check = crate::services::Check::new(Service::Email, job.id, at)?;
+            workspace.publish_service_check(
+                job.id,
+                run,
+                &check,
+                crate::services::Checked {
+                    rows: ServiceRows::Inbox {
+                        items: vec![togle_session::InboxItem {
+                            title: title.into(),
+                            sender: None,
+                            due: None,
+                            urgent: true,
+                            next: "Review the summary".into(),
+                            draft: Some("A private draft".into()),
+                        }],
+                    },
+                    binding: Some("fixture-account".into()),
+                },
+                at,
+            )
+        };
+        publish(&mut workspace, &mailbox, "Shared Inbox row")?;
+        schedule.folder = private.clone();
+        let private_mailbox = workspace.save_job(None, None, schedule.clone(), at)?;
+        publish(&mut workspace, &private_mailbox, "Private Inbox row")?;
+        let request = json!({"kind": "project-tasks", "n": "fixture", "at": 1000});
+        let denied = project_report(
+            &workspace,
+            &shared,
+            &sessions,
+            false,
+            1000,
+            request.clone(),
+            WorkspaceView::Tasks,
+        )?;
+        assert_eq!(denied["allowed"], false);
+        assert!(denied.get("tasks").is_none());
+        let report = project_report(
+            &workspace,
+            &shared,
+            &sessions,
+            true,
+            1000,
+            request,
+            WorkspaceView::Tasks,
+        )?;
+        assert_eq!(report["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(report["tasks"][0]["title"], "Shared task");
+        assert_eq!(report["scheduled"].as_array().unwrap().len(), 1);
+        assert_eq!(report["scheduled"][0]["title"], "Project build");
+        let encoded = report.to_string();
+        assert!(!encoded.contains("Private notes"));
+        assert!(!encoded.contains("Unshared job prompt"));
+        let inbox_request = json!({"kind": "project-inbox", "n": "fixture", "at": 1000});
+        let denied_inbox = project_report(
+            &workspace,
+            &shared,
+            &[],
+            false,
+            1000,
+            inbox_request.clone(),
+            WorkspaceView::Inbox,
+        )?;
+        assert!(denied_inbox.get("items").is_none());
+        let inbox = project_report(
+            &workspace,
+            &shared,
+            &[],
+            true,
+            1000,
+            inbox_request.clone(),
+            WorkspaceView::Inbox,
+        )?;
+        assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
+        assert_eq!(inbox["items"][0]["title"], "Shared Inbox row");
+        assert!(inbox["items"][0].get("draft").is_none());
+        let current = workspace
+            .scheduled_jobs(at)
+            .jobs
+            .into_iter()
+            .find(|job| job.id == private_mailbox.id)
+            .unwrap();
+        schedule.folder = shared.clone();
+        workspace.save_job(Some(current.id), Some(current.version), schedule, at)?;
+        let inbox = project_report(
+            &workspace,
+            &shared,
+            &[],
+            true,
+            1000,
+            inbox_request,
+            WorkspaceView::Inbox,
+        )?;
+        assert_eq!(
+            inbox["items"].as_array().unwrap().len(),
+            1,
+            "Moving a schedule must not expose an old feed"
+        );
+        Ok(())
+    }
+}

@@ -1,0 +1,130 @@
+# Togle’s native Rust migration
+
+**Status** — Native Dev runs on Windows, TSOL and portrait LDPlayer from `build`. The [native Dev workspace](../native/README.md) documents the launchers and isolated data paths. The [current apps](product-architecture.md) remain the default in [Togle Dev](development.md).
+
+The host reconnect test passes on Windows and Linux. Windows passed 20 consecutive restarts with a live terminal, fresh screen and independent scrollback. All 12 replay paths render on Windows and in portrait on LDPlayer. Native Android replay packages build for both x86‑64 and ARM64. The Linux trial accepted keyboard input under X11 and rendered a surface under Wayland. The macOS client and iOS replay have passed cross-target compile checks. Interactive checks on Apple hardware are pending.
+
+A real Codex CLI driven by a scripted model passed the question and split-pane demo on Windows. Two profiles started independently in the same folder. The test checked the Waiting count, one accepted answer, the delivery receipt, and preservation of the unsent draft while the window was disconnected. The opt-in launcher discovers local Codex, Claude Code and Hermes executables and stores display names separately from profile IDs. Named Claude Code and Hermes profiles can also use their respective ACP adapters.
+
+The isolated Native Dev host is running on TSOL and passed a headless shell and viewport check over SSH. Native Tasks persist locally. The schedule journal advances each occurrence before starting its agent, and records an interrupted run on reopening the host. The first scheduled-job check used the Company profile in a separate Codex conversation.
+
+On TSOL, a separate rehearsal instance rejected a replacement while a shell was running. The upgrade and rollback preserved its task, profile and schedule. On Windows, a separate instance rejected a busy switch and preserved a task link and an edit made after rollback. Both rehearsals used compatible Native Dev builds and SHA-256-verified artifacts.
+
+A disposable headless instance on TSOL enrolled through the Dev relay using the Linux headless credential store. The phone saw the shared shell, needed its Terminal grant to type, and lost the lease when that grant was withdrawn.
+
+The Windows fixture checked a background inbox result and prepared a meeting using both an agent conversation and an inbox report. After restart the host returned the saved preparation and the unsent Codex draft. The native Geni panel bundles setup skills and opens the corresponding service forms. The voice feature has microphone controls and encrypted clip storage. Synthetic recovery checks passed. Live capture and transcription still need a platform and provider check.
+
+The Native Windows host signed in and paired through the Dev services. The phone fixture listed only the shared project, needed a separate Terminal grant to type, and lost the lease when access was revoked. The Native desktop listed sessions and read Chat from the existing desktop. The host accepted each read ticket only from the local client that requested it. Native Android on LDPlayer paired, read Chat from the existing desktop host, and closed an exited shell split before typing into the original Native Windows shell. The ARM64 Android package built. The macOS desktop and paired iOS workspace compiled for their Apple Silicon targets.
+
+The Linux desktop test passed under X11 and under Weston running Wayland. X11 displayed six panes and delivered keyboard input to each. The shell remained running after the window closed.
+
+The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace. A narrated walkthrough is pending.
+
+Paired meeting Chat has optional phone live captions. The host requires a Calendar grant, a shared conversation and a separate meeting setting. Phone permission precedes microphone capture. Synthetic checks cover frame ordering, pause and expiry. LDPlayer displayed the permission prompt, kept the microphone off after Deny and cleared the meeting Chat after Calendar access was revoked. The iOS microphone implementation compiled for the simulator and iPhone targets. A Linux fixture reopened a sealed AI credential after restarting the headless host. Live audio with a configured provider and Apple device packaging still need interactive verification.
+
+The ACP fixture ran in the selected project and accepted one command decision in Chat. Task links recovered after a host restart. F8 screenshot review and F9 dictation are available in desktop Chat. Live meeting captions use an explicit capture option, and the transcript can be included in that meeting's Geni conversation. Recorded clips can be played locally. Platform audio and live provider checks are pending.
+
+The Native phone displays linked project Tasks, Inbox summaries and Calendar results under separate grants. LDPlayer cleared Tasks after revocation. The paired agent setup flow lists installed agents and named profiles from the selected device. A Codex device-code attempt is tied to the requesting pair membership. The installed Codex CLI returned a device code from the expected authorization page in a fresh profile and accepted cancellation without storing an account. A full authorization with a disposable ChatGPT account is still pending.
+
+The service fixture connected through the Company profile, checked the Inbox, verified the connected account and enabled the selected recurring schedule. A second setup request for the same service, profile and project was rejected. Phone YOLO has its own revocable terminal lease. The host fixture verified that revocation stopped it from approving the next command.
+
+The Windows copy rehearsal preserved task IDs, session links, profile assignments and schedules. Restored schedules start paused. Separate fixtures exported two account names and a local schedule from the encrypted workspace copies. The account names and IDs imported once, and the schedule stayed paused. Source stores kept their existing credentials and conversation files.
+
+The Hermes ACP fixture kept the selected project and isolated profile environment. A phone with Chat access read a shared ACP conversation, queued a prompt and applied a command approval once. Calendar sharing can include an explicitly shared preparation excerpt. A new preparation stays private until shared again. LDPlayer opened the existing Geni thread for a shared event and cleared it when Calendar access was revoked. Conversations that used private sources or transcripts stay off paired devices.
+
+LDPlayer started an approved meeting preparation through a named profile and an installed Codex CLI with a scripted model. The host ran it once, kept the result private until explicitly shared, and retained the meeting draft when Chat reopened.
+
+The managing Native Windows fixture created its own group on the Dev relay, reviewed a phone's membership, paired it with no workspace grants and removed it. The replacement computer rotated the recovery key and re-enrolled LDPlayer with a verified proof against its saved group. The expired-lease test also requires this proof.
+
+The local archive importer preserves source thread and message IDs from copied Codex, Claude Code and Hermes transcripts. A Windows rollback rehearsal reopened all 301 messages of a copied Chat in order, with its draft and an unconfirmed message intact. Copied tasks can link to an archive with the same legacy profile and thread.
+
+Remaining Dev work includes provider sign-in checks and migration of resumable ownership and historical receipts. Legacy Chat drafts and transient receipts that existed only in an old window are absent from a disk transcript. The importer preserves a draft and uncertain delivery when the supplied copy contains them. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
+
+**First demo** — Start a Codex session on Windows, open a PowerShell split, then close and reopen the entire Togle window while both are busy. The same two processes should still be running. Switch between Chat and Terminal, answer a queued question once, and type `exit` in the split. The split should disappear and the original agent should keep its screen, draft and working directory.
+
+**First review** — Timebox the Windows demo and Android replay experiment to ten engineering days. At review, show what runs, list any failures and estimate the next stage from the results. This is a proposed time budget. The full migration has no committed ship date.
+
+## What we are building
+
+Write Togle’s host, agent adapters, data model, UI and drawing code in Rust. Ship native clients for Windows, macOS, Linux, Android and iOS, plus a headless Linux host. The finished clients will run without Electron, Tauri, a WebView, React, React Native or a bundled Node runtime.
+
+We will keep **Ghostty** as a native dependency. Its terminal engine is written in Zig and exposes a [C interface](https://lib.ghostty.org/vt/index.html). “Rust” here describes the application code. OS entry points, platform services, speech libraries and external agent CLIs may still require their own runtimes. Leave the private account service and relay in place.
+
+| Proposed component | Responsibility |
+| --- | --- |
+| Shared Rust library | Session identities, Chat records, device capabilities, task states, request IDs and versioned messages. No graphics or process launching. |
+| Per-user host | Own the agent processes, pseudoterminals (PTYs), profile directories, live terminal state, permissions, queues and scheduled work. Run independently of the window. |
+| Desktop app | Draw the workspace, attach to local and paired hosts, handle shortcuts and present trusted OS prompts. |
+| Phone app | Display authorized sessions, keep drafts, send permitted actions and reconnect after suspension. Leave continuous work on the desktop or VPS. |
+| Headless Linux build | Use the same host without a window system, GPU, microphone or desktop login. Preserve folder restrictions and process isolation. |
+
+### How a session survives an update
+
+1. Start one host per OS user and Togle channel. Use a user-restricted named pipe on Windows or Unix socket elsewhere. Authenticate local clients. Keep remote access on the existing [paired-device protocol](reach.md).
+2. Identify a session by host, profile and provider session ID. The host owns the only writer to the agent. A window or phone subscribes to a snapshot and ordered changes. Reconnect from the last confirmed revision or request a fresh snapshot after a gap.
+3. Separate **Close window** from **Stop host**. Closing the UI drops its input lease. A compatible replacement UI reconnects without spawning the CLI or replaying a prompt. Test a forced window crash too.
+4. Stage host updates separately. Wait for agents, shells, pending decisions and active capture to be safe before replacing the host. Offer an explicit stop with the affected work listed. A host crash or reboot may require resuming a saved thread. Report interrupted work and never resend uncertain input automatically.
+
+## First engineering cycle
+
+Use one Cargo workspace under `native/`. Keep release scripts and the existing Dev launcher working throughout. The tools below are candidates for the trial.
+
+**First change to land.** Create the workspace, a library for session events and a test that launches a disposable CLI outside the UI process. Open two clients. Disconnect the writer, reconnect from its last revision and prove that one input reached the CLI once. Run this test in Windows and Linux CI before adding graphics.
+
+| Order | Deliverable | Evidence required to move on |
+| --- | --- | --- |
+| 1 | Create the Rust workspace, session event library and isolated test targets. | A clean checkout runs the fixture tests without a provider account. |
+| 2 | Start a persistent host with a test CLI and real shell. Try [portable-pty](https://docs.rs/portable-pty/latest/portable_pty/) behind a small interface. | On Windows and Linux, kill the client and reconnect to the same process with its folder, output and input ownership intact. Stop cleans up descendants. A second client cannot duplicate input. |
+| 3 | Wrap Ghostty and draw a terminal in a native Rust window. | Replay all 12 paths in the nine [terminal recordings](../mobile/modules/terminal/recordings/terminal), including allow and refuse at each width. Verify cell contents, cursor, colors, selection and scrollback. Run the same inputs in portrait on Android. |
+| 4 | Add one real Codex adapter, Chat and terminal splits. | Pass the first demo with a disposable profile. Show the question even while work continues. A second answer is rejected. No command runs twice. |
+| 5 | After the first review, build the same native trial on macOS, iOS and Linux desktop. | Verify input, accessibility and performance on the target matrix before porting the rest of each client. Publish results with the tested revisions. |
+
+Steps 2 and 3 can proceed independently once the workspace is ready. Join them at step 4. Keep the experiment under a distinct Dev data path, IPC endpoint and test app identifier. Use synthetic histories and dedicated CLI homes. Never attach a second writer to someone’s existing session.
+
+### Terminal and UI decisions
+
+- **Engine.** Pin one tested Ghostty 1.x version, its headers, build toolchain and artifact checksums. The [current mobile module](../mobile/modules/terminal/README.md) uses an older Android interface and 1.1.0 on iOS. Keep unsafe calls in one Rust module and test allocation, resize, thread ownership and teardown.
+- **Drawing.** Ghostty supplies [rows, cells, styles and cursor state](https://lib.ghostty.org/vt/group__render.html). Togle draws them. Prototype [wgpu](https://wgpu.rs/) for the terminal and [egui](https://github.com/emilk/egui) with [winit](https://docs.rs/winit/latest/winit/) for the surrounding UI. Draw changed rows, cache glyphs and stop repainting idle panes. Test font fallback, wide characters, combining marks, emoji, box drawing and light/dark contrast.
+- **One authoritative screen.** Only the host answers terminal queries. Keep terminal bytes separate from Chat events. Send bounded updates to visible clients and resynchronize slow clients from a fresh screen. Use Togle’s versioned messages across devices because [Ghostty snapshot formats can change](https://lib.ghostty.org/vt/stability.html).
+- **Phone.** Show a single pane at a time. Tapping the prompt opens the keyboard. Vertical swipes scroll history. Use a dedicated narrow view where the agent supports it, otherwise wrap the host view without resizing the desktop. Keep focus, selection and scroll position across Chat and Terminal switches.
+- **Decision point.** Prove keyboard composition, screen readers, selection, clipboard, scaling, suspend/resume and graphics recovery before committing to a widget toolkit. If any fails, isolate the failing input or drawing component and retain the working client on that OS.
+
+## Rollout after the first demo
+
+Each stage ends with a working Dev build. Keep a capability disabled on a client until its host can validate the action.
+
+| Stage | Work | Acceptance test |
+| --- | --- | --- |
+| 1. Agents and profiles | Port device discovery, installed CLI detection, install and sign-in, profile names and usage. Add Claude Code, Hermes, ACP and terminal-only programs after Codex. Preserve the [session formats](session-formats.md). | Personal and Company run in the same folder with independent sign-ins. Test zero, one and multiple profiles, expired credentials and browserless VPS sign-in. A changed account blocks resume. |
+| 2. Chat and control | Port the [Chat standard](chat-standard.md), attachments, per-session drafts, queue controls, receipts, status, approvals and YOLO. Keep the primary pane attached. | A queued question appears in Chat and the Waiting list while work continues. Answering it clears both. An approval shows the exact action and accepts one decision. A sign-in still requires the person. |
+| 3. Devices and Linux host | Interoperate with the existing relay, CLI and paired clients. Port invitation, recovery, revocation, sharing boundaries, headless updates and terminal control. | Connect current phone to new host and new phone to current host. Revoke control mid-request. A view-only device cannot type or approve. A phone with Chat access can decide eligible requests. Terminal input and YOLO require their own grant. |
+| 4. Workspace and Geni | Port Tasks, Inbox, calendar and Meetings, then the chat-only Geni experience, skills and schedules. Keep background email, Slack, Jira and calendar sessions separate from coding sessions. | Geni opens the requested screen. A badge opens the same outstanding action as Chat and clears on resolution. Run now and recurring checks use the assigned profile. A restart cannot dispatch a recorded occurrence twice. |
+| 5. Voice and live meetings | Port F8, F9, F10, tray, notifications, audio capture, transcription, notes and local history. Keep speech workers isolated. | Prepare with several agents and use one live Geni session per meeting. Verify consent, mute, pause, recording recovery and private transcript boundaries. A UI restart must never silently resume capture. |
+| 6. Default switch | Prove installation, upgrades, recovery and signed delivery on each target. Retire the old runtime one platform at a time. | A fresh install, a populated upgrade and a rollback all pass. No lost drafts, duplicate jobs, changed account ownership or broadened access. |
+
+### UX that must survive the port
+
+- Start with the existing Togle navigation and visual design. On desktop show all splits, on mobile let the user switch between them. An extra shell starts in the agent’s folder. Exiting a maximized split restores the primary pane.
+- Keep user messages left aligned and sticky within their reply section, with no extra viewport of blank space. Preserve the queue. Show one tick for host receipt and two for agent delivery. Display uncertain delivery until fresh evidence arrives.
+- Keep Chat and Terminal attached to the same session. Use provider events, hooks and verified session history to identify requests. If the adapter cannot safely reconstruct a decision, guide the user to the live screen. Never turn arbitrary terminal text into permission to execute.
+- Preserve [Geni’s workspace boundaries](geni.md). A grant to a phone, a service agent or a scheduled job applies only to its authorized scope. Expired requests and disconnected devices lose actionable controls. Bind YOLO to the running session and revoke it when its authorizing grant ends.
+
+## Native acceptance checks
+
+Use an isolated profile and a deterministic test agent. Repeat the busy-window restart 20 times with zero lost sessions or duplicate actions. Verify typing and scrolling with six panes and long Chat histories. Disconnect during a send, revoke control during review and interrupt a scheduled dispatch. Check that receipts remain accurate and stale actions are rejected.
+
+| Target | Extra checks |
+| --- | --- |
+| Windows | ConPTY, PowerShell quoting, process ownership after UI exit, focus, scaling and screen reader navigation. |
+| Linux desktop and headless VPS | Test desktop input under Wayland and X11. Run the host without a display. Check restricted folders, idle update and rollback over SSH. |
+| macOS | Test window and host lifecycle, shortcuts, accessibility, keychain access and capture permissions on a Mac. |
+| Android | Use portrait LDPlayer for rapid checks. Verify graphics, keyboard composition, selection, scrolling and reconnect on a physical ARM64 phone before release. |
+| iOS | Build on macOS with Xcode. Use the simulator for replay, then verify VoiceOver, keyboard, suspend/resume, device credentials and pairing on an iPhone. |
+
+## Deployment and rollback
+
+1. **Develop on `build`.** Keep the current apps runnable. Add opt-in native launch targets with incremental Cargo builds. Restart only the changed client, sync changed host artifacts to the Dev VPS over SSH and wait for an idle host before switching. Show the active revision and the reason for any pending update.
+2. **Rehearse on copies.** Test migration with a disposable populated profile. Preserve stable session IDs, task links, schedules, encrypted records and OS key references. Verify one active owner per profile and one scheduler per workspace. Keep the previous store intact. If a key cannot be opened, stop and offer explicit recovery.
+3. **Switch one device at a time.** Start with a Windows Dev client, a Dev VPS and Android. Validate macOS, Linux desktop and iOS independently. Check that mixed-version devices reconnect with the correct sessions, receipts and permissions. Hide unsupported actions. If the protocol is incompatible, show **Update required** and block writes.
+4. **Roll back safely.** For a UI-only regression, reattach a compatible native client. To return to Electron or replace an incompatible host, pause dispatches, drain work and reconcile receipts. Verify that changes since the backup can be exported and restored before switching stores. If this fails, keep writes paused and retain both copies. Recheck profile ownership and pending requests before enabling writes. Never run both schedulers during recovery.
+5. **Promote separately.** Follow the [release process](releasing.md) for reviewed builds on `beta` and then `main`. Preserve the installed signing identity and app ID for each channel. Keep data, keychain entries and update feeds separate. Deliver native mobile changes in signed app builds. Maintain the existing Expo feeds for clients still using them.

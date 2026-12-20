@@ -1,0 +1,46 @@
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::path::Path;
+pub use togle_native_ghostty::{Cell, Frame, Rgb, Terminal};
+
+#[cfg(feature = "canvas")]
+pub mod agent_setup;
+#[cfg(feature = "canvas")]
+pub mod canvas;
+#[cfg(feature = "canvas")]
+pub mod theme;
+
+#[derive(Deserialize)]
+pub struct Recording {
+    pub cols: u16,
+    pub rows: u16,
+    pub play: Vec<(u64, String)>,
+    #[serde(default)]
+    pub answers: std::collections::BTreeMap<String, Vec<(u64, String)>>,
+}
+
+impl Recording {
+    pub fn open(path: &Path) -> Result<Self> {
+        Ok(serde_json::from_reader(std::fs::File::open(path)?)?)
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(serde_json::from_str(text)?)
+    }
+
+    pub fn replay(&self, terminal: &mut Terminal, outcome: Option<&str>) -> Result<()> {
+        for (_, bytes) in &self.play {
+            terminal.write(bytes.as_bytes());
+        }
+        if let Some(outcome) = outcome {
+            for (_, bytes) in self
+                .answers
+                .get(outcome)
+                .context("Unknown replay outcome")?
+            {
+                terminal.write(bytes.as_bytes());
+            }
+        }
+        Ok(())
+    }
+}

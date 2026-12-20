@@ -1,0 +1,13 @@
+[workspace]
+members = ["session", "ghostty", "host", "reach", "terminal", "android-replay"]
+default-members = ["host"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,630 @@
+use acp::v1::{ConnectionTo, schema::*};
+use agent_client_protocol as acp;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use togle_session::{
+    Chat, ChatMessage, ChatRequest, Delivery, Draft, Prompt, QueuedMessage, Session,
+};
+
+mod import;
+pub use import::import_conversation;
+
+pub struct Agent {
+    pub session: Session,
+    pub profile_home: Option<PathBuf>,
+    state: Arc<Mutex<State>>,
+    wake: async_channel::Sender<()>,
+    stop: async_channel::Sender<()>,
+}
+
+pub struct ProfileLaunch {
+    pub home: PathBuf,
+    pub label: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Archive {
+    session: Session,
+    draft: Draft,
+    messages: Vec<ChatMessage>,
+    queue: Vec<QueuedMessage>,
+    next: u64,
+}
+
+struct State {
+    archive: Archive,
+    path: PathBuf,
+    thread: Option<SessionId>,
+    pending: BTreeMap<u64, (ChatRequest, async_channel::Sender<bool>)>,
+    next_review: u64,
+    inflight: Option<u64>,
+    answer: Option<String>,
+    ended: bool,
+    notice: Option<String>,
+}
+
+impl Agent {
+    pub fn launch(
+        root: &Path,
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        folder: PathBuf,
+        profile: Option<ProfileLaunch>,
+    ) -> Result<Self> {
+        ensure!(
+            program.is_absolute() && program.is_file(),
+            "Choose an installed ACP executable"
+        );
+        ensure!(
+            folder.is_absolute() && folder.is_dir(),
+            "Choose an existing project folder"
+        );
+        ensure!(
+            args.len() <= 64 && args.iter().map(String::len).sum::<usize>() <= 8192,
+            "Too many ACP arguments"
+        );
+        let program = program.canonicalize()?;
+        let name = program
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("ACP agent");
+        let session = Session {
+            id,
+            pid: 0,
+            folder,
+            parent: None,
+            ended: false,
+            codex_profile: None,
+            label: Some(
+                profile
+                    .as_ref()
+                    .map_or_else(|| name.to_owned(), |profile| profile.label.clone()),
+            ),
+            sign_in: false,
+            waiting: 0,
+            working: false,
+            background_job: None,
+            can_resume: false,
+            acp: true,
+            imported: None,
+        };
+        let archive = Archive {
+            session: session.clone(),
+            draft: Draft::default(),
+            messages: Vec::new(),
+            queue: Vec::new(),
+            next: 0,
+        };
+        let directory = root.join("acp-conversations");
+        fs::create_dir_all(&directory)?;
+        let state = State {
+            archive,
+            path: directory.join(format!("{id}.json")),
+            thread: None,
+            pending: BTreeMap::new(),
+            next_review: 0,
+            inflight: None,
+            answer: None,
+            ended: false,
+            notice: None,
+        };
+        state.persist()?;
+        let state = Arc::new(Mutex::new(state));
+        let (wake, work) = async_channel::bounded(1);
+        let (stop, ending) = async_channel::bounded(1);
+        let worker = state.clone();
+        let project = session.folder.clone();
+        std::thread::Builder::new()
+            .name(format!("togle-acp-{id}"))
+            .spawn(move || {
+                let connector = acp::AcpAgent::new(acp::AcpAgentConfig::new(program).args(args));
+                let outcome =
+                    pollster::block_on(run(connector, project, worker.clone(), work, ending));
+                let mut state = worker.lock().unwrap();
+                state.ended = true;
+                state.pending.clear();
+                state.inflight = None;
+                for reply in &mut state.archive.queue {
+                    reply.state = Delivery::Unconfirmed;
+                }
+                state.notice = Some(
+                    if outcome.is_ok() {
+                        "ACP session stopped"
+                    } else {
+                        "The ACP connection closed. Reopen the agent to continue."
+                    }
+                    .into(),
+                );
+                let _ = state.persist();
+            })?;
+        Ok(Self {
+            session,
+            profile_home: profile.map(|profile| profile.home),
+            state,
+            wake,
+            stop,
+        })
+    }
+
+    pub fn chat(&self) -> Chat {
+        self.state.lock().unwrap().snapshot()
+    }
+
+    pub fn earlier(&self, before: &str) -> Result<togle_session::ChatPage> {
+        let state = self.state.lock().unwrap();
+        crate::chat_history::before(&state.archive.messages, before)
+    }
+
+    pub fn live(&self) -> Session {
+        let state = self.state.lock().unwrap();
+        let mut session = self.session.clone();
+        session.ended = state.ended;
+        session.working = state.inflight.is_some() || state.answer.is_some();
+        session.waiting = state.pending.len().min(u16::MAX as usize) as u16;
+        session
+    }
+
+    pub fn busy(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.ended
+            && (state.thread.is_none()
+                || state.inflight.is_some()
+                || state.answer.is_some()
+                || state
+                    .archive
+                    .queue
+                    .iter()
+                    .any(|reply| reply.state != Delivery::Unconfirmed))
+    }
+
+    pub fn draft(&self, text: String, version: u64) -> Result<Draft> {
+        ensure!(text.len() <= 16_000, "Draft is too long");
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            state.archive.draft.version == version,
+            "The draft changed in another window"
+        );
+        let mut next = state.archive.clone();
+        next.draft.text = text;
+        next.draft.version = version.checked_add(1).context("Draft version overflow")?;
+        state.replace(next)?;
+        Ok(state.archive.draft.clone())
+    }
+
+    pub fn send(&self, text: String, version: Option<u64>) -> Result<()> {
+        ensure!(
+            !text.trim().is_empty() && text.len() <= 4000,
+            "Enter a message up to 4 KB"
+        );
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            state.thread.is_some() && !state.ended,
+            "This ACP agent is not connected"
+        );
+        ensure!(
+            state.archive.queue.len() < 8,
+            "This conversation already has eight queued messages"
+        );
+        let mut next = state.archive.clone();
+        if let Some(version) = version {
+            ensure!(
+                next.draft.version == version && next.draft.text == text,
+                "The draft changed in another window"
+            );
+            next.draft.text.clear();
+            next.draft.version = version.checked_add(1).context("Draft version overflow")?;
+        }
+        next.next = next
+            .next
+            .checked_add(1)
+            .context("Session message limit reached")?;
+        next.queue.push(QueuedMessage {
+            id: next.next,
+            text,
+            state: Delivery::Queued,
+            images: Vec::new(),
+        });
+        state.replace(next)?;
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
+
+    pub fn remove(&self, message: u64) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            state.inflight != Some(message),
+            "The agent is receiving this message"
+        );
+        let mut next = state.archive.clone();
+        next.queue.retain(|reply| reply.id != message);
+        state.replace(next)
+    }
+
+    pub fn decide(&self, request: u64, allow: bool) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let (_, sender) = state
+            .pending
+            .remove(&request)
+            .context("This request was already resolved")?;
+        sender
+            .try_send(allow)
+            .map_err(|_| anyhow::anyhow!("The agent withdrew this request"))
+    }
+
+    pub fn stop(&self) {
+        self.stop.close();
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl State {
+    fn persist(&self) -> Result<()> {
+        persist(&self.path, &self.archive)
+    }
+
+    fn replace(&mut self, next: Archive) -> Result<()> {
+        persist(&self.path, &next)?;
+        self.archive = next;
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Chat {
+        let recent = crate::chat_history::recent(&self.archive.messages);
+        Chat {
+            ready: self.thread.is_some() && !self.ended,
+            working: self.inflight.is_some() || self.answer.is_some(),
+            disconnected: self.ended,
+            messages: recent.messages,
+            earlier: recent.earlier,
+            pending: self
+                .pending
+                .values()
+                .map(|(request, _)| request.clone())
+                .collect(),
+            draft: self.archive.draft.clone(),
+            queued: self.archive.queue.clone(),
+            notice: self.notice.clone(),
+            usage: Default::default(),
+            yolo: Default::default(),
+            can_interrupt: false,
+        }
+    }
+
+    fn begin(&mut self) -> Result<Option<QueuedMessage>> {
+        let mut next = self.archive.clone();
+        let Some(reply) = next
+            .queue
+            .iter_mut()
+            .find(|reply| reply.state == Delivery::Queued)
+        else {
+            return Ok(None);
+        };
+        reply.state = Delivery::Sending;
+        let reply = reply.clone();
+        self.replace(next)?;
+        self.inflight = Some(reply.id);
+        Ok(Some(reply))
+    }
+
+    fn acknowledge(&mut self) {
+        let Some(id) = self.inflight.take() else {
+            return;
+        };
+        let Some(index) = self.archive.queue.iter().position(|reply| reply.id == id) else {
+            return;
+        };
+        let reply = self.archive.queue.remove(index);
+        self.answer = Some(format!("acp-{id}-answer"));
+        self.push(ChatMessage {
+            id: format!("acp-{id}"),
+            user: true,
+            text: reply.text,
+            images: Vec::new(),
+        });
+    }
+
+    fn push(&mut self, message: ChatMessage) {
+        if self.archive.messages.len() == 64 {
+            self.archive.messages.remove(0);
+        }
+        self.archive.messages.push(message);
+    }
+
+    fn append(&mut self, text: &str) -> Result<()> {
+        self.acknowledge();
+        let Some(id) = &self.answer else {
+            return Ok(());
+        };
+        let text: String = text
+            .chars()
+            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+            .take(8000)
+            .collect();
+        if let Some(last) = self.archive.messages.last_mut().filter(|row| row.id == *id) {
+            last.text.push_str(&text);
+            last.text.truncate(last.text.floor_char_boundary(4000));
+        } else {
+            self.push(ChatMessage {
+                id: id.clone(),
+                text: text[..text.floor_char_boundary(4000)].into(),
+                user: false,
+                images: Vec::new(),
+            });
+        }
+        self.persist()
+    }
+}
+
+fn persist(path: &Path, archive: &Archive) -> Result<()> {
+    let directory = path.parent().context("Missing ACP session directory")?;
+    let file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(file.as_file(), archive)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn archive(root: &Path, id: u64) -> Result<Archive> {
+    let directory = if id >= import::IMPORTED_SESSION {
+        import::DIRECTORY
+    } else {
+        "acp-conversations"
+    };
+    let path = root.join(directory).join(format!("{id}.json"));
+    let mut archive: Archive = serde_json::from_reader(fs::File::open(path)?)?;
+    ensure!(
+        archive.session.id == id && (archive.session.acp || archive.session.imported.is_some()),
+        "This conversation record is invalid"
+    );
+    archive.session.ended = true;
+    for reply in &mut archive.queue {
+        reply.state = Delivery::Unconfirmed;
+    }
+    Ok(archive)
+}
+
+pub fn saved(root: &Path) -> Result<Vec<Session>> {
+    saved_in(root, &["acp-conversations", import::DIRECTORY])
+}
+
+pub fn copied_sessions(root: &Path) -> Result<Vec<Session>> {
+    saved_in(root, &[import::DIRECTORY])
+}
+
+fn saved_in(root: &Path, directories: &[&str]) -> Result<Vec<Session>> {
+    let mut sessions = Vec::new();
+    for &directory in directories {
+        let files = match fs::read_dir(root.join(directory)) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for file in files {
+            let file = file?;
+            let path = file.path();
+            if file.file_type()?.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                && let Some(id) = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.parse().ok())
+                && (id >= import::IMPORTED_SESSION) == (directory == import::DIRECTORY)
+            {
+                sessions.push(archive(root, id)?.session);
+            }
+        }
+    }
+    Ok(sessions)
+}
+
+pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
+    let saved = archive(root, id)?;
+    let recent = crate::chat_history::recent(&saved.messages);
+    Ok(Chat {
+        ready: false,
+        working: false,
+        disconnected: true,
+        messages: recent.messages,
+        earlier: recent.earlier,
+        pending: Vec::new(),
+        notice: Some(
+            if saved.session.imported.is_some() {
+                "Imported conversation. Unconfirmed messages are retained for review."
+            } else {
+                "This ACP conversation is saved."
+            }
+            .into(),
+        ),
+        draft: saved.draft,
+        queued: saved.queue,
+        usage: Default::default(),
+        yolo: Default::default(),
+        can_interrupt: false,
+    })
+}
+
+pub fn earlier_saved_chat(root: &Path, id: u64, before: &str) -> Result<togle_session::ChatPage> {
+    crate::chat_history::before(&archive(root, id)?.messages, before)
+}
+
+async fn run(
+    connector: acp::AcpAgent,
+    folder: PathBuf,
+    state: Arc<Mutex<State>>,
+    work: async_channel::Receiver<()>,
+    stop: async_channel::Receiver<()>,
+) -> Result<()> {
+    let updates = state.clone();
+    let approvals = state.clone();
+    let connected = acp::Client
+        .v1()
+        .on_receive_notification(
+            async move |note: SessionNotification, _| {
+                let mut state = updates.lock().unwrap();
+                if state.thread.as_ref() == Some(&note.session_id)
+                    && let SessionUpdate::AgentMessageChunk(chunk) = note.update
+                    && let ContentBlock::Text(text) = chunk.content
+                {
+                    state
+                        .append(&text.text)
+                        .map_err(|_| Error::internal_error())?;
+                }
+                Ok(())
+            },
+            acp::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _| {
+                let (id, decision) = review(&approvals, &request);
+                let outcome = if let Some(decision) = decision {
+                    let allow = decision.recv().await.unwrap_or(false);
+                    approvals.lock().unwrap().pending.remove(&id);
+                    let kind = if allow {
+                        PermissionOptionKind::AllowOnce
+                    } else {
+                        PermissionOptionKind::RejectOnce
+                    };
+                    request
+                        .options
+                        .iter()
+                        .find(|option| option.kind == kind)
+                        .map(|option| {
+                            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                                option.option_id.clone(),
+                            ))
+                        })
+                        .unwrap_or(RequestPermissionOutcome::Cancelled)
+                } else {
+                    RequestPermissionOutcome::Cancelled
+                };
+                responder.respond(RequestPermissionResponse::new(outcome))
+            },
+            acp::on_receive_request!(),
+        )
+        .connect_with(
+            connector,
+            |connection: ConnectionTo<acp::Agent>| async move {
+                let lifetime = async {
+                    let initialize = async {
+                        let init = connection
+                            .send_request(InitializeRequest::new(acp::schema::ProtocolVersion::V1))
+                            .block_task()
+                            .await?;
+                        if init.protocol_version != acp::schema::ProtocolVersion::V1 {
+                            return Err(Error::internal_error());
+                        }
+                        Ok(connection
+                            .send_request(NewSessionRequest::new(folder))
+                            .block_task()
+                            .await?
+                            .session_id)
+                    };
+                    let thread = futures_lite::future::race(initialize, async {
+                        async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                        Err(Error::internal_error())
+                    })
+                    .await?;
+                    state.lock().unwrap().thread = Some(thread.clone());
+                    loop {
+                        let reply = state
+                            .lock()
+                            .unwrap()
+                            .begin()
+                            .map_err(|_| Error::internal_error())?;
+                        if let Some(reply) = reply {
+                            connection
+                                .send_request(PromptRequest::new(
+                                    thread.clone(),
+                                    vec![ContentBlock::Text(TextContent::new(reply.text))],
+                                ))
+                                .block_task()
+                                .await?;
+                            let mut state = state.lock().unwrap();
+                            state.acknowledge();
+                            state.answer = None;
+                            state.persist().map_err(|_| Error::internal_error())?;
+                        } else if work.recv().await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                };
+                futures_lite::future::race(lifetime, async {
+                    let _ = stop.recv().await;
+                    Ok(())
+                })
+                .await
+            },
+        );
+    connected.await?;
+    Ok(())
+}
+
+fn review(
+    state: &Mutex<State>,
+    request: &RequestPermissionRequest,
+) -> (u64, Option<async_channel::Receiver<bool>>) {
+    let mut state = state.lock().unwrap();
+    let Some(details) = request.tool_call.fields.raw_input.as_ref() else {
+        return (0, None);
+    };
+    let Some(command) = details["command"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty() && text.len() <= 2400)
+    else {
+        return (0, None);
+    };
+    let Some(folder) = details["cwd"].as_str().filter(|path| {
+        Path::new(path).canonicalize().is_ok_and(|path| {
+            state
+                .archive
+                .session
+                .folder
+                .canonicalize()
+                .is_ok_and(|root| path.starts_with(root))
+        })
+    }) else {
+        return (0, None);
+    };
+    if state.thread.as_ref() != Some(&request.session_id)
+        || state.pending.len() >= 16
+        || request
+            .options
+            .iter()
+            .all(|option| option.kind != PermissionOptionKind::AllowOnce)
+    {
+        return (0, None);
+    }
+    state.next_review = state.next_review.saturating_add(1);
+    let id = state.next_review;
+    let (send, receive) = async_channel::bounded(1);
+    state.pending.insert(
+        id,
+        (
+            ChatRequest {
+                id,
+                prompt: Prompt::Command {
+                    command: command.to_owned(),
+                    folder: folder.to_owned(),
+                    approve: true,
+                    deny: true,
+                },
+            },
+            send,
+        ),
+    );
+    (id, Some(receive))
+}

@@ -1,0 +1,49 @@
+[package]
+name = "togle-native-android-replay"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "togle-native-ios-replay"
+path = "src/ios.rs"
+required-features = ["ios-simulator"]
+
+[features]
+ios-simulator = []
+workspace-client = ["dep:aes-gcm", "dep:anyhow", "dep:block2", "dep:cpal", "dep:getrandom", "dep:jni", "dep:keyring", "dep:ndk-context", "dep:objc2", "dep:objc2-avf-audio", "dep:objc2-foundation", "dep:serde", "dep:serde_json", "dep:tempfile", "dep:togle-native-reach", "dep:togle-session", "dep:zeroize"]
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+anyhow = { version = "1", optional = true }
+log = "0.4"
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+togle-native-reach = { path = "../reach", features = ["local-dev"], optional = true }
+togle-native-terminal = { path = "../terminal", features = ["canvas"] }
+togle-session = { path = "../session", optional = true }
+zeroize = { version = "1", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+eframe = { version = "=0.33.3", default-features = false, features = ["android-native-activity", "default_fonts", "wgpu"] }
+jni = { version = "0.21", optional = true }
+ndk-context = { version = "0.1", optional = true }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gles"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+aes-gcm = { version = "=0.10.3", features = ["zeroize"], optional = true }
+block2 = { version = "0.6", optional = true }
+cpal = { version = "=0.17.3", optional = true }
+eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
+getrandom = { version = "0.4", optional = true }
+keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"], optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes", "block2"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification", "NSObject", "NSOperation", "NSString", "block2"], optional = true }
+wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }

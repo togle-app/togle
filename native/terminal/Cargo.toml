@@ -1,0 +1,52 @@
+[package]
+name = "togle-native-terminal"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+togle-native-ghostty = { path = "../ghostty" }
+togle-session = { path = "../session", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+egui = { version = "=0.33.3", default-features = false, optional = true }
+unicode-width = { version = "0.2", optional = true }
+
+[features]
+canvas = ["dep:egui", "dep:unicode-width", "dep:togle-session"]
+voice = ["window", "togle-native-host/voice"]
+window = ["canvas", "dep:ashpd", "dep:async-channel", "dep:chrono", "dep:chrono-tz", "dep:eframe", "dep:futures-lite", "dep:image", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:pollster", "dep:rfd", "dep:tempfile", "dep:togle-native-host", "dep:wgpu", "dep:windows-sys", "dep:url"]
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"], optional = true }
+chrono = { version = "0.4.46", default-features = false, features = ["std"], optional = true }
+chrono-tz = { version = "0.10.4", optional = true }
+rfd = { version = "=0.18.0", optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
+tempfile = { version = "3", optional = true }
+togle-native-host = { path = "../host", features = ["agent-install", "geni-api", "reach-setup"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "=0.14.3", default-features = false, features = ["async-io", "global_shortcuts", "notification", "screenshot"], optional = true }
+async-channel = { version = "2", optional = true }
+futures-lite = { version = "2", optional = true }
+pollster = { version = "0.4", optional = true }
+url = { version = "2.5", optional = true }
+wgpu = { version = "27.0.1", default-features = false, features = ["vulkan", "gles"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSResponder", "objc2-core-foundation"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString"], optional = true }
+wgpu = { version = "27.0.1", default-features = false, features = ["metal"], optional = true }
+
+[[bin]]
+name = "togle-native-terminal"
+required-features = ["window"]

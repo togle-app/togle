@@ -1,0 +1,169 @@
+# Togle Native Dev
+
+The Rust workspace develops the local session host and client described in the [migration plan](../docs/native-rust-plan.md).
+
+## Open Native Dev
+
+From a project folder, set `TOGLE_GHOSTTY_VT` to the verified Ghostty 1.1.0 library. Run `native/dev.ps1` on Windows or `sh native/dev.sh` on Linux or macOS from the checkout. The launcher builds incrementally, starts the local host if needed and opens the workspace. Close the window to leave its host running. Native Dev stores profile names and CLI state in its own data directory. Use an absolute `TOGLE_NATIVE_DEV_DATA` path to give a test its own directory.
+
+In **New session**, choose **This computer**, the folder and an installed agent. Add a profile with a name such as **Personal** or **Company**. Codex has browser and device-code sign-in for that profile. Claude Code and Hermes open in their own terminals for sign-in. Use `TOGLE_NATIVE_CODEX`, `TOGLE_NATIVE_CLAUDE` or `TOGLE_NATIVE_HERMES` on the host to point to an executable outside its normal search paths. Start the host with those variables set.
+
+Choose **Other program** to run an executable in the project terminal. Enable **Agent Client Protocol** to connect an installed ACP v1 agent. ACP Chat queues prompts and presents eligible command decisions. Its Terminal opens a shell in the same project. Closed ACP conversations retain their local Chat and draft.
+
+For a named Hermes profile, **Start in Chat** uses the installed CLI's `hermes acp` mode. For Claude Code, install the Claude Agent ACP adapter or set `TOGLE_NATIVE_CLAUDE_ACP` to its executable on the host. Both routes use the selected Native Dev profile directory. **Start in Terminal** opens the provider CLI in the same project. [Claude Agent ACP](https://zed.dev/acp/agent/claude-agent)
+
+The Windows launcher stages an updated host and keeps active sessions running until the host is idle. Use `native/dev.ps1 -RollbackHost` to reopen the previous compatible host with the same Native Dev data.
+
+On Windows, the desktop and Android build caches default to `%LOCALAPPDATA%/togle-native-build` and `%LOCALAPPDATA%/togle-native-android-build`. Set an absolute `CARGO_TARGET_DIR` to choose a different cache. The Android builder reuses an existing Dev debug signing identity when moving from the checkout's cache.
+
+On a Mac with Xcode, run `sh native/build-macos.sh <ghostty-vt.dylib> --launch` to package and open the versioned Native Dev app. It contains the desktop client, headless helper and Ghostty library. It can reuse a running Native Dev host and waits for an idle host before switching revisions. Set `TOGLE_NATIVE_MAC_SIGN_IDENTITY` to use an existing Apple signing identity. The default creates a local ad-hoc Dev signature. [Apple code signing guide](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+
+## Test the host
+
+Use Rust 1.92 or later. Run Cargo from `native/` so it loads the workspace’s linker settings. The restart test launches its own host and a disposable PTY program, kills the input client and reconnects to the same process. Set `TOGLE_GHOSTTY_VT` to include the fresh viewport and scrollback checks.
+
+On Windows, use the MSVC Rust toolchain with Visual Studio C++ Build Tools, or the GNU Rust toolchain with MinGW import-library tools. The workspace selects the bundled LLVM linker for the x64 GNU target.
+
+```sh
+cargo test --locked --workspace
+```
+
+## Open a local Dev session
+
+On Windows, start the host in a PowerShell window. Use a distinct local pipe name for the trial.
+
+```powershell
+cargo run --locked -- togle-native-local-dev serve
+```
+
+In another PowerShell window, start a shell in the current directory and read its output. The first session on a fresh host has ID 1.
+
+```powershell
+$togleShell = (Get-Command powershell.exe).Source
+cargo run --locked -- togle-native-local-dev start (Get-Location).Path $togleShell -NoLogo -NoProfile
+cargo run --locked -- togle-native-local-dev input 1 'Get-Location'
+cargo run --locked -- togle-native-local-dev read 1
+cargo run --locked -- togle-native-local-dev stop 1
+```
+
+On Linux, use an absolute socket path such as `"$XDG_RUNTIME_DIR/togle-native-dev/host.sock"` and an executable such as `/bin/sh`. The host creates the private endpoint directory if its parent exists. After the last session ends, send `shutdown` to stop the host.
+
+For the headless systemd trial, place the Linux `togle-native-host` release binary and the matching `libghostty-vt.so` in a temporary directory on the VPS. Use `deploy-linux.sh` with that directory and the two expected SHA-256 values. It checks the files, installs a versioned copy, and opens a private Unix socket in the user's runtime directory. If the Native Dev service is already running, it stages the new files for a later switch.
+
+Use `sh deploy-linux.sh --activate "$incoming" "$host_sha256" "$ghostty_sha256"` to switch an idle host. The installer asks the running host to stop. If it has active work, the candidate remains staged. The candidate starts with changes paused until its health check confirms the revision. Use `sh deploy-linux.sh --rollback` to switch back to the previous compatible revision. Both revisions open the same Native Dev workspace in turn. Run `togle-native-host "$XDG_RUNTIME_DIR/togle-native-dev/host.sock" status` to inspect the active revision and data format. The upgrade rehearsal uses a named `TOGLE_NATIVE_DEPLOY_INSTANCE` with its own service and data directory.
+
+Input receipts from this tool mean the host accepted bytes for its PTY writer. The host retains a bounded output window in memory. This Dev interface opens programs explicitly chosen by the local user.
+
+A trusted existing Native host can check a signed installer with `verify-update <manifest> <manifest.sig> <expected-release-tag> <installer>`. It uses the existing pinned Togle release key and checks that the named installer matches the manifest’s size and SHA-256 before it is used. The command reports the verified metadata.
+
+## Open the Ghostty window
+
+Use the Ghostty 1.1.0 shared library for your platform. The Windows x64 archive is `ghostty-vt-1.1.0-x86_64-windows-gnu.zip`. The SHA-256 of the archive used for this Dev build is `60682358c929102311e06f73581359bbf2f14deb6aa146ceb56d013755a2d7c`. Point `TOGLE_GHOSTTY_VT` at the extracted `bin/ghostty-vt.dll`. [Ghostty installation guide](https://lib.ghostty.org/vt/installing.html)
+
+```powershell
+cargo run --locked -p togle-native-terminal --features window -- $env:TOGLE_GHOSTTY_VT replay ../mobile/modules/terminal/recordings/terminal/agent-64.json allow
+cargo test --locked -p togle-native-terminal --test replay -- --ignored
+```
+
+To open a live terminal, replace `replay <recording> allow` with `attach togle-native-local-dev 1` while session 1 is running. Select **Take input** to type. Use **Split terminal** to open a shell in the same folder. Enter `exit` to remove its pane. Close the window and run the same command to restore the running panes. Set `TOGLE_GHOSTTY_VT` before starting the host to make it own the screen, answer terminal queries and provide a fresh viewport when a client reconnects.
+
+## Start a Native Dev Codex session
+
+To use the CLI diagnostics, set `TOGLE_NATIVE_CODEX` to the absolute path to the Codex executable. On Windows use the actual `codex.exe`. While the Native Dev host is stopped, sign in to a disposable profile. Start the host before running `codex-start`. Use `--device-auth` after the executable path for Codex’s device-code sign-in.
+
+```powershell
+cargo run --locked -- togle-native-local-dev codex-login Personal $env:TOGLE_NATIVE_CODEX
+cargo run --locked -- togle-native-local-dev codex-start Personal (Get-Location).Path $env:TOGLE_NATIVE_CODEX
+cargo run --locked -p togle-native-terminal --features window -- $env:TOGLE_GHOSTTY_VT attach togle-native-local-dev 1
+```
+
+Use the session number printed by `codex-start`. Native Dev launches Codex in read-only sandbox mode with on-request approvals. Chat keeps its pending questions, approval requests and draft in the host. Send the first message to create the provider’s saved thread, then open **Terminal** to show that thread in Codex. Chat offers **Approve once** and **Deny** when it can show the complete command and folder. Review other requests in Terminal.
+
+To exercise the full flow with Codex and a local scripted model, build the host with Cargo and run `node native/tests/codex-live.cjs` from the repository root with `TOGLE_NATIVE_CODEX` set. The test covers two profiles in the same folder, reconnect, a pending question, an unsent draft, a linked terminal and a split shell.
+
+## Tasks and Ask Geni
+
+**Tasks → Scheduled** can run a job once, daily, or on weekdays. Choose the profile and project folder when saving it. **Run now** starts a separate background conversation. Automatic runs require a verified subscription and a recent included-usage reading above the host's reserve. An interrupted run stays in the job's record for review.
+
+Open a task to link a saved agent conversation. A link opens the conversation from either the Open or Done list. To import a copy of a Markdown checklist, use the local host command `import-tasks <absolute-path> --preview`. Use `--apply` to add its checkboxes and keep their original agent references. A task links to a copied conversation once the original profile and thread both match. Importing the same copy again leaves existing edits and link choices intact.
+
+With the host stopped, use `export-workspace <absolute-new-file>` to copy task links, schedules and meeting records. Use `restore-workspace <absolute-file> --preview` to inspect the copy, or `--apply` with an empty Native Dev workspace. Restored schedules and meeting preparation sharing start paused. Keep the matching session and profile stores available for linked conversations and scheduled jobs.
+
+Use `import-agent-profiles <absolute-file> --preview` to review a JSON copy of the previous installation's named profiles, then `--apply` while the Native host is stopped. The imported Codex and Claude Code profiles keep their names and IDs and use separate Native Dev sign-ins.
+
+Copy `agent-profiles.bin` and the installation's `Local State` file, when present, into a private temporary directory. Run `electron native/tools/export-legacy-profiles.cjs <absolute-bin> <absolute-new-json> "Togle Dev"` as the OS user who owns the original installation. Use its actual app name for the final argument. The export contains profile names and IDs.
+
+Use the companion `export-legacy-schedules.cjs` with a copy of `geni.bin` for jobs assigned to local Codex profiles with an identifiable project. Import the profile names first, then run `import-legacy-schedules <absolute-json> --preview` or `--apply`. The preview counts jobs that need review, including jobs assigned to a remote device. Imported jobs are paused and use the selected Native Dev profiles.
+
+For saved Chat, run `node native/tools/export-legacy-conversation.cjs <codex|claude|hermes> <profile-id> <absolute-transcript-copy> <absolute-export-file> [absolute-project-directory]`. Use a copied Codex rollout or Claude Code JSONL file, or a copied Hermes session JSON export. Run `togle-native-host <endpoint> import-legacy-conversation <absolute-export-file> --preview` to check the thread, then use `--apply` while the Native host is stopped. The local archive uses the original thread and message IDs and opens a project shell in the saved folder. It needs a new authorized agent session for further replies.
+
+**Ctrl+Shift+F10** opens quick task entry while Native Dev is running on Windows. On Linux and macOS, use the shortcut inside the Native Dev window with **Ctrl** or **Cmd** respectively. Send to an existing Codex session or start one with a named profile. The draft stays in the box if the session fails to start.
+
+On Linux desktops with the Global Shortcuts portal, **Settings → Enable system quick-task shortcut** lets the desktop register the shortcut. The Notification portal can open Ask Geni from an alert. On macOS, the Togle menu bar item opens the workspace, Ask Geni and quick task entry.
+
+**Ask Geni** shows active agent questions and approvals. Reading an alert clears its unread badge. **Answer** or **Review** opens the same session in Chat. The alert disappears after the request resolves.
+
+Connect an OpenAI API model in **Settings** to ask Geni open-ended questions. Native Dev saves the key in the system credential store. Type `/` for setup skills. **Connect profile**, **Email**, **Slack**, **Jira** and **Calendar** open the corresponding setup forms. Confirm the named Codex profile that already has the service's MCP connection. Choose automatic checks during setup to schedule them after the first successful check verifies the service account.
+
+Choose **Codex subscription** in the AI connection settings to use a named Codex profile for Ask Geni. The host verifies the account and requires Codex to confirm an isolated thread before sending the question. Meeting Chat and voice use the OpenAI API connection.
+
+## Meetings and microphone clips
+
+Open a calendar event or create a meeting. Select the agent conversations and inbox reports to use for preparation, then choose the profile that should prepare it. **Ask Geni** keeps a private conversation with that meeting. You can choose whether to include the preparation sources.
+
+To let the phone trigger another preparation, enable **Allow paired devices to prepare this meeting** on the host after preparing that calendar event. The phone needs Calendar and Agent Setup access, plus access to any Chat or Inbox sources in the preparation. If a source changes, review the selection again on the host. Review the new preparation before sharing its excerpt. A separate control shares the meeting’s Geni conversation with paired calendar devices.
+
+Build a voice-enabled Windows desktop with `native/dev.ps1 -Voice`. On Linux or macOS, use `TOGLE_NATIVE_VOICE=1 sh native/dev.sh` with the platform audio dependencies installed. In Chat, **F8** opens screenshot review and crop. Hold **F9** to dictate with a configured OpenAI connection. Release it to transcribe into the draft.
+
+Use **Meeting audio** after participants agree. **Start recording** saves microphone audio locally. **Start with live captions** streams microphone audio to OpenAI. Pause or stop from the recording controls. Closing the window stops capture. Capture continues across two-minute clips while recording space is available. The host encrypts recoverable clips and transcripts using the system credential store. Use **Play** to listen on the host. Choose whether to include a transcript when asking Geni about that meeting.
+
+The Dev fixture checks encrypted clip recovery with synthetic audio. Microphone permissions, live transcription and local playback still need interactive platform checks.
+
+To use a paired phone's microphone, share the calendar event's Geni conversation and enable **Allow live captions from paired phones** in the meeting. On the phone, open that meeting's Chat and tap **Start live captions**. Grant microphone access if prompted, then tap Start again. Pause, resume or stop from the open meeting. The paired host sends the input to OpenAI using its configured API credential. The phone shows the transcript during that meeting view. Audio from this flow is held in memory for transcription.
+
+Build a headless Linux host for phone captions with `--features reach-setup,agent-install,voice-transcription`. To connect the AI provider on that host, run `togle-native-host <endpoint> geni-ai-connect <model-id>` with the OpenAI API key on redirected standard input. The headless host seals the credential using its private user key.
+
+## Device enrollment
+
+Set the Native Dev host's `TOGLE_NATIVE_ACCOUNT_URL`, `TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY` and `TOGLE_NATIVE_RELAY_URL` from the Dev account service configuration. Open **Settings → Devices** to sign in by email. Create your device group on its managing computer, then choose **Invite a device**. Paste the invitation on the other device and review the displayed name and role on the managing computer before approving. The host keeps the resulting credentials and device book encrypted under the Native Dev data root.
+
+Save the recovery key from the managing computer somewhere private. On a fresh computer, sign in to the same Togle account and use **Recover a device group**. Save the rotated recovery key and issue new invitations. A device with an existing membership uses **Pair with replacement** and verifies the recovery proof against its saved group before saving the new membership.
+
+Set `TOGLE_NATIVE_SHARED_FOLDER` to the absolute project folder this host can share. Paired devices can read session reports for that folder. In **Settings → Devices**, allow Chat and approvals for the phone that needs to respond. Terminal access has a separate switch. Revoke it to stop the phone's terminal lease. The Native phone shows one pane at a time.
+
+In **Agents**, use the device picker to browse shared sessions and read Chat from a paired computer or server. Start local sessions under **This computer**. On a paired host, **Allow agent setup** lets the selected device see installed agents, add named profiles and start a session in the shared project. Codex sign-in shows a device code for approval in ChatGPT on the device you are using. Enable device-code authorization in your ChatGPT account if prompted. Account credentials stay on the host.
+
+Use `devices`, `device-code`, `device-verify` and `device-join` with the local host CLI for enrollment on a headless host. Use `device-rejoin` for an invitation from a verified replacement computer. Verification codes and invitations are read from redirected standard input. After enrollment, `device-agent-access <device-id> on` enables agent setup for that device. Use `off` to revoke access and cancel a pending remote sign-in. A headless installation can read its configuration from the Native Dev data directory's `reach.env`.
+
+On headless Linux, a new enrollment keeps its encryption key in a private file under `${XDG_CONFIG_HOME:-$HOME/.config}/togle-native-dev-keys`. Keep access to that directory restricted to the host user. Preserve the key separately when backing up the device records. The deployer checks that the candidate host can open this credential store before switching revisions.
+
+`cargo test --locked -p togle-native-reach` checks signed membership, invitation proofs and encrypted records with fixture identities. With the repository's JavaScript dependencies present, run `cargo test --locked -p togle-native-reach opens_a_record_from_the_existing_typescript_responder -- --ignored` for the existing-client wire check.
+
+## Replay on Android and iOS
+
+Build the Android replay on Windows with the SDK, NDK, JDK and Ghostty 1.1.0 shared library for the selected ABI. Use x86‑64 for LDPlayer and ARM64 for a compatible physical phone. The replay uses its own Android package, `app.togle.native.dev.replay`.
+
+```powershell
+./android-replay/build.ps1 -Sdk $sdk -Ndk $ndk -Jdk $jdk -Ghostty $androidGhostty -Abi x86_64
+```
+
+Add `-Workspace` for the paired Android app. It uses `app.togle.native.dev`. With the local Dev account service and relay, use ADB reverse for ports 55431 and 18787 in LDPlayer. The loopback fixture in `native/tests/reach-live.mjs` checks folder scope and grant revocation with disposable accounts.
+
+Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model. Set `TOGLE_NATIVE_TEST_MIC_PERMISSION=1` to check that denying the Android microphone prompt keeps capture off.
+
+Native phone drafts are stored in encrypted app storage with the paired account and device. Switching between Chat and Terminal for the same session keeps the existing device connection. Phones with the host's Chat grant can open earlier messages for shared conversations. Revocation clears those pages on refresh.
+
+Enable **Share project Tasks** for a paired phone from the host's **Settings → Devices**. The phone can read titles of tasks linked entirely to the shared project and the status of that project's scheduled jobs. It can refresh Tasks and returns to Agents if the grant is withdrawn.
+
+Inbox and Calendar each have their own project-sharing grant. The phone reads the resulting project reports. A phone with both Chat and Terminal access can also receive a separate session YOLO grant. The active phone terminal lease controls that permission.
+
+On an Apple Silicon Mac with Xcode, pass an iOS simulator build of the Ghostty 1.1.0 library to the replay packaging script. Give the script a simulator device ID to install and launch it there. Use the `workspace` mode for pairing and meeting Chat.
+
+To build for a physical iPhone, pass the device build of the library and use `build-ios.sh <dylib> <device-id> workspace device`. Set `TOGLE_NATIVE_IOS_SIGN_IDENTITY` to an Apple Development identity and `TOGLE_NATIVE_IOS_PROVISION` to a development profile for `app.togle.native.dev.ios` that includes the device. Use an empty device ID to package without installing. [Apple device command line](https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line) · [Apple provisioning profiles](https://developer.apple.com/documentation/Technotes/tn3125-inside-code-signing-provisioning-profiles)
+
+```sh
+rustup target add aarch64-apple-ios-sim
+sh android-replay/build-ios.sh "$ghostty_ios_simulator" "$simulator_id"
+```
+
+Pass `workspace` as the third argument to build the paired iOS app. The iOS workspace has passed a compile check for the simulator target. Installation and interactive checks require Xcode.

@@ -1,0 +1,244 @@
+param(
+    [Parameter(Mandatory)][string] $Previous,
+    [Parameter(Mandatory)][string] $Candidate,
+    [Parameter(Mandatory)][string] $Ghostty
+)
+
+$ErrorActionPreference = 'Stop'
+$native = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+. (Join-Path $native 'update-windows.ps1')
+$previous = (Resolve-Path -LiteralPath $Previous).Path
+$candidate = (Resolve-Path -LiteralPath $Candidate).Path
+$library = (Resolve-Path -LiteralPath $Ghostty).Path
+if ((Get-FileHash -LiteralPath $previous).Hash -eq (Get-FileHash -LiteralPath $candidate).Hash) {
+    throw 'Pass two different compatible host builds.'
+}
+$endpoint = 'togle-native-upgrade-fixture-' + [Guid]::NewGuid().ToString('N')
+$root = Join-Path ([IO.Path]::GetTempPath()) $endpoint
+[IO.Directory]::CreateDirectory($root) | Out-Null
+$original = $env:TOGLE_NATIVE_DEV_DATA
+$env:TOGLE_NATIVE_DEV_DATA = $root
+
+function Test-Request($Action) {
+    $socket = [IO.Pipes.NamedPipeClientStream]::new('.', $endpoint, 'InOut')
+    try {
+        $socket.Connect(3000)
+        $frame = @{ version = 1; action = $Action } | ConvertTo-Json -Depth 10 -Compress
+        $bytes = [Text.Encoding]::UTF8.GetBytes($frame)
+        $size = [BitConverter]::GetBytes([UInt32]$bytes.Length)
+        $socket.Write($size, 0, $size.Length)
+        $socket.Write($bytes, 0, $bytes.Length)
+        $socket.Flush()
+        $read = [IO.BinaryReader]::new($socket)
+        $length = $read.ReadUInt32()
+        [Text.Encoding]::UTF8.GetString($read.ReadBytes($length)) | ConvertFrom-Json
+    } finally {
+        $socket.Dispose()
+    }
+}
+
+try {
+    Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint
+    $first = (Test-Request @{ action = 'host_info' }).data.revision
+    $saved = (Test-Request @{ action = 'save_task'; title = 'Native upgrade fixture'; notes = 'Before upgrade'; done = $false }).data
+    $profile = Test-Request @{ action = 'save_profile'; provider = 'codex'; name = 'Company upgrade fixture' }
+    if ($profile.result -ne 'profile') { throw 'Could not save the fixture profile.' }
+    $job = Test-Request @{ action = 'save_scheduled_job'; schedule = @{
+        title = 'Check fixture mail'; instructions = 'Inspect the disposable fixture inbox.'
+        profile = $profile.data.id; folder = $root; first_day = [DateTime]::UtcNow.AddDays(2).ToString('yyyy-MM-dd')
+        time = '09:00'; timezone = 'UTC'; repeat = 'weekdays'; service = 'email'
+    }}
+    if ($job.result -ne 'scheduled_job' -or $job.data.enabled) { throw 'Could not save the paused fixture job.' }
+    function Assert-ProfileAndSchedule([string] $Name) {
+        $inventory = (Test-Request @{ action = 'local_setup' }).data
+        $savedProfile = $inventory.profiles | Where-Object { $_.provider -eq 'codex' -and $_.id -eq $profile.data.id }
+        if ($savedProfile.name -ne $Name) { throw 'The account profile changed during the switch.' }
+        $schedules = (Test-Request @{ action = 'scheduled_jobs' }).data
+        $savedJob = $schedules.jobs | Where-Object { $_.id -eq $job.data.id }
+        if (!$savedJob -or $savedJob.schedule.profile -ne $profile.data.id -or $savedJob.schedule.service -ne 'email' -or
+            $savedJob.next_at -ne $job.data.next_at -or $savedJob.enabled -or $savedJob.latest) {
+            throw 'The switch changed the scheduled job or its profile.'
+        }
+    }
+    $running = (Test-Request @{ action = 'start'; program = $env:ComSpec; args = @('/D'); folder = $root }).data
+    if (!$running.id -or !$saved.id) { throw 'Could not create the upgrade fixture.' }
+    $linkPath = Join-Path $root 'task-links.json'
+    $links = '{"1":{"version":1,"sessions":[17]}}'
+    [IO.File]::WriteAllText($linkPath, $links)
+    $pending = Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -PassThru
+    if (!$pending.Pending -or $pending.Reason -notmatch 'active sessions') { throw 'The staged update did not report the busy host.' }
+    if ((Test-Request @{ action = 'host_info' }).data.revision -ne $first) { throw 'Upgrade replaced a busy host.' }
+    & $previous $endpoint stop $running.id
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop fixture shell.' }
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    $active = (Test-Request @{ action = 'host_info' }).data
+    if ($active.revision -eq $first -or $active.staged) { throw 'The new host did not activate.' }
+    $upgraded = (Test-Request @{ action = 'tasks' }).data | Select-Object -First 1
+    if ($upgraded.id -ne $saved.id -or $upgraded.notes -ne 'Before upgrade' -or $upgraded.sessions[0] -ne 17) {
+        throw 'The upgraded host lost task data.'
+    }
+    Assert-ProfileAndSchedule 'Company upgrade fixture'
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -Rollback
+    if ((Test-Request @{ action = 'host_info' }).data.revision -ne $first) { throw 'Rollback did not restore the prior host.' }
+    $rolledBack = (Test-Request @{ action = 'tasks' }).data | Select-Object -First 1
+    $edit = Test-Request @{ action = 'save_task'; id = $rolledBack.id; version = $rolledBack.version;
+        title = $rolledBack.title; notes = 'Edited after rollback'; done = $false }
+    if ($edit.result -ne 'task' -or [IO.File]::ReadAllText($linkPath) -ne $links) {
+        throw 'Rollback could not update the task while preserving its links.'
+    }
+    Assert-ProfileAndSchedule 'Company upgrade fixture'
+    $renamed = Test-Request @{ action = 'save_profile'; provider = 'codex'; id = $profile.data.id; name = 'Company renamed in rollback' }
+    if ($renamed.result -ne 'profile') { throw 'Rollback could not update the profile label.' }
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    $returned = (Test-Request @{ action = 'tasks' }).data | Select-Object -First 1
+    if ($returned.notes -ne 'Edited after rollback' -or $returned.sessions[0] -ne 17) {
+        throw 'Re-upgrade lost changes made during rollback.'
+    }
+    Assert-ProfileAndSchedule 'Company renamed in rollback'
+    & $candidate $endpoint shutdown
+    if ($LASTEXITCODE) { throw 'Could not stop the original fixture before copying.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    $ErrorActionPreference = 'Continue'
+    do {
+        Start-Sleep -Milliseconds 100
+        & $candidate $endpoint status 2>$null | Out-Null
+        $stopped = $LASTEXITCODE -ne 0
+    } until ($stopped -or [DateTime]::UtcNow -ge $deadline)
+    $ErrorActionPreference = 'Stop'
+    if (!$stopped) { throw 'The original fixture is still shutting down.' }
+    $copy = Join-Path $root 'workspace-copy.json'
+    $exported = & $candidate $endpoint export-workspace $copy | ConvertFrom-Json
+    if ($LASTEXITCODE -or $exported.tasks -ne 1 -or $exported.links -ne 1 -or $exported.schedules -ne 1) {
+        throw 'The exported workspace did not contain the fixture records.'
+    }
+    $originalHash = (Get-FileHash -LiteralPath (Join-Path $root 'workspace.json')).Hash
+    $clone = Join-Path $root 'copy-rehearsal'
+    [IO.Directory]::CreateDirectory($clone) | Out-Null
+    $profileDirectory = "codex/$($profile.data.id)"
+    [IO.Directory]::CreateDirectory((Join-Path $clone $profileDirectory)) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root "$profileDirectory/togle-profile.json") -Destination (Join-Path $clone "$profileDirectory/togle-profile.json")
+    $env:TOGLE_NATIVE_DEV_DATA = $clone
+    $preview = & $candidate $endpoint restore-workspace $copy --preview | ConvertFrom-Json
+    if ($LASTEXITCODE -or $preview.links -ne 1 -or (Test-Path -LiteralPath (Join-Path $clone 'workspace.json'))) {
+        throw 'Workspace preview did not leave the target empty.'
+    }
+    & $candidate $endpoint restore-workspace $copy --apply | Out-Null
+    if ($LASTEXITCODE) { throw 'Could not restore the copy.' }
+    $legacyProfiles = Join-Path $root 'copied-legacy-profiles.json'
+    [IO.File]::WriteAllText($legacyProfiles, ('{"profiles":[{"id":"codex-p-0123456789abcdef0123","agent":"codex",' +
+        '"name":"Legacy Company","directory":"original configuration directory"}],"defaultNames":{"codex":"Legacy Personal"}}'))
+    $profilePreview = & $candidate $endpoint import-agent-profiles $legacyProfiles --preview | ConvertFrom-Json
+    if ($LASTEXITCODE -or $profilePreview.new.Count -ne 2 -or $profilePreview.applied) {
+        throw 'Could not preview the copied account names.'
+    }
+    $imported = & $candidate $endpoint import-agent-profiles $legacyProfiles --apply | ConvertFrom-Json
+    $again = & $candidate $endpoint import-agent-profiles $legacyProfiles --apply | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$imported.applied -or $again.new.Count -ne 0 -or $again.existing.Count -ne 2) {
+        throw 'The copied account names did not import idempotently.'
+    }
+    $legacySchedule = Join-Path $root 'copied-legacy-schedules.json'
+    $nextLegacy = [DateTimeOffset]::UtcNow.AddDays(3)
+    $legacyFile = @{
+        format = 'togle-legacy-schedules-1'
+        needs_review = 1
+        schedules = @(@{
+            id = '0123456789abcdef01234567'
+            due = $nextLegacy.ToUnixTimeSeconds()
+            schedule = @{
+                title = 'Legacy project review'; instructions = 'Review the fixture project.'
+                profile = 'codex-p-0123456789abcdef0123'; folder = $root
+                first_day = $nextLegacy.ToString('yyyy-MM-dd'); time = '09:00'; timezone = 'UTC'; repeat = 'weekdays'
+            }
+        })
+    }
+    [IO.File]::WriteAllText($legacySchedule, ($legacyFile | ConvertTo-Json -Depth 8 -Compress))
+    $schedulePreview = & $candidate $endpoint import-legacy-schedules $legacySchedule --preview | ConvertFrom-Json
+    if ($LASTEXITCODE -or $schedulePreview.new -ne 1 -or $schedulePreview.needs_review -ne 1 -or $schedulePreview.applied) {
+        throw 'The legacy schedule preview did not preserve the local job and flag the unmapped one.'
+    }
+    $taken = & $candidate $endpoint import-legacy-schedules $legacySchedule --apply | ConvertFrom-Json
+    $unchanged = & $candidate $endpoint import-legacy-schedules $legacySchedule --apply | ConvertFrom-Json
+    if ($LASTEXITCODE -or $taken.new -ne 1 -or $unchanged.new -ne 0 -or $unchanged.existing -ne 1) {
+        throw 'The copied legacy schedule did not import idempotently.'
+    }
+    $conversation = Join-Path $root 'copied-conversation.json'
+    $messages = @(@{id = 'original-message'; user = $true; text = 'Check the copied project.'}) + @(
+        1..300 | ForEach-Object {
+            @{id = "archive-$_"; user = $_ % 2 -eq 0; text = ('The fixture keeps a long conversation readable. ' * 20)}
+        }
+    )
+    $chatFile = @{
+        format = 'togle-legacy-conversation-1'
+        source = @{ provider = 'codex'; profile = 'codex-p-0123456789abcdef0123'; thread = 'fixture-thread' }
+        title = 'Exported planning conversation'; folder = $root; draft = 'Saved local draft'
+        messages = $messages
+        unsent = @(@{id = 12; state = 'sending'; text = 'Delivery was uncertain'})
+    }
+    [IO.File]::WriteAllText($conversation, ($chatFile | ConvertTo-Json -Depth 8 -Compress))
+    $chatPreview = & $candidate $endpoint import-legacy-conversation $conversation --preview | ConvertFrom-Json
+    if ($LASTEXITCODE -or $chatPreview.applied -or $chatPreview.messages -ne $messages.Count -or
+        (Test-Path -LiteralPath (Join-Path $clone 'imported-conversations'))) {
+        throw 'The Chat preview changed the target.'
+    }
+    $chatApplied = & $candidate $endpoint import-legacy-conversation $conversation --apply | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$chatApplied.applied -or $chatApplied.session -ne $chatPreview.session) {
+        throw 'The imported Chat lost its stable session ID.'
+    }
+    Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint
+    if ((Test-Request @{ action = 'host_info' }).data.revision -ne $first) {
+        throw 'The compatible previous build could not open the workspace with an imported conversation.'
+    }
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    $copied = (Test-Request @{ action = 'tasks' }).data | Select-Object -First 1
+    if ($copied.id -ne $saved.id -or $copied.notes -ne 'Edited after rollback' -or $copied.sessions[0] -ne 17) {
+        throw 'The copy lost a task, its link or the edit made before export.'
+    }
+    Assert-ProfileAndSchedule 'Company renamed in rollback'
+    $restoredChat = (Test-Request @{ action = 'codex_chat'; session = $chatApplied.session }).data
+    if ($restoredChat.ready -or !$restoredChat.earlier -or $restoredChat.messages[-1].id -ne 'archive-300' -or
+        $restoredChat.queued[0].state -ne 'unconfirmed' -or $restoredChat.draft.text -ne 'Saved local draft') {
+        throw 'The archived conversation did not preserve its history, draft and uncertain delivery.'
+    }
+    $page = $restoredChat
+    $at = $messages.Count
+    while ($page.messages.Count -gt 0) {
+        for ($i = $page.messages.Count - 1; $i -ge 0; $i--) {
+            $at--
+            if ($at -lt 0 -or $page.messages[$i].id -ne $messages[$at].id) {
+                throw 'The archived Chat history changed order while paging.'
+            }
+        }
+        if (!$page.earlier) { break }
+        $response = Test-Request @{action = 'earlier_chat'; session = $chatApplied.session; before = $page.messages[0].id}
+        if ($response.result -ne 'earlier_chat') { throw 'Could not load the previous archived Chat page.' }
+        $page = $response.data
+    }
+    if ($at -ne 0) { throw 'Archived Chat lost earlier messages during the switch.' }
+    $legacyTasks = Join-Path $root 'copied-legacy-tasks.md'
+    [IO.File]::WriteAllText($legacyTasks, '- [ ] Review copied Chat <!-- togle:task=codex-p-0123456789abcdef0123:fixture-thread -->')
+    $importedTasks = Test-Request @{action = 'import_markdown_tasks'; source = $legacyTasks; apply = $true}
+    if ($importedTasks.result -ne 'task_import') { throw 'Could not import the task linked to the copied conversation.' }
+    $linkedImport = (Test-Request @{action = 'tasks'}).data | Where-Object title -eq 'Review copied Chat'
+    if ($linkedImport.sessions.Count -ne 1 -or $linkedImport.sessions[0] -ne $chatApplied.session) {
+        throw 'The legacy task did not reconnect to the matching profile and conversation.'
+    }
+    $legacyJob = (Test-Request @{ action = 'scheduled_jobs' }).data.jobs | Where-Object { $_.schedule.title -eq 'Legacy project review' }
+    if (!$legacyJob -or $legacyJob.enabled -or $legacyJob.latest -or $legacyJob.schedule.profile -ne 'codex-p-0123456789abcdef0123') {
+        throw 'An imported schedule ran or changed its assigned profile.'
+    }
+    $inventory = (Test-Request @{ action = 'local_setup' }).data.profiles
+    if (!($inventory | Where-Object { $_.id -eq 'codex' -and $_.name -eq 'Legacy Personal' }) -or
+        !($inventory | Where-Object { $_.id -eq 'codex-p-0123456789abcdef0123' -and $_.name -eq 'Legacy Company' })) {
+        throw 'The copied account names or IDs changed during import.'
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $root 'workspace.json')).Hash -ne $originalHash) {
+        throw 'Restoring the copy changed the source workspace.'
+    }
+    Write-Host 'Windows Native Dev waited for the busy shell and preserved the task link, profile and paused schedule through upgrade and rollback.'
+    Write-Host 'The workspace copy preserved task IDs and links. Legacy account names, the paused schedule and an archived conversation survived the switch.'
+    Write-Host 'All 301 archived Chat messages loaded in order, and the copied task opened the matching conversation.'
+} finally {
+    $ErrorActionPreference = 'Continue'
+    & $candidate $endpoint shutdown 2>$null | Out-Null
+    $env:TOGLE_NATIVE_DEV_DATA = $original
+}

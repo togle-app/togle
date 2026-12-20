@@ -1,0 +1,739 @@
+// Loopback Dev only. The account email is delivered to the local test mailbox.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { devConfig, Reach, StudioAccount } from '../../test/.build/togle.mjs'
+import { Reach as PhoneReach } from '../../test/.build/phone-reach.mjs'
+
+const settings = devConfig(process.cwd())
+assert.equal(settings.accountUrl, 'http://127.0.0.1:55431')
+assert.equal(settings.relay, 'ws://127.0.0.1:18787/v1')
+const mailbox = 'http://127.0.0.1:55434/api/v1'
+const android = process.env.TOGLE_NATIVE_TEST_ANDROID
+const verifyMicrophoneDenial = process.env.TOGLE_NATIVE_TEST_MIC_PERMISSION === '1'
+const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
+assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
+const preparationText = 'Fixture agenda from the approved meeting preparation.'
+const ssh = process.env.TOGLE_NATIVE_TEST_SSH
+const nativeOwner = process.env.TOGLE_NATIVE_TEST_OWNER === '1'
+assert(!nativeOwner || !ssh, 'Use a disposable local computer for the group owner')
+assert(!ssh || /^[a-zA-Z][a-zA-Z0-9.-]{0,63}$/.test(ssh), 'Use a configured SSH host alias')
+assert(!(ssh && android), 'Run the headless and LDPlayer fixtures separately')
+const run = randomUUID()
+const email = `native-${run}@dev.example.com`
+const temp = await realpath(os.tmpdir())
+const root = await realpath(await mkdtemp(path.join(temp, 'togle-reach-fixture-')))
+const sshOptions = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8']
+const remoteRoot = ssh && execFileSync('ssh', [...sshOptions, ssh, 'mktemp -d /tmp/togle-native-reach.XXXXXXXX'],
+  {windowsHide: true, encoding: 'utf8'}).trim()
+assert(!ssh || /^\/tmp\/togle-native-reach\.[a-zA-Z0-9]{8}$/.test(remoteRoot))
+const identifyPath = ssh ? path.posix : path
+const share = identifyPath.join(remoteRoot || root, 'shared')
+const privateFolder = identifyPath.join(remoteRoot || root, 'outside-share')
+if (!ssh) {
+  await mkdir(share)
+  await mkdir(privateFolder)
+}
+if (android) {
+  const at = Math.trunc(Date.now() / 1000)
+  const start = at + 3600
+  const schedule = {
+    title: 'Fixture calendar', instructions: 'Read the test calendar.', profile: 'codex', folder: share,
+    first_day: new Date(at * 1000).toISOString().slice(0, 10), time: '09:00', timezone: 'UTC',
+    repeat: 'daily', service: 'calendar',
+  }
+  const calendar = { id: 1, version: 1, schedule, enabled: false, next_at: null, latest: null }
+  const event = { remote: 'fixture-event', title: 'Fixture planning', start, end: start + 1800 }
+  const meeting = {
+    id: 1, version: 1, title: event.title, starts_at: start,
+    calendar: { job: 1, event: event.remote }, sources: [], preparation: 'Review the fixture agenda.',
+    share_preparation: true, share_chat: true, geni_private_sources: false, preparation_job: null,
+    device_captions: verifyMicrophoneDenial,
+    geni_history: [{ user: true, text: 'What should we cover?' }, { user: false, text: 'Review the test agenda.' }],
+  }
+  const jobs = [calendar]
+  if (verifyPreparation) {
+    meeting.preparation_job = 2
+    meeting.preparation_current = true
+    meeting.device_preparation = true
+    jobs.push({ ...calendar, id: 2, schedule: {
+      ...schedule, title: 'Prepare fixture planning', instructions: 'Prepare the fixture planning agenda.',
+      profile: 'profile-1', repeat: 'once', service: null, meeting: 1,
+    } })
+  }
+  const reports = { 1: { job: 1, updated_at: at, rows: { kind: 'calendar', events: [event], complete: true } } }
+  await writeFile(path.join(root, 'workspace.json'), JSON.stringify({
+    format: 1, next_task: 0, tasks: [], next_job: jobs.length, jobs, reports,
+    next_meeting: 1, meetings: [meeting],
+  }))
+}
+const windows = !ssh && process.platform === 'win32'
+const program = windows ? process.env.ComSpec : '/bin/sh'
+const label = `togle-native-fixture-${run}`
+const endpoint = windows ? label : identifyPath.join(remoteRoot || root, 'host.sock')
+const socketPath = windows ? `\\\\.\\pipe\\${label}` : endpoint
+const forwardedPort = ssh && await new Promise((resolve, reject) => {
+  const probe = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+    const { port } = probe.address()
+    probe.close(error => error ? reject(error) : resolve(port))
+  })
+})
+const executable = process.env.TOGLE_NATIVE_TEST_HOST ??
+  path.resolve('native', 'target', 'debug', windows ? 'togle-native-host.exe' : 'togle-native-host')
+
+async function until(check, name, seconds = 35) {
+  const limit = Date.now() + seconds * 1000
+  do {
+    const value = await check()
+    if (value) return value
+    await delay(200)
+  } while (Date.now() < limit)
+  throw new Error(`Timed out waiting for ${name}`)
+}
+
+async function mailboxRows() {
+  const response = await fetch(mailbox + '/messages')
+  assert(response.ok)
+  const { messages } = await response.json()
+  return messages.filter((item) => item.To.some((to) => to.Address === email))
+}
+
+async function codeFromMail(seen = new Set()) {
+  return until(async () => {
+    const row = (await mailboxRows()).find((item) => !seen.has(item.ID))
+    if (!row) return
+    const body = await (await fetch(mailbox + '/message/' + row.ID)).json()
+    return /\b(\d{6,10})\b/.exec(body.Text)?.[1]
+  }, 'a new code in the local test mailbox')
+}
+
+function storage() {
+  const values = new Map()
+  return { read: async (key) => values.get(key) ?? null,
+    write: async (key, value) => { values.set(key, value) } }
+}
+
+async function preparationModel() {
+  const calls = []
+  const server = createServer(async (request, response) => {
+    if (request.method !== 'POST' || !request.url.startsWith('/v1/responses')) {
+      response.writeHead(404).end()
+      return
+    }
+    try {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      calls.push(JSON.parse(Buffer.concat(chunks).toString()).input)
+      const id = 'resp_preparation_fixture'
+      const item = {id: 'msg_preparation_fixture', type: 'message', role: 'assistant',
+        status: 'completed', content: [{type: 'output_text', text: preparationText, annotations: []}]}
+      const events = [
+        {type: 'response.created', response: {id, object: 'response', status: 'in_progress', output: []}},
+        {type: 'response.output_item.added', output_index: 0, item: {...item, status: 'in_progress', content: []}},
+        {type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: preparationText},
+        {type: 'response.output_item.done', output_index: 0, item},
+        {type: 'response.completed', response: {id, object: 'response', status: 'completed', output: [item]}},
+      ]
+      response.writeHead(200, {'Content-Type': 'text/event-stream'})
+      response.end(events.map((event, sequence_number) =>
+        `data: ${JSON.stringify({...event, sequence_number})}\n\n`).join(''))
+    } catch {
+      response.writeHead(400).end()
+    }
+  })
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  return {calls, server}
+}
+
+async function androidDevice() {
+  const adb = (...args) => execFileSync(android, ['-s', 'emulator-5564', ...args],
+    { windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] })
+  const tap = (x, y) => adb('shell', 'input', 'tap', String(x), String(y))
+  const type = (value) => adb('shell', 'input', 'text', value)
+  const capture = (name) => {
+    adb('shell', 'screencap', '-p', '/sdcard/Download/togle-native-workspace-check.png')
+    adb('pull', '/sdcard/Download/togle-native-workspace-check.png',
+      path.resolve('test', '.work', 'rust-migration', name))
+  }
+  // This package was installed solely for the Native Dev test. It has no production data.
+  adb('shell', 'pm', 'clear', 'app.togle.native.dev')
+  adb('shell', 'monkey', '-p', 'app.togle.native.dev', '1')
+  const pid = await until(() => {
+    try { return adb('shell', 'pidof', 'app.togle.native.dev').toString().trim() }
+    catch { return undefined }
+  }, 'the Native Android activity', 15)
+  assert.match(pid, /^\d+$/)
+  const logHas = (message) => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString().includes(message)
+  await until(() => logHas('Native workspace loaded'), 'the Native Android sign-in screen')
+  await delay(350)
+  const previous = new Set((await mailboxRows()).map(row => row.ID))
+  tap(155, 114)
+  await delay(250)
+  type(email)
+  await delay(250)
+  tap(92, 150)
+  const code = await codeFromMail(previous)
+  await delay(300)
+  tap(120, 188)
+  try { type(code) } catch { throw new Error('Android did not accept the fixture code') }
+  tap(55, 225)
+  await delay(2000)
+  async function enterInvitation(invite, replacing = false) {
+    assert.match(invite, /^togle-pair:v2:[a-zA-Z0-9_.:-]+$/)
+    tap(155, replacing ? 224 : 150)
+    try {
+      for (const part of invite.match(/.{1,32}/g)) {
+        type(part)
+        await delay(100)
+      }
+    } catch { throw new Error('Android did not accept the fixture invitation') }
+    tap(94, replacing ? 262 : 188)
+  }
+  return {adb, pid, tap, type, capture, logHas, enterInvitation}
+}
+
+async function androidTerminal(session, manager, ids, local) {
+  const split = await local.call('open_shell', {parent: session})
+  assert.equal(split.result, 'started', JSON.stringify(split))
+  const profile = await local.call('save_profile', {provider: 'codex', name: 'Project task fixture'})
+  assert.equal(profile.result, 'profile', JSON.stringify(profile))
+  if (verifyPreparation) {
+    assert.equal(profile.data.id, 'profile-1')
+    await writeFile(path.join(root, 'codex', profile.data.id, 'config.toml'), [
+      'model = "gpt-5.1-codex"', 'model_provider = "meeting_fixture"',
+      'approval_policy = "never"', 'sandbox_mode = "read-only"',
+      '[model_providers.meeting_fixture]', 'name = "Native fixture"', 'wire_api = "responses"',
+      `base_url = "http://127.0.0.1:${model.server.address().port}/v1"`, '',
+    ].join('\n'))
+  }
+  const schedule = await local.call('save_scheduled_job', {schedule: {
+    title: 'Check native project build', instructions: 'Inspect the isolated fixture',
+    profile: profile.data.id, folder: share, first_day: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
+    timezone: 'UTC', time: '09:00', repeat: 'daily',
+  }})
+  assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
+  const {adb, pid, tap, type, capture, logHas, enterInvitation} = await androidDevice()
+  await manager.openInvite()
+  await enterInvitation(manager.state().invite.code)
+  const guest = await until(() => manager.state().adding?.device, 'Native Android invite review')
+  await manager.confirmAdd(guest)
+  await until(() => manager.state().adding?.stage === 'added', 'Native Android pairing acknowledgement')
+  await until(async () => (await local.call('device_setup')).data.phones.some(row => row.device === guest),
+    'the Native host to save Android membership')
+  assert.equal((await local.call('set_device_chat', {device: guest, enabled: true})).result, 'device_setup')
+  assert.equal((await local.call('set_device_terminal', {device: guest, enabled: true})).result, 'device_setup')
+  assert.equal((await local.call('set_device_project_tasks', {device: guest, enabled: true})).result, 'device_setup')
+  const choices = manager.state().devices.filter(device => device.role === 'computer').map(device => device.device).sort()
+  const index = choices.indexOf(ids.native)
+  if (index < 0) throw new Error('Fixture computer is missing from the phone roster')
+  if (index > 0) {
+    tap(126, 111)
+    tap(126, 151 + index * 34)
+  } else {
+    tap(385, 111)
+  }
+  await until(() => logHas('Paired session list loaded'), 'the Native phone session list', 28)
+  await delay(350)
+  capture('android-native-terminal-list.png')
+  tap(529, 112)
+  await until(() => logHas('Paired project Tasks loaded'), 'the Native phone project Tasks', 15)
+  capture('android-native-project-tasks.png')
+  assert.equal((await local.call('set_device_project_tasks', {device: guest, enabled: false})).result, 'device_setup')
+  await until(() => logHas('Paired project Tasks unavailable'), 'the phone clears revoked project Tasks', 18)
+  await delay(350)
+  capture('android-native-project-tasks-revoked.png')
+  // The test viewer uses the portrait fixture layout at 720 × 1560.
+  tap(255, 150)
+  await until(() => logHas('Paired Terminal connected'), 'the Native phone Terminal connection', 28)
+  await delay(1000)
+  capture('android-native-terminal-live.png')
+  tap(143, 103)
+  await until(() => logHas('Paired Terminal selected a split'), 'Native Android selects the extra shell', 15)
+  tap(115, 255)
+  type('exit')
+  adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+  await until(() => logHas('Paired Terminal returned to the primary pane'), 'Native Android closes the exited split', 15)
+  await delay(350)
+  capture('android-native-terminal-after-exit.png')
+  const marker = path.join(share, 'android-probe.txt')
+  tap(115, 255)
+  adb('shell', "input text 'echo%sANDROID_NATIVE_FIXTURE>android-probe.txt'")
+  adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+  await until(() => readFile(marker, 'utf8').catch(() => undefined), 'Native Android terminal input', 12)
+  assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
+  assert.equal((await local.call('set_device_chat', {device: guest, enabled: false})).result, 'device_setup')
+  const grantSetup = enabled => local.call('set_device_workspace', {device: guest, view: 'agent_setup', enabled})
+  const canSetUp = reply => reply.data.phones.find(phone => phone.device === guest)?.can_start_here
+  assert.equal(canSetUp(await local.call('device_setup')), false)
+  assert.equal(canSetUp(await grantSetup(true)), true)
+  tap(24, 72)
+  await delay(350)
+  const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+    .split('Paired session list loaded').length
+  const before = sessionReports()
+  tap(385, 112)
+  await until(() => sessionReports() > before, 'the refreshed Android agent permissions', 15)
+  tap(568, 112)
+  await until(() => logHas('Paired agent setup loaded'), 'the permitted Android agent inventory', 15)
+  capture('android-native-agent-setup.png')
+  assert.equal(canSetUp(await grantSetup(false)), false)
+  await until(() => logHas('Paired agent setup unavailable'), 'Android clears agent setup after revocation', 18)
+  const grantCalendar = enabled => local.call('set_device_workspace', { device: guest, view: 'calendar', enabled })
+  assert.equal((await grantCalendar(true)).result, 'device_setup')
+  const beforeCalendar = sessionReports()
+  tap(385, 112)
+  await until(() => sessionReports() > beforeCalendar, 'the refreshed Android calendar permission', 15)
+  tap(560, 112)
+  await until(() => logHas('Paired project Meetings loaded'), 'the shared Android calendar', 15)
+  capture('android-native-shared-calendar.png')
+  tap(61, 355)
+  await until(() => logHas('Paired meeting conversation opened'), 'the existing meeting conversation on Android', 15)
+  capture('android-native-meeting-chat.png')
+  await delay(450)
+  tap(144, 1529)
+  await delay(500)
+  type('fixture%sdraft')
+  await delay(450)
+  capture('android-native-meeting-draft.png')
+  const meetingReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+    .split('Paired meeting conversation opened').length
+  const beforeReopen = meetingReports()
+  tap(66, 112)
+  await delay(450)
+  tap(61, 355)
+  await until(() => meetingReports() > beforeReopen, 'the reopened Android meeting conversation', 15)
+  await until(() => logHas('Paired meeting draft restored'), 'the unsent meeting draft after leaving Chat', 15)
+  if (verifyMicrophoneDenial) {
+    await delay(350)
+    tap(105, 147)
+    const permissionFocused = () => /mCurrentFocus=.*GrantPermissionsActivity/.test(
+      adb('shell', 'dumpsys', 'window').toString())
+    await until(permissionFocused, 'Android microphone permission dialog', 10)
+    const permissionUi = '/sdcard/Download/togle-native-permission.xml'
+    adb('shell', 'uiautomator', 'dump', permissionUi)
+    const deny = adb('shell', 'cat', permissionUi).toString().match(
+      /permission_deny_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+    assert(deny, 'Android did not expose the deny button')
+    const [, left, top, right, bottom] = deny.map(Number)
+    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
+    await until(() => !permissionFocused(), 'Android closes the denied microphone permission dialog', 10)
+    assert.match(adb('shell', 'dumpsys', 'package', 'app.togle.native.dev').toString(),
+      /android\.permission\.RECORD_AUDIO: granted=false/)
+    console.log('Native Android requested microphone access after Start and kept it disabled after Deny.')
+    await delay(800)
+  }
+  if (verifyPreparation) {
+    assert.equal(canSetUp(await grantSetup(true)), true)
+    tap(66, 112)
+    await delay(450)
+    const beforePreparation = sessionReports()
+    tap(385, 112)
+    await until(() => sessionReports() > beforePreparation, 'the Android preparation grant', 18)
+    await delay(450)
+    capture('android-native-prepare-meeting.png')
+    tap(98, 396)
+    const result = await until(async () => {
+      const reply = await local.call('meeting', {id: 1})
+      return reply.data?.preparation === preparationText && reply.data
+    }, 'Codex to prepare the meeting requested from Android', 22)
+    assert.equal(model.calls.length, 1)
+    assert.equal(result.share_preparation, false)
+    assert.equal(await local.call('share_meeting_preparation', {id: 1, version: result.version, share: true})
+      .then(reply => reply.data?.share_preparation), true)
+    console.log('Native Android started approved meeting preparation through the named Codex profile. The result stayed private until shared.')
+    const reopened = meetingReports()
+    await delay(800)
+    tap(61, 355)
+    await until(() => meetingReports() > reopened, 'Android reopens meeting Chat after preparation', 15)
+  }
+  assert.equal((await grantCalendar(false)).result, 'device_setup')
+  await until(() => logHas('Paired meeting conversation unavailable'), 'revoked Calendar access clears the open conversation', 18)
+  console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
+  console.log('Native Android displayed project Tasks with its own grant, then cleared them when the host revoked it.')
+  console.log('Native Android opened agent setup for the selected Windows host after its own grant was enabled.')
+  console.log('Native Android opened the shared meeting conversation and cleared it when Calendar access was revoked.')
+}
+
+function ipc(endpointPath = socketPath) {
+  return new Promise((resolve, reject) => {
+    const socket = forwardedPort
+      ? net.createConnection(forwardedPort, '127.0.0.1')
+      : net.createConnection(endpointPath)
+    let result = null
+    let stream = Buffer.alloc(0)
+    socket.once('error', reject)
+    socket.on('data', (part) => {
+      stream = Buffer.concat([stream, part])
+      if (stream.length < 4 || stream.length < 4 + stream.readUInt32LE()) return
+      const bytes = stream.readUInt32LE()
+      const body = JSON.parse(stream.subarray(4, 4 + bytes))
+      stream = stream.subarray(4 + bytes)
+      result?.(body)
+      result = null
+    })
+    socket.once('connect', () => resolve({
+      close: () => socket.destroy(),
+      call: (action, args = {}) => new Promise((complete, fail) => {
+        const timer = setTimeout(() => fail(new Error(`No reply to ${action}`)), 5000)
+        result = (response) => { clearTimeout(timer); complete(response) }
+        const value = Buffer.from(JSON.stringify({version: 1, action: {action, ...args}}))
+        const header = Buffer.alloc(4)
+        header.writeUInt32LE(value.length)
+        socket.write(Buffer.concat([header, value]))
+      }),
+    }))
+  })
+}
+
+async function recoverGroup(recovery, onRecovered) {
+  const isolated = path.join(root, 'replacement')
+  await mkdir(isolated)
+  const name = endpoint + '-replacement'
+  const address = windows ? socketPath + '-replacement' : name
+  const replacement = spawn(executable, [name, 'serve'], {
+    env: { ...env, TOGLE_NATIVE_DEV_DATA: isolated }, windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  })
+  const closed = new Promise(resolve => {
+    replacement.once('exit', resolve)
+    replacement.once('error', () => resolve(-1))
+  })
+  let next
+  try {
+    next = await until(() => ipc(address).catch(() => undefined), 'replacement host')
+    const seen = new Set((await mailboxRows()).map(row => row.ID))
+    assert.equal((await next.call('send_device_code', {email})).result, 'device_setup')
+    const code = await codeFromMail(seen)
+    assert.equal((await next.call('verify_device_code', {email, code})).result, 'device_setup')
+    await until(async () => (await next.call('device_setup')).data?.email === email, 'replacement account sign-in')
+    assert.equal((await next.call('recover_device_group', {name: 'Replacement fixture computer', recovery})).result, 'device_setup')
+    await until(async () => {
+      const {data} = await next.call('device_setup')
+      if (!data.busy && !data.paired && data.notice) throw new Error(data.notice)
+      return data.manager?.online
+    }, 'the recovered managing computer')
+    const rotated = await next.call('device_recovery_key')
+    assert.equal(rotated.result, 'device_recovery_key')
+    assert(rotated.data !== recovery, 'Recovery must rotate the key')
+    assert.equal((await next.call('device_setup')).data.phones.length, 0)
+    if (onRecovered) await onRecovered(next)
+    await until(async () => (await next.call('shutdown')).result === 'ok', 'replacement host finishes pairing')
+    assert.equal(await closed, 0)
+  } finally {
+    next?.close()
+    if (replacement.exitCode === null) replacement.kill()
+    await closed
+  }
+}
+
+const account = new StudioAccount({ url: settings.accountUrl, publicKey: settings.key, store: storage() })
+const legacyTask = {key: 'codex:desktop-fixture', id: 'desktop-fixture', runner: 'codex', agent: 'Codex',
+  title: 'Desktop fixture', folder: share, state: 'idle', updatedAt: Date.now(), mine: false,
+  line: 'Idle', commandsRunning: false, pending: []}
+const tasks = {
+  list: async () => [legacyTask],
+  phone: {
+    detail: async () => ({task: legacyTask, log: []}),
+    history: async () => ({entries: [{id: 1, at: Date.now(), kind: 'agent', text: 'Paired desktop fixture'}]}),
+    model: async () => null,
+    usage: async () => ({kind: 'unavailable', reason: 'unsupported'}),
+    limits: () => [],
+  },
+}
+const desktop = new Reach({ courier: settings.relay, kind: 'computer', account, tasks, name: () => 'Fixture manager', store: storage() })
+const phone = new PhoneReach({ courier: settings.relay, kind: 'phone', account, name: () => 'Fixture phone', store: storage() })
+const env = { ...process.env, TOGLE_NATIVE_DEV_DATA: root, TOGLE_NATIVE_SHARED_FOLDER: share,
+  TOGLE_NATIVE_ACCOUNT_URL: settings.accountUrl, TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY: settings.key, TOGLE_NATIVE_RELAY_URL: settings.relay }
+delete env.TOGLE_NATIVE_HEADLESS
+delete env.TOGLE_NATIVE_UPDATE_GATE
+const model = verifyPreparation ? await preparationModel() : null
+const host = ssh ? spawn('ssh', [...sshOptions, '-o', 'ExitOnForwardFailure=yes',
+  '-L', `127.0.0.1:${forwardedPort}:${endpoint}`, ssh, 'sh -s'
+], {windowsHide: true, stdio: ['pipe', 'ignore', 'pipe']})
+  : spawn(executable, [endpoint, 'serve'], {env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe']})
+if (ssh) {
+  assert.match(settings.key, /^[a-zA-Z0-9_.-]+$/)
+  host.stdin.end(`set -eu
+fixture='${remoteRoot}'
+test -d "$fixture"
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir "$fixture/shared" "$fixture/outside-share"
+base="\${XDG_DATA_HOME:-$HOME/.local/share}/togle-native-dev"
+version=$(cat "$base/current")
+case "$version" in ''|*[!a-f0-9]*) exit 1 ;; esac
+bin="$base/versions/$version/togle-native-host"
+export TOGLE_NATIVE_DEV_DATA="$fixture" TOGLE_NATIVE_SHARED_FOLDER="$fixture/shared" TOGLE_NATIVE_HEADLESS=1
+export XDG_CONFIG_HOME="$fixture/config"
+export TOGLE_NATIVE_ACCOUNT_URL='${settings.accountUrl}' TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY='${settings.key}'
+export TOGLE_NATIVE_RELAY_URL='${settings.relay}' TOGLE_NATIVE_TRACE_DEVICES=1
+export TOGLE_GHOSTTY_VT="$base/versions/$version/libghostty-vt.so"
+timeout 300 "$bin" '${endpoint}' serve
+`)
+}
+if (env.TOGLE_NATIVE_TRACE_DEVICES) host.stderr.pipe(process.stderr, {end: false})
+else host.stderr.resume()
+const exit = new Promise((resolve) => {
+  host.once('exit', resolve)
+  host.once('error', () => resolve(-1))
+})
+let client
+try {
+  client = await until(async () => {
+    const connection = await ipc().catch(() => undefined)
+    if (!connection || !ssh) return connection
+    if ((await connection.call('host_info').catch(() => undefined))?.result === 'host_info') return connection
+    connection.close()
+  }, 'isolated Rust host')
+  await account.sendCode(email)
+  await account.verify(email, await codeFromMail())
+  assert((await account.plan())?.reachBeta)
+  if (!nativeOwner) {
+    await desktop.start()
+    await desktop.connectAccount()
+    await until(() => desktop.state().connection === 'on', 'local test group')
+  }
+  const seen = new Set((await mailboxRows()).map((item) => item.ID))
+  await delay(1200)
+  const issuedCode = await client.call('send_device_code', {email})
+  assert.equal(issuedCode.result, 'device_setup', JSON.stringify(issuedCode))
+  const code = await codeFromMail(seen)
+  assert.equal((await client.call('verify_device_code', {email, code})).result, 'device_setup')
+  await until(async () => {
+    const reply = await client.call('device_setup')
+    assert.equal(reply.result, 'device_setup', JSON.stringify(reply))
+    if (reply.data.email === email) return true
+    if (!reply.data.busy && reply.data.notice) throw new Error(reply.data.notice)
+  }, 'Rust sign-in')
+  if (nativeOwner) {
+    const state = async () => {
+      const result = await client.call('device_setup')
+      assert.equal(result.result, 'device_setup', JSON.stringify(result))
+      return result.data
+    }
+    const manage = (operation, fields = {}) => client.call('manage_devices', {request: {operation, ...fields}})
+    assert.equal((await client.call('create_device_group', {name: 'Native fixture manager'})).result, 'device_setup')
+    await until(async () => {
+      const result = await state()
+      if (!result.busy && !result.paired && result.notice) throw new Error(result.notice)
+      return result.manager?.online
+    }, 'Native managing computer')
+    assert.equal((await manage('invite')).result, 'device_setup')
+    const code = await until(async () => (await state()).manager?.invite?.code, 'Native invitation')
+    await phone.start()
+    await phone.joinInvitation(code)
+    const candidate = await until(async () => {
+      const info = (await state()).manager?.invite
+      return info?.stage === 'review' && info
+    }, 'the Native manager reviews the phone')
+    assert.equal(candidate.name, 'Fixture phone')
+    assert(!(await state()).phones.some(device => device.device === candidate.device))
+    assert.equal((await manage('approve', {device: candidate.device})).result, 'device_setup')
+    await until(() => phone.state().connection === 'on', 'approval from the Native manager')
+    await until(async () => !(await state()).manager?.invite, 'the invitation closes after acknowledgement')
+    const paired = (await state()).phones.find(device => device.device === candidate.device)
+    assert(paired)
+    assert(!paired.chat && !paired.terminal && !paired.calendar)
+    assert.equal((await manage('remove', {device: candidate.device})).result, 'device_setup')
+    await until(async () => !(await state()).phones.some(device => device.device === candidate.device), 'Native membership revocation')
+    await until(() => phone.state().connection !== 'on', 'phone loses its removed membership')
+    const app = android ? await androidDevice() : null
+    const pairAndroid = async (manager, replacing) => {
+      const state = async () => (await manager.call('device_setup')).data
+      const manage = (operation, fields = {}) => manager.call('manage_devices', {request: {operation, ...fields}})
+      assert.equal((await manage('invite')).result, 'device_setup')
+      const code = await until(async () => (await state()).manager?.invite?.code, 'the Android invitation')
+      await app.enterInvitation(code, replacing)
+      const offer = await until(async () => {
+        const entry = (await state()).manager?.invite
+        return entry?.stage === 'review' && entry
+      }, 'Android appears in the invitation review')
+      assert.equal((await manage('approve', {device: offer.device})).result, 'device_setup')
+      const member = await until(async () => (await state()).phones.find(row => row.device === offer.device),
+        'Android verifies and saves the group')
+      await until(async () => !(await state()).manager?.invite, 'the Android pairing acknowledgement')
+      assert(!member.chat && !member.terminal && !member.calendar)
+    }
+    if (app) await pairAndroid(client, false)
+    const recovery = await client.call('device_recovery_key')
+    assert.equal(recovery.result, 'device_recovery_key')
+    await until(async () => (await client.call('shutdown')).result === 'ok', 'idle Rust host shutdown')
+    assert.equal(await exit, 0)
+    await recoverGroup(recovery.data, app && (async (replacement) => {
+      app.tap(555, 112)
+      await delay(400)
+      app.capture('android-native-replacement-menu.png')
+      app.tap(550, 148)
+      await delay(400)
+      app.capture('android-native-replacement-form.png')
+      await pairAndroid(replacement, true)
+      console.log('Native Android accepted the reviewed replacement manager with the existing group recovery proof.')
+    }))
+    console.log('Native Dev created a disposable group, paired the reviewed phone without any grants, removed it and recovered the managing computer with a rotated key.')
+  } else {
+  await desktop.openInvite()
+  assert.equal((await client.call('join_device_group', {invitation: desktop.state().invite.code, name: 'Native fixture computer'})).result, 'device_setup')
+  const guest = await until(() => desktop.state().adding?.device, 'managing computer reviews the Rust invitation')
+  await desktop.confirmAdd(guest)
+  await until(async () => {
+    const {data} = await client.call('device_setup')
+    return data?.paired && !data.busy
+  }, 'Rust pairing saved')
+  console.log('The Rust host signed in and saved its approved enrollment.')
+  const managerId = desktop.state().me.device
+  assert((await client.call('device_setup')).data.hosts.some(host => host.device === managerId))
+  async function readDesktop(task) {
+    const issued = await client.call('start_device_read', {device: managerId, task})
+    assert.equal(issued.result, 'device_read_ticket', JSON.stringify(issued))
+    const other = await ipc()
+    try {
+      assert.equal((await other.call('device_read', {ticket: issued.data})).result, 'error')
+    } finally {
+      other.close()
+    }
+    return until(async () => {
+      const result = await client.call('device_read', {ticket: issued.data})
+      if (result.result !== 'device_read_pending') return result
+    }, 'scoped desktop read')
+  }
+  if (!ssh) {
+    const catalog = await readDesktop()
+    assert.equal(catalog.result, 'device_sessions', JSON.stringify(catalog))
+    assert.deepEqual(catalog.data.map(task => task.key), [legacyTask.key])
+    const chat = await readDesktop(legacyTask.key)
+    assert.equal(chat.result, 'shared_chat', JSON.stringify(chat))
+    assert.equal(chat.data.at(-1)?.text, 'Paired desktop fixture')
+    console.log('The Rust desktop listed sessions and read Chat on the existing desktop. A second local client could not read either ticket.')
+  }
+
+  const shell = async (folder) => {
+    const reply = await client.call('start', {program, args: windows ? ['/D'] : [], folder})
+    assert.equal(reply.result, 'started', JSON.stringify(reply))
+    return reply.data.id
+  }
+  const sharedSession = await shell(share)
+  const privateSession = await shell(privateFolder)
+  await desktop.openInvite()
+  await phone.start()
+  await phone.joinInvitation(desktop.state().invite.code)
+  const phoneId = await until(() => desktop.state().adding?.device, 'managing computer reviews fixture phone')
+  await desktop.confirmAdd(phoneId)
+  await until(() => phone.state().connection === 'on', 'fixture phone connection')
+  const report = await until(() => {
+    const item = phone.remoteTasks().find((device) => device.device === guest)
+    return item?.tasks.some((row) => row.key === String(sharedSession)) && item
+  }, 'the old phone receives the scoped Rust host report', 65)
+  assert.equal(report.canAct, false)
+  assert.deepEqual(report.tasks.map((task) => task.key), [String(sharedSession)])
+  const stop = {what: 'stop', task: String(sharedSession)}
+  await assert.rejects(phone.act(guest, stop), /only view/)
+  const granted = await client.call('set_device_chat', {device: phoneId, enabled: true})
+  assert.equal(granted.result, 'device_setup')
+  assert.equal(granted.data.phones.find((item) => item.device === phoneId)?.chat, true)
+  await phone.wantTasks(guest, {})
+  await until(() => phone.remoteTasks().find((device) => device.device === guest)?.canAct, 'new phone Chat grant')
+  await assert.rejects(phone.act(guest, stop), /conversation is unavailable/)
+  const show = {op: 'open', task: String(sharedSession), size: {cols: 40, rows: 16}, screenCompression: true}
+  await assert.rejects(phone.terminalWatch.ask(guest, show), /Terminal access is unavailable/)
+  assert.equal((await client.call('set_device_yolo', {device: phoneId, enabled: true})).result, 'error')
+  const terminal = await client.call('set_device_terminal', {device: phoneId, enabled: true})
+  assert.equal(terminal.data.phones.find((item) => item.device === phoneId)?.terminal, true)
+  assert.equal(terminal.data.phones.find((item) => item.device === phoneId)?.yolo, false)
+  const yolo = await client.call('set_device_yolo', {device: phoneId, enabled: true})
+  assert.equal(yolo.data.phones.find((item) => item.device === phoneId)?.yolo, true)
+  await assert.rejects(phone.terminalWatch.ask(guest, {...show, task: String(privateSession)}), /outside the shared folder/)
+  const frame = await phone.terminalWatch.ask(guest, show)
+  assert.equal(frame.reset, true)
+  assert.equal(frame.nativeYolo, undefined, 'a project shell must not be given a Codex approval switch')
+  assert.match(frame.lease, /^[\w-]{22}$/)
+  const type = {op: 'sync', lease: frame.lease, from: frame.next, sequence: 1,
+    input: ssh ? 'echo TOGLE_DEVICE_FIXTURE\r' : 'echo TOGLE_DEVICE_FIXTURE>>device-probe.txt\r'}
+  await phone.terminalWatch.ask(guest, type)
+  await assert.rejects(phone.terminalWatch.ask(guest, type), /Stale terminal input/)
+  if (ssh) {
+    await until(async () => {
+      const output = await client.call('read', {session: sharedSession, after: 0})
+      return Buffer.from(output.data.bytes).toString().split(/\r?\n/).includes('TOGLE_DEVICE_FIXTURE')
+    }, 'the granted phone types on the headless shell', 12)
+  } else {
+    const marker = path.join(share, 'device-probe.txt')
+    await until(() => readFile(marker, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    }), 'the granted phone types on the shared shell', 12)
+    assert.deepEqual((await readFile(marker, 'utf8')).trim().split(/\r?\n/), ['TOGLE_DEVICE_FIXTURE'])
+  }
+  const revoked = await client.call('set_device_chat', {device: phoneId, enabled: false})
+  assert.equal(revoked.data.phones.find((item) => item.device === phoneId)?.chat, false)
+  assert.equal(revoked.data.phones.find((item) => item.device === phoneId)?.yolo, false)
+  await assert.rejects(phone.act(guest, stop), /only view/)
+  await assert.rejects(phone.terminalWatch.ask(guest, {...type, sequence: 2}), /Terminal access is unavailable/)
+  if (android) await androidTerminal(sharedSession, desktop, {native: guest}, client)
+  if (!ssh) {
+    const opened = await client.call('start_acp', {
+      program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,
+    })
+    assert.equal(opened.result, 'started', JSON.stringify(opened))
+    const session = opened.data.id
+    const task = String(session)
+    await until(async () => (await client.call('codex_chat', {session})).data.ready, 'the shared ACP fixture')
+    const reply = {what: 'send-message', task, id: randomUUID().replaceAll('-', '').slice(0, 24),
+      createdAt: Date.now(), text: 'Review the project fixture'}
+    await assert.rejects(phone.act(guest, reply), /only view/)
+    assert.equal((await client.call('set_device_chat', {device: phoneId, enabled: true})).result, 'device_setup')
+    await phone.wantTasks(guest, {})
+    await until(() => phone.remoteTasks().find(device => device.device === guest)?.tasks
+      .some(row => row.key === task && row.canRead), 'the scoped ACP conversation')
+    assert.equal(await phone.act(guest, reply), 'queued')
+    const pending = await until(async () => (await client.call('codex_chat', {session})).data.pending[0], 'the ACP command review')
+    const report = await phone.readPhoneReport(guest, {kind: 'session', task, view: 'chat'})
+    const review = report.pending.find(item => item.id === String(pending.id))
+    assert.equal(review.command, 'echo ACP fixture')
+    const decision = {what: 'allow-once', task, request: review.id, token: review.approval}
+    await phone.act(guest, decision)
+    await assert.rejects(phone.act(guest, decision), /already resolved|review the current/i)
+    await until(async () => {
+      const state = (await client.call('codex_chat', {session})).data
+      return !state.pending.length && state.messages
+        .some(message => message.text.includes('Approved once.'))
+    }, 'one ACP approval result')
+    const latest = await phone.readPhoneReport(guest, {kind: 'session', task, view: 'chat', native_history: true})
+    assert.equal(latest.history_allowed, true)
+    const cursor = latest.activity.at(-1).cursor
+    assert.match(cursor, /^[a-zA-Z0-9_-]+$/)
+    const earlierQuery = {kind: 'session', task, view: 'chat', native_history: true, before: cursor}
+    const earlier = await phone.readPhoneReport(guest, earlierQuery)
+    assert.equal(earlier.history_allowed, true)
+    assert(earlier.activity.some(item => item.text === reply.text))
+    assert(!earlier.activity.some(item => item.cursor === cursor))
+    assert.equal((await client.call('stop_acp', {session})).result, 'ok')
+    assert.equal((await client.call('set_device_chat', {device: phoneId, enabled: false})).result, 'device_setup')
+    const revokedHistory = await phone.readPhoneReport(guest, earlierQuery)
+    assert.equal(revokedHistory.history_allowed, false)
+    assert.equal(revokedHistory.activity.length, 0)
+    console.log('The paired phone read the scoped ACP conversation, queued one prompt and applied one approval.')
+    console.log('The paired phone could page through Chat with its grant and lost history access on revocation.')
+  }
+  for (const session of [sharedSession, privateSession]) {
+    assert.equal((await client.call('acquire', {session})).result, 'acquired')
+    assert.equal((await client.call('stop', {session})).result, 'ok')
+  }
+  await until(async () => (await client.call('shutdown')).result === 'ok', 'idle Rust host shutdown')
+  assert.equal(await exit, 0)
+  console.log('The legacy phone paired, listed only the shared shell, required a separate Terminal grant to type, rejected a duplicate batch, and lost the open lease when access was revoked.')
+  }
+} finally {
+  model?.server.close()
+  desktop.stop()
+  await phone.stop()
+  client?.close()
+  if (host.exitCode === null) host.kill()
+  await exit
+  assert.equal(path.dirname(root), temp)
+  assert(path.basename(root).startsWith('togle-reach-fixture-'))
+  await rm(root, {recursive: true, force: true, maxRetries: 20, retryDelay: 150})
+}

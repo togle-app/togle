@@ -1,0 +1,458 @@
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+use togle_native_host::Client;
+use togle_session::{Action, Reply, Session};
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let limit = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(
+            Instant::now() < limit,
+            "Timed out waiting for the host or PTY"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(windows)]
+fn endpoint(dir: &Path) -> PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let _ = dir;
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("togle-native-test-{}-{time}", std::process::id()).into()
+}
+
+#[cfg(unix)]
+fn endpoint(dir: &Path) -> PathBuf {
+    dir.join("ipc/host.sock")
+}
+
+fn list(client: &mut Client) -> Vec<Session> {
+    match client.call(Action::List).unwrap() {
+        Reply::Sessions(sessions) => sessions,
+        reply => panic!("Expected session list, got {reply:?}"),
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "geni-api", feature = "reach-setup"))]
+#[test]
+fn headless_geni_key_stays_sealed_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = endpoint(dir.path());
+    let data = dir.path().join("data");
+    let binary = env!("CARGO_BIN_EXE_togle-native-host");
+    let connect = || until(|| Client::connect(&endpoint).ok());
+    let start = || {
+        Running(
+            Command::new(binary)
+                .arg(&endpoint)
+                .arg("serve")
+                .env("TOGLE_NATIVE_DEV_DATA", &data)
+                .env("TOGLE_NATIVE_HEADLESS", "1")
+                .env("XDG_CONFIG_HOME", dir.path().join("config"))
+                .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut host = start();
+    let mut client = connect();
+    let sentinel = "sk-native-fixture-no-provider";
+    let reply = client
+        .call(Action::SaveGeniConnection {
+            model: "gpt-test".into(),
+            key: togle_session::SecretText(sentinel.into()),
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::GeniConnection(data) if data.connected()));
+    let sealed = std::fs::read(data.join("reach-geni-connection.sealed")).unwrap();
+    assert!(
+        !sealed
+            .windows(sentinel.len())
+            .any(|window| window == sentinel.as_bytes())
+    );
+    assert!(matches!(client.call(Action::Shutdown).unwrap(), Reply::Ok));
+    assert!(host.0.wait().unwrap().success());
+
+    let mut restarted = start();
+    let mut client = connect();
+    let reply = client.call(Action::GeniConnection).unwrap();
+    assert!(matches!(reply, Reply::GeniConnection(data) if data.connected()));
+    assert!(matches!(client.call(Action::Shutdown).unwrap(), Reply::Ok));
+    assert!(restarted.0.wait().unwrap().success());
+}
+
+#[test]
+fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = endpoint(dir.path());
+    let test_binary = std::env::current_exe().unwrap();
+    let binary = test_binary
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(format!("togle-native-host{}", std::env::consts::EXE_SUFFIX));
+    let parent = Command::new(&binary)
+        .arg(&endpoint)
+        .arg("serve")
+        .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
+        .env("TOGLE_NATIVE_TEST_FIXTURE", "1")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut host = Running(parent);
+    let mut new_client = || Client::connect(&endpoint).ok();
+    let mut observer = until(&mut new_client);
+    let duplicate = Command::new(&binary)
+        .arg(endpoint.with_extension("duplicate"))
+        .arg("serve")
+        .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already in use"));
+    let session = match observer
+        .call(Action::Start {
+            program: std::env::current_exe().unwrap(),
+            args: ["--exact", "pty_fixture", "--nocapture"]
+                .map(String::from)
+                .to_vec(),
+            folder: dir.path().to_path_buf(),
+        })
+        .unwrap()
+    {
+        Reply::Started(session) => session,
+        reply => panic!("Expected the fixture to start, got {reply:?}"),
+    };
+    let id = session.id;
+    let ready = dir.path().join("client.ready");
+    let process = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "input_client_fixture", "--nocapture"])
+        .env("TOGLE_NATIVE_TEST_ENDPOINT", &endpoint)
+        .env("TOGLE_NATIVE_TEST_CLIENT_READY", &ready)
+        .env("TOGLE_NATIVE_TEST_ID", id.to_string())
+        .spawn()
+        .unwrap();
+    let mut writer = Running(process);
+    until(|| ready.exists().then_some(()));
+    assert!(matches!(
+        observer.call(Action::Acquire { session: id }).unwrap(),
+        Reply::Error(_)
+    ));
+    assert!(matches!(
+        observer.call(Action::Shutdown).unwrap(),
+        Reply::Error(_)
+    ));
+    let before = until(|| {
+        let Reply::Output(output) = observer
+            .call(Action::Read {
+                session: id,
+                after: 0,
+            })
+            .unwrap()
+        else {
+            panic!("Missing output");
+        };
+        let text = String::from_utf8_lossy(&output.bytes);
+        text.contains("delivered:first").then_some(output.next)
+    });
+
+    writer.0.kill().unwrap();
+    writer.0.wait().unwrap();
+    let mut restored = until(&mut new_client);
+    let sessions = list(&mut restored);
+    assert_eq!(sessions[0].pid, session.pid);
+    assert_eq!(sessions[0].folder, session.folder);
+    until(
+        || match restored.call(Action::Acquire { session: id }).unwrap() {
+            Reply::Acquired { next_input: 1 } => Some(()),
+            Reply::Error(_) => None,
+            reply => panic!("Unexpected lease result {reply:?}"),
+        },
+    );
+    assert!(matches!(
+        restored
+            .call(Action::Input {
+                session: id,
+                sequence: 0,
+                bytes: b"first\r".to_vec(),
+            })
+            .unwrap(),
+        Reply::Error(_)
+    ));
+    assert!(matches!(
+        restored
+            .call(Action::Resize {
+                session: id,
+                cols: 90,
+                rows: 24
+            })
+            .unwrap(),
+        Reply::Ok
+    ));
+    assert!(matches!(
+        restored
+            .call(Action::Input {
+                session: id,
+                sequence: 1,
+                bytes: b"second\r".to_vec(),
+            })
+            .unwrap(),
+        Reply::Queued
+    ));
+    let after = until(|| {
+        let Reply::Output(output) = restored
+            .call(Action::Read {
+                session: id,
+                after: before,
+            })
+            .unwrap()
+        else {
+            panic!("Missing output after reconnect");
+        };
+        assert_eq!(output.start, before);
+        let text = String::from_utf8_lossy(&output.bytes);
+        text.contains("delivered:second").then_some(output.next)
+    });
+    // A resize can redraw old terminal rows. Read the fixture's own record
+    // to distinguish a repaint from another delivery.
+    let deliveries = std::fs::read_to_string(dir.path().join("deliveries.txt")).unwrap();
+    assert_eq!(deliveries.lines().collect::<Vec<_>>(), ["first", "second"]);
+    if std::env::var_os("TOGLE_GHOSTTY_VT").is_some() {
+        assert!(matches!(
+            restored
+                .call(Action::Input {
+                    session: id,
+                    sequence: 2,
+                    bytes: b"flood\r".to_vec()
+                })
+                .unwrap(),
+            Reply::Queued
+        ));
+        until(|| {
+            let Reply::Output(output) = observer
+                .call(Action::Read {
+                    session: id,
+                    after: 0,
+                })
+                .unwrap()
+            else {
+                panic!("Missing terminal transcript");
+            };
+            (output.start > 0
+                && String::from_utf8_lossy(&output.bytes).contains("fresh-screen-checkpoint"))
+            .then_some(())
+        });
+        let mut screen_client = until(&mut new_client);
+        let screen = until(|| {
+            let reply = screen_client
+                .call(Action::Screen {
+                    session: id,
+                    revision: None,
+                    history_rows: 0,
+                })
+                .unwrap();
+            let Reply::Screen(screen) = reply else {
+                return None;
+            };
+            let frame = screen.frame.as_ref().unwrap();
+            assert_eq!(frame.rows[0].len(), 90);
+            frame
+                .rows
+                .iter()
+                .any(|row| {
+                    let text: String = row.iter().map(|cell| cell.text.as_str()).collect();
+                    text.contains("fresh-screen-checkpoint")
+                })
+                .then_some(screen)
+        });
+        assert!(matches!(
+            screen_client.call(Action::Screen { session: id, revision: Some(screen.revision), history_rows: 0 }).unwrap(),
+            Reply::Screen(screen) if screen.frame.is_none() && screen.exit_code.is_none()
+        ));
+        let Reply::Screen(history) = screen_client
+            .call(Action::Screen {
+                session: id,
+                revision: None,
+                history_rows: 20,
+            })
+            .unwrap()
+        else {
+            panic!("Missing terminal history")
+        };
+        assert_eq!(history.history_rows, 20);
+        assert!(history.frame.unwrap().cursor.is_none());
+        let Reply::Screen(latest) = restored
+            .call(Action::Screen {
+                session: id,
+                revision: None,
+                history_rows: 0,
+            })
+            .unwrap()
+        else {
+            panic!("Missing live viewport")
+        };
+        assert_eq!(latest.history_rows, 0);
+        assert!(latest.frame.unwrap().cursor.is_some());
+    }
+    let split = match restored.call(Action::OpenShell { parent: id }).unwrap() {
+        Reply::Started(split) => split,
+        reply => panic!("Expected the project shell, got {reply:?}"),
+    };
+    assert_eq!(split.parent, Some(id));
+    assert_eq!(split.folder, session.folder);
+    assert_ne!(split.pid, session.pid);
+    let mut split_client = until(&mut new_client);
+    assert!(
+        list(&mut split_client)
+            .iter()
+            .any(|row| row.id == split.id && !row.ended)
+    );
+    assert!(matches!(
+        split_client
+            .call(Action::Acquire { session: split.id })
+            .unwrap(),
+        Reply::Acquired { next_input: 0 }
+    ));
+    assert!(matches!(
+        split_client
+            .call(Action::Input {
+                session: split.id,
+                sequence: 0,
+                bytes: b"exit\r".to_vec(),
+            })
+            .unwrap(),
+        Reply::Queued
+    ));
+    until(|| {
+        let rows = list(&mut restored);
+        assert!(
+            rows.iter()
+                .any(|row| row.id == id && row.pid == session.pid && !row.ended)
+        );
+        rows.iter()
+            .any(|row| row.id == split.id && row.ended)
+            .then_some(())
+    });
+    assert!(matches!(
+        restored.call(Action::Stop { session: id }).unwrap(),
+        Reply::Ok
+    ));
+    until(
+        || match restored.call(Action::Read { session: id, after }).unwrap() {
+            Reply::Output(output) => output.exit_code,
+            reply => panic!("Missing exit state {reply:?}"),
+        },
+    );
+    assert!(matches!(
+        restored.call(Action::Shutdown).unwrap(),
+        Reply::Ok
+    ));
+    let exit: ExitStatus = until(|| host.0.try_wait().unwrap());
+    assert!(exit.success());
+    assert!(
+        observer
+            .call(Action::SaveTask {
+                id: None,
+                version: None,
+                title: "This write lost its host".into(),
+                notes: String::new(),
+                done: false,
+            })
+            .is_err()
+    );
+    let replacement = Command::new(&binary)
+        .arg(&endpoint)
+        .arg("serve")
+        .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut replacement = Running(replacement);
+    let tasks = until(|| match observer.call(Action::Tasks).ok()? {
+        Reply::Tasks(tasks) => Some(tasks),
+        reply => panic!("Expected the task list after restart, got {reply:?}"),
+    });
+    assert!(
+        tasks.is_empty(),
+        "A disconnected write must not be replayed"
+    );
+    assert!(matches!(
+        observer.call(Action::Shutdown).unwrap(),
+        Reply::Ok
+    ));
+    assert!(until(|| replacement.0.try_wait().unwrap()).success());
+}
+
+#[test]
+fn pty_fixture() {
+    if std::env::var_os("TOGLE_NATIVE_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let mut deliveries = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("deliveries.txt")
+        .unwrap();
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        writeln!(deliveries, "{line}").unwrap();
+        if line == "flood" {
+            for i in 0..3_000 {
+                println!("{i:04} {}", "retained terminal output ".repeat(3));
+            }
+            println!("fresh-screen-checkpoint");
+        } else {
+            println!("delivered:{line}");
+        }
+        io::stdout().flush().unwrap();
+    }
+}
+
+#[test]
+fn input_client_fixture() {
+    let Some(endpoint) = std::env::var_os("TOGLE_NATIVE_TEST_ENDPOINT") else {
+        return;
+    };
+    let ready = std::env::var_os("TOGLE_NATIVE_TEST_CLIENT_READY").unwrap();
+    let session = std::env::var("TOGLE_NATIVE_TEST_ID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut client = Client::connect(Path::new(&endpoint)).unwrap();
+    assert!(matches!(
+        client.call(Action::Acquire { session }).unwrap(),
+        Reply::Acquired { next_input: 0 }
+    ));
+    assert!(matches!(
+        client
+            .call(Action::Input {
+                session,
+                sequence: 0,
+                bytes: b"first\r".to_vec(),
+            })
+            .unwrap(),
+        Reply::Queued
+    ));
+    std::fs::write(ready, b"ready").unwrap();
+    thread::sleep(Duration::from_secs(20));
+}
