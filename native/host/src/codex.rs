@@ -4,6 +4,7 @@ pub(crate) mod device_login;
 #[cfg(feature = "geni-api")]
 mod geni;
 mod images;
+pub(crate) mod legacy;
 mod saved;
 
 use crate::local;
@@ -11,6 +12,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use conversation::Conversation;
 #[cfg(feature = "reach-setup")]
 pub(crate) use conversation::RemoteYolo;
+use legacy::LegacyResume;
 use saved::Checkpoint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,6 +35,29 @@ const INIT: u64 = 1;
 const START: u64 = 2;
 const ACCOUNT: u64 = 3;
 const LIMITS: i64 = -1;
+
+fn valid_thread_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub(crate) fn profile_label(session: &Session, name: &str) -> String {
+    if session.imported.is_some()
+        && let Some((title, _)) = session
+            .label
+            .as_deref()
+            .and_then(|label| label.rsplit_once(" · Codex · "))
+    {
+        return format!("{title} · Codex · {name}");
+    }
+    format!("Codex · {name}")
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AccountBinding {
@@ -105,6 +130,30 @@ impl AccountBinding {
 
 struct Server(Child);
 
+struct Resume {
+    thread: String,
+    account: Option<AccountBinding>,
+    rollout: Option<PathBuf>,
+    legacy: Option<LegacyResume>,
+}
+
+impl Resume {
+    fn check(&self, account: &AccountBinding) -> Result<()> {
+        let matches = match &self.account {
+            Some(original) => original == account,
+            None => self
+                .legacy
+                .as_ref()
+                .is_some_and(|legacy| legacy.matches_account(account)),
+        };
+        ensure!(
+            matches,
+            "The original Codex account and workspace are required to resume this session"
+        );
+        Ok(())
+    }
+}
+
 impl Server {
     fn stop(&mut self) {
         if self.0.try_wait().ok().flatten().is_none() {
@@ -174,15 +223,21 @@ impl Profiles {
             record.resume_available(),
             "Resume requires the original verified Codex account"
         );
-        let resume = record.thread.clone().zip(record.account.clone());
-        self.open(record, resume)
+        let thread = record.thread.clone().context("Missing Codex thread ID")?;
+        let resume = Resume {
+            rollout: record
+                .legacy
+                .as_ref()
+                .map(|legacy| legacy.rollout(&dev_home()?, &record.session, &thread))
+                .transpose()?,
+            thread,
+            account: record.account.clone(),
+            legacy: record.legacy.clone(),
+        };
+        self.open(record, Some(resume))
     }
 
-    fn open(
-        &mut self,
-        mut record: Checkpoint,
-        resume: Option<(String, AccountBinding)>,
-    ) -> Result<Codex> {
+    fn open(&mut self, mut record: Checkpoint, resume: Option<Resume>) -> Result<Codex> {
         let program = record.program.clone();
         let folder = record.session.folder.clone();
         let profile = record
@@ -203,7 +258,11 @@ impl Profiles {
         let pid = server.lock().unwrap().0.id();
         record.session.pid = pid;
         let session = record.session.clone();
-        let state = Arc::new(Mutex::new(Conversation::from_checkpoint(record)));
+        let mut conversation = Conversation::from_checkpoint(record);
+        if session.imported.is_some() {
+            conversation.use_archive(crate::acp::copied_messages(&dev_home()?, session.id)?);
+        }
+        let state = Arc::new(Mutex::new(conversation));
         let (outgoing, messages) = mpsc::sync_channel::<Value>(32);
         let worker_state = Arc::clone(&state);
         let worker_server = Arc::clone(&server);
@@ -299,7 +358,11 @@ pub fn saved_sessions() -> Result<(u64, Vec<Session>)> {
 
 pub fn saved_chat(id: u64) -> Result<Chat> {
     let checkpoint = Checkpoint::read(id)?;
+    let imported = checkpoint.session.imported.is_some();
     let mut conversation = Conversation::from_checkpoint(checkpoint);
+    if imported {
+        conversation.use_archive(crate::acp::copied_messages(&dev_home()?, id)?);
+    }
     conversation.disconnect(
         "This conversation is saved. Continue with the original verified account.".into(),
     );
@@ -484,7 +547,7 @@ fn run(
     state: &Mutex<Conversation>,
     folder: &Path,
     home: &Path,
-    resume: Option<&(String, AccountBinding)>,
+    resume: Option<&Resume>,
 ) -> Result<()> {
     write(
         &mut wire,
@@ -498,6 +561,7 @@ fn run(
     )?;
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut bound_account = None;
+    let mut installed_rollout = None;
     let mut checking_until = None;
     loop {
         if checking_until.is_none() {
@@ -558,6 +622,19 @@ fn run(
                     let id = packet["result"]["thread"]["id"]
                         .as_str()
                         .context("Missing Codex thread ID")?;
+                    ensure!(
+                        resume.is_none_or(|expected| expected.thread == id),
+                        "Codex returned a different conversation"
+                    );
+                    if let Some(expected) = &installed_rollout {
+                        let actual = packet["result"]["thread"]["path"]
+                            .as_str()
+                            .and_then(|path| std::fs::canonicalize(path).ok());
+                        ensure!(
+                            actual.as_ref() == Some(expected),
+                            "Codex opened a different rollout for this conversation"
+                        );
+                    }
                     let mut state = state.lock().unwrap();
                     state.set_thread(id)?;
                     if resume.is_some() {
@@ -568,13 +645,10 @@ fn run(
                 Some(ACCOUNT) => {
                     checking_until = None;
                     let account = AccountBinding::read(&packet["result"])?;
-                    if let Some((_, expected)) = resume
+                    if let Some(expected) = resume
                         && let Some(ref account) = account
                     {
-                        ensure!(
-                            account == expected,
-                            "The original Codex account is required to resume this session"
-                        );
+                        expected.check(account)?;
                     }
                     let plan = packet["result"]["account"]["planType"].as_str();
                     let verified = account.as_ref().is_some_and(|binding| {
@@ -599,12 +673,28 @@ fn run(
                             .as_ref()
                             .is_some_and(|account| account.kind == "chatgpt");
                         if let Some(ref account) = account {
-                            state.lock().unwrap().bind_account(account.clone());
+                            if let Some(resume) = resume
+                                && let Some(copied) = &resume.rollout
+                            {
+                                installed_rollout = Some(legacy::install_rollout(
+                                    home,
+                                    copied,
+                                    &resume.thread,
+                                    folder,
+                                    resume.account.is_some(),
+                                )?);
+                            }
+                            let mut state = state.lock().unwrap();
+                            state.bind_account(
+                                account.clone(),
+                                resume.is_some_and(|resume| resume.legacy.is_some()),
+                            )?;
                         }
                         bound_account = account;
-                        let start = if let Some((thread, _)) = resume {
+                        let start = if let Some(resume) = resume {
                             json!({"id":START,"method":"thread/resume","params":{
-                                "threadId":thread, "cwd":folder, "approvalPolicy":"on-request", "sandbox":"read-only"
+                                "threadId":resume.thread, "cwd":folder,
+                                "approvalPolicy":"on-request", "sandbox":"read-only"
                             }})
                         } else {
                             json!({"id":START,"method":"thread/start","params":{
@@ -657,6 +747,133 @@ fn write(wire: &mut WebSocket<UnixStream>, message: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tungstenite::protocol::Role;
+
+    #[test]
+    fn legacy_resume_waits_for_the_original_user_and_workspace() {
+        let thread_id = "a6eb7b3d-445a-4e2b-9b3e-4a6b3816925f";
+        for (user, workspace, tag, releases_resume) in [
+            (
+                "fixture-user",
+                "fixture-workspace",
+                "9284280ea0ccae98885dec3b5523def5",
+                true,
+            ),
+            (
+                "fixture-user",
+                "fixture-workspace",
+                "07e4c54a8bcb2f9d05bf90c2e71c56b5",
+                true,
+            ),
+            (
+                "fixture-user",
+                "personal",
+                "9284280ea0ccae98885dec3b5523def5",
+                false,
+            ),
+            (
+                "other-user",
+                "fixture-workspace",
+                "9284280ea0ccae98885dec3b5523def5",
+                false,
+            ),
+            (
+                "fixture-user",
+                "fixture-workspace",
+                "61f88192c4a1b5d1ed0980c15d51702e",
+                false,
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let filename = format!("rollout-2026-12-20T11-10-17-{thread_id}.jsonl");
+            let rollout = home.path().join(&filename);
+            std::fs::write(
+                &rollout,
+                format!(
+                    "{}\n",
+                    json!({
+                        "type":"session_meta", "payload":{"id":thread_id,"cwd":home.path()}
+                    })
+                ),
+            )
+            .unwrap();
+            let published = home.path().join("sessions/2026/12/20").join(&filename);
+            let resume = Resume {
+                thread: thread_id.into(),
+                account: None,
+                rollout: Some(rollout.clone()),
+                legacy: Some(
+                    serde_json::from_value(json!({"filename":filename, "tag":tag})).unwrap(),
+                ),
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let connection = WebSocket::from_raw_socket(client, Role::Client, None);
+            let state = Mutex::new(Conversation::default());
+            let (_tx, rx) = mpsc::sync_channel(1);
+            thread::scope(|scope| {
+                let expected = published.clone();
+                let peer = scope.spawn(move || {
+                    let mut server = WebSocket::from_raw_socket(server, Role::Server, None);
+                    fn read(server: &mut WebSocket<UnixStream>) -> Value {
+                        let message = server.read().unwrap().into_text().unwrap();
+                        serde_json::from_str(&message).unwrap()
+                    }
+                    assert_eq!(read(&mut server)["method"], "initialize");
+                    write(&mut server, json!({"id":INIT,"result":{}})).unwrap();
+                    assert_eq!(read(&mut server)["method"], "initialized");
+                    assert_eq!(read(&mut server)["method"], "account/read");
+                    write(&mut server, json!({"id":ACCOUNT,"result":{
+                        "account":{"type":"chatgpt","planType":"business"},
+                        "requiresOpenaiAuth":true,"userId":user,"workspaceRouting":{"chatgptAccountId":workspace},
+                    }})).unwrap();
+                    if !releases_resume {
+                        assert!(server.read().is_err(), "The wrong account received a resume request");
+                        return;
+                    }
+                    let request = read(&mut server);
+                    assert_eq!(request["method"], "thread/resume");
+                    assert!(request["params"].get("path").is_none());
+                    assert!(expected.is_file());
+                    assert_eq!(request["params"]["threadId"], thread_id);
+                    assert_eq!(request["params"]["sandbox"], "read-only");
+                    assert_eq!(read(&mut server)["method"], "account/rateLimits/read");
+                    write(&mut server, json!({"id":START,"result":{"thread":{
+                        "id":thread_id,"path":expected,"turns":[{"items":[{"id":"earlier-answer","type":"agentMessage","text":"Original reply"}]}],
+                    }}})).unwrap();
+                    server.close(None).unwrap();
+                });
+                let result = run(
+                    connection,
+                    &rx,
+                    &state,
+                    home.path(),
+                    home.path(),
+                    Some(&resume),
+                );
+                peer.join().unwrap();
+                let chat = state.lock().unwrap().snapshot();
+                if releases_resume {
+                    assert!(chat.ready);
+                    assert_eq!(chat.messages[0].text, "Original reply");
+                } else {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("original Codex account")
+                    );
+                    assert!(!chat.ready);
+                    assert!(!published.exists());
+                }
+            });
+        }
+    }
 
     #[test]
     fn profile_rejects_a_different_user_or_workspace() {

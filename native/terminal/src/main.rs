@@ -392,7 +392,7 @@ impl Window {
                 show_chat,
                 sign_in: session.sign_in,
                 acp: session.acp,
-                imported: session.imported.is_some(),
+                imported: session.imported.is_some() && session.codex_profile.is_none(),
             }),
         })
     }

@@ -186,6 +186,65 @@ async function connect() {
       }),
   }
 }
+
+async function verifyCopiedRollout(id, profile, config) {
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(root, 'codex-sessions', `${id}.json`), 'utf8'))
+  const originalHome = path.join(root, 'codex', profile)
+  const original = fs.readdirSync(path.join(originalHome, 'sessions'), {recursive: true, withFileTypes: true})
+    .find(entry => entry.isFile() && entry.name.endsWith(`-${checkpoint.thread}.jsonl`))
+  assert(original, 'the installed Codex saved a rollout for the exercised conversation')
+  const home = path.join(root, 'copied-codex-fixture')
+  const folder = path.join(home, 'togle-imports', String(id))
+  fs.mkdirSync(folder, {recursive: true})
+  fs.writeFileSync(path.join(home, 'config.toml'), config)
+  const copied = path.join(folder, original.name)
+  const date = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(original.name)
+  assert(date, 'the original Codex rollout filename contains its session date')
+  const installed = path.join(home, 'sessions', ...date.slice(1), original.name)
+  fs.copyFileSync(path.join(original.parentPath, original.name), copied)
+  const env = {...process.env, CODEX_HOME: home}
+  for (const name of Object.keys(env)) {
+    if (/^(OPENAI_|CODEX_|CHATGPT_)/i.test(name) && name !== 'CODEX_HOME') delete env[name]
+  }
+  const peer = cp.spawn(codex, ['app-server', '--listen', 'stdio://'], {
+    env, cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  const exit = new Promise(resolve => {
+    peer.once('exit', resolve)
+    peer.once('error', resolve)
+  })
+  peer.stdin.on('error', () => {})
+  const replies = new Map()
+  const lines = createInterface({input: peer.stdout})
+  lines.on('line', line => {
+    const packet = JSON.parse(line)
+    if (packet.id !== undefined && !packet.method) replies.set(packet.id, packet)
+  })
+  const send = packet => peer.stdin.write(JSON.stringify(packet) + '\n')
+  try {
+    send({id: 1, method: 'initialize', params: {
+      clientInfo: {name: 'togle_native_replay', version: '0.1.0'}, capabilities: {experimentalApi: true},
+    }})
+    const ready = await until('the real Codex copy reader starts', () => replies.get(1))
+    assert(ready.result, JSON.stringify(ready.error))
+    send({method: 'initialized'})
+    fs.mkdirSync(path.dirname(installed), {recursive: true})
+    fs.copyFileSync(copied, installed, fs.constants.COPYFILE_EXCL)
+    send({id: 2, method: 'thread/resume', params: {
+      threadId: checkpoint.thread, cwd: project, approvalPolicy: 'on-request', sandbox: 'read-only',
+    }})
+    const result = await until('real Codex loads the copied rollout', () => replies.get(2))
+    assert.equal(result.result?.thread?.id, checkpoint.thread, JSON.stringify(result.error))
+    assert.equal(fs.realpathSync.native(result.result.thread.path), fs.realpathSync.native(installed))
+    assert(JSON.stringify(result.result.thread.turns).includes('I received your test answer.'))
+    assert.equal(calls.length, 5, 'resuming a copied rollout did not send another prompt')
+  } finally {
+    lines.close()
+    peer.kill()
+    await exit
+  }
+}
+
 async function verifyGeniIsolation(config) {
   const home = path.join(root, 'geni-fixture')
   fs.mkdirSync(home)
@@ -531,6 +590,7 @@ async function run() {
     await until('idle host shutdown', async () => (await second.request('shutdown')).result === 'ok')
     second.close()
     assert.equal(await exited, 0)
+    await verifyCopiedRollout(id, personal.id, config)
     host = startHost()
     exited = new Promise((resolve) => host.once('exit', resolve))
     second = await until('restarted Native Dev IPC', connect)
@@ -593,6 +653,7 @@ async function run() {
     console.log('The background inbox check published only the report with its matching request ID.')
     console.log('Meeting preparation used both selected sources and survived host restart. The microphone remained off.')
     console.log('The restarted host recovered the draft and refused to resume an unverified account.')
+    console.log('The installed Codex discovered the copied rollout in the isolated profile and kept its original thread ID without sending a prompt.')
     console.log('The ACP fixture opened in the requested folder and delivered one structured approval.')
     console.log('The named Hermes ACP fixture kept its project, profile directory and isolated provider environment.')
   } catch (error) {

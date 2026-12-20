@@ -13,6 +13,7 @@ use togle_session::{
 };
 
 mod import;
+pub(crate) use import::IMPORTED_SESSION as IMPORTED_SESSION_BASE;
 pub use import::import_conversation;
 
 pub struct Agent {
@@ -459,6 +460,23 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
 
 pub fn earlier_saved_chat(root: &Path, id: u64, before: &str) -> Result<togle_session::ChatPage> {
     crate::chat_history::before(&archive(root, id)?.messages, before)
+}
+
+pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<(Session, Draft, Vec<QueuedMessage>)> {
+    let saved = archive(root, id)?;
+    ensure!(
+        saved
+            .session
+            .imported
+            .as_ref()
+            .is_some_and(|source| { source.provider == togle_session::Provider::Codex }),
+        "Choose an imported Codex conversation"
+    );
+    Ok((saved.session, saved.draft, saved.queue))
+}
+
+pub(crate) fn copied_messages(root: &Path, id: u64) -> Result<Vec<ChatMessage>> {
+    Ok(archive(root, id)?.messages)
 }
 
 async fn run(

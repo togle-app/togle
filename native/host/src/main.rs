@@ -101,6 +101,31 @@ fn main() -> Result<()> {
         println!("{result}");
         return Ok(());
     }
+    if action == "stage-legacy-codex" {
+        let session = session_id(args.next())?;
+        let owner = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the copied Codex owner record")?;
+        let rollout = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the copied Codex rollout")?;
+        let apply = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+            None | Some("--preview") => false,
+            Some("--apply") => true,
+            _ => anyhow::bail!("Choose --preview or --apply"),
+        };
+        anyhow::ensure!(
+            args.next().is_none(),
+            "Unexpected Codex migration arguments"
+        );
+        println!(
+            "{}",
+            togle_native_host::stage_legacy_codex(session, &owner, &rollout, apply)?
+        );
+        return Ok(());
+    }
     if action == "codex-login" {
         let profile = args
             .next()

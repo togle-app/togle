@@ -92,6 +92,21 @@ pub fn copy_legacy_conversation(path: &Path, apply: bool) -> anyhow::Result<Stri
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+pub fn stage_legacy_codex(
+    session: u64,
+    owner: &Path,
+    rollout: &Path,
+    apply: bool,
+) -> anyhow::Result<String> {
+    let _owner = if apply {
+        Some(local::claim_data()?)
+    } else {
+        None
+    };
+    let report = codex::legacy::stage(&codex::dev_home()?, session, owner, rollout, apply)?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
 pub fn run_profile_adapter(
     provider: togle_session::Provider,
     id: &str,

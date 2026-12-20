@@ -12,7 +12,7 @@ use togle_session::{ChatMessage, Delivery, Draft, ImportedConversation, QueuedMe
 
 const MAX_COPY: u64 = 8 * 1024 * 1024;
 const MAX_CHAT: usize = 720 * 1024;
-pub(super) const IMPORTED_SESSION: u64 = 1 << 52;
+pub(crate) const IMPORTED_SESSION: u64 = 1 << 52;
 pub(super) const DIRECTORY: &str = "imported-conversations";
 
 #[derive(Deserialize)]

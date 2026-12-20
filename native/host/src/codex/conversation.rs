@@ -55,6 +55,7 @@ impl RemoteYolo {
 pub struct Conversation {
     thread: Option<String>,
     messages: Vec<ChatMessage>,
+    viewing_archive: bool,
     pending: BTreeMap<u64, Pending>,
     next_request: u64,
     next_turn: u64,
@@ -110,10 +111,14 @@ impl Conversation {
             .is_some_and(Checkpoint::resume_available)
     }
 
-    pub fn bind_account(&mut self, account: AccountBinding) {
+    pub fn bind_account(&mut self, account: AccountBinding, persist: bool) -> Result<()> {
         if let Some(checkpoint) = &mut self.checkpoint {
             checkpoint.account = Some(account);
         }
+        if persist {
+            self.persist()?;
+        }
+        Ok(())
     }
 
     pub fn update_session(&mut self, session: &togle_session::Session) -> Result<()> {
@@ -152,6 +157,10 @@ impl Conversation {
         let Some(turns) = history.as_array() else {
             return;
         };
+        if self.viewing_archive && !turns.is_empty() {
+            self.messages.clear();
+            self.viewing_archive = false;
+        }
         for turn in turns.iter().skip(turns.len().saturating_sub(MAX_MESSAGES)) {
             if let Some(items) = turn["items"].as_array() {
                 for item in items {
@@ -175,6 +184,11 @@ impl Conversation {
                 }
             }
         }
+    }
+
+    pub(super) fn use_archive(&mut self, messages: Vec<ChatMessage>) {
+        self.messages = messages;
+        self.viewing_archive = true;
     }
     pub fn job_progress(&self) -> (bool, Option<JobState>) {
         let ready = self.thread.is_some()
@@ -259,15 +273,7 @@ impl Conversation {
     }
 
     pub fn set_thread(&mut self, id: &str) -> Result<()> {
-        ensure!(
-            id.len() == 36
-                && id
-                    .split('-')
-                    .zip([8, 4, 4, 4, 12])
-                    .all(|(part, size)| part.len() == size
-                        && part.bytes().all(|byte| byte.is_ascii_hexdigit())),
-            "Invalid Codex thread ID"
-        );
+        ensure!(super::valid_thread_id(id), "Invalid Codex thread ID");
         self.thread = Some(id.to_owned());
         self.next_turn = 4;
         self.persist()

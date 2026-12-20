@@ -95,7 +95,17 @@ Copy `agent-profiles.bin` and the installation's `Local State` file, when presen
 
 Use the companion `export-legacy-schedules.cjs` with a copy of `geni.bin` for jobs assigned to local Codex profiles with an identifiable project. Import the profile names first, then run `import-legacy-schedules <absolute-json> --preview` or `--apply`. The preview counts jobs that need review, including jobs assigned to a remote device. Imported jobs are paused and use the selected Native Dev profiles.
 
-For saved Chat, run `node native/tools/export-legacy-conversation.cjs <codex|claude|hermes> <profile-id> <absolute-transcript-copy> <absolute-export-file> [absolute-project-directory]`. Use a copied Codex rollout or Claude Code JSONL file, or a copied Hermes session JSON export. Run `togle-native-host <endpoint> import-legacy-conversation <absolute-export-file> --preview` to check the thread, then use `--apply` while the Native host is stopped. The local archive uses the original thread and message IDs and opens a project shell in the saved folder. It needs a new authorized agent session for further replies.
+For saved Chat, run `node native/tools/export-legacy-conversation.cjs <codex|claude|hermes> <profile-id> <absolute-transcript-copy> <absolute-export-file> [absolute-project-directory]`. Use a copied Codex rollout or Claude Code JSONL file, or a copied Hermes session JSON export. Run `togle-native-host <endpoint> import-legacy-conversation <absolute-export-file> --preview` to check the thread, then use `--apply` while the Native host is stopped. The local archive uses the original thread and message IDs and opens a project shell in the saved folder.
+
+To continue an imported Codex conversation, stop the original session and keep a private copy of its rollout under its original filename. Import the matching profile name and ID. With the original installation's copied `agent-profiles.bin` and `Local State` together, export its saved account binding, then stage the copied rollout while the Native host is stopped.
+
+```text
+electron native/tools/export-legacy-codex-owner.cjs <absolute-agent-profiles-copy> <absolute-owner-export> "Togle Dev" <original-profile-id> <original-thread-id>
+togle-native-host <endpoint> stage-legacy-codex <native-session-id> <absolute-owner-export> <absolute-rollout-copy> --preview
+togle-native-host <endpoint> stage-legacy-codex <native-session-id> <absolute-owner-export> <absolute-rollout-copy> --apply
+```
+
+Sign in to the original account and workspace in the Native profile, then choose **Continue**. The host compares the selected Codex identity with the saved binding before opening the rollout. Use the archive for conversations with missing or email-only bindings. Native Dev keeps the archive and resume data separately, so earlier hosts can still show the archive. The staging command holds the Native data lock and preserves the local task link, draft and uncertain messages in the copy.
 
 **Ctrl+Shift+F10** opens quick task entry while Native Dev is running on Windows. On Linux and macOS, use the shortcut inside the Native Dev window with **Ctrl** or **Cmd** respectively. Send to an existing Codex session or start one with a named profile. The draft stays in the box if the session fails to start.
 

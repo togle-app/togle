@@ -125,7 +125,9 @@ impl Host {
             if session.acp {
                 next_acp = next_acp.max(session.id);
             }
-            saved.push(session);
+            if !saved.iter().any(|existing| existing.id == session.id) {
+                saved.push(session);
+            }
         }
         let update_gate = std::env::var_os("TOGLE_NATIVE_UPDATE_GATE").map(PathBuf::from);
         let recovery_pending = gate_closed(update_gate.as_deref());
@@ -652,7 +654,8 @@ impl Host {
                 if provider == Provider::Codex {
                     for codex in self.codex.values_mut() {
                         if codex.session.codex_profile.as_ref() == Some(&profile.id) {
-                            codex.session.label = Some(format!("Codex · {}", profile.name));
+                            codex.session.label =
+                                Some(crate::codex::profile_label(&codex.session, &profile.name));
                             let _ = codex.update_session_label();
                         }
                     }
@@ -751,11 +754,10 @@ impl Host {
                     codex.chat()
                 } else if let Some(agent) = self.acp.get(&session) {
                     agent.chat()
-                } else if self
-                    .saved
-                    .iter()
-                    .any(|item| item.id == session && (item.acp || item.imported.is_some()))
-                {
+                } else if self.saved.iter().any(|item| {
+                    item.id == session
+                        && (item.acp || item.imported.is_some() && item.codex_profile.is_none())
+                }) {
                     crate::acp::saved_chat(&crate::codex::dev_home()?, session)?
                 } else {
                     crate::codex::saved_chat(session)?
@@ -1803,9 +1805,10 @@ impl Host {
             .get(&session)
             .map(|agent| &agent.session)
             .or_else(|| {
-                self.saved
-                    .iter()
-                    .find(|item| item.id == session && (item.acp || item.imported.is_some()))
+                self.saved.iter().find(|item| {
+                    item.id == session
+                        && (item.acp || item.imported.is_some() && item.codex_profile.is_none())
+                })
             })
         {
             let folder = acp.folder.clone();
@@ -2356,7 +2359,8 @@ impl Host {
             && let Some(profile) = &resumed.session.codex_profile
             && let Ok(profile) = local::profile(Provider::Codex, profile)
         {
-            resumed.session.label = Some(format!("Codex · {}", profile.name));
+            resumed.session.label =
+                Some(crate::codex::profile_label(&resumed.session, &profile.name));
             resumed.update_session_label()?;
         }
         let session = resumed.session.clone();

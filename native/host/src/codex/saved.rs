@@ -1,4 +1,4 @@
-use super::{AccountBinding, dev_home};
+use super::{AccountBinding, dev_home, legacy::LegacyResume};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,6 +9,8 @@ use togle_session::{Draft, QueuedMessage, Session};
 
 const FORMAT: u16 = 1;
 const MAX_SAVED: usize = 240;
+const NATIVE_DIRECTORY: &str = "codex-sessions";
+const MIGRATED_DIRECTORY: &str = "codex-legacy-resumes";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
@@ -17,6 +19,8 @@ pub(super) struct Checkpoint {
     pub program: PathBuf,
     pub thread: Option<String>,
     pub account: Option<AccountBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy: Option<LegacyResume>,
     pub draft: Draft,
     pub unsent: Vec<QueuedMessage>,
     pub assets: BTreeMap<u64, PathBuf>,
@@ -32,6 +36,7 @@ impl Checkpoint {
             program,
             thread: None,
             account: None,
+            legacy: None,
             draft: Draft::default(),
             unsent: Vec::new(),
             assets: BTreeMap::new(),
@@ -45,21 +50,34 @@ impl Checkpoint {
             && self
                 .account
                 .as_ref()
-                .is_some_and(AccountBinding::can_resume)
+                .map_or(self.legacy.is_some(), AccountBinding::can_resume)
     }
 
     pub fn save(&self) -> Result<()> {
-        let folder = directory()?;
+        self.write(false)
+    }
+
+    pub(super) fn create(&self) -> Result<()> {
+        self.write(true)
+    }
+
+    fn write(&self, create: bool) -> Result<()> {
+        let folder = directory(self.session.id)?;
         fs::create_dir_all(&folder)?;
         let file = tempfile::NamedTempFile::new_in(&folder)?;
         serde_json::to_writer(file.as_file(), self)?;
         file.as_file().sync_all()?;
-        file.persist(folder.join(format!("{}.json", self.session.id)))?;
+        let path = folder.join(format!("{}.json", self.session.id));
+        if create {
+            file.persist_noclobber(path)?;
+        } else {
+            file.persist(path)?;
+        }
         Ok(())
     }
 
     pub fn read(id: u64) -> Result<Self> {
-        let folder = directory()?;
+        let folder = directory(id)?;
         Self::open(&folder.join(format!("{id}.json")), id)
     }
 
@@ -86,9 +104,39 @@ impl Checkpoint {
 }
 
 pub fn sessions() -> Result<(u64, Vec<Session>)> {
-    let entries = match fs::read_dir(directory()?) {
+    let native = ids(NATIVE_DIRECTORY)?;
+    let migrated = ids(MIGRATED_DIRECTORY)?;
+    let latest = native.last().copied().unwrap_or_default();
+    let mut sessions = Vec::new();
+    for id in native
+        .into_iter()
+        .rev()
+        .take(MAX_SAVED)
+        .chain(migrated.into_iter().rev())
+    {
+        let checkpoint = Checkpoint::read(id)?;
+        let can_resume = checkpoint.resume_available();
+        let mut session = checkpoint.session;
+        if session.background_job.is_none()
+            && let Some(id) = &session.codex_profile
+            && let Ok(profile) = crate::local::profile(togle_session::Provider::Codex, id)
+        {
+            session.label = Some(super::profile_label(&session, &profile.name));
+        }
+        session.ended = true;
+        session.pid = 0;
+        session.waiting = 0;
+        session.working = false;
+        session.can_resume = can_resume;
+        sessions.push(session);
+    }
+    Ok((latest, sessions))
+}
+
+fn ids(directory: &str) -> Result<Vec<u64>> {
+    let entries = match fs::read_dir(dev_home()?.join(directory)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((0, Vec::new())),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
     let mut ids = Vec::new();
@@ -102,33 +150,19 @@ pub fn sessions() -> Result<(u64, Vec<Session>)> {
             .to_str()
             .and_then(|name| name.strip_suffix(".json"))
             .and_then(|id| id.parse::<u64>().ok())
+            && (id >= crate::acp::IMPORTED_SESSION_BASE) == (directory == MIGRATED_DIRECTORY)
         {
             ids.push(id);
         }
     }
     ids.sort_unstable();
-    let latest = ids.last().copied().unwrap_or_default();
-    let mut sessions = Vec::new();
-    for id in ids.into_iter().rev().take(MAX_SAVED) {
-        let checkpoint = Checkpoint::read(id)?;
-        let can_resume = checkpoint.resume_available();
-        let mut session = checkpoint.session;
-        if session.background_job.is_none()
-            && let Some(id) = &session.codex_profile
-            && let Ok(profile) = crate::local::profile(togle_session::Provider::Codex, id)
-        {
-            session.label = Some(format!("Codex · {}", profile.name));
-        }
-        session.ended = true;
-        session.pid = 0;
-        session.waiting = 0;
-        session.working = false;
-        session.can_resume = can_resume;
-        sessions.push(session);
-    }
-    Ok((latest, sessions))
+    Ok(ids)
 }
 
-fn directory() -> Result<PathBuf> {
-    Ok(dev_home()?.join("codex-sessions"))
+fn directory(id: u64) -> Result<PathBuf> {
+    Ok(dev_home()?.join(if id < crate::acp::IMPORTED_SESSION_BASE {
+        NATIVE_DIRECTORY
+    } else {
+        MIGRATED_DIRECTORY
+    }))
 }

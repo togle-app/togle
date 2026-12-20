@@ -52,6 +52,151 @@ fn list(client: &mut Client) -> Vec<Session> {
     }
 }
 
+#[test]
+fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let endpoint = endpoint(dir.path());
+    let data = dir.path().join("data");
+    let profile = "codex-p-1234567890abcdef1234";
+    let thread = "a6eb7b3d-445a-4e2b-9b3e-4a6b3816925f";
+    let home = data.join("codex").join(profile);
+    fs::create_dir_all(&home)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
+    }
+    fs::write(
+        home.join("togle-profile.json"),
+        serde_json::to_vec(&json!({
+            "id":profile, "provider":"codex", "name":"Company",
+        }))?,
+    )?;
+    let copy = dir.path().join("chat.json");
+    fs::write(
+        &copy,
+        serde_json::to_vec(&json!({
+            "format":"togle-legacy-conversation-1", "title":"Company discussion", "folder":dir.path(),
+            "source":{"provider":"codex","profile":profile,"thread":thread},
+            "messages":[{"id":"one","user":true,"text":"Read the agenda"}],
+            "draft":"A draft to keep", "unsent":[{"id":7,"text":"Unknown delivery","state":"sending"}],
+        }))?,
+    )?;
+    let owner = dir.path().join("owner.json");
+    fs::write(
+        &owner,
+        serde_json::to_vec(&json!({
+            "format":"togle-legacy-codex-owner-1","tag":"9284280ea0ccae98885dec3b5523def5",
+            "profile":profile,"thread":thread,
+        }))?,
+    )?;
+    let rollout = dir
+        .path()
+        .join(format!("rollout-2026-12-20T08-05-01-{thread}.jsonl"));
+    let original = format!(
+        "{}\n",
+        json!({"type":"session_meta","payload":{"id":thread,"cwd":dir.path()}})
+    );
+    fs::write(&rollout, &original)?;
+    let binary = env!("CARGO_BIN_EXE_togle-native-host");
+    let call = || {
+        let mut command = Command::new(binary);
+        command
+            .arg(&endpoint)
+            .env("TOGLE_NATIVE_DEV_DATA", &data)
+            .env("TOGLE_NATIVE_CODEX", binary)
+            .env_remove("TOGLE_NATIVE_UPDATE_GATE");
+        command
+    };
+    let json_output = |output: std::process::Output| -> anyhow::Result<Value> {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let imported = json_output(
+        call()
+            .arg("import-legacy-conversation")
+            .arg(&copy)
+            .arg("--apply")
+            .output()?,
+    )?;
+    let id = imported["session"].as_u64().unwrap();
+    let stage = |flag: &str| {
+        call()
+            .arg("stage-legacy-codex")
+            .arg(id.to_string())
+            .arg(&owner)
+            .arg(&rollout)
+            .arg(flag)
+            .output()
+    };
+    assert_eq!(json_output(stage("--preview")?)?["applied"], false);
+    assert!(!home.join("togle-imports").exists());
+    assert_eq!(json_output(stage("--apply")?)?["applied"], true);
+    assert_eq!(json_output(stage("--apply")?)?["already_staged"], true);
+    assert_eq!(fs::read_to_string(&rollout)?, original);
+    assert!(!data.join("codex-sessions").exists());
+    let mut host = Running(call().arg("serve").spawn()?);
+    let mut client = until(|| Client::connect(&endpoint).ok());
+    assert!(!stage("--apply")?.status.success());
+    let sessions = list(&mut client);
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    assert_eq!(session.id, id);
+    assert_eq!(session.codex_profile.as_deref(), Some(profile));
+    assert_eq!(
+        session.label.as_deref(),
+        Some("Company discussion · Codex · Company")
+    );
+    assert!(session.ended && session.can_resume);
+    let Reply::Chat(chat) = client.call(Action::CodexChat { session: id })? else {
+        anyhow::bail!("The copied conversation could not be read");
+    };
+    assert_eq!(chat.messages[0].id, "one");
+    assert_eq!(chat.draft.text, "A draft to keep");
+    assert_eq!(chat.queued[0].state, togle_session::Delivery::Unconfirmed);
+    assert!(!chat.ready);
+    assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
+    assert!(host.0.wait()?.success());
+
+    if let Some(previous) = std::env::var_os("TOGLE_NATIVE_TEST_ROLLBACK_HOST") {
+        let checkpoint = data.join("codex-legacy-resumes").join(format!("{id}.json"));
+        let staged = fs::read(&checkpoint)?;
+        let mut old_host = Running(
+            Command::new(previous)
+                .arg(&endpoint)
+                .arg("serve")
+                .env("TOGLE_NATIVE_DEV_DATA", &data)
+                .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+                .spawn()?,
+        );
+        let mut old = until(|| Client::connect(&endpoint).ok());
+        let sessions = list(&mut old);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, id);
+        assert!(!sessions[0].can_resume);
+        let Reply::Chat(archive) = old.call(Action::CodexChat { session: id })? else {
+            anyhow::bail!("The earlier host could not reopen the conversation archive");
+        };
+        assert_eq!(archive.messages[0].id, "one");
+        assert_eq!(archive.draft.text, "A draft to keep");
+        assert_eq!(
+            archive.queued[0].state,
+            togle_session::Delivery::Unconfirmed
+        );
+        assert!(matches!(old.call(Action::Shutdown)?, Reply::Ok));
+        assert!(old_host.0.wait()?.success());
+        assert_eq!(fs::read(checkpoint)?, staged);
+    }
+    Ok(())
+}
+
 #[cfg(all(target_os = "linux", feature = "geni-api", feature = "reach-setup"))]
 #[test]
 fn headless_geni_key_stays_sealed_across_restart() {
