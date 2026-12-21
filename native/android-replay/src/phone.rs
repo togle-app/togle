@@ -1,6 +1,8 @@
 mod clipboard;
 #[path = "live_terminal.rs"]
 mod live_terminal;
+#[path = "phone/picture.rs"]
+mod picture;
 #[cfg(target_os = "android")]
 mod vault;
 #[cfg(target_os = "ios")]
@@ -67,6 +69,7 @@ enum Operation {
     PrepareMeeting(String, u64),
     Chat(String, String),
     EarlierChat(String, String, String),
+    Picture(picture::Request),
     Act(String, String, DeviceAction),
     Resume(String, ResumeView),
 }
@@ -82,6 +85,7 @@ impl Operation {
             | Self::EarlierChat(host, _, _)
             | Self::Act(host, _, _)
             | Self::Resume(host, _) => Some(host),
+            Self::Picture(request) => Some(&request.host),
             _ => None,
         }
     }
@@ -101,6 +105,7 @@ enum Update {
     MeetingPreparation(DeviceMeetingResult),
     Chat(DeviceChat),
     EarlierChat(DeviceChat),
+    Picture(picture::Request, Option<egui::ColorImage>),
     Committed {
         host: String,
         task: String,
@@ -264,6 +269,7 @@ pub struct Phone {
     setup_form: AgentSetup,
     chat: Option<DeviceChat>,
     earlier_chat: Option<DeviceChat>,
+    picture: Option<picture::Viewer>,
     drafts: BTreeMap<(String, String), String>,
     drafts_scope: Option<[String; 3]>,
     outgoing: Vec<OutgoingReply>,
@@ -336,6 +342,7 @@ impl Phone {
             setup_form: AgentSetup::default(),
             chat: None,
             earlier_chat: None,
+            picture: None,
             drafts: BTreeMap::new(),
             drafts_scope: None,
             outgoing: Vec::new(),
@@ -380,6 +387,10 @@ impl Phone {
                 .terminal
                 .as_ref()
                 .filter(|terminal| terminal.matches(host, task)),
+            Operation::Picture(request) => self
+                .terminal
+                .as_ref()
+                .filter(|terminal| terminal.matches(&request.host, &request.task)),
             _ => None,
         };
         let operation = if let Some(terminal) = related {
@@ -443,6 +454,7 @@ impl Phone {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
             self.foreground_generation = generation;
+            self.picture = None;
             if self.active.is_some() {
                 if self.resume_view.is_none() {
                     self.resume_view = Some(
@@ -505,6 +517,7 @@ impl Phone {
                 update
             }
             Err(error) => {
+                self.picture = None;
                 if self.resume_view.is_some() {
                     return;
                 }
@@ -718,6 +731,11 @@ impl Phone {
                     self.earlier_chat = Some(page);
                 }
             }
+            Update::Picture(request, image) => {
+                if let Some(viewer) = &mut self.picture {
+                    viewer.load(ctx, &request, image);
+                }
+            }
             Update::Committed { host, task, reply } => {
                 let open = self.active.as_deref() == Some(&host)
                     && self.chat.as_ref().is_some_and(|chat| chat.task == task);
@@ -912,6 +930,7 @@ impl Phone {
         let mut terminal = false;
         ui.horizontal(|ui| {
             if ui.button("Back to Agents").clicked() {
+                self.picture = None;
                 self.chat = None;
                 self.earlier_chat = None;
                 self.view_request = None;
@@ -985,6 +1004,7 @@ impl Phone {
         });
         let mut earlier = None;
         let mut recover = None;
+        let mut open_picture = None;
         let transcript = egui::ScrollArea::vertical()
             .id_salt(("device-chat", &host, &task))
             .stick_to_bottom(true)
@@ -1012,7 +1032,30 @@ impl Phone {
                 {
                     if row.kind == "you" {
                         prompts.push((
-                            phone_user_message(ui, &row.text, Some(true), None),
+                            phone_user_message(ui, Some(true), None, |ui| {
+                                if !row.text.is_empty() {
+                                    ui.label(&row.text);
+                                }
+                                for photo in &row.attachments {
+                                    if let Some(picture) = &photo.picture {
+                                        let name = if photo.name.trim().is_empty() {
+                                            "Image"
+                                        } else {
+                                            &photo.name
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                self.pending.is_none()
+                                                    || self.refresh_in_background,
+                                                egui::Button::new(name),
+                                            )
+                                            .clicked()
+                                        {
+                                            open_picture = Some((name.to_owned(), picture.clone()));
+                                        }
+                                    }
+                                }
+                            }),
                             row.text.as_str(),
                         ));
                     } else {
@@ -1043,7 +1086,12 @@ impl Phone {
                             DeviceReplyState::Delivered if local.is_some() => (Some(true), None),
                             DeviceReplyState::Delivered => continue,
                         };
-                        prompts.push((phone_user_message(ui, text, tick, label), text));
+                        prompts.push((
+                            phone_user_message(ui, tick, label, |ui| {
+                                ui.label(text);
+                            }),
+                            text,
+                        ));
                         if receipt.state == DeviceReplyState::Unconfirmed
                             && local.is_some()
                             && ui
@@ -1067,7 +1115,9 @@ impl Phone {
                             (None, "Delivery unconfirmed")
                         };
                         prompts.push((
-                            phone_user_message(ui, &local.text, tick, Some(label)),
+                            phone_user_message(ui, tick, Some(label), |ui| {
+                                ui.label(&local.text);
+                            }),
                             local.text.as_str(),
                         ));
                         if !local.acknowledged
@@ -1130,7 +1180,9 @@ impl Phone {
             &transcript.inner,
             "You",
         );
-        if let Some(action) = action {
+        if let Some((name, picture)) = open_picture {
+            self.picture = Some(picture::Viewer::new(host, task, name, picture));
+        } else if let Some(action) = action {
             self.start_chat_action(host, task, action);
         } else if let Some(id) = recover {
             self.recover_reply_draft(host, task, &id);
@@ -1153,6 +1205,7 @@ impl Phone {
     }
 
     fn open_terminal(&mut self, host: String, task: DeviceTask) {
+        self.picture = None;
         if self
             .terminal
             .as_ref()
@@ -1447,6 +1500,26 @@ impl eframe::App for Phone {
                 }
             });
         });
+        if let Some(viewer) = &mut self.picture {
+            let request = &viewer.request;
+            let offered = active
+                && self.active.as_ref() == Some(&request.host)
+                && self.chat.iter().chain(&self.earlier_chat).any(|page| {
+                    page.task == request.task
+                        && page.activity.iter().any(|row| {
+                            row.attachments.iter().any(|attachment| {
+                                attachment.picture.as_ref() == Some(&request.picture)
+                            })
+                        })
+                });
+            if !offered || viewer.show(ctx) {
+                self.picture = None;
+            } else if self.pending.is_none()
+                && let Some(request) = viewer.start()
+            {
+                self.run(Operation::Picture(request));
+            }
+        }
     }
 }
 
@@ -1534,6 +1607,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         | Operation::PrepareMeeting(..)
         | Operation::Chat(..)
         | Operation::EarlierChat(..)
+        | Operation::Picture(..)
         | Operation::Act(..)
         | Operation::Resume(..) => {
             unreachable!("Device connection operation")
@@ -1603,6 +1677,20 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
         Operation::EarlierChat(_, task, cursor) => {
             Ok(Update::EarlierChat(reader.earlier_chat(&task, &cursor)?))
         }
+        Operation::Picture(request) => {
+            let picture = reader.picture(&request.task, &request.picture, || request.canceled());
+            if picture
+                .as_ref()
+                .is_err_and(|error| error.is::<togle_native_reach::DeviceUpdateRequired>())
+            {
+                return Err(picture.err().expect("a protocol update was required"));
+            }
+            let image = picture
+                .ok()
+                .filter(|_| !request.canceled())
+                .and_then(|picture| picture::decode(picture).ok());
+            Ok(Update::Picture(request, image))
+        }
         Operation::Act(host, task, action) => {
             let reply = match &action {
                 DeviceAction::Send { id, .. } => Some(id.clone()),
@@ -1649,9 +1737,9 @@ fn read_project(reader: &mut DeviceReader, page: ProjectPage) -> Result<Project>
 
 fn phone_user_message(
     ui: &mut egui::Ui,
-    text: &str,
     receipt: Option<bool>,
     status: Option<&str>,
+    contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
     egui::Frame::new()
         .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.38))
@@ -1668,7 +1756,7 @@ fn phone_user_message(
                     ui.small(status);
                 }
             });
-            ui.label(text);
+            contents(ui);
         })
         .response
         .rect

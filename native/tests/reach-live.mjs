@@ -8,7 +8,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { crc32 } from 'node:zlib'
+import { crc32, deflateSync } from 'node:zlib'
 import { devConfig, Reach, StudioAccount } from '../../test/.build/togle.mjs'
 import { Reach as PhoneReach } from '../../test/.build/phone-reach.mjs'
 
@@ -28,8 +28,8 @@ assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use L
 const preparationText = 'Fixture agenda from the approved meeting preparation.'
 const ssh = process.env.TOGLE_NATIVE_TEST_SSH
 const nativeOwner = process.env.TOGLE_NATIVE_TEST_OWNER === '1'
-assert(!verifyChatPictures || (!android && !ssh && !nativeOwner && process.env.TOGLE_NATIVE_CODEX),
-  'Use the installed Codex and the local headless paired phone for Chat pictures')
+assert(!verifyChatPictures || (!ssh && !nativeOwner && process.env.TOGLE_NATIVE_CODEX),
+  'Use the installed Codex and local pairing for Chat pictures')
 assert(!nativeOwner || !ssh, 'Use a disposable local computer for the group owner')
 assert(!ssh || /^[a-zA-Z][a-zA-Z0-9.-]{0,63}$/.test(ssh), 'Use a configured SSH host alias')
 assert(!(ssh && android), 'Run the headless and LDPlayer fixtures separately')
@@ -159,7 +159,7 @@ async function preparationModel() {
   return {calls, server}
 }
 
-async function pairedChatPicture(local, hostId, phoneId, otherSession) {
+async function createPictureSession(local, checkDraft) {
   const profile = await local.call('save_profile', {provider: 'codex', name: 'Chat picture fixture'})
   assert.equal(profile.result, 'profile')
   await writeFile(path.join(root, 'codex', profile.data.id, 'config.toml'), [
@@ -171,28 +171,41 @@ async function pairedChatPicture(local, hostId, phoneId, otherSession) {
   const opened = await local.call('launch_profile', {provider: 'codex', id: profile.data.id, folder: share})
   assert.equal(opened.result, 'started', JSON.stringify(opened))
   const session = opened.data.id
-  const task = String(session)
-  const latest = {kind: 'session', task, view: 'chat'}
-  const readChat = query => phone.readPhoneReport(hostId, query)
-  const grant = enabled => local.call('set_device_chat', {device: phoneId, enabled})
-  const readPicture = picture => phone.readPicture(hostId, task, picture)
   await until(async () => (await local.call('codex_chat', {session})).data.ready, 'Codex Chat ready for a picture')
-  await phone.wantTasks(hostId, {})
-  await until(() => phone.remoteTasks().find(device => device.device === hostId)?.tasks
-    .some(row => row.key === task && row.canRead), 'the view-only Codex conversation')
 
-  const sample = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
-  const metadata = Buffer.concat([Buffer.from('tEXtComment\0'), Buffer.alloc(460 * 1024, 'x')])
-  const length = Buffer.alloc(4)
-  const checksum = Buffer.alloc(4)
-  length.writeUInt32BE(metadata.length - 4)
-  checksum.writeUInt32BE(crc32(metadata))
-  const png = Buffer.concat([sample.subarray(0, -12), length, metadata, checksum, sample.subarray(-12)])
+  const pngChunk = (type, bytes) => {
+    const contents = Buffer.concat([Buffer.from(type), bytes])
+    const length = Buffer.alloc(4)
+    const checksum = Buffer.alloc(4)
+    length.writeUInt32BE(bytes.length)
+    checksum.writeUInt32BE(crc32(contents))
+    return Buffer.concat([length, contents, checksum])
+  }
+  const width = 96
+  const height = 64
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2], 8)
+  const rowBytes = 1 + 3 * width
+  const pixels = Buffer.alloc(rowBytes * height)
+  const colors = [[50, 92, 194], [44, 157, 120], [232, 160, 93], [174, 88, 140]]
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const color = colors[Number(y >= height / 2) * 2 + Number(x >= width / 2)]
+      pixels.set(color, y * rowBytes + 1 + 3 * x)
+    }
+  }
+  const png = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
+    pngChunk('tEXt', Buffer.concat([Buffer.from('Comment\0'), Buffer.alloc(460 * 1024, 'x')])),
+    pngChunk('IDAT', deflateSync(pixels)), pngChunk('IEND', Buffer.alloc(0)),
+  ])
   const source = path.join(root, 'mock-private-filename.png')
   await writeFile(source, png)
   const staged = await local.call('add_codex_image', {session, source, version: 0})
   assert.equal(staged.result, 'draft')
-  assert.equal((await readChat(latest)).activity.length, 0)
+  if (checkDraft) await checkDraft(session)
   assert.equal((await local.call('codex_send', {session, text: '', draft_version: staged.data.version})).result, 'queued')
   const delivered = await until(async () => {
     const chat = (await local.call('codex_chat', {session})).data
@@ -200,6 +213,22 @@ async function pairedChatPicture(local, hostId, phoneId, otherSession) {
   }, 'exact image-only Codex delivery')
   const saved = JSON.parse(await readFile(path.join(root, 'codex-sessions', `${session}.json`), 'utf8'))
   assert.deepEqual(saved.delivered_images, [{message: delivered.id, images: delivered.images}])
+  return {session, label: opened.data.label, png}
+}
+
+async function pairedChatPicture(local, hostId, phoneId, otherSession) {
+  const readChat = query => phone.readPhoneReport(hostId, query)
+  const grant = enabled => local.call('set_device_chat', {device: phoneId, enabled})
+  const {session, png} = await createPictureSession(local, async session => {
+    const task = String(session)
+    await phone.wantTasks(hostId, {})
+    await until(() => phone.remoteTasks().find(device => device.device === hostId)?.tasks
+      .some(row => row.key === task && row.canRead), 'the view-only Codex conversation')
+    assert.equal((await readChat({kind: 'session', task, view: 'chat'})).activity.length, 0)
+  })
+  const task = String(session)
+  const latest = {kind: 'session', task, view: 'chat'}
+  const readPicture = picture => phone.readPicture(hostId, task, picture)
   const expected = `data:image/png;base64,${png.toString('base64')}`
   const view = await readChat(latest)
   const image = view.activity.find(row => row.kind === 'you')
@@ -321,8 +350,8 @@ async function androidDevice() {
 }
 
 async function androidTerminal(session, manager, ids, local) {
-  const split = await local.call('open_shell', {parent: session})
-  assert.equal(split.result, 'started', JSON.stringify(split))
+  const split = !verifyChatPictures && await local.call('open_shell', {parent: session})
+  if (split) assert.equal(split.result, 'started', JSON.stringify(split))
   const profile = await local.call('save_profile', {provider: 'codex', name: 'Project task fixture'})
   assert.equal(profile.result, 'profile', JSON.stringify(profile))
   if (verifyPreparation) {
@@ -341,6 +370,8 @@ async function androidTerminal(session, manager, ids, local) {
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
   const {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas, enterInvitation} = await androidDevice()
+  const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+    .split('Paired session list loaded').length
   const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
     .split('Paired view checked after returning: ' + view).length
   const background = async () => {
@@ -404,6 +435,36 @@ async function androidTerminal(session, manager, ids, local) {
     tap(385, 111)
   }
   await until(() => logHas('Paired session list loaded'), 'the Native phone session list', 28)
+  if (verifyChatPictures) {
+    const revoke = await local.call('set_device_chat', {device: guest, enabled: false})
+    assert.equal(revoke.result, 'device_setup')
+    const { label } = await createPictureSession(local)
+    const beforePicture = sessionReports()
+    const loadedPictures = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+      .split('Paired Chat image loaded').length
+    const openPicture = async () => {
+      const beforeOpen = loadedPictures()
+      await tapLabel('Image 1')
+      await until(() => loadedPictures() > beforeOpen && seeLabel('Close image'),
+        'Android decoded and displayed a paired image', 25)
+    }
+    await tapLabel('Refresh agents')
+    await until(() => sessionReports() > beforePicture, 'the Android session list with a Codex image', 15)
+    await tapLabel(label)
+    await until(() => seeLabel('Image 1'), 'the image-only Android Chat row', 15)
+    await openPicture()
+    capture('android-native-chat-picture.png')
+    await background()
+    await foreground('read-only Chat')
+    await until(() => seeLabel('Image 1'), 'Android refreshed the image offer after resume', 15)
+    assert(!seeLabel('Close image'), 'The prior image viewer survived backgrounding')
+    await openPicture()
+    await tapLabel('Close image')
+    assert(!seeLabel('Close image'), 'Closing the viewer left the image modal open')
+    await tapLabel('Back to Agents')
+    console.log('Native Android opened the paired image, discarded it in the background, and reopened it from the refreshed Chat.')
+    return
+  }
   await delay(350)
   capture('android-native-terminal-list.png')
   tap(529, 112)
@@ -486,8 +547,6 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal(canSetUp(await local.call('device_setup')), false)
   assert.equal(canSetUp(await grantSetup(true)), true)
   await tapLabel('‹')
-  const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
-    .split('Paired session list loaded').length
   const before = sessionReports()
   await tapLabel('Refresh agents')
   await until(() => sessionReports() > before, 'the refreshed Android agent permissions', 15)
@@ -961,7 +1020,7 @@ try {
   await assert.rejects(phone.act(guest, stop), /only view/)
   await assert.rejects(phone.terminalWatch.ask(guest, {...type, sequence: 2}), /Terminal access is unavailable/)
   if (android) await androidTerminal(sharedSession, desktop, {native: guest}, client)
-  if (verifyChatPictures) await pairedChatPicture(client, guest, phoneId, sharedSession)
+  if (verifyChatPictures && !android) await pairedChatPicture(client, guest, phoneId, sharedSession)
   if (!ssh) {
     const opened = await client.call('start_acp', {
       program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,

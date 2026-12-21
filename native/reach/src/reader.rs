@@ -193,6 +193,36 @@ pub struct ChatLine {
     pub text: String,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachment>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatAttachment {
+    pub name: String,
+    pub picture: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum PictureFormat {
+    Png,
+    Jpeg,
+}
+
+pub struct DevicePicture {
+    pub format: PictureFormat,
+    pub bytes: Vec<u8>,
+}
+
+const PICTURE_CHUNK: usize = 96 * 1024;
+const MAX_PICTURE_BYTES: usize = 8 * 1024 * 1024;
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn picture_id(id: &str) -> bool {
+    id.len() == 43
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
 type Changed = Box<dyn FnMut(&Identity, &JoinedDevice, u64) -> Result<()> + Send>;
@@ -375,8 +405,73 @@ impl DeviceReader {
         report.activity.truncate(32);
         for item in &mut report.activity {
             item.text.truncate(item.text.floor_char_boundary(18_000));
+            if item.kind == "you" {
+                item.attachments.truncate(8);
+                item.attachments.retain_mut(|attachment| {
+                    attachment.name.retain(|ch| {
+                        !ch.is_control()
+                            && !matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    });
+                    attachment
+                        .name
+                        .truncate(attachment.name.floor_char_boundary(80));
+                    attachment.picture.as_deref().is_some_and(picture_id)
+                });
+            } else {
+                item.attachments.clear();
+            }
         }
         Ok(report)
+    }
+
+    pub fn picture(
+        &mut self,
+        task: &str,
+        picture: &str,
+        canceled: impl Fn() -> bool,
+    ) -> Result<DevicePicture> {
+        ensure!(
+            (1..=200).contains(&task.len()) && picture_id(picture),
+            "Invalid conversation picture"
+        );
+        let mut bytes = Vec::new();
+        let mut format = None;
+        let mut size = 0;
+        let transfer_deadline = Instant::now() + PICTURE_TIMEOUT;
+        loop {
+            let n = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+            let offset = bytes.len();
+            let request = json!({"kind": "act", "at": now()?, "n": n, "act": {
+                "what": "attachment-picture", "task": task, "picture": picture, "offset": offset,
+            }});
+            let deadline = (Instant::now() + Duration::from_secs(10)).min(transfer_deadline);
+            let packet = self.seal_request(&request)?;
+            self.relay.send_until(packet, deadline, &canceled)?;
+            let reply = self.wait_for_response(
+                |value| value["kind"] == "acted" && value["n"] == n,
+                deadline,
+                &canceled,
+            )?;
+            ensure!(reply["ok"] == true, "This image is unavailable");
+            let (chunk_format, chunk_size, chunk) = picture_chunk(&reply["picture"], offset)?;
+            if format.is_none() {
+                format = Some(chunk_format);
+                size = chunk_size;
+                bytes.reserve_exact(size);
+            } else {
+                ensure!(
+                    format.as_ref() == Some(&chunk_format) && size == chunk_size,
+                    "The image changed while it was loading"
+                );
+            }
+            bytes.extend(chunk);
+            if bytes.len() == size {
+                return Ok(DevicePicture {
+                    format: format.expect("image chunk was validated"),
+                    bytes,
+                });
+            }
+        }
     }
 
     pub fn act(&mut self, task: &str, action: DeviceAction) -> Result<()> {
@@ -430,22 +525,36 @@ impl DeviceReader {
 
     fn query(&mut self, request: &Value, matches: impl Fn(&Value) -> bool) -> Result<Value> {
         self.send(request)?;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        self.wait_for_response(matches, Instant::now() + Duration::from_secs(15), &|| false)
+    }
+
+    fn wait_for_response(
+        &mut self,
+        matches: impl Fn(&Value) -> bool,
+        deadline: Instant,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<Value> {
         loop {
+            ensure!(!canceled(), "The request was canceled");
             if let Some(note) = self.receive(deadline)?
                 && matches(&note)
             {
+                ensure!(!canceled(), "The request was canceled");
                 return Ok(note);
             }
         }
     }
 
     pub(crate) fn send(&mut self, request: &Value) -> Result<()> {
+        let packet = self.seal_request(request)?;
+        self.relay.send(packet)
+    }
+
+    fn seal_request(&mut self, request: &Value) -> Result<crate::EncryptedBox> {
         self.initial_report = None;
         let mut request = request.clone();
         crate::stamp_device_protocol(&mut request);
-        let packet = self.peer.seal(&request, &self.joined.roster, now()?)?;
-        self.relay.send(packet)
+        self.peer.seal(&request, &self.joined.roster, now()?)
     }
 
     pub(crate) fn receive(&mut self, deadline: Instant) -> Result<Option<Value>> {
@@ -483,6 +592,54 @@ impl DeviceReader {
                 }
                 Ok(None)
             }
+        }
+    }
+}
+
+fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, Vec<u8>)> {
+    let format = match value["type"].as_str() {
+        Some("image/png") => PictureFormat::Png,
+        Some("image/jpeg") => PictureFormat::Jpeg,
+        _ => bail!("This image is unavailable"),
+    };
+    let size = value["size"]
+        .as_u64()
+        .filter(|size| (1..=MAX_PICTURE_BYTES as u64).contains(size))
+        .context("This image is too large")? as usize;
+    let data = value["data"]
+        .as_str()
+        .filter(|data| data.len() <= PICTURE_CHUNK * 4 / 3)
+        .context("This image is unavailable")?;
+    let bytes = URL_SAFE_NO_PAD.decode(data).context("Invalid image data")?;
+    ensure!(
+        offset < size && bytes.len() == PICTURE_CHUNK.min(size - offset),
+        "Incomplete image data"
+    );
+    Ok((format, size, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photo_chunks_validate_format_size_and_payload_before_decoding() {
+        let reply = json!({"type": "image/jpeg", "size": PICTURE_CHUNK + 3, "data": "AQID"});
+        let (format, size, bytes) = picture_chunk(&reply, PICTURE_CHUNK).unwrap();
+        assert!(format == PictureFormat::Jpeg);
+        assert_eq!((size, bytes), (PICTURE_CHUNK + 3, vec![1, 2, 3]));
+        assert!(picture_chunk(&reply, 0).is_err());
+        assert!(picture_chunk(&reply, size).is_err());
+        for (field, value) in [
+            ("size", json!(MAX_PICTURE_BYTES + 1)),
+            ("size", json!(0)),
+            ("type", json!("image/svg+xml")),
+            ("data", json!("@@@@")),
+            ("data", json!("a".repeat(PICTURE_CHUNK * 4 / 3 + 1))),
+        ] {
+            let mut invalid = reply.clone();
+            invalid[field] = value;
+            assert!(picture_chunk(&invalid, PICTURE_CHUNK).is_err());
         }
     }
 }

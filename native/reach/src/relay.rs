@@ -708,6 +708,17 @@ impl Courier {
     /// Only already-sealed peer records can be forwarded. Do not ask the relay to
     /// queue control messages for delivery after the authorized peer disconnects.
     pub fn send(&mut self, packet: EncryptedBox) -> Result<()> {
+        self.send_until(packet, Instant::now() + TIMEOUT, &|| false)
+    }
+
+    pub(crate) fn send_until(
+        &mut self,
+        packet: EncryptedBox,
+        deadline: Instant,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<()> {
+        ensure!(!canceled(), "The request was canceled");
+        ensure!(Instant::now() < deadline, "The relay did not reply");
         ensure!(
             packet.from == self.device && valid_identifier(&packet.to, 22, 22),
             "The message does not belong to this relay device"
@@ -718,7 +729,7 @@ impl Courier {
         }))?;
         ensure!(text.len() <= MAX_FRAME, "The device frame is too large");
         self.socket.send(Message::text(text))?;
-        self.wait_reply(&id)?;
+        self.wait_reply_until(&id, deadline, canceled)?;
         Ok(())
     }
 
@@ -770,8 +781,17 @@ impl Courier {
     }
 
     fn wait_reply(&mut self, id: &str) -> Result<CourierReply> {
-        let deadline = Instant::now() + TIMEOUT;
+        self.wait_reply_until(id, Instant::now() + TIMEOUT, &|| false)
+    }
+
+    fn wait_reply_until(
+        &mut self,
+        id: &str,
+        deadline: Instant,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<CourierReply> {
         loop {
+            ensure!(!canceled(), "The request was canceled");
             let frame = match self.next_frame(deadline) {
                 Ok(frame) => frame,
                 Err(error) if idle_socket(&error) && Instant::now() < deadline => continue,

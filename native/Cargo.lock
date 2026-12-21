@@ -5235,6 +5235,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "getrandom 0.4.4",
+ "image",
  "jni 0.21.1",
  "keyring",
  "log",
