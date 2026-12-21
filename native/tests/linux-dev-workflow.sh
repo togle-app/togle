@@ -13,6 +13,10 @@ runtime="${XDG_RUNTIME_DIR:?Run with a systemd user manager}/$name"
 server_pid=
 
 cleanup() {
+    local outcome=$?
+    if [[ $outcome -ne 0 && -f $fixture/server.log ]]; then
+        sudo -n tail -n 30 "$fixture/server.log" >&2 || true
+    fi
     if [[ -n $server_pid ]]; then
         sudo -n kill "$server_pid" 2>/dev/null || true
     fi
@@ -69,6 +73,7 @@ AuthorizedKeysFile $fixture/client.pub
 StrictModes no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
+UsePAM yes
 PermitRootLogin no
 AllowUsers $(id -un)
 SetEnv PATH=$fixture/bin:/usr/bin:/bin XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config} XDG_CACHE_HOME=$fixture/cache XDG_DATA_HOME=$fixture/data XDG_STATE_HOME=$fixture/state TOGLE_TEST_HOST=$host
@@ -87,6 +92,11 @@ CONF
 sudo -n /usr/sbin/sshd -f "$fixture/server.conf" -E "$fixture/server.log"
 server_pid=$(cat "$fixture/server.pid")
 export PATH="$fixture/bin:$PATH"
+if [[ ${3:-} == --check-ssh ]]; then
+    ssh -o BatchMode=yes fixture true
+    printf '%s\n' 'The isolated loopback SSH server accepted its fixture key.'
+    exit 0
+fi
 export TOGLE_DEV_ACCOUNT_URL=http://127.0.0.1:55431
 export TOGLE_DEV_ACCOUNT_KEY=sb_publishable_native_ssh_fixture
 export TOGLE_DEV_RELAY=ws://127.0.0.1:18787/v1
