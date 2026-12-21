@@ -7,6 +7,9 @@ use togle_session::{
     ManageDevices, PairedHost, Reply, SecretText, SharedMessage, SharedSession, WorkspaceView,
 };
 
+const CHAT_REFRESH: Duration = Duration::from_secs(5);
+const CHAT_ACCESS_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Default)]
 pub struct Devices {
     status: Option<DeviceSetup>,
@@ -30,6 +33,8 @@ pub struct PairedSessions {
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,
     messages: Vec<SharedMessage>,
+    chat_requested: Option<Instant>,
+    chat_confirmed: Option<Instant>,
     ticket: Option<u64>,
     notice: Option<String>,
     can_setup: bool,
@@ -47,7 +52,7 @@ impl PairedSessions {
 
     fn reset_view(&mut self) {
         self.sessions.clear();
-        self.messages.clear();
+        self.reset_chat();
         self.selected = None;
         self.ticket = None;
         self.notice = None;
@@ -58,12 +63,70 @@ impl PairedSessions {
         self.started = None;
     }
 
+    fn clear_chat(&mut self) {
+        self.messages.clear();
+        self.chat_confirmed = None;
+    }
+
+    fn reset_chat(&mut self) {
+        self.clear_chat();
+        self.chat_requested = None;
+        self.notice = None;
+    }
+
+    fn confirm_chat(&mut self, messages: Vec<SharedMessage>, now: Instant) {
+        if let Some(requested) = self.chat_requested
+            && self.selected.is_some()
+            && now.duration_since(requested) < CHAT_ACCESS_TIMEOUT
+        {
+            self.messages = messages;
+            self.chat_confirmed = Some(requested);
+            self.ticket = None;
+            self.notice = None;
+        } else {
+            self.read_error("The paired conversation needs to reconnect".into());
+        }
+    }
+
+    fn chat_access_remaining(&mut self, now: Instant) -> Option<Duration> {
+        let confirmed = self.chat_confirmed?;
+        let remaining = CHAT_ACCESS_TIMEOUT.saturating_sub(now.duration_since(confirmed));
+        if remaining.is_zero() {
+            self.clear_chat();
+            return None;
+        }
+        Some(remaining)
+    }
+
+    fn refresh_chat(&mut self, ctx: &egui::Context, client: &mut Client) {
+        if self.selected.is_none() {
+            return;
+        }
+        if let Some(remaining) = self.chat_access_remaining(Instant::now()) {
+            ctx.request_repaint_after(remaining);
+        }
+        if self.ticket.is_some() {
+            return;
+        }
+        let remaining = self.chat_requested.map_or(Duration::ZERO, |requested| {
+            CHAT_REFRESH.saturating_sub(requested.elapsed())
+        });
+        if remaining.is_zero() {
+            self.read(client);
+            ctx.request_repaint_after(Duration::from_millis(350));
+        } else {
+            ctx.request_repaint_after(remaining);
+        }
+    }
+
     fn read(&mut self, client: &mut Client) {
         let Some(device) = self.device.clone() else {
             return;
         };
         let task = self.selected.as_ref().map(|(key, _)| key.clone());
-        self.notice = None;
+        if task.is_some() {
+            self.chat_requested = Some(Instant::now());
+        }
         self.issue(
             client,
             Action::StartDeviceRead {
@@ -76,17 +139,29 @@ impl PairedSessions {
 
     fn setup_request(&mut self, client: &mut Client, request: DeviceAgentRequest) {
         if let Some(device) = self.device.clone() {
+            self.notice = None;
             self.issue(client, Action::StartDeviceAgentRequest { device, request });
         }
     }
 
     fn issue(&mut self, client: &mut Client, action: Action) {
-        self.notice = None;
         match client.call(action) {
-            Ok(Reply::DeviceReadTicket(ticket)) => self.ticket = Some(ticket),
-            Ok(Reply::Error(error)) => self.notice = Some(error),
-            _ => self.notice = Some("Could not reach the paired host".into()),
+            Ok(Reply::DeviceReadTicket(ticket)) => {
+                self.ticket = Some(ticket);
+            }
+            Ok(Reply::Error(error)) => self.read_error(error),
+            _ => self.read_error("Could not reach the paired host".into()),
         }
+    }
+
+    fn read_error(&mut self, error: String) {
+        if error == togle_session::UPDATE_REQUIRED {
+            self.reset_view();
+        } else {
+            self.clear_chat();
+        }
+        self.notice = Some(error);
+        self.ticket = None;
     }
 
     pub fn show(&mut self, ctx: &egui::Context, client: &mut Client) -> bool {
@@ -189,22 +264,13 @@ impl PairedSessions {
                     }
                 }
                 Ok(Reply::SharedChat(messages)) => {
-                    self.messages = messages;
-                    self.ticket = None;
+                    self.confirm_chat(messages, Instant::now());
                 }
-                Ok(Reply::Error(error)) => {
-                    if error == togle_session::UPDATE_REQUIRED {
-                        self.reset_view();
-                    }
-                    self.notice = Some(error);
-                    self.ticket = None;
-                }
-                _ => {
-                    self.notice = Some("The device connection was interrupted".into());
-                    self.ticket = None;
-                }
+                Ok(Reply::Error(error)) => self.read_error(error),
+                _ => self.read_error("The device connection was interrupted".into()),
             }
         }
+        self.refresh_chat(ctx, client);
         egui::SidePanel::left("paired-sessions")
             .default_width(180.0)
             .show(ctx, |ui| {
@@ -215,7 +281,7 @@ impl PairedSessions {
                 {
                     self.new_session = true;
                     self.selected = None;
-                    self.messages.clear();
+                    self.reset_chat();
                     self.setup_request(client, DeviceAgentRequest::Inventory);
                 }
                 if ui
@@ -252,7 +318,7 @@ impl PairedSessions {
                 if let Some(selection) = selection {
                     self.new_session = false;
                     self.selected = Some(selection);
-                    self.messages.clear();
+                    self.reset_chat();
                     self.read(client);
                 }
             });
@@ -278,7 +344,7 @@ impl PairedSessions {
             }
             if let Some(notice) = &self.notice {
                 ui.colored_label(ui.visuals().error_fg_color, notice);
-            } else if self.ticket.is_some() {
+            } else if self.ticket.is_some() && self.chat_confirmed.is_none() {
                 ui.spinner();
             } else if self.selected.is_some() && self.messages.is_empty() {
                 ui.label("No messages shared yet.");
@@ -300,6 +366,46 @@ impl PairedSessions {
                 });
         });
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_chat_removes_cached_messages_when_access_expires_or_is_withdrawn() {
+        let requested = Instant::now();
+        let mut paired = PairedSessions {
+            selected: Some(("thread".into(), "Fixture Chat".into())),
+            chat_requested: Some(requested),
+            ..Default::default()
+        };
+        let message = || SharedMessage {
+            user: true,
+            text: "Shared draft".into(),
+        };
+        let answered = requested + Duration::from_secs(2);
+        paired.confirm_chat(vec![message()], answered);
+        assert_eq!(paired.messages.len(), 1);
+        assert_eq!(
+            paired.chat_access_remaining(answered),
+            Some(Duration::from_secs(13))
+        );
+
+        let expired = requested + CHAT_ACCESS_TIMEOUT;
+        assert_eq!(paired.chat_access_remaining(expired), None);
+        assert!(paired.messages.is_empty());
+        paired.confirm_chat(vec![message()], expired);
+        assert!(paired.messages.is_empty());
+
+        paired.chat_requested = Some(expired);
+        paired.confirm_chat(vec![message()], expired);
+        assert_eq!(paired.messages.len(), 1);
+        paired.read_error("The host did not share that conversation".into());
+        assert!(paired.messages.is_empty());
+        assert!(paired.chat_confirmed.is_none());
+        assert!(paired.notice.is_some());
     }
 }
 

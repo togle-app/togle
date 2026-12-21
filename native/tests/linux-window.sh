@@ -180,6 +180,80 @@ if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_SIX_PANES:-0}" = 1 ]; then
     done <"$work/splits"
     printf '%s\n' 'X11 displayed six panes and sent keyboard input to all six after attaching.'
 fi
+
+if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_MAXIMIZE_PANE:-0}" = 1 ]; then
+    pane_button() {
+        /usr/bin/python3 - "$@" <<'PY'
+import sys
+import time
+
+import pyatspi
+
+def find(node, label):
+    if node.name == label and node.getRole() == pyatspi.ROLE_PUSH_BUTTON:
+        return node
+    for child in node:
+        match = find(child, label)
+        if match is not None:
+            return match
+    return None
+
+mode, label = sys.argv[1:]
+desktop = pyatspi.Registry.getDesktop(0)
+deadline = time.monotonic() + 6
+while time.monotonic() < deadline:
+    try:
+        button = find(desktop, label)
+        if button is not None:
+            if mode == "wait":
+                sys.exit(0)
+            action = button.queryAction()
+            for index in range(action.nActions):
+                if action.getName(index).lower() in ("click", "press", "activate"):
+                    sys.exit(0 if action.doAction(index) else 1)
+    except (LookupError, RuntimeError):
+        pass
+    time.sleep(0.1)
+sys.exit(f"Could not {mode} for {label!r}")
+PY
+    }
+    /usr/bin/python3 -c 'import pyatspi; pyatspi.Registry.getDesktop(0)'
+    "$host" "$endpoint" shell "$session" >/dev/null
+    run_window "$ghostty" attach "$endpoint" "$session" >"$work/maximize-pane.log" 2>&1 &
+    window_pid=$!
+    wait_for rendered "$work/maximize-pane.log"
+    window=$(find_window)
+    pane_button wait "Maximize Project shell 1"
+    xdotool windowfocus "$window"
+    xdotool mousemove --window "$window" 520 39 click 1
+    xdotool type --delay 1 -- 'stty size > split-before'
+    xdotool key Return
+    wait_for test -s "$work/split-before"
+
+    pane_button activate "Maximize Project shell 1"
+    pane_button wait "Restore panes"
+    xdotool type --delay 1 -- 'stty size > split-expanded'
+    xdotool key Return
+    wait_for test -s "$work/split-expanded"
+    [ "$(awk '{print $2}' "$work/split-expanded")" -gt "$(awk '{print $2}' "$work/split-before")" ]
+
+    pane_button activate "Restore panes"
+    pane_button wait "Maximize Project shell 1"
+    pane_button activate "Maximize Project shell 1"
+    pane_button wait "Restore panes"
+    xdotool type --delay 1 -- 'exit'
+    xdotool key Return
+
+    # The original primary pane becomes usable once the maximized split exits.
+    pane_button activate "Take input"
+    xdotool type --delay 1 -- 'touch primary-after-maximized-exit'
+    xdotool key Return
+    wait_for test -f "$work/primary-after-maximized-exit"
+    kill "$window_pid"
+    wait "$window_pid" 2>/dev/null || true
+    window_pid=
+    printf '%s\n' 'X11 maximized and restored a split, then returned to the original primary shell after exit.'
+fi
 "$host" "$endpoint" stop "$session"
 wait_for "$host" "$endpoint" shutdown
 wait "$host_pid"

@@ -149,6 +149,11 @@ struct Pane {
     composing: bool,
 }
 
+enum PaneSizeAction {
+    Maximize,
+    Restore,
+}
+
 impl Pane {
     fn new(mut terminal: Terminal, live: Option<Live>) -> Result<Self> {
         let frame = terminal.frame()?;
@@ -205,7 +210,21 @@ impl Pane {
         self.live.as_ref().is_some_and(|live| live.ended)
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, index: usize) {
+    fn show(
+        &mut self,
+        parent: &mut egui::Ui,
+        bounds: egui::Rect,
+        index: usize,
+        size_action: Option<PaneSizeAction>,
+    ) -> bool {
+        let session = self.live.as_ref().map(|live| live.session);
+        let mut child = parent.new_child(
+            egui::UiBuilder::new()
+                .id(("terminal-pane", session))
+                .max_rect(bounds),
+        );
+        child.set_clip_rect(bounds.intersect(parent.clip_rect()));
+        let ui = &mut child;
         let title = if index == 0 {
             "Terminal"
         } else {
@@ -214,6 +233,7 @@ impl Pane {
         let split_title = (index != 0).then(|| format!("{title} {index}"));
         let accessible_title = split_title.as_deref().unwrap_or(title);
         let mut focus = false;
+        let mut resize_pane = false;
         if let Some(live) = &mut self.live {
             ui.horizontal(|ui| {
                 ui.strong(title);
@@ -231,6 +251,20 @@ impl Pane {
                 }
                 if live.history_rows > 0 && ui.button("Jump to latest").clicked() {
                     live.history(0);
+                }
+                if let Some(action) = size_action {
+                    let button = match action {
+                        PaneSizeAction::Maximize => {
+                            let button = ui.small_button("Maximize");
+                            ui.ctx().accesskit_node_builder(button.id, |node| {
+                                node.set_label(format!("Maximize {accessible_title}"));
+                            });
+                            button
+                        }
+                        PaneSizeAction::Restore => ui.small_button("Restore panes"),
+                    };
+                    resize_pane = button.clicked();
+                    focus |= resize_pane && live.input.is_some() && !self.follow_failed;
                 }
             });
         }
@@ -282,7 +316,13 @@ impl Pane {
                     ui.ctx().request_repaint();
                 }
             }
-            if !self.follow_failed && response.has_focus() && live.input.is_some() {
+            // Keyboard activation of a pane control must never send the same key to the PTY.
+            if !focus
+                && !resize_pane
+                && !self.follow_failed
+                && response.has_focus()
+                && live.input.is_some()
+            {
                 let rect = response.rect;
                 if let Some((x, y)) = self.frame.cursor {
                     let cols = self.frame.rows.first().map_or(1, |row| row.len().max(1)) as f32;
@@ -315,6 +355,7 @@ impl Pane {
                 self.composing = false;
             }
         }
+        resize_pane
     }
 }
 
@@ -357,6 +398,7 @@ impl Workspace {
 struct Window {
     primary: Pane,
     shells: Vec<Pane>,
+    maximized: Option<u64>,
     workspace: Option<Workspace>,
 }
 
@@ -394,6 +436,7 @@ impl Window {
         Ok(Self {
             primary: first,
             shells,
+            maximized: None,
             workspace: Some(Workspace {
                 ghostty: ghostty.to_path_buf(),
                 endpoint: endpoint.to_path_buf(),
@@ -411,12 +454,32 @@ impl Window {
     }
 
     fn show_panes(&mut self, ui: &mut egui::Ui) {
+        let viewport = ui.available_rect_before_wrap();
+        ui.allocate_rect(viewport, egui::Sense::hover());
         if self.shells.is_empty() {
-            ui.push_id("primary", |ui| self.primary.show(ui, 0));
+            self.maximized = None;
+            self.primary.show(ui, viewport, 0, None);
             return;
         }
+        if let Some(maximized) = self.maximized {
+            if let Some((index, pane)) = std::iter::once(&mut self.primary)
+                .chain(&mut self.shells)
+                .enumerate()
+                .find(|(_, pane)| {
+                    pane.live
+                        .as_ref()
+                        .is_some_and(|live| live.session == maximized)
+                })
+            {
+                if pane.show(ui, viewport, index, Some(PaneSizeAction::Restore)) {
+                    self.maximized = None;
+                    ui.ctx().request_repaint();
+                }
+                return;
+            }
+            self.maximized = None;
+        }
         let total = self.shells.len() + 1;
-        let viewport = ui.available_rect_before_wrap();
         let columns = if viewport.width() >= 1_150.0 && total > 4 {
             3
         } else {
@@ -425,7 +488,6 @@ impl Window {
         let rows = total.div_ceil(columns);
         let gap = ui.spacing().item_spacing;
         let height = (viewport.height() - gap.y * rows.saturating_sub(1) as f32) / rows as f32;
-        ui.allocate_rect(viewport, egui::Sense::hover());
         for (index, pane) in std::iter::once(&mut self.primary)
             .chain(&mut self.shells)
             .enumerate()
@@ -441,10 +503,10 @@ impl Window {
                 );
             let rect =
                 egui::Rect::from_min_size(corner, egui::vec2(width.max(1.0), height.max(1.0)));
-            let id = pane.live.as_ref().map(|live| live.session);
-            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
-            child.set_clip_rect(rect.intersect(ui.clip_rect()));
-            pane.show(&mut child, index);
+            if pane.show(ui, rect, index, Some(PaneSizeAction::Maximize)) {
+                self.maximized = pane.live.as_ref().map(|live| live.session);
+                ui.ctx().request_repaint();
+            }
         }
     }
 }
@@ -665,6 +727,7 @@ fn main() -> Result<()> {
             Box::new(Window {
                 primary: Pane::new(terminal, None)?,
                 shells: Vec::new(),
+                maximized: None,
                 workspace: None,
             })
         }

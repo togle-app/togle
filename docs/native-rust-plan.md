@@ -36,13 +36,17 @@ The Native Windows host signed in and paired through the Dev services. The phone
 
 The Linux desktop test accepted keyboard input under X11 and under Weston running Wayland. The shell remained running after the window closed on both. X11 displayed six panes and delivered keyboard input to each.
 
+The X11 terminal fixture used the accessible Maximize and Restore controls, verified the larger PTY viewport, and typed in the original primary shell after the maximized split exited. Windows compiled the same controls.
+
 The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace.
+
+Paired desktop Chat refreshes in place and clears its cached messages if a host stops confirming access. The Windows test covers a delayed response, a fresh response and the host withdrawing access.
 
 On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
 
 Desktop terminal panes expose their visible Ghostty rows as named, read-only text. The Windows accessibility test checked clipped rows and columns, keyboard focus and Unicode. The X11 window exposed the same terminal text through AT-SPI and accepted keyboard input in all six panes. A narrated Windows session remains pending. [Windows UI Automation document control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supportdocumentcontroltype)
 
-Live meeting support runs on desktop. The meeting’s Geni conversation, recordings and captions are available on the desktop host. Mobile Meetings shows calendar events, preparation and excerpts explicitly shared by the host. Live audio with a configured provider and Apple device packaging still need interactive verification.
+Live meeting support runs on desktop. The meeting’s live Geni conversation, recordings and captions are available on the desktop host. Mobile Meetings shows calendar events, can request preparation and can read preparation the host has shared. Live audio with a configured provider and Apple device packaging still need interactive verification.
 
 The ACP fixture ran in the selected project and accepted one command decision in Chat. Task links recovered after a host restart. F8 screenshot review and F9 dictation are available in desktop Chat. Live meeting captions use an explicit capture option, and the transcript can be included in that meeting's Geni conversation. Recorded clips can be played locally.
 
