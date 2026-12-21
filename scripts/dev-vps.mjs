@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { devConfig } from '../src/main/dev-config.ts'
 import { accountConfig } from '../src/main/account-config.ts'
-import { bundleHost } from './bundle-headless.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 export function destination(target) {
@@ -19,6 +18,7 @@ export function destination(target) {
 export async function devBundle(config = devConfig(root)) {
   const account = accountConfig(config.accountUrl, config.key, true)
   if (!account || !config.relay) throw Error('Start npm run dev:services first, or configure your team’s Dev service in .env.dev.')
+  const { bundleHost } = await import('./bundle-headless.mjs')
   const staged = await fs.mkdtemp(path.join(tmpdir(), 'togle-dev-'))
   try {
     await bundleHost(staged, { channel: 'dev', account, relay: config.relay })

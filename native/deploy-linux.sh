@@ -23,6 +23,17 @@ hash_ok() {
     [ "${#1}" -eq 64 ] || return 1
     case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
 }
+reach_env="$data/reach.env"
+if [ -n "${TOGLE_NATIVE_DEV_REACH_ENV:-}" ]; then
+    reach_env=$TOGLE_NATIVE_DEV_REACH_ENV
+    case "$reach_env" in "$data"/reach-*.env) ;; *) fail "Use a versioned Dev service configuration from the workspace." ;; esac
+    config_hash=${reach_env#"$data/reach-"}
+    config_hash=${config_hash%.env}
+    hash_ok "$config_hash" && [ -f "$reach_env" ] && [ ! -L "$reach_env" ] ||
+        fail "The Dev service configuration is unavailable."
+    printf '%s  %s\n' "$config_hash" "$reach_env" | sha256sum --check --strict --status ||
+        fail "The Dev service configuration has changed."
+fi
 file_revision() {
     printf '%s\n%s\n' "$1" "$2" | sha256sum | cut -d ' ' -f 1
 }
@@ -362,7 +373,8 @@ if systemctl --user is-active --quiet "$unit"; then
     running=true
     matches_host "$current_revision" false ||
         fail "The live Native Dev host does not match its active revision record."
-    if [ "$current_revision" = "$revision" ]; then
+    if [ "$current_revision" = "$revision" ] &&
+        { [ -z "${TOGLE_NATIVE_DEV_REACH_ENV:-}" ] || grep -Fxq "EnvironmentFile=-$reach_env" "$current"; }; then
         rm -f -- "$pending"
         printf '%s\n' "Native Dev revision $revision is already active."
         exit 0
@@ -408,7 +420,7 @@ Environment="TOGLE_NATIVE_DEV_DATA=$data"
 Environment="TOGLE_NATIVE_UPDATE_GATE=$gate"
 Environment="TOGLE_NATIVE_HOST_REVISION=$revision"
 Environment="TOGLE_NATIVE_HEADLESS=1"
-EnvironmentFile=-$data/reach.env
+EnvironmentFile=-$reach_env
 RuntimeDirectory=$name
 RuntimeDirectoryMode=0700
 ExecStart="$artifact/togle-native-host" "%t/$name/host.sock" serve
