@@ -7,6 +7,8 @@ device=${2:-}
 mode=${3:-replay}
 destination=${4:-simulator}
 native=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+version=0.1
+build_version=1
 case "$destination" in
     simulator)
         sdk=iphonesimulator
@@ -24,8 +26,21 @@ case "$destination" in
         provision=${TOGLE_NATIVE_IOS_PROVISION:?Set the path to the Native Dev provisioning profile}
         test "$identity" != - && test -f "$provision"
         ;;
+    distribution)
+        if [ -n "$device" ] || [ "$mode" != workspace ]; then
+            printf '%s\n' 'Distribution requires workspace mode and an empty device argument.' >&2
+            exit 2
+        fi
+        sdk=iphoneos
+        platform=IOS
+        supported=iPhoneOS
+        target=aarch64-apple-ios
+        : "${TOGLE_NATIVE_IOS_SIGN_IDENTITY:?Set the installed Apple Distribution signing identity}"
+        provision=${TOGLE_NATIVE_IOS_PROVISION:?Set the App Store Connect provisioning profile path}
+        test -f "$provision"
+        ;;
     *)
-        printf '%s\n' 'Choose simulator or device as the destination.' >&2
+        printf '%s\n' 'Choose simulator, device or distribution as the destination.' >&2
         exit 2
         ;;
 esac
@@ -81,14 +96,32 @@ case "$mode" in
         bundle=app.togle.native.dev.ios
         display='Togle Native Dev'
         features=ios-simulator,workspace-client
-        config=$(read_dev_config "$(dirname -- "$native")")
-        {
-            IFS= read -r TOGLE_NATIVE_ACCOUNT_URL
-            IFS= read -r TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY
-            IFS= read -r TOGLE_NATIVE_RELAY_URL
-        } <<CONFIG
+        if [ "$destination" = distribution ]; then
+            release_helper="$native/android-replay/ios-release.py"
+            config=$(python3 "$release_helper" config)
+            {
+                IFS= read -r TOGLE_NATIVE_IOS_RELEASE_CHANNEL
+                IFS= read -r bundle
+                IFS= read -r display
+                IFS= read -r version
+                IFS= read -r build_version
+                IFS= read -r TOGLE_NATIVE_ACCOUNT_URL
+                IFS= read -r TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY
+                IFS= read -r TOGLE_NATIVE_RELAY_URL
+            } <<CONFIG
 $config
 CONFIG
+            export TOGLE_NATIVE_IOS_RELEASE_CHANNEL
+        else
+            config=$(read_dev_config "$(dirname -- "$native")")
+            {
+                IFS= read -r TOGLE_NATIVE_ACCOUNT_URL
+                IFS= read -r TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY
+                IFS= read -r TOGLE_NATIVE_RELAY_URL
+            } <<CONFIG
+$config
+CONFIG
+        fi
         export TOGLE_NATIVE_ACCOUNT_URL TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY TOGLE_NATIVE_RELAY_URL
         ;;
     *)
@@ -96,18 +129,68 @@ CONFIG
         exit 2
         ;;
 esac
+if [ "$destination" != distribution ]; then
+    unset TOGLE_NATIVE_IOS_RELEASE_CHANNEL
+fi
 cache=${CARGO_TARGET_DIR:-"$native/target"}
 case "$cache" in
     /*) ;;
     *) cache="$(pwd)/$cache" ;;
 esac
 output="$cache/ios-$mode-$destination/$display.app"
+if [ "$destination" = distribution ]; then
+    channel=$TOGLE_NATIVE_IOS_RELEASE_CHANNEL
+    release_parent="$cache/ios-release-$channel/$version"
+    release_directory="$release_parent/$build_version"
+    cache="$cache/ios-release-$channel/cargo"
+    sdk_version=$(xcrun --sdk "$sdk" --show-sdk-version)
+    xcode_version=$(xcodebuild -version | awk '/^Xcode / {print $2; exit}')
+    sdk_major=${sdk_version%%.*}
+    xcode_major=${xcode_version%%.*}
+    case "$sdk_major:$xcode_major" in
+        :*|*:|*[!0-9:]*) printf '%s\n' 'Could not identify the iOS SDK and Xcode versions.' >&2; exit 2 ;;
+    esac
+    if [ "$sdk_major" -lt 26 ] || [ "$xcode_major" -lt 26 ]; then
+        printf '%s\n' 'Distribution requires Xcode 26 or newer and the iOS 26 or newer SDK.' >&2
+        exit 2
+    fi
+    mkdir -p "$release_parent"
+    signing="$release_parent/.$build_version.lock"
+    if ! mkdir -m 700 "$signing"; then
+        printf '%s\n' 'This iOS distribution output is already locked.' >&2
+        exit 2
+    fi
+    staging=''
+    cleanup_distribution() {
+        if [ -n "$staging" ]; then rm -rf -- "$staging"; fi
+        rm -f "$signing/profile.plist" "$signing/entitlements.plist" "$signing/identities" "$signing/embedded.mobileprovision"
+        rmdir "$signing"
+    }
+    trap cleanup_distribution EXIT
+    trap 'exit 2' HUP INT TERM
+    if [ -e "$release_directory" ] || [ -L "$release_directory" ]; then
+        printf '%s\n' 'The distribution output already exists. Choose a new output directory or build string.' >&2
+        exit 2
+    fi
+    staging=$(mktemp -d "$release_parent/.$build_version.XXXXXXXX")
+    output="$staging/$display.app"
+    cp "$provision" "$signing/embedded.mobileprovision"
+    /usr/bin/security cms -D -i "$signing/embedded.mobileprovision" -o "$signing/profile.plist"
+    /usr/bin/security find-identity -v -p codesigning >"$signing/identities"
+    identity=$(python3 "$release_helper" profile "$signing/profile.plist" "$signing/identities" \
+        "$bundle" "$signing/entitlements.plist")
+fi
 framework="$output/Frameworks/GhosttyVT.framework"
 
 xcrun --sdk "$sdk" vtool -arch arm64 -show-build "$library" |
     grep -Eq "^[[:space:]]*platform[[:space:]]+$platform[[:space:]]*$"
 (
     cd "$native"
+    if [ "$destination" = distribution ]; then
+        SDKROOT=$(xcrun --sdk "$sdk" --show-sdk-path)
+        export SDKROOT
+        export IPHONEOS_DEPLOYMENT_TARGET=15.0
+    fi
     cargo build --locked --release -p togle-native-android-replay --features "$features" \
         --bin togle-native-ios-replay --target "$target" --target-dir "$cache"
 )
@@ -139,8 +222,8 @@ cat >"$output/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>TogleNativeReplay</string>
     <key>CFBundleDisplayName</key><string>$display</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>$build_version</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$supported</string></array>
     <key>MinimumOSVersion</key><string>15.0</string>
     <key>UIDeviceFamily</key><array><integer>1</integer></array>
@@ -152,7 +235,11 @@ PLIST
 /usr/bin/plutil -lint "$output/Info.plist"
 /usr/bin/plutil -lint "$framework/Info.plist"
 /usr/bin/codesign --force --sign "$identity" "$framework"
-if [ "$destination" = device ]; then
+if [ "$destination" = distribution ]; then
+    cp "$signing/embedded.mobileprovision" "$output/embedded.mobileprovision"
+    /usr/bin/codesign --force --sign "$identity" --generate-entitlement-der \
+        --entitlements "$signing/entitlements.plist" "$output"
+elif [ "$destination" = device ]; then
     signing=$(mktemp -d)
     trap 'rm -f "$signing/profile.plist" "$signing/entitlements.plist"; rmdir "$signing"' EXIT
     /usr/bin/security cms -D -i "$provision" -o "$signing/profile.plist"
@@ -186,7 +273,15 @@ else
     /usr/bin/codesign --force --sign "$identity" "$output"
 fi
 /usr/bin/codesign --verify --deep --strict "$output"
-if [ -n "$device" ]; then
+if [ "$destination" = distribution ]; then
+    if [ -e "$release_directory" ] || [ -L "$release_directory" ]; then
+        printf '%s\n' 'The distribution output already exists.' >&2
+        exit 2
+    fi
+    mv "$staging" "$release_directory"
+    staging=''
+    output="$release_directory/$display.app"
+elif [ -n "$device" ]; then
     if [ "$destination" = device ]; then
         xcrun devicectl device install app --device "$device" "$output"
         xcrun devicectl device process launch --device "$device" "$bundle"

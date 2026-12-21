@@ -38,6 +38,42 @@ const PUBLIC: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY");
 const RELAY: Option<&str> = option_env!("TOGLE_NATIVE_RELAY_URL");
 const DRAFT_LIMIT: usize = 32;
 
+fn device_channel() -> &'static str {
+    #[cfg(target_os = "android")]
+    let channel = option_env!("TOGLE_NATIVE_ANDROID_RELEASE_CHANNEL");
+    #[cfg(target_os = "ios")]
+    let channel = option_env!("TOGLE_NATIVE_IOS_RELEASE_CHANNEL");
+    match channel {
+        Some("beta") => "beta",
+        Some("production") => "production",
+        _ => "dev",
+    }
+}
+
+fn workspace_name() -> &'static str {
+    match device_channel() {
+        "beta" => "Togle Beta",
+        "production" => "Togle",
+        _ => "Togle Dev",
+    }
+}
+
+pub(super) fn window_name() -> &'static str {
+    if device_channel() == "dev" {
+        "Togle Native Dev"
+    } else {
+        workspace_name()
+    }
+}
+
+fn device_scope(origin: &str, relay: &str) -> String {
+    format!(
+        "native-{}|{}|{relay}",
+        device_channel(),
+        origin.trim_end_matches('/')
+    )
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Drafts {
     scope: [String; 3],
@@ -309,7 +345,11 @@ impl Phone {
         let store = android
             .internal_data_path()
             .context("Android did not provide app storage")?
-            .join("devices");
+            .join(if device_channel() == "dev" {
+                "devices"
+            } else {
+                "native-devices"
+            });
         Ok(Self::restore(store, android))
     }
 
@@ -319,7 +359,15 @@ impl Phone {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .context("App storage is unavailable")?;
-        let store = home.join("Library/Application Support/Togle Native Dev/Devices");
+        let folder = if device_channel() == "dev" {
+            "Togle Native Dev"
+        } else {
+            workspace_name()
+        };
+        let store = home
+            .join("Library/Application Support")
+            .join(folder)
+            .join("Devices");
         let observer = crate::foreground::Observer::new()?;
         Ok(Self::restore(store, observer))
     }
@@ -1675,9 +1723,9 @@ impl eframe::App for Phone {
                 }
                 return;
             }
-            ui.heading("Togle Dev");
+            ui.heading(workspace_name());
             if ACCOUNT.is_none() || PUBLIC.is_none() || RELAY.is_none() {
-                ui.label("This build needs the Dev account and relay configuration.");
+                ui.label("This build needs the account and relay configuration.");
                 return;
             }
             if let Some(error) = &self.error {
@@ -1917,11 +1965,11 @@ impl eframe::App for Phone {
 }
 
 fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
-    let origin = ACCOUNT.context("This build has no Dev account endpoint")?;
-    let relay_url = RELAY.context("This build has no Dev relay endpoint")?;
-    let account = Account::new(origin, PUBLIC.context("This build has no Dev account key")?)?;
+    let origin = ACCOUNT.context("This build has no account endpoint")?;
+    let relay_url = RELAY.context("This build has no relay endpoint")?;
+    let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
     let relay = RelayEndpoint::parse(relay_url)?;
-    let scope = format!("native-dev|{}|{relay_url}", origin.trim_end_matches('/'));
+    let scope = device_scope(origin, relay_url);
     let vault = Vault::new(root.clone());
     let data = vault.read(Record::Account)?;
     let mut session = data
@@ -2261,11 +2309,11 @@ fn reconnect_device(root: PathBuf, host: &str, generation: u32) -> Result<Device
 }
 
 fn connect_device(root: PathBuf, peer: String) -> Result<DeviceReader> {
-    let origin = ACCOUNT.context("This build has no Dev account endpoint")?;
-    let relay_url = RELAY.context("This build has no Dev relay endpoint")?;
-    let account = Account::new(origin, PUBLIC.context("This build has no Dev account key")?)?;
+    let origin = ACCOUNT.context("This build has no account endpoint")?;
+    let relay_url = RELAY.context("This build has no relay endpoint")?;
+    let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
     let relay = RelayEndpoint::parse(relay_url)?;
-    let scope = format!("native-dev|{}|{relay_url}", origin.trim_end_matches('/'));
+    let scope = device_scope(origin, relay_url);
     let vault = Vault::new(root.clone());
     let data = vault
         .read(Record::Account)?
@@ -2323,7 +2371,7 @@ fn android_main(app: AndroidApp) {
         ..Default::default()
     };
     if let Err(error) = eframe::run_native(
-        "Togle Native Dev",
+        window_name(),
         options,
         Box::new(move |context| {
             context.egui_ctx.set_theme(egui::Theme::Light);

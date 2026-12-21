@@ -96,7 +96,12 @@ impl Vault {
     }
 
     fn key(&self, create: bool) -> Result<Zeroizing<[u8; 32]>> {
-        let entry = keyring::Entry::new("app.togle.native.dev.ios.devices", "v1")
+        let service = match super::device_channel() {
+            "beta" => "app.togle.native.beta.ios.devices",
+            "production" => "app.togle.native.production.ios.devices",
+            _ => "app.togle.native.dev.ios.devices",
+        };
+        let entry = keyring::Entry::new(service, "v1")
             .context("Could not open the Togle key in Keychain")?;
         match entry.get_secret() {
             Ok(key) => {

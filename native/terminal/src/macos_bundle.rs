@@ -2,7 +2,12 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{ffi::OsString, fs, io::ErrorKind, path::PathBuf};
 use togle_native_host::bundle_update::{BundleUpdate, HostBundle, launch_bundle_host};
 
-pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
+pub struct ReleaseIdentity {
+    pub app_id: &'static str,
+    pub app_title: &'static str,
+}
+
+pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate, Option<ReleaseIdentity>)> {
     let executable = std::env::current_exe()?;
     let contents = executable
         .parent()
@@ -21,14 +26,28 @@ pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
     let uid = unsafe { libc::geteuid() };
     let release = match fs::read_to_string(contents.join("Resources/native-channel")) {
         Ok(channel) => match channel.trim() {
-            "beta" => Some(("Togle Native Beta", "beta")),
-            "stable" => Some(("Togle Native", "stable")),
+            "beta" => Some((
+                "Togle Native Beta",
+                "beta",
+                ReleaseIdentity {
+                    app_id: "io.togle.app.beta",
+                    app_title: "Togle Beta",
+                },
+            )),
+            "stable" => Some((
+                "Togle Native",
+                "stable",
+                ReleaseIdentity {
+                    app_id: "io.togle.app",
+                    app_title: "Togle",
+                },
+            )),
             _ => bail!("The Native Mac bundle has an invalid release channel"),
         },
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error).context("Could not read the Native Mac release channel"),
     };
-    let (data, endpoint, state_name) = if let Some((name, channel)) = release {
+    let (data, endpoint, state_name) = if let Some((name, channel, _)) = &release {
         // Paired release service configuration needs its own activation path.
         // Do not pass an ambient Dev account or relay to a shipping host.
         ensure!(
@@ -48,7 +67,7 @@ pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
                     .join("workspace"),
             ),
             runtime.join(format!("togle-native-{channel}-{uid}/host.sock")),
-            name,
+            *name,
         )
     } else {
         (
@@ -74,5 +93,6 @@ pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
             endpoint.into_os_string(),
         ],
         update,
+        release.map(|(_, _, identity)| identity),
     ))
 }

@@ -685,10 +685,16 @@ fn main() -> Result<()> {
     let args = std::env::args_os().skip(1);
     #[cfg(unix)]
     let mut args = args.peekable();
+    #[cfg(target_os = "macos")]
+    let mut release_identity = None;
     #[cfg(unix)]
     let bundled = match args.peek() {
         #[cfg(target_os = "macos")]
-        None => Some(macos_bundle::launch_arguments()?),
+        None => {
+            let (args, update, identity) = macos_bundle::launch_arguments()?;
+            release_identity = identity;
+            Some((args, update))
+        }
         Some(mode) if mode == "dev-workspace" => {
             args.next();
             Some(unix_dev::launch_arguments(&mut args)?)
@@ -750,15 +756,20 @@ fn main() -> Result<()> {
         }
         _ => bail!("Choose workspace, replay or attach"),
     };
+    let (app_id, app_title) = ("app.togle.native.dev", "Togle Native Dev");
+    #[cfg(target_os = "macos")]
+    let (app_id, app_title) = release_identity
+        .map(|identity| (identity.app_id, identity.app_title))
+        .unwrap_or((app_id, app_title));
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([830.0, 580.0])
-            .with_app_id("app.togle.native.dev"),
+            .with_app_id(app_id),
         ..Default::default()
     };
     eframe::run_native(
-        "Togle Native Dev",
+        app_title,
         options,
         Box::new(move |context| {
             togle_native_terminal::theme::apply(&context.egui_ctx);
