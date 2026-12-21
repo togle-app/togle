@@ -51,6 +51,7 @@ enum Operation {
     Chat(String, String),
     EarlierChat(String, String, String),
     Act(String, String, DeviceAction),
+    Resume(String, ResumeView),
 }
 
 impl Operation {
@@ -62,7 +63,8 @@ impl Operation {
             | Self::PrepareMeeting(host, _)
             | Self::Chat(host, _)
             | Self::EarlierChat(host, _, _)
-            | Self::Act(host, _, _) => Some(host),
+            | Self::Act(host, _, _)
+            | Self::Resume(host, _) => Some(host),
             _ => None,
         }
     }
@@ -86,6 +88,22 @@ enum Update {
         task: String,
         clear_draft: bool,
     },
+    Resumed {
+        sessions: DeviceTasks,
+        view: Option<ResumedView>,
+    },
+}
+
+#[derive(Clone)]
+enum ResumeView {
+    Agents,
+    Project(ProjectPage),
+    Chat(String),
+}
+
+enum ResumedView {
+    Project(Project),
+    Chat(DeviceChat),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,6 +222,10 @@ pub struct Phone {
     android: AndroidApp,
     #[cfg(target_os = "android")]
     keyboard: crate::android_ime::Keyboard,
+    #[cfg(target_os = "ios")]
+    _activity_observer: crate::foreground::Observer,
+    foreground_generation: u32,
+    resume_view: Option<ResumeView>,
     store: PathBuf,
     pending: Option<Receiver<Answer>>,
     refresh_in_background: bool,
@@ -215,7 +237,7 @@ pub struct Phone {
     tasks: Vec<DeviceTask>,
     project_allowed: [bool; 3],
     project: Option<Project>,
-    project_request: Option<ProjectPage>,
+    view_request: Option<ResumeView>,
     checking_agent_setup: bool,
     project_check: Option<Instant>,
     agent_setup_allowed: bool,
@@ -257,15 +279,24 @@ impl Phone {
             .filter(|home| home.is_absolute())
             .context("App storage is unavailable")?;
         let store = home.join("Library/Application Support/Togle Native Dev/Devices");
-        Ok(Self::restore(store))
+        let observer = crate::foreground::Observer::new()?;
+        Ok(Self::restore(store, observer))
     }
 
-    fn restore(store: PathBuf, #[cfg(target_os = "android")] android: AndroidApp) -> Self {
+    fn restore(
+        store: PathBuf,
+        #[cfg(target_os = "android")] android: AndroidApp,
+        #[cfg(target_os = "ios")] activity_observer: crate::foreground::Observer,
+    ) -> Self {
         let mut app = Self {
             #[cfg(target_os = "android")]
             android,
             #[cfg(target_os = "android")]
             keyboard: Default::default(),
+            #[cfg(target_os = "ios")]
+            _activity_observer: activity_observer,
+            foreground_generation: crate::foreground::generation(),
+            resume_view: None,
             store,
             pending: None,
             refresh_in_background: false,
@@ -277,7 +308,7 @@ impl Phone {
             tasks: Vec::new(),
             project_allowed: [false; 3],
             project: None,
-            project_request: None,
+            view_request: None,
             checking_agent_setup: false,
             project_check: None,
             agent_setup_allowed: false,
@@ -311,8 +342,13 @@ impl Phone {
         if self.pending.is_some() {
             return;
         }
-        let project_request = match &operation {
-            Operation::Project(_, page) => Some(*page),
+        let view_request = match &operation {
+            Operation::Project(_, page) => Some(ResumeView::Project(*page)),
+            Operation::PrepareMeeting(..) => Some(ResumeView::Project(ProjectPage::Meetings)),
+            Operation::Chat(_, task)
+            | Operation::EarlierChat(_, task, _)
+            | Operation::Act(_, task, _) => Some(ResumeView::Chat(task.clone())),
+            Operation::Resume(_, view) => Some(view.clone()),
             _ => None,
         };
         let checking_agent_setup = matches!(&operation, Operation::Agent(..));
@@ -330,6 +366,7 @@ impl Phone {
             match terminal.query(operation, tx.clone()) {
                 None => {
                     self.pending = Some(rx);
+                    self.view_request = view_request;
                     self.error = None;
                     return;
                 }
@@ -338,12 +375,16 @@ impl Phone {
         } else {
             operation
         };
-        let terminal = self.terminal.take();
+        let terminal = if matches!(operation, Operation::Resume(..)) {
+            None
+        } else {
+            self.terminal_visible = false;
+            self.terminal.take()
+        };
         let connection = self
             .connection
             .take()
             .filter(|connection| operation.target() == Some(&connection.host));
-        self.terminal_visible = false;
         let root = self.store.clone();
         let worker = std::thread::Builder::new()
             .name("togle-phone-devices".into())
@@ -371,11 +412,47 @@ impl Phone {
         if worker.is_ok() {
             self.pending = Some(rx);
             self.checking_agent_setup = checking_agent_setup;
-            self.project_request = project_request;
+            self.view_request = view_request;
             self.error = None;
         } else {
             self.error = Some("Could not start the device request".into());
         }
+    }
+
+    fn observe_foreground(&mut self) -> bool {
+        let generation = crate::foreground::generation();
+        if generation != self.foreground_generation {
+            self.foreground_generation = generation;
+            if self.active.is_some() {
+                if self.resume_view.is_none() {
+                    self.resume_view = Some(
+                        self.view_request
+                            .clone()
+                            .or_else(|| {
+                                self.chat
+                                    .as_ref()
+                                    .map(|chat| ResumeView::Chat(chat.task.clone()))
+                            })
+                            .or_else(|| {
+                                self.project
+                                    .as_ref()
+                                    .map(|project| ResumeView::Project(project.page()))
+                            })
+                            .unwrap_or(ResumeView::Agents),
+                    );
+                }
+                if self.drafts_changed.is_some() {
+                    self.checkpoint_drafts();
+                }
+                self.chat = None;
+                self.earlier_chat = None;
+                self.project = None;
+                self.tasks.clear();
+                self.project_allowed = [false; 3];
+                self.agent_setup_allowed = false;
+            }
+        }
+        generation.is_multiple_of(2)
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -399,7 +476,7 @@ impl Phone {
             Err(TryRecvError::Disconnected) => Err(anyhow!("The device request stopped")),
         };
         self.pending = None;
-        let project_request = self.project_request.take();
+        let view_request = self.view_request.take();
         let checking_agent_setup = std::mem::take(&mut self.checking_agent_setup);
         let background = std::mem::take(&mut self.refresh_in_background);
         let update = match result {
@@ -408,6 +485,9 @@ impl Phone {
                 update
             }
             Err(error) => {
+                if self.resume_view.is_some() {
+                    return;
+                }
                 self.error = Some(error.to_string());
                 self.earlier_chat = None;
                 if error.is::<togle_native_reach::DeviceUpdateRequired>() {
@@ -428,7 +508,7 @@ impl Phone {
                 if checking_agent_setup {
                     self.setup_form.clear_sign_in();
                 }
-                if let Some(page) = project_request {
+                if let Some(ResumeView::Project(page)) = view_request {
                     if page == ProjectPage::Tasks {
                         log::info!("Paired project Tasks unavailable");
                     }
@@ -447,6 +527,20 @@ impl Phone {
                 return;
             }
         };
+        if self.resume_view.is_some()
+            && matches!(
+                update,
+                Update::Sessions(_)
+                    | Update::Project(_)
+                    | Update::Chat(_)
+                    | Update::EarlierChat(_)
+                    | Update::Resumed { .. }
+            )
+        {
+            // An in-flight refresh may have read the previous grant before the
+            // app went away. It cannot restore the view.
+            return;
+        }
         match update {
             Update::Status {
                 account,
@@ -478,6 +572,9 @@ impl Phone {
                     .is_none_or(|active| !self.devices.iter().any(|(id, _)| active == id))
                 {
                     self.active = self.devices.first().map(|(id, _)| id.clone());
+                    if self.resume_view.is_some() {
+                        self.resume_view = Some(ResumeView::Agents);
+                    }
                     self.tasks.clear();
                     self.project = None;
                     self.project_allowed = [false; 3];
@@ -488,28 +585,7 @@ impl Phone {
                 }
             }
             Update::CodeSent => self.code_sent = true,
-            Update::Sessions(report) => {
-                log::info!("Paired session list loaded");
-                self.tasks = report.tasks;
-                self.agent_setup_allowed = report.agent_setup;
-                if !self.agent_setup_allowed {
-                    self.new_session = false;
-                    self.agent_setup = None;
-                    self.setup_form.clear_sign_in();
-                }
-                self.project_allowed = [
-                    report.project_tasks,
-                    report.project_inbox,
-                    report.project_calendar,
-                ];
-                if self
-                    .project
-                    .as_ref()
-                    .is_some_and(|project| !self.project_allowed[project.page() as usize])
-                {
-                    self.project = None;
-                }
-            }
+            Update::Sessions(report) => self.apply_sessions(report),
             Update::Project(project) => {
                 if project.page() == ProjectPage::Tasks {
                     log::info!("Paired project Tasks loaded");
@@ -535,7 +611,9 @@ impl Phone {
                 }
                 DeviceAgentResult::Started(_) => {
                     self.new_session = false;
-                    if let Some(host) = self.active.clone() {
+                    if self.resume_view.is_none()
+                        && let Some(host) = self.active.clone()
+                    {
                         self.run(Operation::Sessions(host));
                     }
                 }
@@ -582,6 +660,9 @@ impl Phone {
                     }
                     self.chat = Some(chat);
                     self.needs_refresh = false;
+                    if !background {
+                        log::info!("Paired Chat loaded");
+                    }
                 }
             }
             Update::EarlierChat(mut page) => {
@@ -609,9 +690,56 @@ impl Phone {
                         self.drafts.remove(&(host.clone(), task.clone()));
                         self.checkpoint_drafts();
                     }
-                    self.run(Operation::Chat(host, task));
+                    if self.resume_view.is_none() {
+                        self.run(Operation::Chat(host, task));
+                    }
                 }
             }
+            Update::Resumed { sessions, view } => {
+                self.apply_sessions(sessions);
+                let checked = match view {
+                    Some(ResumedView::Project(project)) => {
+                        let label = ProjectPage::ALL[project.page() as usize].1;
+                        self.project = Some(project);
+                        self.project_check = Some(Instant::now());
+                        label
+                    }
+                    Some(ResumedView::Chat(chat)) => {
+                        let read_only = chat.can_send == Some(false)
+                            && chat.pending.as_ref().is_some_and(Vec::is_empty)
+                            && !chat.history_allowed;
+                        self.chat = Some(chat);
+                        self.last_chat_check = Some(Instant::now());
+                        self.needs_refresh = false;
+                        if read_only { "read-only Chat" } else { "Chat" }
+                    }
+                    None => "Agents",
+                };
+                log::info!("Paired view checked after returning: {checked}");
+            }
+        }
+    }
+
+    fn apply_sessions(&mut self, report: DeviceTasks) {
+        log::info!("Paired session list loaded");
+        self.tasks = report.tasks;
+        self.agent_setup_allowed = report.agent_setup;
+        if !self.agent_setup_allowed {
+            self.new_session = false;
+            self.agent_setup = None;
+            self.setup_form.clear_sign_in();
+        }
+        self.project_allowed = [
+            report.project_tasks,
+            report.project_inbox,
+            report.project_calendar,
+        ];
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|project| !self.project_allowed[project.page() as usize])
+        {
+            self.project = None;
         }
     }
 
@@ -651,6 +779,7 @@ impl Phone {
             if ui.button("Back to Agents").clicked() {
                 self.chat = None;
                 self.earlier_chat = None;
+                self.view_request = None;
                 return;
             }
             ui.strong(title);
@@ -855,7 +984,16 @@ impl eframe::App for Phone {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let active = self.observe_foreground();
         self.poll(ctx);
+        let resume = if active && self.pending.is_none() {
+            self.resume_view.take()
+        } else {
+            None
+        };
+        if let (Some(view), Some(host)) = (resume, self.active.clone()) {
+            self.run(Operation::Resume(host, view));
+        }
         if let Some(terminal) = &self.terminal
             && (self.terminal_visible || self.chat.is_some())
         {
@@ -877,6 +1015,9 @@ impl eframe::App for Phone {
         );
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(top.max(24.0));
+            if !active {
+                return;
+            }
             if let Some(terminal) = self.terminal.as_mut().filter(|_| self.terminal_visible) {
                 #[cfg(target_os = "android")]
                 let clipboard = clipboard::Clipboard(&self.android);
@@ -1035,7 +1176,7 @@ impl eframe::App for Phone {
                             }
                         });
                     });
-                    if self.new_session {
+                    if self.new_session && self.agent_setup_allowed {
                         if let Some(setup) = &self.agent_setup
                             && let Some(request) = ui
                                 .add_enabled_ui(self.pending.is_none(), |ui| {
@@ -1187,7 +1328,8 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         | Operation::PrepareMeeting(..)
         | Operation::Chat(..)
         | Operation::EarlierChat(..)
-        | Operation::Act(..) => {
+        | Operation::Act(..)
+        | Operation::Resume(..) => {
             unreachable!("Device connection operation")
         }
         Operation::Status => {}
@@ -1239,11 +1381,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
 fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<Update> {
     match operation {
         Operation::Sessions(_) => Ok(Update::Sessions(reader.tasks()?)),
-        Operation::Project(_, page) => Ok(Update::Project(match page {
-            ProjectPage::Tasks => Project::Tasks(reader.project_tasks()?),
-            ProjectPage::Inbox => Project::Inbox(reader.project_inbox()?),
-            ProjectPage::Meetings => Project::Meetings(reader.project_calendar()?),
-        })),
+        Operation::Project(_, page) => Ok(Update::Project(read_project(reader, page)?)),
         Operation::Agent(_, operation) => {
             let response = reader.agent_setup(serde_json::to_value(operation)?)?;
             Ok(Update::Agent(serde_json::from_value(response)?))
@@ -1263,8 +1401,40 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
             reader.act(&task, action)?;
             Ok(Update::Committed { task, clear_draft })
         }
+        Operation::Resume(_, view) => {
+            let sessions = reader.tasks()?;
+            let view = match view {
+                ResumeView::Project(page)
+                    if match page {
+                        ProjectPage::Tasks => sessions.project_tasks,
+                        ProjectPage::Inbox => sessions.project_inbox,
+                        ProjectPage::Meetings => sessions.project_calendar,
+                    } =>
+                {
+                    Some(ResumedView::Project(read_project(reader, page)?))
+                }
+                ResumeView::Chat(task)
+                    if sessions
+                        .tasks
+                        .iter()
+                        .any(|row| row.key == task && row.can_read) =>
+                {
+                    Some(ResumedView::Chat(reader.chat(&task)?))
+                }
+                _ => None,
+            };
+            Ok(Update::Resumed { sessions, view })
+        }
         _ => unreachable!("Expected a paired device action"),
     }
+}
+
+fn read_project(reader: &mut DeviceReader, page: ProjectPage) -> Result<Project> {
+    Ok(match page {
+        ProjectPage::Tasks => Project::Tasks(reader.project_tasks()?),
+        ProjectPage::Inbox => Project::Inbox(reader.project_inbox()?),
+        ProjectPage::Meetings => Project::Meetings(reader.project_calendar()?),
+    })
 }
 
 fn phone_user_message(ui: &mut egui::Ui, text: &str, delivered: bool) -> egui::Rect {

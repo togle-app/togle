@@ -60,6 +60,8 @@ The Hermes ACP fixture kept the selected project and isolated profile environmen
 
 LDPlayer started an approved meeting preparation through a named profile and an installed Codex CLI with a scripted model. The host ran it once and kept the result private until explicitly shared. The phone displayed the shared excerpt and cleared the event when Calendar access was revoked.
 
+Native mobile refreshes paired workspace grants when the app returns to the foreground before restoring a calendar, inbox or Chat view. The LDPlayer fixture restored a granted calendar after Home and cleared its event and controls when the grant changed while the phone was away. After the Chat grant was revoked, the fixture returned to the conversation in read-only mode without its composer or decision controls. The host still showed the pending approval. The regular signed Dev package updated in place and reopened on LDPlayer. Both iOS Rust targets passed compile and lint checks for the lifecycle code.
+
 The managing Native Windows fixture created its own group on the Dev relay, reviewed a phone's membership, paired it with no workspace grants and removed it. The replacement computer rotated the recovery key and re-enrolled LDPlayer with a verified proof against its saved group. The expired-lease test also requires this proof.
 
 The local archive importer preserves source thread and message IDs from copied Codex, Claude Code and Hermes transcripts. A Windows rollback rehearsal reopened all 301 messages of a copied Chat in order, with its draft and an unconfirmed message intact. Copied tasks can link to an archive with the same legacy profile and thread.
@@ -79,6 +81,8 @@ Copied transcripts from Codex, Claude Code and Hermes can retain earlier embedde
 The Windows and TSOL Claude Code copy rehearsals reopened the same thread after restart and recovered its draft, picture and unconfirmed send. Both rollback checks reopened the original archive. The fixture refused a different organization, an email-only identity and an ACP response without replay from the same thread. The installed Claude Code and its ACP adapter replayed a disposable transcript without a model call. A full sign-in rehearsal with the original verified account is pending. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
 
 Native Android exposes labeled controls through AccessKit. On LDPlayer, Android accessibility actions selected Refuse and restored Allow in the terminal replay. Touch input still worked after the accessibility service disconnected. The Dev workspace APKs build for x86‑64 and ARM64 with the existing Dev signing configuration. A narrated screen-reader check and a physical ARM64 run remain open. [AccessKit](https://github.com/AccessKit/accesskit)
+
+The LDPlayer workspace rendered after Home but lost its accessibility tree when eframe recreated the window. The pinned iOS build has no platform AccessKit backend. Android needs to restore its adapter on window recreation, and iOS needs a UIKit accessibility adapter before VoiceOver verification. [AccessKit platform support](https://github.com/AccessKit/accesskit)
 
 The LDPlayer workspace kept its saved device group through a signed upgrade, rollback and reapply. Returning from the Android home screen resumed the same process. The saved group pointed to a stopped fixture host when checking the remote agent list.
 

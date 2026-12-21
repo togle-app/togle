@@ -1,6 +1,8 @@
 #[cfg(all(target_os = "ios", not(feature = "workspace-client")))]
 mod app;
 #[cfg(all(target_os = "ios", feature = "workspace-client"))]
+mod foreground;
+#[cfg(all(target_os = "ios", feature = "workspace-client"))]
 mod phone;
 
 #[cfg(target_os = "ios")]

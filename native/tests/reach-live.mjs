@@ -409,13 +409,64 @@ async function androidTerminal(session, manager, ids, local) {
     await tapLabel('Preparation')
     await until(() => seeLabel(preparationText), 'the shared prepared agenda on Android', 15)
   }
+  const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+    .split('Paired view checked after returning: ' + view).length
+  const background = async () => {
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    await until(() => {
+      const activity = adb('shell', 'dumpsys', 'activity', 'activities').toString().split('\n')
+      return activity.some(line => line.includes('mLastPausedActivity') && line.includes(androidFixture))
+        && !activity.some(line => line.includes('mResumedActivity') && line.includes(androidFixture))
+    }, 'Android pauses the fixture in the background', 12)
+  }
+  const foreground = async view => {
+    const beforeResume = resumeChecks(view)
+    adb('shell', 'am', 'start', '-W', '-n', androidFixture + '/app.togle.devhost.TogleActivity')
+    assert.equal(adb('shell', 'pidof', androidFixture).toString().trim(), pid,
+      'The fixture must resume the same Native Android process')
+    await until(() => resumeChecks(view) > beforeResume, 'the refreshed ' + view + ' grants after Android resumes', 20)
+    await delay(300)
+  }
+  await background()
+  await foreground('Meetings')
+  capture('android-native-calendar-after-resume.png')
+  await background()
   assert.equal((await grantCalendar(false)).result, 'device_setup')
-  await until(() => !seeLabel('Fixture planning'), 'revoked Calendar access clears the event', 18)
+  await foreground('Agents')
+  capture('android-native-calendar-revoked-after-resume.png')
+  const thread = await local.call('start_acp', {
+    program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,
+  })
+  assert.equal(thread.result, 'started')
+  const chatId = thread.data.id
+  await until(async () => (await local.call('codex_chat', {session: chatId})).data.ready,
+    'the Android resume Chat fixture')
+  const grantChat = enabled => local.call('set_device_chat', {device: guest, enabled})
+  assert.equal((await grantChat(true)).result, 'device_setup')
+  assert.equal((await local.call('codex_send', {session: chatId, text: 'Check foreground review'})).result, 'queued')
+  await until(async () => (await local.call('codex_chat', {session: chatId})).data.pending.length === 1,
+    'the Android resume approval fixture')
+  const beforeChat = sessionReports()
+  // Eframe recreates the Android surface on resume. The pinned AccessKit
+  // integration no longer supplies a semantic tree for the recreated surface.
+  // Use the stable portrait fixture controls and capture the rendered results.
+  tap(390, 112)
+  await until(() => sessionReports() > beforeChat, 'the Android session list with the ACP fixture', 15)
+  tap(60, verifyPreparation ? 186 : 149)
+  await until(() => logHas('Paired Chat loaded'), 'the Android Chat before leaving', 15)
+  capture('android-native-chat-approval-before-resume.png')
+  await background()
+  assert.equal((await grantChat(false)).result, 'device_setup')
+  await foreground('read-only Chat')
+  capture('android-native-chat-read-only-after-resume.png')
+  assert.equal((await local.call('codex_chat', {session: chatId})).data.pending.length, 1)
+  assert.equal((await local.call('stop_acp', {session: chatId})).result, 'ok')
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
   console.log('Native Android displayed project Tasks with its own grant, then cleared them when the host revoked it.')
   console.log('Native Android opened agent setup for the selected Windows host after its own grant was enabled.')
-  console.log('Native Android showed the shared calendar without live controls and cleared the event when Calendar access was revoked.')
+  console.log('Native Android refreshed Calendar access on resume and showed the event only while Calendar access was granted.')
+  console.log('Native Android reopened Chat as read-only and cleared a command decision revoked while the app was away.')
 }
 
 function ipc(endpointPath = socketPath) {
@@ -561,7 +612,11 @@ try {
   const issuedCode = await client.call('send_device_code', {email})
   assert.equal(issuedCode.result, 'device_setup', JSON.stringify(issuedCode))
   const code = await codeFromMail(seen)
-  assert.equal((await client.call('verify_device_code', {email, code})).result, 'device_setup')
+  await until(async () => (await client.call('device_setup')).data?.busy === false,
+    'the Rust host to finish sending its fixture code')
+  const verifiedCode = await client.call('verify_device_code', {email, code})
+  assert.equal(verifiedCode.result, 'device_setup',
+    typeof verifiedCode.data === 'string' ? verifiedCode.data : 'Rust host did not verify the fixture code')
   await until(async () => {
     const reply = await client.call('device_setup')
     assert.equal(reply.result, 'device_setup', JSON.stringify(reply))

@@ -9,6 +9,19 @@ import com.google.androidgamesdk.gametextinput.State;
 
 public final class TogleActivity extends GameActivity {
     private static native void updateIme(String text, int composingStart, int composingEnd);
+    private static native void setForeground(boolean active);
+
+    @Override
+    protected void onPause() {
+        setForeground(false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        setForeground(true);
+    }
 
     public boolean copyTerminalText(String text) {
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
