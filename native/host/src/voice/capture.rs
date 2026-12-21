@@ -13,6 +13,14 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 type Frames = (u64, Vec<u8>);
+type InputError = (u64, &'static str);
+
+struct Input {
+    control: Arc<AtomicU64>,
+    epoch: u64,
+    frames: SyncSender<Frames>,
+    errors: SyncSender<InputError>,
+}
 
 pub struct Files {
     pub clips: VecDeque<(PathBuf, Scope)>,
@@ -117,31 +125,35 @@ pub fn record(
         (8_000..=192_000).contains(&rate) && (1..=32).contains(&config.channels),
         "The microphone format is unsupported"
     );
-    let channels = usize::from(config.channels);
     let (tx, rx) = mpsc::sync_channel(24);
-    let (error_tx, error_rx) = mpsc::sync_channel(1);
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => {
-            stream::<f32>(&device, config, control.clone(), channels, tx, error_tx)
+    let (error_tx, error_rx) = mpsc::sync_channel(4);
+    let open_input = |epoch| -> Result<Option<cpal::Stream>> {
+        if epoch & 1 != 0 {
+            return Ok(None);
         }
-        SampleFormat::I16 => {
-            stream::<i16>(&device, config, control.clone(), channels, tx, error_tx)
+        let input = Input {
+            control: control.clone(),
+            epoch,
+            frames: tx.clone(),
+            errors: error_tx.clone(),
+        };
+        let input = match supported.sample_format() {
+            SampleFormat::F32 => stream::<f32>(&device, &config, input),
+            SampleFormat::I16 => stream::<i16>(&device, &config, input),
+            SampleFormat::U16 => stream::<u16>(&device, &config, input),
+            _ => bail!("The microphone sample format is unsupported"),
+        }?;
+        if control.load(Ordering::Acquire) != epoch {
+            return Ok(None);
         }
-        SampleFormat::U16 => {
-            stream::<u16>(&device, config, control.clone(), channels, tx, error_tx)
-        }
-        _ => bail!("The microphone sample format is unsupported"),
-    }?;
-    let initial = control.load(Ordering::Acquire);
-    if initial == STOP {
+        input.play().context("Allow microphone access to record")?;
+        Ok(Some(input))
+    };
+    let mut input_epoch = control.load(Ordering::Acquire);
+    if input_epoch == STOP {
         return Ok(());
     }
-    let mut playing = initial & 1 == 0;
-    if playing {
-        stream
-            .play()
-            .context("Allow microphone access to start recording")?;
-    }
+    let mut input = open_input(input_epoch)?;
     let (path, scope) = files
         .clips
         .pop_front()
@@ -154,19 +166,19 @@ pub fn record(
         if epoch == STOP {
             break Ok(());
         }
-        let should_play = epoch & 1 == 0;
-        if should_play != playing {
-            let update = if should_play {
-                stream.play().context("Could not resume the microphone")
-            } else {
-                stream.pause().context("Could not pause the microphone")
+        if epoch != input_epoch {
+            // Release the microphone while paused, including on backends without hardware pause.
+            drop(input.take());
+            while error_rx.try_recv().is_ok() {}
+            input = match open_input(epoch) {
+                Ok(input) => input,
+                Err(error) => break Err(error),
             };
-            if let Err(error) = update {
-                break Err(error);
-            }
-            playing = should_play;
+            input_epoch = epoch;
         }
-        if let Ok(error) = error_rx.try_recv() {
+        if let Ok((failed_epoch, error)) = error_rx.try_recv()
+            && failed_epoch == control.load(Ordering::Acquire)
+        {
             break Err(anyhow::anyhow!(error));
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -193,7 +205,7 @@ pub fn record(
             Err(RecvTimeoutError::Disconnected) => break Ok(()),
         }
     };
-    drop(stream);
+    drop(input);
     clip.finish(&key)?;
     result?;
     ensure!(
@@ -205,28 +217,32 @@ pub fn record(
 
 fn stream<T>(
     device: &cpal::Device,
-    config: cpal::StreamConfig,
-    control: Arc<AtomicU64>,
-    channels: usize,
-    frames: SyncSender<Frames>,
-    errors: SyncSender<&'static str>,
+    config: &cpal::StreamConfig,
+    Input {
+        control,
+        epoch,
+        frames,
+        errors,
+    }: Input,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    let channels = usize::from(config.channels);
     let stream_errors = errors.clone();
     Ok(device.build_input_stream::<T, _, _>(
-        &config,
+        config,
         move |samples, _| {
-            let epoch = control.load(Ordering::Acquire);
-            if epoch & 1 != 0 {
+            if control.load(Ordering::Acquire) != epoch {
                 return;
             }
             let count = samples.len() / channels;
             if count > 32_768 {
-                let _ =
-                    errors.try_send("The microphone sent more data than the recorder can buffer");
+                let _ = errors.try_send((
+                    epoch,
+                    "The microphone sent more data than the recorder can buffer",
+                ));
                 return;
             }
             let mut mono = Vec::with_capacity(count * 2);
@@ -240,11 +256,13 @@ where
                 frames.try_send((epoch, mono)),
                 Err(mpsc::TrySendError::Full(_))
             ) {
-                let _ = errors.try_send("The recorder could not keep up with the microphone");
+                let _ =
+                    errors.try_send((epoch, "The recorder could not keep up with the microphone"));
             }
         },
         move |_| {
-            let _ = stream_errors.try_send("The microphone disconnected or stopped responding");
+            let _ = stream_errors
+                .try_send((epoch, "The microphone disconnected or stopped responding"));
         },
         None,
     )?)

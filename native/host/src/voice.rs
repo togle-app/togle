@@ -362,8 +362,12 @@ impl Voice {
     pub fn pause(&self, client: u64, meeting: u64, paused: bool) -> Result<()> {
         let recording = self.controlled(client, meeting)?;
         let epoch = recording.control.load(Ordering::Acquire);
+        ensure!(epoch != STOP, "The recording has stopped");
         if (epoch & 1 != 0) != paused {
-            recording.control.store(epoch + 1, Ordering::Release);
+            recording
+                .control
+                .compare_exchange(epoch, epoch + 1, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| anyhow::anyhow!("The recording has stopped"))?;
         }
         Ok(())
     }

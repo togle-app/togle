@@ -147,7 +147,7 @@ Build a voice-enabled Windows desktop with `native/dev.ps1 -Voice`. On Linux or 
 
 Use **Meeting audio** after participants agree. **Start recording** saves microphone audio locally. **Start with live captions** streams microphone audio to OpenAI. Pause or stop from the recording controls. Closing the window stops capture. Capture continues across two-minute clips while recording space is available. The host encrypts recoverable clips and transcripts using the system credential store. Use **Play** to listen on the host. Choose whether to include a transcript when asking Geni about that meeting.
 
-The Dev fixture checks encrypted clip recovery with synthetic audio. Microphone permissions, live transcription and local playback still need interactive platform checks.
+On Linux, run `python3 native/tests/linux-audio.py <voice-enabled-host>` with PulseAudio tools, the ALSA Pulse plugin, D-Bus and GNOME Keyring installed. The fixture uses a private session bus, virtual input and output, and generated tones to check recording, pause, window disconnect, recovery and playback. Physical microphone permissions and live provider transcription still need interactive checks.
 
 To use a paired phone's microphone, share the calendar event's Geni conversation and enable **Allow live captions from paired phones** in the meeting. On the phone, open that meeting's Chat and tap **Start live captions**. Grant microphone access if prompted, then tap Start again. Pause, resume or stop from the open meeting. The paired host sends the input to OpenAI using its configured API credential. The phone shows the transcript during that meeting view. Audio from this flow is held in memory for transcription.
 
