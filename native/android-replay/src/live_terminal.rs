@@ -78,6 +78,7 @@ impl LiveTerminal {
         task: DeviceTask,
         connection: Option<Box<Connection>>,
         prior: Option<Self>,
+        pane: Option<String>,
     ) -> Self {
         let (worker, input) = mpsc::sync_channel(16);
         let screen: Screen = Arc::default();
@@ -85,10 +86,15 @@ impl LiveTerminal {
         let last_view = Arc::new(Mutex::new(Instant::now()));
         let visible = Arc::new(AtomicBool::new(true));
         let notice = Arc::new(Mutex::new(None));
+        let panes = task.native_panes.clone().unwrap_or_default();
+        let selected = pane
+            .as_ref()
+            .and_then(|id| panes.iter().position(|pane| pane.id == *id))
+            .map_or(0, |index| index + 1);
         let mut state = Self {
             host: host.clone(),
-            panes: task.native_panes.clone().unwrap_or_default(),
-            selected: 0,
+            panes,
+            selected,
             requested_pane: None,
             scratch: String::new(),
             pending_input: String::new(),
@@ -110,6 +116,8 @@ impl LiveTerminal {
             task,
         };
         let key = state.task.key.clone();
+        let mut active_pane = state.selected_pane();
+        let generation = crate::foreground::generation();
         let started = std::thread::Builder::new()
             .name("togle-phone-terminal".into())
             .spawn(move || {
@@ -117,18 +125,28 @@ impl LiveTerminal {
                     if let Some(prior) = prior {
                         prior.close();
                     }
+                    if crate::foreground::generation() != generation {
+                        return Ok(());
+                    }
                     let reader = match connection {
                         Some(connection) => connection.reader,
                         None => connect_device(root, host)?,
                     };
                     let (mut stream, mut updates) =
-                        TerminalStream::open(reader, &key, None, 52, 32)?;
+                        TerminalStream::open(reader, &key, active_pane.as_deref(), 52, 32)?;
                     log::info!("Paired Terminal connected");
+                    if active_pane.is_some() {
+                        log::info!("Paired Terminal restored a split");
+                    }
                     let mut renderer = new_renderer(52, 32)?;
                     let mut history = 0;
-                    let mut active_pane = None;
                     let mut seen_yolo = None;
                     loop {
+                        let paused = || crate::foreground::generation() != generation;
+                        if paused() {
+                            stream.close();
+                            return Ok(());
+                        }
                         let since_view = last_view.lock().unwrap().elapsed();
                         if since_view >= Duration::from_secs(6) {
                             stream.close();
@@ -145,7 +163,13 @@ impl LiveTerminal {
                             *screen.lock().unwrap() =
                                 Some(Ok((renderer.frame()?, history, seen_yolo)));
                         }
-                        let response = match input.recv_timeout(Duration::from_millis(650)) {
+                        let command = input.recv_timeout(Duration::from_millis(650));
+                        // The lifecycle callback runs even when the UI surface cannot draw.
+                        if paused() {
+                            stream.close();
+                            return Ok(());
+                        }
+                        let response = match command {
                             Ok(Message::Select(pane)) => {
                                 active_pane = pane;
                                 renderer = new_renderer(52, 32)?;
@@ -238,6 +262,12 @@ impl LiveTerminal {
             panes.clone_from(&self.panes);
         }
         (self.host.clone(), task)
+    }
+
+    pub fn selected_pane(&self) -> Option<String> {
+        self.selected
+            .checked_sub(1)
+            .map(|index| self.panes[index].id.clone())
     }
 
     pub(super) fn query(
@@ -560,12 +590,8 @@ impl LiveTerminal {
         let end = self
             .pending_input
             .floor_char_boundary(self.pending_input.len().min(MAX_TERMINAL_WRITE));
-        let pane = self
-            .selected
-            .checked_sub(1)
-            .map(|index| self.panes[index].id.clone());
         let write = Message::Keys {
-            pane,
+            pane: self.selected_pane(),
             bytes: self.pending_input[..end].to_owned(),
         };
         match self.worker.try_send(write) {

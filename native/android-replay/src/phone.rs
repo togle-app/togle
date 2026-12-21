@@ -121,6 +121,7 @@ enum Update {
     Resumed {
         sessions: DeviceTasks,
         view: Option<ResumedView>,
+        terminal: Option<(DeviceTask, Option<String>)>,
     },
 }
 
@@ -129,6 +130,11 @@ enum ResumeView {
     Agents,
     Project(ProjectPage),
     Chat(String),
+    Terminal {
+        task: String,
+        pane: Option<String>,
+        return_to_chat: bool,
+    },
 }
 
 enum ResumedView {
@@ -424,12 +430,13 @@ impl Phone {
         } else {
             operation
         };
-        let terminal = if matches!(operation, Operation::Resume(..)) {
-            None
-        } else {
-            self.terminal_visible = false;
-            self.terminal.take()
-        };
+        let resume_terminal = matches!(
+            &operation,
+            Operation::Resume(_, ResumeView::Terminal { .. })
+        )
+        .then(crate::foreground::generation);
+        self.terminal_visible = false;
+        let terminal = self.terminal.take();
         let connection = self
             .connection
             .take()
@@ -445,10 +452,14 @@ impl Phone {
                     (|| {
                         let mut connection = match connection {
                             Some(connection) => connection,
-                            None => Box::new(Connection {
-                                reader: connect_device(root, host.clone())?,
-                                host,
-                            }),
+                            None => {
+                                let reader = if let Some(generation) = resume_terminal {
+                                    reconnect_device(root, &host, generation)?
+                                } else {
+                                    connect_device(root, host.clone())?
+                                };
+                                Box::new(Connection { reader, host })
+                            }
                         };
                         let update = remote_operation(&mut connection.reader, operation)?;
                         Ok((update, Some(connection)))
@@ -468,7 +479,7 @@ impl Phone {
         }
     }
 
-    fn observe_foreground(&mut self) -> bool {
+    fn observe_foreground(&mut self, ctx: &egui::Context) -> bool {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
             self.foreground_generation = generation;
@@ -476,8 +487,21 @@ impl Phone {
             if self.active.is_some() {
                 if self.resume_view.is_none() {
                     self.resume_view = Some(
-                        self.view_request
-                            .clone()
+                        self.terminal
+                            .as_ref()
+                            .filter(|_| self.terminal_visible)
+                            .map(|terminal| {
+                                let (_, task) = terminal.session();
+                                ResumeView::Terminal {
+                                    return_to_chat: self
+                                        .chat
+                                        .as_ref()
+                                        .is_some_and(|chat| chat.task == task.key),
+                                    task: task.key,
+                                    pane: terminal.selected_pane(),
+                                }
+                            })
+                            .or_else(|| self.view_request.clone())
                             .or_else(|| {
                                 self.chat
                                     .as_ref()
@@ -490,6 +514,14 @@ impl Phone {
                             })
                             .unwrap_or(ResumeView::Agents),
                     );
+                }
+                if self.terminal_visible {
+                    self.terminal_visible = false;
+                    ctx.memory_mut(|memory| {
+                        if let Some(focused) = memory.focused() {
+                            memory.surrender_focus(focused);
+                        }
+                    });
                 }
                 if self.drafts_changed.is_some() {
                     self.checkpoint_drafts();
@@ -801,7 +833,11 @@ impl Phone {
                     self.run(Operation::Chat(host, task));
                 }
             }
-            Update::Resumed { sessions, view } => {
+            Update::Resumed {
+                sessions,
+                view,
+                terminal,
+            } => {
                 self.apply_sessions(sessions);
                 let checked = match view {
                     Some(ResumedView::Project(project)) => {
@@ -823,7 +859,17 @@ impl Phone {
                     }
                     None => "Agents",
                 };
+                let checked = if terminal.is_some() {
+                    "Terminal"
+                } else {
+                    checked
+                };
                 log::info!("Paired view checked after returning: {checked}");
+                if let Some((task, pane)) = terminal
+                    && let Some(host) = self.active.clone()
+                {
+                    self.open_terminal(host, task, pane);
+                }
             }
         }
     }
@@ -1211,7 +1257,7 @@ impl Phone {
             }
         });
         if terminal && let Some(summary) = summary.cloned() {
-            self.open_terminal(host, summary);
+            self.open_terminal(host, summary, None);
             return;
         }
         let Some(chat) = &self.chat else { return };
@@ -1533,7 +1579,7 @@ impl Phone {
         ui.ctx().request_repaint_after(Duration::from_secs(3));
     }
 
-    fn open_terminal(&mut self, host: String, task: DeviceTask) {
+    fn open_terminal(&mut self, host: String, task: DeviceTask, pane: Option<String>) {
         self.picture = None;
         if self
             .terminal
@@ -1550,6 +1596,7 @@ impl Phone {
                 task,
                 connection,
                 self.terminal.take(),
+                pane,
             ));
         }
         self.terminal_visible = true;
@@ -1572,7 +1619,7 @@ impl eframe::App for Phone {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let active = self.observe_foreground();
+        let active = self.observe_foreground(ctx);
         if active {
             self.poll_picker(ctx);
         }
@@ -1621,7 +1668,8 @@ impl eframe::App for Phone {
                     }
                     Some(ViewAction::Reconnect) => {
                         let (host, task) = terminal.session();
-                        self.open_terminal(host, task);
+                        let pane = terminal.selected_pane();
+                        self.open_terminal(host, task, pane);
                     }
                     None => {}
                 }
@@ -1826,7 +1874,7 @@ impl eframe::App for Phone {
                             }
                         });
                     if let (Some(host), Some(task)) = (self.active.clone(), terminal) {
-                        self.open_terminal(host, task);
+                        self.open_terminal(host, task, None);
                     } else if let (Some(host), Some(task)) = (self.active.clone(), selected) {
                         self.run(Operation::Chat(host, task));
                     }
@@ -2065,6 +2113,7 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
         }
         Operation::Resume(_, view) => {
             let sessions = reader.tasks()?;
+            let mut terminal = None;
             let view = match view {
                 ResumeView::Project(page)
                     if match page {
@@ -2083,9 +2132,29 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
                 {
                     Some(ResumedView::Chat(reader.chat(&task)?))
                 }
+                ResumeView::Terminal {
+                    task,
+                    pane,
+                    return_to_chat,
+                } => {
+                    let shared = sessions.tasks.iter().find(|row| row.key == task);
+                    terminal = shared
+                        .filter(|row| row.remote_terminal)
+                        .cloned()
+                        .map(|row| (row, pane));
+                    if return_to_chat && shared.is_some_and(|row| row.can_read) {
+                        Some(ResumedView::Chat(reader.chat(&task)?))
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             };
-            Ok(Update::Resumed { sessions, view })
+            Ok(Update::Resumed {
+                sessions,
+                view,
+                terminal,
+            })
         }
         _ => unreachable!("Expected a paired device action"),
     }
@@ -2171,6 +2240,24 @@ fn show_project(ui: &mut egui::Ui, project: &ProjectTasks) {
                 }
             }
         });
+}
+
+fn reconnect_device(root: PathBuf, host: &str, generation: u32) -> Result<DeviceReader> {
+    let mut retries = 2;
+    loop {
+        ensure!(
+            crate::foreground::generation() == generation,
+            "The app went to the background"
+        );
+        match connect_device(root.clone(), host.to_owned()) {
+            // The host presence may briefly disappear while the old relay connection closes.
+            Err(error) if retries > 0 && error.to_string() == "This host is offline" => {
+                retries -= 1;
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn connect_device(root: PathBuf, peer: String) -> Result<DeviceReader> {

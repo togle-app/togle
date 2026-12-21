@@ -1,0 +1,36 @@
+name: Native Apple rehearsal
+on:
+  push:
+    branches:
+      - codex/native-apple-rehearsal-9eb4a95f
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [macos, ios]
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: matrix.target == 'ios'
+        run: rustup target add aarch64-apple-ios-sim
+      - run: bash native/tests/apple-runtime.sh "${{ matrix.target }}" "$RUNNER_TEMP/togle-native-apple"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-${{ matrix.target }}-runtime
+          path: |
+            ${{ runner.temp }}/togle-native-apple/*.log
+            ${{ runner.temp }}/togle-native-apple/*.png
+          if-no-files-found: ignore
+          retention-days: 7
