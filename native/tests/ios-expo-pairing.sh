@@ -58,7 +58,6 @@ cat >"$fixture/entitlements.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>application-identifier</key><string>TGLEF1XTR1.$bundle</string>
-<key>com.apple.developer.team-identifier</key><string>TGLEF1XTR1</string>
 <key>keychain-access-groups</key><array><string>TGLEF1XTR1.$bundle</string></array>
 </dict></plist>
 PLIST
@@ -94,11 +93,16 @@ final class Writer: UIResponder, UIApplicationDelegate {
     }
 
     private func savePairing() throws {
-        let source = Bundle.main.url(forResource: "pairing", withExtension: "json")!
-        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as! [String: Any]
-        let account = fixture["account"] as! String
+        guard let source = Bundle.main.url(forResource: "pairing", withExtension: "json"),
+              let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as? [String: Any],
+              let account = fixture["account"] as? String else {
+            throw NSError(domain: "Fixture input is invalid", code: 1)
+        }
         for (record, key) in [("reach-identity", "identity"), ("reach-book", "membership")] {
-            let data = try JSONSerialization.data(withJSONObject: fixture[key]!)
+            guard let value = fixture[key] else {
+                throw NSError(domain: "Fixture record is missing", code: 2)
+            }
+            let data = try JSONSerialization.data(withJSONObject: value)
             let attributes: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: "app.togle.mobile.v1:account:\(account):\(record)",
@@ -117,16 +121,40 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target arm64-apple-ios15.0-simulator \
     -parse-as-library "$fixture/Writer.swift" -o "$app/app"
 
+diagnostics() {
+    local log=$1
+    for stream in "$log" "$log.stderr"; do
+        if [[ -f $stream ]]; then
+            printf '\n%s\n' "$stream" >&2
+            cat "$stream" >&2
+        fi
+    done
+    xcrun simctl spawn "$device" log show --last 2m --style compact --info \
+        --predicate '(process == "runningboardd" OR process == "launchd_sim" OR process == "securityd" OR process == "ReportCrash" OR process == "app") AND (eventMessage CONTAINS "app.togle.mobile" OR eventMessage CONTAINS[c] "crash" OR eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS[c] "entitlement" OR eventMessage CONTAINS[c] "signing")' \
+        >"$fixture/launch-details.log" 2>&1 || true
+    tail -n 100 "$fixture/launch-details.log" >&2
+    for directory in \
+        "$HOME/Library/Logs/DiagnosticReports" \
+        "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Logs/CrashReporter"; do
+        [[ -d $directory ]] || continue
+        while IFS= read -r report; do
+            if grep -Fq '"app.togle.mobile"' "$report"; then
+                cp "$report" "$fixture/"
+                head -n 90 "$report" >&2
+            fi
+        done < <(find "$directory" -type f -name '*.ips' -mmin -3)
+    done
+}
+
 install_and_launch() {
     local log=$1
     shift
     printf 'Install and launch %s\n' "${log##*/}"
-    /usr/bin/codesign --force --sign - --entitlements "$fixture/entitlements.plist" "$app"
+    /usr/bin/codesign --force --sign - --generate-entitlement-der --entitlements "$fixture/entitlements.plist" "$app"
+    /usr/bin/codesign --verify --deep --strict "$app"
     xcrun simctl install "$device" "$app"
     if ! xcrun simctl launch --stdout="$log" --stderr="$log.stderr" "$device" "$bundle" "$@"; then
-        cat "$log" "$log.stderr" >&2 || true
-        xcrun simctl spawn "$device" log show --last 2m --style compact \
-            --predicate 'eventMessage CONTAINS "app.togle.mobile"' | tail -n 50 >&2 || true
+        diagnostics "$log"
         return 1
     fi
 }
@@ -139,7 +167,7 @@ expect() {
         fi
         sleep 1
     done
-    cat "$log" "$log.stderr" >&2
+    diagnostics "$log"
     return 1
 }
 
