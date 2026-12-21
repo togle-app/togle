@@ -78,6 +78,10 @@ A trusted existing Native host can check a signed installer with `verify-update 
 
 On the target Linux architecture, run `sh native/pack-linux-host.sh <release-tag> <artifact-directory> <output-directory>` to package the Native host and Ghostty library. Sign the resulting bundle and include it in the update manifest using the [existing release signing workflow](../docs/releasing.md#each-release). On a machine with a trusted Native Dev host installed, run `sh deploy-linux.sh --signed <release-tag> <togle-update.json> <togle-update.json.sig> <bundle>`. The installed host verifies the exact tag and a private copy of the bundle before it is staged. Add `--wait` before `--signed` to wait for the host to become idle. The same health check and rollback apply to the verified bundle.
 
+For Linux desktop, include `togle-native-terminal` in the artifact directory and pass `--desktop` before the release tag. Sign the resulting desktop bundle and its update manifest using the same release signing workflow. Run `sh native/install-linux-desktop.sh --signed <release-tag> <manifest> <signature> <bundle> <trusted-host>` for the first install. Use the absolute path to an existing trusted Native host. For subsequent updates omit `<trusted-host>` to use the installed verifier.
+
+Run the printed `togle-native-dev` launcher to open the selected version. The launcher stages the matching host and waits for active work to finish. Pass `--rollback` to the launcher to select the previous version, then open it normally. Both versions use the same workspace in turn.
+
 ## Open the Ghostty window
 
 Use the Ghostty 1.1.0 shared library for your platform. The Windows x64 archive is `ghostty-vt-1.1.0-x86_64-windows-gnu.zip`. The SHA-256 of the archive used for this Dev build is `60682358c929102311e06f73581359bbf2f14deb6aa146ceb56d013755a2d7c`. Point `TOGLE_GHOSTTY_VT` at the extracted `bin/ghostty-vt.dll`. [Ghostty installation guide](https://lib.ghostty.org/vt/installing.html)

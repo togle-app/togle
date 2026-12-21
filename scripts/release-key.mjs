@@ -44,6 +44,7 @@ export function writeUpdateManifest(key, tag, folder, files) {
     `Togle-${version}-mac.zip`, `Togle-${version}-arm64-mac.zip`, `Togle-${version}-x64-mac.zip`,
     `Togle-${version}-linux-x64-host.tar.gz`, `Togle-${version}-linux-arm64-host.tar.gz`, `Togle-Android-${version}.apk`,
     `Togle-Native-${version}-linux-x64-host.tar.gz`, `Togle-Native-${version}-linux-arm64-host.tar.gz`,
+    `Togle-Native-${version}-linux-x64-desktop.tar.gz`, `Togle-Native-${version}-linux-arm64-desktop.tar.gz`,
     `Togle-Native-${version}-windows-x64-host.zip`, `Togle-Native-${version}-windows-arm64-host.zip`,
     `Togle-Native-${version}-windows-x64-desktop.zip`, `Togle-Native-${version}-windows-arm64-desktop.zip`,
     `Togle-Native-${version}-arm64-mac.zip`, `Togle-Native-${version}-x64-mac.zip`
