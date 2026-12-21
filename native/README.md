@@ -64,6 +64,8 @@ Input receipts from this tool mean the host accepted bytes for its PTY writer. T
 
 A trusted existing Native host can check a signed installer with `verify-update <manifest> <manifest.sig> <expected-release-tag> <installer>`. It uses the existing pinned Togle release key and checks that the named installer matches the manifest’s size and SHA-256 before it is used. The command reports the verified metadata.
 
+On the target Linux architecture, run `sh native/pack-linux-host.sh <release-tag> <artifact-directory> <output-directory>` to package the Native host and Ghostty library. Sign the resulting bundle and include it in the update manifest using the [existing release signing workflow](../docs/releasing.md#each-release). On a machine with a trusted Native Dev host installed, run `sh deploy-linux.sh --signed <release-tag> <togle-update.json> <togle-update.json.sig> <bundle>`. The installed host verifies the exact tag and a private copy of the bundle before it is staged. Add `--wait` before `--signed` to wait for the host to become idle. The same health check and rollback apply to the verified bundle.
+
 ## Open the Ghostty window
 
 Use the Ghostty 1.1.0 shared library for your platform. The Windows x64 archive is `ghostty-vt-1.1.0-x86_64-windows-gnu.zip`. The SHA-256 of the archive used for this Dev build is `60682358c929102311e06f73581359bbf2f14deb6aa146ceb56d013755a2d7c`. Point `TOGLE_GHOSTTY_VT` at the extracted `bin/ghostty-vt.dll`. [Ghostty installation guide](https://lib.ghostty.org/vt/installing.html)

@@ -19,6 +19,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", type=Path, help="Directory with the host and libghostty-vt.so")
     parser.add_argument("--deployer", type=Path, default=Path(__file__).resolve().parents[1] / "deploy-linux.sh")
+    parser.add_argument("--fixture-signing-key", type=Path,
+                        help="Temporary test key whose public half is pinned by the fixture host")
     args = parser.parse_args()
     instance = f"fixture-{uuid.uuid4().hex[:10]}"
     name = f"togle-native-dev-{instance}"
@@ -156,6 +158,11 @@ sys.exit(status)
                 assert call("scheduled_jobs")["data"]["jobs"] == [schedule["data"]]
                 assert call("local_setup")["data"]["profiles"] == [profile["data"]]
 
+            if args.fixture_signing_key:
+                verify_signed_switch(root, alternate, args.deployer, args.fixture_signing_key,
+                                     command, call, data_path, initial)
+                assert_workspace()
+
             shell = call("start", program="/bin/sh", args=[], folder=str(alternate))
             assert shell["result"] == "started", shell
 
@@ -245,6 +252,74 @@ sys.exit(status)
                 for path in (data_path, state_path):
                     if path.exists() and not path.is_symlink():
                         shutil.rmtree(path)
+
+
+def verify_signed_switch(root, alternate, deployer, key, command, call, data_path, initial):
+    native = Path(__file__).resolve().parents[1]
+    signer = native.parent / "scripts" / "release-key.mjs"
+    tag = "v0.1.0-beta.99"
+    output = root / "signed"
+    bundle = Path(command("sh", native / "pack-linux-host.sh", tag, alternate, output,
+                          check=True, capture_output=True).stdout.strip())
+    manifest = output / "togle-update.json"
+    signature = output / "togle-update.json.sig"
+
+    def sign(asset):
+        command("node", signer, "sign", key, asset, check=True, capture_output=True)
+        command("node", signer, "manifest", key, tag, output, asset, check=True, capture_output=True)
+
+    def deploy(asset, expected_tag=tag):
+        return command("sh", deployer, "--signed", expected_tag, manifest, signature, asset,
+                       capture_output=True)
+
+    def reject(asset, reason, expected_tag=tag):
+        rejected = deploy(asset, expected_tag)
+        assert rejected.returncode != 0 and reason in rejected.stderr, rejected
+        assert {entry.name for entry in (data_path / "versions").iterdir()} == {initial}
+        assert call("host_info")["data"]["revision"] == initial
+        assert not (data_path / "activation").exists() and not (data_path / "validating").exists()
+
+    sign(bundle)
+    tampered = root / "tampered" / bundle.name
+    tampered.parent.mkdir()
+    shutil.copyfile(bundle, tampered)
+    with tampered.open("ab") as binary:
+        binary.write(b"Fixture altered after signing\n")
+    reject(tampered, "Signature verification failed")
+
+    wrong_tag = "v0.1.0-beta.98"
+    renamed = output / bundle.name.replace(tag[1:], wrong_tag[1:])
+    shutil.copyfile(bundle, renamed)
+    reject(renamed, "Signature verification failed", wrong_tag)
+
+    extra = root / "extra"
+    extra.mkdir()
+    malformed = extra / bundle.name
+    for name in ("togle-native-host", "libghostty-vt.so"):
+        shutil.copyfile(alternate / name, extra / name)
+    (extra / "unexpected").write_text("A signed bundle may contain only the two host components")
+    command("tar", "-czf", malformed, "-C", extra, "togle-native-host", "libghostty-vt.so",
+            "unexpected", check=True, capture_output=True)
+    sign(malformed)
+    reject(malformed, "must contain only the Native host and Ghostty library")
+
+    sign(bundle)
+    shell = call("start", program="/bin/sh", args=[], folder=str(alternate))
+    assert shell["result"] == "started", shell
+    deferred = deploy(bundle)
+    assert deferred.returncode != 0 and "Host has active sessions" in deferred.stderr, deferred
+    assert call("host_info")["data"]["revision"] == initial
+    assert not (data_path / "activation").exists() and not (data_path / "validating").exists()
+    installed = data_path / "versions" / initial / "togle-native-host"
+    endpoint = Path(os.environ["XDG_RUNTIME_DIR"]) / data_path.name / "host.sock"
+    command(installed, endpoint, "stop", str(shell["data"]["id"]), check=True)
+    activated = deploy(bundle)
+    assert activated.returncode == 0, activated
+    host_data = call("host_info")["data"]
+    assert host_data["revision"] != initial and not host_data["staged"]
+    command("sh", deployer, "--rollback", check=True, capture_output=True)
+    assert call("host_info")["data"]["revision"] == initial
+    print("The signed Native bundle activated and rolled back. Altered, mistagged and extra-file bundles were rejected.")
 
 
 if __name__ == "__main__":

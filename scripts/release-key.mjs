@@ -42,7 +42,8 @@ export function writeUpdateManifest(key, tag, folder, files) {
   const names = new Set([
     `Togle.Setup.${version}.exe`, `Togle Setup ${version}.exe`, `Togle-${version}.AppImage`, `Togle-${version}-x64.AppImage`,
     `Togle-${version}-mac.zip`, `Togle-${version}-arm64-mac.zip`, `Togle-${version}-x64-mac.zip`,
-    `Togle-${version}-linux-x64-host.tar.gz`, `Togle-${version}-linux-arm64-host.tar.gz`, `Togle-Android-${version}.apk`
+    `Togle-${version}-linux-x64-host.tar.gz`, `Togle-${version}-linux-arm64-host.tar.gz`, `Togle-Android-${version}.apk`,
+    `Togle-Native-${version}-linux-x64-host.tar.gz`, `Togle-Native-${version}-linux-arm64-host.tar.gz`
   ])
   const publicKey = crypto.createPublicKey(key)
   const assets = {}

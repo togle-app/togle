@@ -185,12 +185,72 @@ if [ "${1:-}" = --wait ]; then
     wait_for_idle=true
     shift
     case "${1:-}" in
-        --activate|--rollback) ;;
-        *) fail "Use --wait with --activate or --rollback." ;;
+        --activate|--rollback|--signed) ;;
+        *) fail "Use --wait with --activate, --rollback or --signed." ;;
     esac
 fi
-mode=${1:?Pass an artifact directory, --activate, --rollback or --recover}
+mode=${1:?Pass an artifact directory, --activate, --signed, --rollback or --recover}
 current_revision=$(read_revision current) || exit 1
+
+signed_stage=false
+if [ "$mode" = --signed ]; then
+    [ "$#" -eq 5 ] || fail "Use --signed <tag> <manifest> <signature> <bundle>."
+    tag="$2"
+    signature_manifest="$3"
+    signature="$4"
+    bundle="$5"
+    case "$tag" in *[!a-z0-9.-]*) fail "Invalid release tag." ;; esac
+    printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' ||
+        fail "Invalid release tag."
+    case "$(uname -m)" in
+        x86_64) architecture=x64 ;;
+        aarch64) architecture=arm64 ;;
+        *) fail "Unsupported Linux host architecture." ;;
+    esac
+    bundle_name="Togle-Native-${tag#v}-linux-$architecture-host.tar.gz"
+    [ "${bundle##*/}" = "$bundle_name" ] || fail "Choose the Native Linux host bundle for $tag and $architecture."
+    [ -n "$current_revision" ] || fail "The signed update requires an installed, trusted Native host."
+    installed="$base/versions/$current_revision"
+    read -r installed_host_hash installed_library_hash <"$installed/checksums"
+    hash_ok "$installed_host_hash" && hash_ok "$installed_library_hash" &&
+        [ "$(file_revision "$installed_host_hash" "$installed_library_hash")" = "$current_revision" ] ||
+        fail "The installed Native host revision record could not be verified."
+    (
+        cd "$installed"
+        printf '%s  %s\n' "$installed_host_hash" togle-native-host | sha256sum --check --strict --status
+    ) || fail "The installed Native host verifier has changed."
+    verifier="$installed/togle-native-host"
+    incoming=$(mktemp -d "$base/signed.XXXXXXXX")
+    signed_stage=true
+    cleanup_signed_bundle() {
+        rm -f -- "$incoming/$bundle_name" "$incoming/entries" \
+            "$incoming/togle-native-host" "$incoming/libghostty-vt.so"
+        rmdir -- "$incoming"
+    }
+    trap cleanup_signed_bundle EXIT
+    trap 'exit 1' HUP INT TERM
+    [ -f "$bundle" ] || fail "The Native Linux host bundle is missing."
+    [ "$(stat -Lc %s -- "$bundle")" -le 402653184 ] || fail "The Native Linux host bundle is too large."
+    # Verify the same private copy used to extract the two fixed files.
+    cp -- "$bundle" "$incoming/$bundle_name"
+    [ "$(stat -c %s -- "$incoming/$bundle_name")" -le 402653184 ] || fail "The Native Linux host bundle is too large."
+    "$verifier" "$socket" verify-update "$signature_manifest" "$signature" "$tag" "$incoming/$bundle_name" >/dev/null ||
+        fail "Signature verification failed. The candidate was not staged."
+    LC_ALL=C tar -tvzf "$incoming/$bundle_name" --numeric-owner >"$incoming/entries"
+    awk '
+        NF != 6 || $1 !~ /^-/ || $3 !~ /^[0-9]+$/ || $3 <= 0 { bad = 1 }
+        $6 == "togle-native-host" && $3 <= 268435456 { host++; next }
+        $6 == "libghostty-vt.so" && $3 <= 134217728 { library++; next }
+        { bad = 1 }
+        END { exit (bad || host != 1 || library != 1) }
+    ' "$incoming/entries" || fail "The signed bundle must contain only the Native host and Ghostty library."
+    for file in togle-native-host libghostty-vt.so; do
+        tar -xOzf "$incoming/$bundle_name" -- "$file" >"$incoming/$file"
+    done
+    mode=--activate
+    set -- "$mode" "$incoming" "$(sha256sum "$incoming/togle-native-host" | cut -d ' ' -f 1)" \
+        "$(sha256sum "$incoming/libghostty-vt.so" | cut -d ' ' -f 1)"
+fi
 if [ "$mode" = --rollback ]; then
     [ -n "$current_revision" ] && [ -f "$base/previous" ] || fail "No compatible rollback is recorded."
     read -r revision <"$base/previous"
@@ -228,6 +288,10 @@ verify_artifact() (
 hash_ok "$host_hash" && hash_ok "$ghostty_hash" || fail "Invalid stored checksums."
 [ "$(file_revision "$host_hash" "$ghostty_hash")" = "$revision" ] || fail "The stored revision does not match its checksums."
 verify_artifact
+if "$signed_stage"; then
+    cleanup_signed_bundle
+    trap - EXIT HUP INT TERM
+fi
 running=false
 if systemctl --user is-active --quiet "$unit"; then
     running=true
