@@ -129,7 +129,11 @@ impl AccountBinding {
     }
 }
 
-struct Server(Child);
+struct Server {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
 
 struct Resume {
     thread: String,
@@ -156,10 +160,36 @@ impl Resume {
 }
 
 impl Server {
+    fn spawn(command: &mut Command) -> Result<Self> {
+        let child = command.spawn().context("Start Codex app-server")?;
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::io::AsRawHandle;
+
+            // Windows closes the job if the host exits before Rust can stop the server.
+            match crate::process::process_job(child.as_raw_handle()) {
+                Ok(job) => Some(job),
+                Err(error) => {
+                    let mut child = child;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error).context("Supervise Codex app-server");
+                }
+            }
+        };
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
     fn stop(&mut self) {
-        if self.0.try_wait().ok().flatten().is_none() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+        #[cfg(windows)]
+        drop(self.job.take());
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
@@ -256,7 +286,7 @@ impl Profiles {
         );
         let home = profile_home(profile)?;
         let (socket, server) = self.server(&program, &home)?;
-        let pid = server.lock().unwrap().0.id();
+        let pid = server.lock().unwrap().child.id();
         record.session.pid = pid;
         let session = record.session.clone();
         let mut conversation = Conversation::from_checkpoint(record);
@@ -299,7 +329,9 @@ impl Profiles {
         let (socket, listen) = control_socket(home)?;
         std::fs::create_dir_all(home)?;
         let server = match self.servers.get(home) {
-            Some(server) if server.lock().unwrap().0.try_wait()?.is_none() => Arc::clone(server),
+            Some(server) if server.lock().unwrap().child.try_wait()?.is_none() => {
+                Arc::clone(server)
+            }
             _ => {
                 let mut command = Command::new(program);
                 command
@@ -317,9 +349,7 @@ impl Profiles {
                     use std::os::windows::process::CommandExt;
                     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 }
-                let server = Arc::new(Mutex::new(Server(
-                    command.spawn().context("Start Codex app-server")?,
-                )));
+                let server = Arc::new(Mutex::new(Server::spawn(&mut command)?));
                 self.servers.insert(home.to_path_buf(), Arc::clone(&server));
                 server
             }
@@ -580,7 +610,7 @@ impl Codex {
 fn connect(path: &Path, server: &Mutex<Server>) -> Result<WebSocket<UnixStream>> {
     let limit = Instant::now() + Duration::from_secs(10);
     let stream = loop {
-        if server.lock().unwrap().0.try_wait()?.is_some() {
+        if server.lock().unwrap().child.try_wait()?.is_some() {
             bail!("Codex app-server stopped before it accepted a connection");
         }
         match UnixStream::connect(path) {

@@ -480,17 +480,23 @@ fn digest(file: &mut File) -> Result<String> {
 }
 
 fn persist_copy(file: &mut File, path: &Path, expected: &str) -> Result<()> {
+    // Retain the extended Windows path when publishing the temporary transcript.
+    let directory = path
+        .parent()
+        .context("The Claude project directory is invalid")?
+        .canonicalize()?;
+    let path = directory.join(
+        path.file_name()
+            .context("The Claude transcript name is invalid")?,
+    );
     if path.try_exists()? {
         ensure!(
-            digest(&mut open_transcript(path)?)? == expected,
+            digest(&mut open_transcript(&path)?)? == expected,
             "The target Claude profile already has a different transcript for this conversation"
         );
         return Ok(());
     }
-    let mut staged = tempfile::NamedTempFile::new_in(
-        path.parent()
-            .context("The Claude project directory is invalid")?,
-    )?;
+    let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
     file.rewind()?;
     let copied = std::io::copy(&mut file.take(TRANSCRIPT_LIMIT + 1), &mut staged)?;
     ensure!(
@@ -505,4 +511,25 @@ fn persist_copy(file: &mut File, path: &Path, expected: &str) -> Result<()> {
     );
     staged.persist_noclobber(path)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publishes_a_transcript_beyond_the_legacy_windows_path_limit() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("p".repeat(130)).join("t".repeat(130));
+        fs::create_dir_all(&directory)?;
+        let path = directory.join("copied.jsonl");
+        let mut source = tempfile::tempfile()?;
+        source.write_all(b"copied transcript\n")?;
+        let expected = digest(&mut source)?;
+
+        persist_copy(&mut source, &path, &expected)?;
+        assert_eq!(fs::read(path)?, b"copied transcript\n");
+
+        Ok(())
+    }
 }
