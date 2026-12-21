@@ -15,6 +15,7 @@ impl Drop for Running {
     }
 }
 
+#[track_caller]
 fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
     let limit = Instant::now() + Duration::from_secs(15);
     loop {
@@ -645,6 +646,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
         .env("TOGLE_NATIVE_TEST_FIXTURE", "1")
+        .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -673,6 +675,9 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         reply => panic!("Expected the fixture to start, got {reply:?}"),
     };
     let id = session.id;
+    // The fixture opens its delivery log before reading from the terminal.
+    let delivery_log = dir.path().join("deliveries.txt");
+    until(|| delivery_log.is_file().then_some(()));
     let ready = dir.path().join("client.ready");
     let process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "input_client_fixture", "--nocapture"])
@@ -682,7 +687,13 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .spawn()
         .unwrap();
     let mut writer = Running(process);
-    until(|| ready.exists().then_some(()));
+    until(|| {
+        assert!(
+            writer.0.try_wait().unwrap().is_none(),
+            "The input client exited before reporting that it queued the first input"
+        );
+        ready.is_file().then_some(())
+    });
     assert!(matches!(
         observer.call(Action::Acquire { session: id }).unwrap(),
         Reply::Error(_)
@@ -764,7 +775,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     });
     // A resize can redraw old terminal rows. Read the fixture's own record
     // to distinguish a repaint from another delivery.
-    let deliveries = std::fs::read_to_string(dir.path().join("deliveries.txt")).unwrap();
+    let deliveries = std::fs::read_to_string(delivery_log).unwrap();
     assert_eq!(deliveries.lines().collect::<Vec<_>>(), ["first", "second"]);
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_some() {
         assert!(matches!(
@@ -856,6 +867,26 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             .iter()
             .any(|row| row.id == split.id && !row.ended)
     );
+    #[cfg(windows)]
+    until(|| {
+        let Reply::Output(output) = split_client
+            .call(Action::Read {
+                session: split.id,
+                after: 0,
+            })
+            .unwrap()
+        else {
+            panic!("Missing PowerShell output");
+        };
+        assert!(
+            output.exit_code.is_none(),
+            "PowerShell exited before showing its prompt"
+        );
+        // PowerShell initializes its interactive input as it draws the first prompt.
+        let text = String::from_utf8_lossy(&output.bytes);
+        let (_, prompt) = text.rsplit_once("PS ")?;
+        prompt.contains('>').then_some(())
+    });
     assert!(matches!(
         split_client
             .call(Action::Acquire { session: split.id })
@@ -913,6 +944,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
+        .env_remove("TOGLE_NATIVE_UPDATE_GATE")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
@@ -983,5 +1015,8 @@ fn input_client_fixture() {
         Reply::Queued
     ));
     std::fs::write(ready, b"ready").unwrap();
-    thread::sleep(Duration::from_secs(20));
+    // Keep the input lease until the parent kills this client.
+    loop {
+        thread::park();
+    }
 }
