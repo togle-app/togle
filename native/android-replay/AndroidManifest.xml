@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application android:label="Togle Native Dev" android:allowBackup="false"
         android:theme="@style/Theme.AppCompat.NoActionBar">
-        <activity android:name="com.google.androidgamesdk.GameActivity" android:exported="true"
+        <activity android:name="app.togle.devhost.TogleActivity" android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode">

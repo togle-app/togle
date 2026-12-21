@@ -177,6 +177,8 @@ Build the Android replay on Windows with Android SDK Platform 36, Build Tools 36
 
 Add `-Workspace` for the paired Android app. It uses `app.togle.native.dev`. With the local Dev account service and relay, use ADB reverse for ports 55431 and 18787 in LDPlayer. The loopback fixture in `native/tests/reach-live.mjs` checks folder scope and grant revocation with disposable accounts.
 
+Build with `-Fixture` and install the resulting `Togle-Native-Dev-Fixture.apk` to run the LDPlayer pairing test. The fixture uses `app.togle.native.dev.fixture` and starts with fresh app data for each run. The paired workspace uses its own app storage on the same emulator.
+
 The Android app uses GameActivity for the Rust window and Android text input. AccessKit exposes the UI to Android accessibility services. The Dev APK retains its package ID and signing key during this activity change. [GameActivity integration](https://developer.android.com/games/agdk/game-activity) · [AccessKit](https://github.com/AccessKit/accesskit)
 
 Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model. Set `TOGLE_NATIVE_TEST_MIC_PERMISSION=1` to check that denying the Android microphone prompt keeps capture off.

@@ -1,3 +1,12 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
 plugins {
     id 'com.android.application' version '9.2.1'
 }
@@ -31,4 +40,39 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'androidx.games:games-activity:4.4.0'
+}
+
+abstract class GameTextInputLogs implements AsmClassVisitorFactory<InstrumentationParameters.None> {
+    @Override
+    boolean isInstrumentable(ClassData input) {
+        input.className.startsWith('com.google.androidgamesdk.gametextinput.')
+    }
+
+    @Override
+    ClassVisitor createClassVisitor(ClassContext context, ClassVisitor next) {
+        new ClassVisitor(Opcodes.ASM9, next) {
+            @Override
+            MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                new MethodVisitor(Opcodes.ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                    @Override
+                    void visitMethodInsn(int opcode, String owner, String method, String type, boolean isInterface) {
+                        if (opcode == Opcodes.INVOKESTATIC && owner == 'android/util/Log' &&
+                                method in ['d', 'v'] && type == '(Ljava/lang/String;Ljava/lang/String;)I') {
+                            // GameTextInput's debug messages contain text entered by the user.
+                            super.visitInsn(Opcodes.POP2)
+                            super.visitInsn(Opcodes.ICONST_0)
+                        } else {
+                            super.visitMethodInsn(opcode, owner, method, type, isInterface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.instrumentation.transformClassesWith(GameTextInputLogs, InstrumentationScope.ALL) {}
+    }
 }

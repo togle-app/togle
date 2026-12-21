@@ -261,6 +261,8 @@ type Answer = Result<(Update, Option<Box<Connection>>)>;
 pub struct Phone {
     #[cfg(target_os = "android")]
     android: AndroidApp,
+    #[cfg(target_os = "android")]
+    keyboard: crate::android_ime::Keyboard,
     store: PathBuf,
     pending: Option<Receiver<Answer>>,
     refresh_in_background: bool,
@@ -325,6 +327,8 @@ impl Phone {
         let mut app = Self {
             #[cfg(target_os = "android")]
             android,
+            #[cfg(target_os = "android")]
+            keyboard: Default::default(),
             store,
             pending: None,
             refresh_in_background: false,
@@ -1296,6 +1300,12 @@ impl Drop for Phone {
 }
 
 impl eframe::App for Phone {
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.keyboard
+            .apply(&self.android, ctx, input, self.terminal_visible);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         self.pump_captions(ctx);

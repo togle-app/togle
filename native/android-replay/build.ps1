@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)] [string] $Ghostty,
     [ValidateSet("x86_64", "arm64-v8a")] [string] $Abi = "x86_64",
     [string] $Gradle,
-    [switch] $Workspace
+    [switch] $Workspace,
+    [switch] $Fixture
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +44,7 @@ function Get-TogleGradle {
 }
 
 $native = Split-Path -Parent $PSScriptRoot
+if ($Fixture) { $Workspace = $true }
 if ($Workspace) {
     . (Join-Path $native "dev-services.ps1")
     Set-TogleNativeDevServices
@@ -58,7 +60,7 @@ $targetDir = if ($env:CARGO_TARGET_DIR) {
 } else {
     Join-Path $env:LOCALAPPDATA "togle-native-android-build"
 }
-$variant = if ($Workspace) { "workspace" } else { "replay" }
+$variant = if ($Fixture) { "workspace-fixture" } elseif ($Workspace) { "workspace" } else { "replay" }
 $output = Join-Path $targetDir "android-$variant/$Abi"
 $libraries = Join-Path $output "lib/$Abi"
 [IO.Directory]::CreateDirectory($libraries) | Out-Null
@@ -91,11 +93,11 @@ Copy-Item -LiteralPath (Join-Path $targetDir "$target/release/libtogle_native_an
 Copy-Item -LiteralPath $ghosttyLibrary -Destination (Join-Path $libraries "libghostty-vt.so") -Force
 
 $aligned = Join-Path $output "aligned.apk"
-$apk = Join-Path $output $(if ($Workspace) { "Togle-Native-Dev.apk" } else { "Togle-Native-Dev-Replay.apk" })
+$apk = Join-Path $output $(if ($Fixture) { "Togle-Native-Dev-Fixture.apk" } elseif ($Workspace) { "Togle-Native-Dev.apk" } else { "Togle-Native-Dev-Replay.apk" })
 $manifest = Join-Path $PSScriptRoot "AndroidManifest.xml"
 $application = "app.togle.native.dev.replay"
 if ($Workspace) {
-    $application = "app.togle.native.dev"
+    $application = if ($Fixture) { "app.togle.native.dev.fixture" } else { "app.togle.native.dev" }
     $workspaceManifest = Join-Path $output "AndroidManifest.xml"
     $xml = New-Object System.Xml.XmlDocument
     $xml.Load($manifest)

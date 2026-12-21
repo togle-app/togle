@@ -16,7 +16,7 @@ The Windows fixture checked a background inbox result and prepared a meeting usi
 
 The Native Windows host signed in and paired through the Dev services. The phone fixture listed only the shared project, needed a separate Terminal grant to type, and lost the lease when access was revoked. The Native desktop listed sessions and read Chat from the existing desktop. The host accepted each read ticket only from the local client that requested it. Native Android on LDPlayer paired, read Chat from the existing desktop host, and closed an exited shell split before typing into the original Native Windows shell. The ARM64 Android package built. The macOS desktop and paired iOS workspace compiled for their Apple Silicon targets.
 
-The Linux desktop test passed under X11 and under Weston running Wayland. X11 displayed six panes and delivered keyboard input to each. The shell remained running after the window closed.
+The Linux desktop test accepted keyboard input under X11 and under Weston running Wayland. The shell remained running after the window closed on both. X11 displayed six panes and delivered keyboard input to each.
 
 The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace. A narrated walkthrough is pending.
 
@@ -57,6 +57,8 @@ The Windows and TSOL Claude Code copy rehearsals reopened the same thread after 
 Native Android exposes labeled controls through AccessKit. On LDPlayer, Android accessibility actions selected Refuse and restored Allow in the terminal replay. Touch input still worked after the accessibility service disconnected. The Dev workspace APKs build for x86‑64 and ARM64 with the existing Dev signing configuration. A narrated screen-reader check and a physical ARM64 run remain open. [AccessKit](https://github.com/AccessKit/accesskit)
 
 The LDPlayer workspace kept its saved device group through a signed upgrade, rollback and reapply. Returning from the Android home screen resumed the same process. The saved group pointed to a stopped fixture host when checking the remote agent list.
+
+The isolated LDPlayer pairing fixture verified keyboard input during sign-in and in the shared Terminal. It closed an exited split, returned to the primary pane and recorded a longer command once. The same run verified meeting preparation, draft recovery, microphone denial and Calendar revocation. The Android build filters GameTextInput's debug messages before packaging. [Android logging guidance](https://developer.android.com/privacy-and-security/risks/log-info-disclosure)
 
 Remaining Dev work includes provider sign-in checks and resuming legacy Hermes copies. Hermes exports retain the messages, while its documented import restores them as archived history. A legacy export has no verified billing-account binding. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates. [Hermes session storage and backup](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/sessions.md)
 

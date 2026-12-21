@@ -18,11 +18,15 @@ use togle_native_terminal::{Frame, Terminal, canvas::draw_terminal};
 
 enum Message {
     Select(Option<String>),
-    Keys(String),
+    Keys { pane: Option<String>, bytes: String },
     History(i32),
     Yolo(bool, TerminalYolo),
     Query(Operation, SyncSender<Answer>),
 }
+
+const INPUT_BATCH: Duration = Duration::from_millis(70);
+const MAX_TERMINAL_WRITE: usize = 4096;
+const MAX_PENDING_INPUT: usize = 32 * 1024;
 
 type Screen = Arc<Mutex<Option<std::result::Result<(Frame, u32, Option<TerminalYolo>), String>>>>;
 
@@ -36,6 +40,7 @@ pub struct LiveTerminal {
     task: DeviceTask,
     panes: Vec<DevicePane>,
     selected: usize,
+    requested_pane: Option<Option<String>>,
     worker: SyncSender<Message>,
     finished: Option<JoinHandle<()>>,
     latest: Screen,
@@ -44,6 +49,8 @@ pub struct LiveTerminal {
     history: u32,
     gesture: Option<(f32, f32)>,
     scratch: String,
+    pending_input: String,
+    input_since: Option<Instant>,
     error: Option<String>,
     last_view: Arc<Mutex<Instant>>,
     visible: Arc<AtomicBool>,
@@ -69,7 +76,10 @@ impl LiveTerminal {
             host: host.clone(),
             panes: task.native_panes.clone().unwrap_or_default(),
             selected: 0,
+            requested_pane: None,
             scratch: String::new(),
+            pending_input: String::new(),
+            input_since: None,
             worker,
             finished: None,
             latest: screen.clone(),
@@ -133,8 +143,12 @@ impl LiveTerminal {
                                         }
                                     })
                             }
-                            Ok(Message::Keys(keys)) if history == 0 => stream.input(&keys),
-                            Ok(Message::Keys(_)) => Ok(Vec::new()),
+                            Ok(Message::Keys { pane, bytes })
+                                if history == 0 && pane == active_pane =>
+                            {
+                                stream.input(&bytes)
+                            }
+                            Ok(Message::Keys { .. }) => Ok(Vec::new()),
                             Ok(Message::Yolo(enabled, reviewed)) => {
                                 match stream.set_yolo(enabled, reviewed) {
                                     Ok(updates) => {
@@ -238,6 +252,8 @@ impl LiveTerminal {
                 self.panes.remove(index);
                 if self.selected == index + 1 {
                     self.selected = 0;
+                    self.pending_input.clear();
+                    self.input_since = None;
                 } else if self.selected > index + 1 {
                     self.selected -= 1;
                 }
@@ -313,14 +329,18 @@ impl LiveTerminal {
                 }
             });
             if self.selected != previous {
-                let pane = self
-                    .selected
-                    .checked_sub(1)
-                    .map(|index| self.panes[index].id.clone());
-                self.send(Message::Select(pane));
-                self.frame = None;
-                self.yolo = None;
-                self.history = 0;
+                self.requested_pane = Some(
+                    self.selected
+                        .checked_sub(1)
+                        .map(|index| self.panes[index].id.clone()),
+                );
+                self.selected = previous;
+            }
+        }
+        if self.requested_pane.is_some() {
+            self.flush_input(ui, true);
+            if self.pending_input.is_empty() {
+                self.select_requested_pane(ui);
             }
         }
         let Some(frame) = &self.frame else {
@@ -362,7 +382,7 @@ impl LiveTerminal {
                 self.gesture.take().map_or(0.0, |(start, end)| end - start)
             };
             let amount = if swipe.abs() >= 50.0 { swipe } else { wheel };
-            if amount > 30.0 && output.state.offset.y < 1.0 {
+            if amount > 30.0 && output.state.offset.y < 1.0 && self.pending_input.is_empty() {
                 self.send(Message::History(step.max(3)));
             } else if amount < -30.0 && self.history > 0 {
                 self.send(Message::History(-step.max(3)));
@@ -383,14 +403,93 @@ impl LiveTerminal {
                 let keys = ui.input(|input| key_bytes(&input.events));
                 self.scratch.clear();
                 if !keys.is_empty() {
-                    self.send(Message::Keys(keys));
+                    if self.pending_input.len() + keys.len() <= MAX_PENDING_INPUT {
+                        self.input_since.get_or_insert_with(Instant::now);
+                        self.pending_input.push_str(&keys);
+                    } else {
+                        *self.notice.lock().unwrap() = Some(
+                            "Terminal input is busy. Wait for the current input to arrive.".into(),
+                        );
+                    }
                 }
                 if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                     response.request_focus();
                 }
             }
         }
+        self.flush_input(ui, self.requested_pane.is_some());
         None
+    }
+
+    fn select_requested_pane(&mut self, ui: &egui::Ui) {
+        let Some(pane) = self.requested_pane.take() else {
+            return;
+        };
+        let selected = match &pane {
+            Some(id) => {
+                let Some(index) = self.panes.iter().position(|row| row.id == *id) else {
+                    return;
+                };
+                index + 1
+            }
+            None => 0,
+        };
+        match self.worker.try_send(Message::Select(pane)) {
+            Ok(()) => {
+                self.selected = selected;
+                self.frame = None;
+                self.yolo = None;
+                self.history = 0;
+                ui.ctx().request_repaint();
+            }
+            Err(TrySendError::Full(Message::Select(pane))) => {
+                self.requested_pane = Some(pane);
+                ui.ctx().request_repaint_after(INPUT_BATCH);
+            }
+            Err(_) => self.error = Some("Could not switch terminal panes. Reopen Terminal.".into()),
+        }
+    }
+
+    fn flush_input(&mut self, ui: &egui::Ui, force: bool) {
+        let Some(since) = self.input_since else {
+            return;
+        };
+        let immediate = force
+            || self.pending_input.len() >= MAX_TERMINAL_WRITE
+            || self.pending_input.contains('\r');
+        if !immediate && since.elapsed() < INPUT_BATCH {
+            ui.ctx()
+                .request_repaint_after(INPUT_BATCH.saturating_sub(since.elapsed()));
+            return;
+        }
+        let end = self
+            .pending_input
+            .floor_char_boundary(self.pending_input.len().min(MAX_TERMINAL_WRITE));
+        let pane = self
+            .selected
+            .checked_sub(1)
+            .map(|index| self.panes[index].id.clone());
+        let write = Message::Keys {
+            pane,
+            bytes: self.pending_input[..end].to_owned(),
+        };
+        match self.worker.try_send(write) {
+            Ok(()) => {
+                self.pending_input.drain(..end);
+                if self.pending_input.is_empty() {
+                    self.input_since = None;
+                }
+            }
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {
+                self.error = Some("The terminal could not accept input. Reopen Terminal.".into());
+                self.pending_input.clear();
+                self.input_since = None;
+            }
+        }
+        if self.input_since.is_some() {
+            ui.ctx().request_repaint_after(INPUT_BATCH);
+        }
     }
 
     fn send(&mut self, message: Message) {

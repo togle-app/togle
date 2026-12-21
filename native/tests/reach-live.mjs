@@ -16,6 +16,7 @@ assert.equal(settings.accountUrl, 'http://127.0.0.1:55431')
 assert.equal(settings.relay, 'ws://127.0.0.1:18787/v1')
 const mailbox = 'http://127.0.0.1:55434/api/v1'
 const android = process.env.TOGLE_NATIVE_TEST_ANDROID
+const androidFixture = 'app.togle.native.dev.fixture'
 const verifyMicrophoneDenial = process.env.TOGLE_NATIVE_TEST_MIC_PERMISSION === '1'
 const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
 assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
@@ -156,16 +157,44 @@ async function androidDevice() {
     { windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] })
   const tap = (x, y) => adb('shell', 'input', 'tap', String(x), String(y))
   const type = (value) => adb('shell', 'input', 'text', value)
-  const capture = (name) => {
-    adb('shell', 'screencap', '-p', '/sdcard/Download/togle-native-workspace-check.png')
-    adb('pull', '/sdcard/Download/togle-native-workspace-check.png',
-      path.resolve('test', '.work', 'rust-migration', name))
+  const remoteUi = '/data/local/tmp/togle-native-' + run + '.xml'
+  const tapLabel = async (label) => {
+    const bounds = await until(() => {
+      try {
+        const dump = adb('shell', 'uiautomator', 'dump', remoteUi).toString()
+        if (!dump.includes(`dumped to: ${remoteUi}`)) return undefined
+        const tree = adb('shell', 'cat', remoteUi).toString()
+        for (const [, attributes] of tree.matchAll(/<node\s+([^>]+)>/g)) {
+          if (!attributes.includes(`package="${androidFixture}"`) ||
+              !attributes.includes('clickable="true"') || !attributes.includes('enabled="true"')) continue
+          if (!attributes.includes(`text="${label}"`) && !attributes.includes(`content-desc="${label}"`)) continue
+          const match = attributes.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+          if (match) return match.slice(1).map(Number)
+        }
+      } finally {
+        adb('shell', 'rm', '-f', remoteUi)
+      }
+    }, `Android control "${label}"`, 18)
+    const [left, top, right, bottom] = bounds
+    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
   }
-  // This package was installed solely for the Native Dev test. It has no production data.
-  adb('shell', 'pm', 'clear', 'app.togle.native.dev')
-  adb('shell', 'monkey', '-p', 'app.togle.native.dev', '1')
+  const captures = path.resolve('test', '.work', 'rust-migration', 'android-' + run)
+  const remoteCapture = '/data/local/tmp/togle-native-' + run + '.png'
+  await mkdir(captures, {recursive: true})
+  const capture = (name) => {
+    adb('shell', 'screencap', '-p', remoteCapture)
+    try {
+      adb('pull', remoteCapture, path.join(captures, name))
+    } finally {
+      adb('shell', 'rm', '-f', remoteCapture)
+    }
+  }
+  assert.match(adb('shell', 'pm', 'path', androidFixture).toString(), /^package:/m,
+    'Install the APK built with -Fixture for this test')
+  adb('shell', 'pm', 'clear', androidFixture)
+  adb('shell', 'am', 'start', '-W', '-n', androidFixture + '/app.togle.devhost.TogleActivity')
   const pid = await until(() => {
-    try { return adb('shell', 'pidof', 'app.togle.native.dev').toString().trim() }
+    try { return adb('shell', 'pidof', androidFixture).toString().trim() }
     catch { return undefined }
   }, 'the Native Android activity', 15)
   assert.match(pid, /^\d+$/)
@@ -195,7 +224,7 @@ async function androidDevice() {
     } catch { throw new Error('Android did not accept the fixture invitation') }
     tap(94, replacing ? 262 : 188)
   }
-  return {adb, pid, tap, type, capture, logHas, enterInvitation}
+  return {adb, pid, tap, tapLabel, type, capture, logHas, enterInvitation}
 }
 
 async function androidTerminal(session, manager, ids, local) {
@@ -218,7 +247,7 @@ async function androidTerminal(session, manager, ids, local) {
     timezone: 'UTC', time: '09:00', repeat: 'daily',
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
-  const {adb, pid, tap, type, capture, logHas, enterInvitation} = await androidDevice()
+  const {adb, pid, tap, tapLabel, type, capture, logHas, enterInvitation} = await androidDevice()
   await manager.openInvite()
   await enterInvitation(manager.state().invite.code)
   const guest = await until(() => manager.state().adding?.device, 'Native Android invite review')
@@ -263,10 +292,12 @@ async function androidTerminal(session, manager, ids, local) {
   capture('android-native-terminal-after-exit.png')
   const marker = path.join(share, 'android-probe.txt')
   tap(115, 255)
-  adb('shell', "input text 'echo%sANDROID_NATIVE_FIXTURE>android-probe.txt'")
+  adb('shell', "input text 'echo%sANDROID_NATIVE_FIXTURE>>android-probe.txt'")
   adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
   await until(() => readFile(marker, 'utf8').catch(() => undefined), 'Native Android terminal input', 12)
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
+  const keyboardLog = adb('logcat', '-d', '--pid=' + pid, '-s', 'gti.InputConnection:D').toString()
+  assert(!keyboardLog.includes('ANDROID_NATIVE_FIXTURE'), 'The Android keyboard logged typed terminal input')
   assert.equal((await local.call('set_device_chat', {device: guest, enabled: false})).result, 'device_setup')
   const grantSetup = enabled => local.call('set_device_workspace', {device: guest, view: 'agent_setup', enabled})
   const canSetUp = reply => reply.data.phones.find(phone => phone.device === guest)?.can_start_here
@@ -309,35 +340,14 @@ async function androidTerminal(session, manager, ids, local) {
   tap(61, 355)
   await until(() => meetingReports() > beforeReopen, 'the reopened Android meeting conversation', 15)
   await until(() => logHas('Paired meeting draft restored'), 'the unsent meeting draft after leaving Chat', 15)
-  if (verifyMicrophoneDenial) {
-    await delay(350)
-    tap(105, 147)
-    const permissionFocused = () => /mCurrentFocus=.*GrantPermissionsActivity/.test(
-      adb('shell', 'dumpsys', 'window').toString())
-    await until(permissionFocused, 'Android microphone permission dialog', 10)
-    const permissionUi = '/sdcard/Download/togle-native-permission.xml'
-    adb('shell', 'uiautomator', 'dump', permissionUi)
-    const deny = adb('shell', 'cat', permissionUi).toString().match(
-      /permission_deny_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
-    assert(deny, 'Android did not expose the deny button')
-    const [, left, top, right, bottom] = deny.map(Number)
-    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
-    await until(() => !permissionFocused(), 'Android closes the denied microphone permission dialog', 10)
-    assert.match(adb('shell', 'dumpsys', 'package', 'app.togle.native.dev').toString(),
-      /android\.permission\.RECORD_AUDIO: granted=false/)
-    console.log('Native Android requested microphone access after Start and kept it disabled after Deny.')
-    await delay(800)
-  }
   if (verifyPreparation) {
     assert.equal(canSetUp(await grantSetup(true)), true)
-    tap(66, 112)
-    await delay(450)
+    await tapLabel('‹ Meetings')
     const beforePreparation = sessionReports()
-    tap(385, 112)
+    await tapLabel('Refresh agents')
     await until(() => sessionReports() > beforePreparation, 'the Android preparation grant', 18)
-    await delay(450)
     capture('android-native-prepare-meeting.png')
-    tap(98, 396)
+    await tapLabel('Prepare meeting')
     const result = await until(async () => {
       const reply = await local.call('meeting', {id: 1})
       return reply.data?.preparation === preparationText && reply.data
@@ -348,12 +358,30 @@ async function androidTerminal(session, manager, ids, local) {
       .then(reply => reply.data?.share_preparation), true)
     console.log('Native Android started approved meeting preparation through the named Codex profile. The result stayed private until shared.')
     const reopened = meetingReports()
-    await delay(800)
-    tap(61, 355)
+    await tapLabel('Ask Geni')
     await until(() => meetingReports() > reopened, 'Android reopens meeting Chat after preparation', 15)
+  }
+  if (verifyMicrophoneDenial) {
+    await tapLabel('Start live captions')
+    const permissionFocused = () => /mCurrentFocus=.*GrantPermissionsActivity/.test(
+      adb('shell', 'dumpsys', 'window').toString())
+    await until(permissionFocused, 'Android microphone permission dialog', 10)
+    const permissionUi = '/data/local/tmp/togle-native-permission.xml'
+    adb('shell', 'uiautomator', 'dump', permissionUi)
+    const deny = adb('shell', 'cat', permissionUi).toString().match(
+      /permission_deny_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+    adb('shell', 'rm', '-f', permissionUi)
+    assert(deny, 'Android did not expose the deny button')
+    const [, left, top, right, bottom] = deny.map(Number)
+    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
+    await until(() => !permissionFocused(), 'Android closes the denied microphone permission dialog', 10)
+    assert.match(adb('shell', 'dumpsys', 'package', androidFixture).toString(),
+      /android\.permission\.RECORD_AUDIO: granted=false/)
+    console.log('Native Android requested microphone access after Start and kept it disabled after Deny.')
   }
   assert.equal((await grantCalendar(false)).result, 'device_setup')
   await until(() => logHas('Paired meeting conversation unavailable'), 'revoked Calendar access clears the open conversation', 18)
+  assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
   console.log('Native Android displayed project Tasks with its own grant, then cleared them when the host revoked it.')
   console.log('Native Android opened agent setup for the selected Windows host after its own grant was enabled.')
