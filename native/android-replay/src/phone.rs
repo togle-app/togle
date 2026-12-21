@@ -3,8 +3,12 @@ mod attachment;
 mod clipboard;
 #[path = "live_terminal.rs"]
 mod live_terminal;
+#[path = "phone/navigation.rs"]
+mod navigation;
 #[path = "phone/picture.rs"]
 mod picture;
+#[path = "phone/tasks.rs"]
+mod task_list;
 #[cfg(target_os = "android")]
 mod vault;
 #[cfg(target_os = "ios")]
@@ -37,6 +41,9 @@ const ACCOUNT: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_URL");
 const PUBLIC: Option<&str> = option_env!("TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY");
 const RELAY: Option<&str> = option_env!("TOGLE_NATIVE_RELAY_URL");
 const DRAFT_LIMIT: usize = 32;
+// Expo Beta pins both services in mobile/scripts/configure.mjs.
+const EXPO_BETA_SCOPE: &str =
+    "native-beta|https://ipqnsfzjepjhdbbpwjfu.supabase.co|wss://togle-courier.togle.app/v1";
 
 fn device_channel() -> &'static str {
     #[cfg(target_os = "android")]
@@ -139,7 +146,6 @@ enum Update {
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
-        #[cfg(target_os = "ios")]
         recovery_failed: bool,
     },
     CodeSent,
@@ -165,6 +171,7 @@ enum Update {
 
 #[derive(Clone)]
 enum ResumeView {
+    Home,
     Agents,
     Project(ProjectPage),
     Chat(String),
@@ -210,10 +217,15 @@ impl Project {
         }
     }
 
-    fn show(&self, ui: &mut egui::Ui, can_prepare: bool) -> Option<u64> {
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        can_prepare: bool,
+        scope: (Option<&str>, Option<&str>),
+    ) -> Option<u64> {
         let mut selected = None;
         match self {
-            Self::Tasks(tasks) => show_project(ui, tasks),
+            Self::Tasks(tasks) => task_list::show(ui, tasks, scope),
             Self::Inbox(items) => {
                 ui.heading("Inbox");
                 if items.is_empty() {
@@ -311,6 +323,7 @@ pub struct Phone {
     tasks: Vec<DeviceTask>,
     project_allowed: [bool; 3],
     project: Option<Project>,
+    navigation: Option<navigation::Navigation>,
     view_request: Option<ResumeView>,
     checking_agent_setup: bool,
     project_check: Option<Instant>,
@@ -399,6 +412,7 @@ impl Phone {
             tasks: Vec::new(),
             project_allowed: [false; 3],
             project: None,
+            navigation: None,
             view_request: None,
             checking_agent_setup: false,
             project_check: None,
@@ -692,7 +706,6 @@ impl Phone {
                 drafts,
                 picture_drafts,
                 membership_saved,
-                #[cfg(target_os = "ios")]
                 recovery_failed,
             } => {
                 #[cfg(target_os = "android")]
@@ -730,7 +743,6 @@ impl Phone {
                 self.earlier_chat = None;
                 self.replacing_group = false;
                 self.membership_saved = membership_saved;
-                #[cfg(target_os = "ios")]
                 if recovery_failed {
                     self.error = Some(
                         "Could not restore the saved Beta pairing. Pair this phone again.".into(),
@@ -741,10 +753,15 @@ impl Phone {
                     .as_ref()
                     .is_none_or(|active| !self.devices.iter().any(|(id, _)| active == id))
                 {
+                    let home = self.active.is_none();
                     self.active = self.devices.first().map(|(id, _)| id.clone());
-                    if self.resume_view.is_some() {
-                        self.resume_view = Some(ResumeView::Agents);
-                    }
+                    self.resume_view = self.active.as_ref().map(|_| {
+                        if home {
+                            ResumeView::Home
+                        } else {
+                            ResumeView::Agents
+                        }
+                    });
                     self.tasks.clear();
                     self.project = None;
                     self.project_allowed = [false; 3];
@@ -897,6 +914,13 @@ impl Phone {
                 terminal,
             } => {
                 self.apply_sessions(sessions);
+                if matches!(view_request, Some(ResumeView::Home))
+                    && self.project_allowed[ProjectPage::Tasks as usize]
+                    && let Some(host) = self.active.clone()
+                {
+                    self.run(Operation::Project(host, ProjectPage::Tasks));
+                    return;
+                }
                 let checked = match view {
                     Some(ResumedView::Project(project)) => {
                         let label = ProjectPage::ALL[project.page() as usize].1;
@@ -1695,6 +1719,50 @@ impl eframe::App for Phone {
         {
             terminal.keep_view(self.terminal_visible);
         }
+        if active
+            && self.account.is_some()
+            && self.active.is_some()
+            && !self.replacing_group
+            && self.chat.is_none()
+            && !self.terminal_visible
+        {
+            let selected = match self.view_request {
+                Some(ResumeView::Project(page)) => navigation::Tab::Project(page),
+                _ => self
+                    .project
+                    .as_ref()
+                    .map_or(navigation::Tab::Agents, |project| {
+                        navigation::Tab::Project(project.page())
+                    }),
+            };
+            #[cfg(target_os = "android")]
+            let bottom = navigation::android_bottom_inset(&self.android) / ctx.pixels_per_point();
+            #[cfg(target_os = "ios")]
+            let bottom = 0.0; // egui positions panels within UIKit's safe area.
+            let tab = self
+                .navigation
+                .get_or_insert_with(|| navigation::Navigation::new(ctx))
+                .show(
+                    ctx,
+                    bottom,
+                    selected,
+                    self.pending.is_none(),
+                    self.project_allowed,
+                );
+            match tab {
+                Some(navigation::Tab::Agents) => {
+                    self.project = None;
+                    self.new_session = false;
+                }
+                Some(navigation::Tab::Project(page)) => {
+                    if let Some(host) = self.active.clone() {
+                        self.new_session = false;
+                        self.run(Operation::Project(host, page));
+                    }
+                }
+                None => {}
+            }
+        }
         #[cfg(target_os = "android")]
         let top = self.android.content_rect().top as f32 / ctx.pixels_per_point();
         #[cfg(target_os = "ios")]
@@ -1746,6 +1814,8 @@ impl eframe::App for Phone {
             }
             let interactive =
                 self.pending.is_none() || (self.refresh_in_background && self.chat.is_some());
+            let interactive = interactive
+                || (self.refresh_in_background && matches!(self.project, Some(Project::Tasks(_))));
             let interactive = interactive || (self.picture_upload.is_some() && self.chat.is_some());
             ui.add_enabled_ui(interactive, |ui| {
                 if self.account.is_none() {
@@ -1814,66 +1884,58 @@ impl eframe::App for Phone {
                 } else if self.chat.is_some() {
                     self.show_chat(ui, frame);
                 } else {
-                    ui.horizontal_wrapped(|ui| {
-                        let before = self.active.clone();
-                        egui::ComboBox::from_id_salt("phone-hosts")
-                            .selected_text(
-                                self.devices
-                                    .iter()
-                                    .find(|(id, _)| Some(id) == self.active.as_ref())
-                                    .map_or("Choose a device", |(_, label)| label.as_str()),
-                            )
-                            .show_ui(ui, |ui| {
-                                for (id, label) in &self.devices {
-                                    ui.selectable_value(&mut self.active, Some(id.clone()), label);
+                    if self.project.is_none()
+                        && !matches!(self.view_request, Some(ResumeView::Project(_)))
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            let before = self.active.clone();
+                            egui::ComboBox::from_id_salt("phone-hosts")
+                                .selected_text(
+                                    self.devices
+                                        .iter()
+                                        .find(|(id, _)| Some(id) == self.active.as_ref())
+                                        .map_or("Choose a device", |(_, label)| label.as_str()),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (id, label) in &self.devices {
+                                        ui.selectable_value(
+                                            &mut self.active,
+                                            Some(id.clone()),
+                                            label,
+                                        );
+                                    }
+                                });
+                            if before != self.active {
+                                self.tasks.clear();
+                                self.project = None;
+                                self.project_allowed = [false; 3];
+                                self.new_session = false;
+                                self.agent_setup = None;
+                                self.agent_setup_allowed = false;
+                                self.setup_form = AgentSetup::default();
+                            }
+                            if (before != self.active || ui.button("Refresh agents").clicked())
+                                && let Some(host) = self.active.clone()
+                            {
+                                self.run(Operation::Sessions(host));
+                            }
+                            if self.agent_setup_allowed
+                                && !self.new_session
+                                && let Some(host) = self.active.clone()
+                                && ui.button("New session").clicked()
+                            {
+                                self.project = None;
+                                self.new_session = true;
+                                self.run(Operation::Agent(host, DeviceAgentRequest::Inventory));
+                            }
+                            ui.menu_button("Device group", |ui| {
+                                if ui.button("Pair with replacement").clicked() {
+                                    self.replacing_group = true;
+                                    ui.close();
                                 }
                             });
-                        if before != self.active {
-                            self.tasks.clear();
-                            self.project = None;
-                            self.project_allowed = [false; 3];
-                            self.new_session = false;
-                            self.agent_setup = None;
-                            self.agent_setup_allowed = false;
-                            self.setup_form = AgentSetup::default();
-                        }
-                        if (before != self.active || ui.button("Refresh agents").clicked())
-                            && let Some(host) = self.active.clone()
-                        {
-                            self.run(Operation::Sessions(host));
-                        }
-                        if self.agent_setup_allowed
-                            && !self.new_session
-                            && let Some(host) = self.active.clone()
-                            && ui.button("New session").clicked()
-                        {
-                            self.project = None;
-                            self.new_session = true;
-                            self.run(Operation::Agent(host, DeviceAgentRequest::Inventory));
-                        }
-                        let current = self.project.as_ref().map(Project::page);
-                        if (current.is_some() || self.new_session) && ui.button("Agents").clicked()
-                        {
-                            self.project = None;
-                            self.new_session = false;
-                        }
-                        for (page, label) in ProjectPage::ALL {
-                            if Some(page) != current
-                                && self.project_allowed[page as usize]
-                                && let Some(host) = self.active.clone()
-                                && ui.button(label).clicked()
-                            {
-                                self.new_session = false;
-                                self.run(Operation::Project(host, page));
-                            }
-                        }
-                        ui.menu_button("Device group", |ui| {
-                            if ui.button("Pair with replacement").clicked() {
-                                self.replacing_group = true;
-                                ui.close();
-                            }
                         });
-                    });
+                    }
                     if self.new_session && self.agent_setup_allowed {
                         if let Some(setup) = &self.agent_setup
                             && let Some(request) = ui
@@ -1888,7 +1950,11 @@ impl eframe::App for Phone {
                         return;
                     }
                     if let Some(project) = &self.project {
-                        let request = project.show(ui, self.agent_setup_allowed);
+                        let request = project.show(
+                            ui,
+                            self.agent_setup_allowed,
+                            (self.account.as_deref(), self.active.as_deref()),
+                        );
                         if let Some(meeting) = request
                             && self.pending.is_none()
                             && let Some(host) = self.active.clone()
@@ -1986,7 +2052,6 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         .as_ref()
         .map(|data| account.restore(data))
         .transpose()?;
-    #[cfg(target_os = "ios")]
     let mut recovery_failed = false;
     match operation {
         Operation::Code(email) => {
@@ -1997,10 +2062,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
             let at = now()?;
             let verified = account.verify(&email, code.trim(), at)?;
             vault.save(Record::Account, &verified.store_payload()?)?;
-            #[cfg(target_os = "ios")]
-            {
-                recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
-            }
+            recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
             session = Some(verified);
         }
         Operation::Pair(invitation, name, replace) => {
@@ -2118,7 +2180,6 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
             .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
         drafts,
         membership_saved: membership.is_some(),
-        #[cfg(target_os = "ios")]
         recovery_failed,
     })
 }
@@ -2260,53 +2321,6 @@ fn phone_user_message(
         })
         .response
         .rect
-}
-
-fn show_project(ui: &mut egui::Ui, project: &ProjectTasks) {
-    egui::ScrollArea::vertical()
-        .id_salt("paired-project-tasks")
-        .show(ui, |ui| {
-            ui.heading("Tasks");
-            if project.tasks.is_empty() {
-                ui.label("No linked tasks in this project.");
-            }
-            for task in project.tasks.iter().filter(|task| !task.done) {
-                ui.label(&task.title);
-            }
-            if project.tasks.iter().any(|task| task.done) {
-                ui.collapsing("Done", |ui| {
-                    for task in project.tasks.iter().filter(|task| task.done) {
-                        ui.label(egui::RichText::new(&task.title).strikethrough());
-                    }
-                });
-            }
-            if !project.scheduled.is_empty() {
-                ui.separator();
-                ui.heading("Scheduled");
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |t| t.as_secs() as i64);
-                for job in &project.scheduled {
-                    ui.label(&job.title);
-                    if job.enabled
-                        && let Some(next) = job.next
-                    {
-                        let minutes = next.saturating_sub(now).max(0) / 60;
-                        let when = match minutes {
-                            0 => "Due now".to_owned(),
-                            1..=59 => format!("In {minutes} min"),
-                            60..=1439 => format!("In {} h", minutes / 60),
-                            _ => format!("In {} days", minutes / 1440),
-                        };
-                        ui.weak(when);
-                    } else if let Some(state) = &job.state {
-                        ui.weak(state);
-                    } else {
-                        ui.weak("Paused");
-                    }
-                }
-            }
-        });
 }
 
 fn reconnect_device(root: PathBuf, host: &str, generation: u32) -> Result<DeviceReader> {

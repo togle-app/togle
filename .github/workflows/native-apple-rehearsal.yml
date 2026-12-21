@@ -37,3 +37,11 @@ jobs:
           sleep 3
           kill -0 "$pid"
           echo 'The Native Dev iPhone app is running under its separate bundle ID.'
+          xcrun simctl io booted screenshot "$RUNNER_TEMP/togle-native-ios-startup.png"
+          test -s "$RUNNER_TEMP/togle-native-ios-startup.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Native-iPhone-Dev-startup
+          path: ${{ runner.temp }}/togle-native-ios-startup.png
+          if-no-files-found: error
+          retention-days: 3
