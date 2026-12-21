@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,20 +10,29 @@ const question = 'Which fixture should I use?'
 const choice = 'Second fixture'
 const text = 'Open the paired desktop fixture'
 
-export async function withPairedComputer({ root, env, executable, endpoint, address, client, until, ipc, email, mailboxRows, codeFromMail }, check) {
+export async function withPairedComputer({ root, env, executable, endpoint, address, owner, until, ipc, email, mailboxRows, codeFromMail }, check) {
   const isolated = path.join(root, 'paired-computer')
   await mkdir(isolated)
-  const child = spawn(executable, [endpoint, 'serve'], {
-    env: { ...env, TOGLE_NATIVE_DEV_DATA: isolated }, windowsHide: true,
-    stdio: ['ignore', 'ignore', 'ignore'],
-  })
-  const finished = new Promise(resolve => {
-    child.once('exit', resolve)
-    child.once('error', () => resolve(-1))
-  })
-  let peer
-  try {
+  let peer, child, finished
+  const start = async () => {
+    child = spawn(executable, [endpoint, 'serve'], {
+      env: { ...env, TOGLE_NATIVE_DEV_DATA: isolated }, windowsHide: true,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    finished = new Promise(resolve => {
+      child.once('exit', resolve)
+      child.once('error', () => resolve(-1))
+    })
     peer = await until(() => ipc(address).catch(() => undefined), 'the second Native computer')
+    return peer
+  }
+  const stop = async () => {
+    await until(async () => (await peer.call('shutdown')).result === 'ok', 'the paired desktop test host stops')
+    assert.equal(await finished, 0)
+    peer.close()
+  }
+  try {
+    await start()
     const seen = new Set((await mailboxRows()).map(row => row.ID))
     await delay(1200)
     assert.equal((await peer.call('send_device_code', { email })).result, 'device_setup')
@@ -30,8 +40,8 @@ export async function withPairedComputer({ root, env, executable, endpoint, addr
     await until(async () => (await peer.call('device_setup')).data?.busy === false, 'the second computer sends its code')
     assert.equal((await peer.call('verify_device_code', { email, code })).result, 'device_setup')
     await until(async () => (await peer.call('device_setup')).data?.email === email, 'the second computer signs in')
-    const state = async () => (await client.call('device_setup')).data
-    const manage = (operation, fields = {}) => client.call('manage_devices', { request: { operation, ...fields } })
+    const state = async () => (await owner().call('device_setup')).data
+    const manage = (operation, fields = {}) => owner().call('manage_devices', { request: { operation, ...fields } })
     assert.equal((await manage('invite')).result, 'device_setup')
     const invitation = await until(async () => (await state()).manager?.invite?.code, 'the Native computer invitation')
     assert.equal((await peer.call('join_device_group', { invitation, name: 'Paired desktop fixture' })).result, 'device_setup')
@@ -46,19 +56,22 @@ export async function withPairedComputer({ root, env, executable, endpoint, addr
       if (reply.data?.paired && !reply.data.busy) return reply.data.hosts.find(host => host.name === 'Native fixture manager')?.device
     }, 'the reviewed computer stores its membership')
     await until(async () => !(await state()).manager?.invite, 'the second computer acknowledges pairing')
-    await check({ peer, peerId: review.device, hostId, secondConnection: () => ipc(address) })
+    await check({ peer, peerId: review.device, hostId, secondConnection: () => ipc(address), restart: async () => {
+      await stop()
+      return start()
+    } })
     assert.equal((await manage('remove', { device: review.device })).result, 'device_setup')
     await until(async () => !(await state()).hosts.some(host => host.device === review.device), 'the fixture computer is removed')
-    await until(async () => (await peer.call('shutdown')).result === 'ok', 'the paired desktop test host stops')
-    assert.equal(await finished, 0)
+    await stop()
   } finally {
     peer?.close()
-    if (child.exitCode === null) child.kill()
+    if (child?.exitCode === null) child.kill()
     await finished
   }
 }
 
-export async function pairedDesktopChat({ root, share, client, connectComputer, until }) {
+export async function pairedDesktopChat({ root, share, client: firstClient, connectComputer, restartReceiver, until }) {
+  let client = firstClient
   const calls = []
   const model = createServer(async (request, response) => {
     if (!request.url?.startsWith('/v1/responses')) {
@@ -98,7 +111,8 @@ export async function pairedDesktopChat({ root, share, client, connectComputer, 
   })
   await new Promise((resolve, reject) => model.once('error', reject).listen(0, '127.0.0.1', resolve))
   try {
-    await connectComputer(async ({ peer, peerId, hostId, secondConnection }) => {
+    await connectComputer(async ({ peer: firstPeer, peerId, hostId, secondConnection, restart }) => {
+      let peer = firstPeer
       const profile = await client.call('save_profile', { provider: 'codex', name: 'Desktop fixture' })
       assert.equal(profile.result, 'profile')
       const home = path.join(root, 'codex', profile.data.id)
@@ -143,6 +157,10 @@ export async function pairedDesktopChat({ root, share, client, connectComputer, 
         return { reply: await result(started.data.ticket), id: started.data.message_id }
       }
       const send = { kind: 'send', text }
+      const edit = (draft, operation, target = task, connection = peer) => connection.call('edit_paired_chat_draft', {
+        device: hostId, task: target, runner: draft.runner, conversation: draft.conversation,
+        scope: draft.scope, version: draft.version, edit: operation,
+      })
       await until(async () => (await localChat()).ready, 'the local Codex fixture is ready')
       const readOnly = await until(readChat, 'the paired desktop opens the same conversation')
       assert.equal(readOnly.can_send, false)
@@ -150,14 +168,47 @@ export async function pairedDesktopChat({ root, share, client, connectComputer, 
       assert.equal((await act(send)).reply.result, 'error')
       assert.equal(calls.length, 0)
 
+      const initial = readOnly.draft
+      assert(initial)
+      const saved = await edit(initial, { kind: 'save', text: 'Unsent after restart' })
+      assert.equal(saved.result, 'paired_chat_draft', JSON.stringify(saved))
+      const anotherWindow = await secondConnection()
+      try {
+        assert.equal((await edit(initial, { kind: 'save', text: 'Stale window' }, task, anotherWindow)).result, 'error')
+        assert.equal((await edit(saved.data, { kind: 'save', text: 'Other conversation' }, 'unrelated', anotherWindow)).result, 'error')
+      } finally {
+        anotherWindow.close()
+      }
+      peer = await restart()
+      const reopened = await until(readChat, 'the saved draft after restarting the sender host')
+      assert.deepEqual(reopened.draft, saved.data)
+      const uncertain = await edit(reopened.draft, { kind: 'send' })
+      assert.equal(uncertain.result, 'paired_chat_draft_ticket', JSON.stringify(uncertain))
+      assert.equal(uncertain.data.draft.pending.text, 'Unsent after restart')
+      assert.match(uncertain.data.draft.pending.id, /^[0-9a-f]{24}$/)
+      // Do not read the action acknowledgement before restarting. The sender
+      // must remember what was attempted even if the original window vanished.
+      peer = await restart()
+      assert.deepEqual((await until(readChat, 'the unresolved reply after restarting')).draft, uncertain.data.draft)
+
       await grant(true)
       for (const scope of ['set_device_terminal', 'set_device_yolo']) {
         assert.equal((await client.call(scope, { device: peerId, enabled: true })).result, 'error')
       }
-      await until(async () => (await readChat())?.can_send, 'the grant is visible to the paired desktop')
-      const sent = await act(send)
-      assert.equal(sent.reply.result, 'ok', JSON.stringify(sent.reply))
-      assert.match(sent.id, /^[0-9a-f]{24}$/)
+      const granted = await until(async () => {
+        const view = await readChat()
+        return view?.can_send && view
+      }, 'the grant is visible to the paired desktop')
+      assert.equal((await edit(granted.draft, { kind: 'send' })).result, 'error')
+      assert.equal(calls.length, 0)
+      const cleared = await edit(granted.draft, { kind: 'clear', id: granted.draft.pending.id })
+      assert.equal(cleared.result, 'paired_chat_draft')
+      const outgoing = await edit(cleared.data, { kind: 'save', text })
+      assert.equal(outgoing.result, 'paired_chat_draft')
+      const sent = await edit(outgoing.data, { kind: 'send' })
+      assert.equal(sent.result, 'paired_chat_draft_ticket')
+      assert.equal((await result(sent.data.ticket)).result, 'ok')
+      const sentId = sent.data.draft.pending.id
       const pending = await until(async () => {
         const chat = await readChat()
         return chat?.pending.find(request => request.question === question)
@@ -179,13 +230,32 @@ export async function pairedDesktopChat({ root, share, client, connectComputer, 
         && JSON.stringify(item.output).includes(choice)), 'Codex receives the exact answer')
       const delivered = await until(async () => {
         const chat = await readChat()
-        const receipt = chat?.receipts.find(receipt => receipt.id === sent.id && receipt.state === 'delivered')
-        return receipt && chat.messages.some(message => message.user && message.text === text && message.cursor === receipt.cursor)
+        const receipt = chat?.receipts.find(receipt => receipt.id === sentId && receipt.state === 'delivered')
+        return receipt && chat.draft.pending === null && chat.messages.some(message => message.user && message.text === text && message.cursor === receipt.cursor)
       }, 'matching delivered receipt in paired Chat')
       assert(delivered)
       assert.equal((await act(response)).reply.result, 'error')
       await until(async () => !(await localChat()).working, 'the paired fixture conversation finishes')
-      await client.call('stop', { session })
+      const original = await until(readChat, 'the original Codex conversation identity')
+      const threadDraft = await edit(original.draft, { kind: 'save', text: 'For the original provider thread' })
+      assert.equal(threadDraft.result, 'paired_chat_draft')
+      const checkpoint = path.join(root, 'codex-sessions', `${session}.json`)
+      const stored = await readFile(checkpoint, 'utf8')
+      const savedThread = JSON.parse(stored)
+      assert.match(savedThread.thread, /^[0-9a-f-]{36}$/i)
+      const replacementThread = { ...savedThread, thread: randomUUID() }
+      try {
+        client = await restartReceiver(() => writeFile(checkpoint, JSON.stringify(replacementThread)))
+        const replacement = await until(readChat, 'the same session ID points to a different provider thread')
+        assert(replacement.draft)
+        assert.notEqual(replacement.draft.conversation, threadDraft.data.conversation)
+        assert.notEqual(replacement.draft.conversation, replacementThread.thread)
+        assert.equal(replacement.draft.text, '')
+      } finally {
+        client = await restartReceiver(() => writeFile(checkpoint, stored))
+      }
+      const restored = await until(readChat, 'the original provider thread is restored')
+      assert.deepEqual(restored.draft, threadDraft.data)
 
       const acp = await client.call('start_acp', {
         program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,
@@ -211,7 +281,7 @@ export async function pairedDesktopChat({ root, share, client, connectComputer, 
         }, 'the exact ACP command decision reaches the agent')
       }
       assert.equal((await client.call('stop_acp', { session: acpId })).result, 'ok')
-      console.log('Two Native desktops shared a scoped Chat, matched a sent receipt, answered Codex, approved and denied exact ACP commands, and enforced grant revocation.')
+      console.log('Paired desktop Chat preserved drafts and unresolved replies through two host restarts, rejected stale writes, matched a delivered receipt, and preserved scoped Codex and ACP decisions.')
     })
   } finally {
     model.close()

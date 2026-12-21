@@ -1,5 +1,6 @@
 mod access;
 mod broker;
+mod drafts;
 mod manager;
 mod reads;
 mod reports;
@@ -20,7 +21,8 @@ use togle_native_reach::{
     JoinedDevice, RelayEndpoint,
 };
 use togle_session::{
-    DeviceSetup, ManageDevices, PairedHost, PairedPhone, SecretText, WorkspaceView,
+    DeviceSetup, ManageDevices, PairedDraftEdit, PairedDraftReply, PairedDraftRequest, PairedHost,
+    PairedPhone, Reply, SecretText, WorkspaceView,
 };
 use vault::{Record, Vault};
 
@@ -262,26 +264,163 @@ impl Setup {
             broker::shared_folder().is_some(),
             "This host has no shared folder"
         );
-        let (joined, at) = self.membership()?;
+        let (_, joined, at) = self.membership()?;
         self.access
             .set(&joined.roster, device, enabled, permission, at)
     }
 
     pub fn set_project(&mut self, device: &str, view: WorkspaceView, enabled: bool) -> Result<()> {
         let folder = broker::shared_folder().context("This host has no shared folder")?;
-        let (joined, at) = self.membership()?;
+        let (_, joined, at) = self.membership()?;
         self.access
             .set_project(&joined.roster, device, folder, view, enabled, at)
     }
 
-    fn membership(&self) -> Result<(JoinedDevice, u64)> {
+    fn membership(&self) -> Result<(Identity, JoinedDevice, u64)> {
         let connection = Connection::configured().context("Device connections are unavailable")?;
         let data = Vault::new(&self.root)?
             .read(Record::Membership)?
             .context("Pair this computer first")?;
         let at = now()?;
-        let (_, joined) = JoinedDevice::restore(&data, &connection.scope(), at)?;
-        Ok((joined, at))
+        let (identity, joined) = JoinedDevice::restore(&data, &connection.scope(), at)?;
+        Ok((identity, joined, at))
+    }
+
+    fn draft_peer(&self, host: &str) -> Result<drafts::PeerBinding> {
+        ensure!(
+            std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
+            "Only a desktop can manage paired drafts"
+        );
+        let (identity, joined, at) = self.membership()?;
+        let local = identity.public_keys().device;
+        let local_pass = joined
+            .roster
+            .trusted(&local, at)
+            .filter(|pass| pass.role == DeviceKind::Computer)
+            .context("This computer is no longer paired")?;
+        let remote = joined
+            .roster
+            .trusted(host, at)
+            .filter(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
+            .context("The other computer is no longer paired")?;
+        Ok(drafts::PeerBinding {
+            account: joined.relay_pass.account_id().into(),
+            owner: joined.roster.owner().device.clone(),
+            local,
+            local_membership: local_pass.membership(),
+            remote: host.into(),
+            remote_membership: remote.membership(),
+        })
+    }
+
+    pub fn start_read(
+        &mut self,
+        client: u64,
+        device: String,
+        task: Option<String>,
+        include_setup: bool,
+        rich_chat: bool,
+    ) -> Result<Reply> {
+        let binding = (rich_chat && task.is_some())
+            .then(|| self.draft_peer(&device))
+            .transpose()?;
+        Ok(Reply::DeviceReadTicket(self.reads.start(
+            client,
+            device,
+            task,
+            include_setup,
+            rich_chat,
+            binding,
+        )?))
+    }
+
+    pub fn read_result(&mut self, client: u64, ticket: u64) -> Result<Reply> {
+        let (mut reply, metadata) = self.reads.result(client, ticket)?;
+        if let (Reply::PairedChat(view), Some((binding, task))) = (&mut reply, metadata) {
+            ensure!(
+                binding == self.draft_peer(&binding.remote)?,
+                "Pairing changed. Reopen this conversation."
+            );
+            let Some(conversation) = view.conversation.clone() else {
+                return Ok(reply);
+            };
+            let draft = (|| {
+                let runner = view
+                    .runner
+                    .clone()
+                    .context("The paired host did not identify this agent")?;
+                let scope = binding.scope(&task, &runner, &conversation)?;
+                drafts::reconcile(&self.root, scope, runner, conversation, &view.receipts)
+            })();
+            match draft {
+                Ok(draft) => view.draft = Some(draft),
+                Err(error) => {
+                    view.can_send = false;
+                    view.draft_error = Some(error.to_string());
+                }
+            }
+        }
+        Ok(reply)
+    }
+
+    pub fn edit_draft(&mut self, client: u64, request: PairedDraftRequest) -> Result<Reply> {
+        let PairedDraftRequest {
+            device,
+            task,
+            runner,
+            conversation,
+            scope,
+            version,
+            edit,
+        } = request;
+        let binding = self.draft_peer(&device)?;
+        ensure!(
+            scope == binding.scope(&task, &runner, &conversation)?,
+            "Pairing or agent changed. Reopen this conversation."
+        );
+        let draft = drafts::edit(&self.root, scope, runner, conversation, version, |row| {
+            match &edit {
+                PairedDraftEdit::Save { text } => {
+                    ensure!(text.len() <= 16_000, "Drafts can be up to 16 KB");
+                    row.text.clone_from(text);
+                }
+                PairedDraftEdit::Clear { id } => {
+                    ensure!(
+                        row.pending
+                            .as_ref()
+                            .is_some_and(|pending| pending.id == *id),
+                        "The saved reply no longer matches"
+                    );
+                    row.pending = None;
+                }
+                PairedDraftEdit::Send => {
+                    ensure!(
+                        row.pending.is_none(),
+                        "Check the earlier reply before sending another"
+                    );
+                    reads::validate_reply(&row.text)?;
+                    row.pending = Some(PairedDraftReply {
+                        id: reads::request_id()?,
+                        text: std::mem::take(&mut row.text),
+                    });
+                }
+            }
+            Ok(())
+        })?;
+        if matches!(edit, PairedDraftEdit::Send) {
+            let dispatch = self.reads.durable_reply(client, binding, task, &draft);
+            let (ticket, notice) = match dispatch {
+                Ok(ticket) => (Some(ticket), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            Ok(Reply::PairedChatDraftTicket {
+                draft,
+                ticket,
+                notice,
+            })
+        } else {
+            Ok(Reply::PairedChatDraft(draft))
+        }
     }
 
     pub fn run(&mut self, operation: Operation) -> Result<()> {

@@ -370,6 +370,27 @@ pub fn saved_chat(id: u64) -> Result<Chat> {
     Ok(conversation.snapshot())
 }
 
+#[cfg(feature = "reach-setup")]
+pub(crate) fn paired_conversation_material(id: u64, active: Option<&Codex>) -> Result<Vec<u8>> {
+    let checkpoint = Checkpoint::read(id)?;
+    let thread = checkpoint
+        .thread
+        .as_deref()
+        .context("The Codex thread is unavailable")?;
+    if let Some(active) = active {
+        ensure!(
+            active.thread()? == thread,
+            "The active Codex thread changed"
+        );
+    }
+    Ok(serde_json::to_vec(&(
+        "codex",
+        &checkpoint.session.codex_profile,
+        &checkpoint.account,
+        thread,
+    ))?)
+}
+
 pub fn dev_home() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("TOGLE_NATIVE_DEV_DATA") {
         let path = PathBuf::from(path);

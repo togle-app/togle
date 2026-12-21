@@ -46,6 +46,10 @@ pub enum Action {
         task: String,
         request: PairedChatAction,
     },
+    EditPairedChatDraft {
+        #[serde(flatten)]
+        request: PairedDraftRequest,
+    },
     StartDeviceAgentRequest {
         device: String,
         request: DeviceAgentRequest,
@@ -1154,6 +1158,12 @@ pub enum Reply {
         ticket: u64,
         message_id: Option<String>,
     },
+    PairedChatDraft(PairedChatDraft),
+    PairedChatDraftTicket {
+        draft: PairedChatDraft,
+        ticket: Option<u64>,
+        notice: Option<String>,
+    },
     TaskImport {
         new: usize,
         existing: usize,
@@ -1343,6 +1353,49 @@ pub struct PairedChat {
     pub can_send: bool,
     pub pending: Vec<PairedChatRequest>,
     pub receipts: Vec<PairedChatReceipt>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub conversation: Option<String>,
+    #[serde(default)]
+    pub draft: Option<PairedChatDraft>,
+    #[serde(default)]
+    pub draft_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PairedChatDraft {
+    pub scope: String,
+    pub runner: String,
+    pub conversation: String,
+    pub version: u64,
+    pub text: String,
+    pub pending: Option<PairedDraftReply>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PairedDraftReply {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedDraftRequest {
+    pub device: String,
+    pub task: String,
+    pub runner: String,
+    pub conversation: String,
+    pub scope: String,
+    pub version: u64,
+    pub edit: PairedDraftEdit,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairedDraftEdit {
+    Save { text: String },
+    Clear { id: String },
+    Send,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

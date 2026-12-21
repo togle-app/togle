@@ -175,7 +175,7 @@ Save the recovery key from the managing computer somewhere private. On a fresh c
 
 Set `TOGLE_NATIVE_SHARED_FOLDER` to the absolute project folder this host can share. Paired devices can read session reports for that folder. In **Settings → Devices**, allow Chat and approvals for the phone that needs to respond. Terminal access has a separate switch. Revoke it to stop the phone's terminal lease. The Native phone shows one pane at a time.
 
-Use **Allow Chat and approvals** for a paired computer that needs to reply, answer a question or decide a command. The sharing host checks the grant and request before accepting the action. Paired desktop Chat shows host and agent delivery receipts.
+Use **Allow Chat and approvals** for a paired computer that needs to reply, answer a question or decide a command. The sharing host checks the grant and request before accepting the action. Paired desktop Chat shows host and agent delivery receipts. The local Native host keeps encrypted drafts and unresolved replies across restarts when the sharing host can verify the conversation's provider identity. An unresolved reply keeps its delivery state until a matching receipt arrives or the user copies and clears it. Peers that supply only a session number retain drafts within the current window.
 
 In native mobile Chat, use **Attach image** to pick one PNG or JPEG before sending. A Native host offers uploads for running Codex sessions with Chat access. The draft keeps the image during backgrounding and can be edited again after a definite rejection. An uncertain send stays visible until the agent confirms delivery or you discard the local image.
 

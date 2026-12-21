@@ -862,10 +862,11 @@ const env = { ...process.env, TOGLE_NATIVE_DEV_DATA: root, TOGLE_NATIVE_SHARED_F
 delete env.TOGLE_NATIVE_HEADLESS
 delete env.TOGLE_NATIVE_UPDATE_GATE
 const model = verifyPreparation || verifyChatPictures || verifyChatImageReply ? await preparationModel() : null
-const host = ssh ? spawn('ssh', [...sshOptions, '-o', 'ExitOnForwardFailure=yes',
+const localFixtureHost = () => spawn(executable, [endpoint, 'serve'], {env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe']})
+let host = ssh ? spawn('ssh', [...sshOptions, '-o', 'ExitOnForwardFailure=yes',
   '-L', `127.0.0.1:${forwardedPort}:${endpoint}`, ssh, 'sh -s'
 ], {windowsHide: true, stdio: ['pipe', 'ignore', 'pipe']})
-  : spawn(executable, [endpoint, 'serve'], {env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe']})
+  : localFixtureHost()
 if (ssh) {
   assert.match(settings.key, /^[a-zA-Z0-9_.-]+$/)
   host.stdin.end(`set -eu
@@ -885,12 +886,15 @@ export TOGLE_GHOSTTY_VT="$base/versions/$version/libghostty-vt.so"
 timeout 300 "$bin" '${endpoint}' serve
 `)
 }
-if (env.TOGLE_NATIVE_TRACE_DEVICES) host.stderr.pipe(process.stderr, {end: false})
-else host.stderr.resume()
-const exit = new Promise((resolve) => {
-  host.once('exit', resolve)
-  host.once('error', () => resolve(-1))
-})
+function waitForHost(child) {
+  if (env.TOGLE_NATIVE_TRACE_DEVICES) child.stderr.pipe(process.stderr, {end: false})
+  else child.stderr.resume()
+  return new Promise((resolve) => {
+    child.once('exit', resolve)
+    child.once('error', () => resolve(-1))
+  })
+}
+let exit = waitForHost(host)
 let client
 try {
   client = await until(async () => {
@@ -938,10 +942,20 @@ try {
     }, 'Native managing computer')
     if (verifyDesktopChat) {
       const peerEndpoint = endpoint + '-paired-chat'
-      const connectComputer = check => withPairedComputer({ root, env, executable, client, until,
+      const connectComputer = check => withPairedComputer({ root, env, executable, owner: () => client, until,
         ipc, email, mailboxRows, codeFromMail, endpoint: peerEndpoint,
         address: windows ? socketPath + '-paired-chat' : peerEndpoint }, check)
-      await pairedDesktopChat({ root, share, client, connectComputer, until })
+      const restartReceiver = async update => {
+        client.close()
+        if (host.exitCode === null) host.kill()
+        await exit
+        await update()
+        host = localFixtureHost()
+        exit = waitForHost(host)
+        client = await until(() => ipc().catch(() => undefined), 'the restarted receiver fixture')
+        return client
+      }
+      await pairedDesktopChat({ root, share, client, connectComputer, restartReceiver, until })
     }
     assert.equal((await manage('invite')).result, 'device_setup')
     const code = await until(async () => (await state()).manager?.invite?.code, 'Native invitation')

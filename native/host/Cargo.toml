@@ -10,7 +10,7 @@ geni-api = ["dep:keyring", "dep:ureq"]
 agent-install = ["dep:ureq"]
 voice = ["voice-transcription", "dep:aes-gcm", "dep:cpal", "dep:zeroize"]
 voice-transcription = ["geni-api", "tungstenite/native-tls"]
-reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:image", "dep:keyring", "dep:regex", "dep:togle-native-reach", "dep:unicode-width", "dep:zeroize"]
+reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:hmac", "dep:image", "dep:keyring", "dep:regex", "dep:togle-native-reach", "dep:unicode-width", "dep:zeroize"]
 
 [dependencies]
 agent-client-protocol = { version = "=5.9.0", features = ["process"] }
@@ -26,6 +26,7 @@ flate2 = { version = "1", optional = true }
 futures-lite = "2"
 iana-time-zone = "0.1"
 getrandom = "0.4"
+hmac = { version = "=0.12.1", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
 interprocess = "=2.4.11"
 portable-pty = "=0.9.0"

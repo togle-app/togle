@@ -355,6 +355,14 @@ impl Link {
             if !roster
                 .trusted(&read.host, at)
                 .is_some_and(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
+                || read.binding.as_ref().is_some_and(|binding| {
+                    !binding.matches(
+                        roster,
+                        &self.identity.public_keys().device,
+                        self.joined.relay_pass.account_id(),
+                        at,
+                    )
+                })
             {
                 continue;
             }

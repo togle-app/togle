@@ -1,7 +1,7 @@
 mod pictures;
 mod uploads;
 
-use super::access::Access;
+use super::{access::Access, vault::Vault};
 use crate::server::SessionState;
 use crate::{
     acp,
@@ -62,6 +62,8 @@ enum ReadQuery {
         native_history: bool,
         #[serde(default)]
         native_receipts: bool,
+        #[serde(default)]
+        native_drafts: bool,
         before: Option<String>,
     },
 }
@@ -307,6 +309,7 @@ pub fn response(
                     task,
                     native_history,
                     native_receipts,
+                    native_drafts,
                     before,
                 },
             ..
@@ -382,6 +385,12 @@ pub fn response(
                 codex::saved_chat(id)?
             };
             let mut report = conversation(&task, &chat, runner, history_allowed, &mut attachments);
+            if native_drafts
+                && peer.pass.role == DeviceKind::Computer
+                && let Ok(tag) = paired_conversation_id(shared_session, agent.as_ref())
+            {
+                report["conversation"] = json!(tag);
+            }
             if can_act && native_receipts {
                 report["receipts"] = json!(reply_receipts(&chat, peer.pass));
             }
@@ -661,6 +670,16 @@ impl Control {
         let agent = shared
             .agent(session)
             .context("This conversation is unavailable or outside the shared folder")?;
+        if let Some(tag) = act.get("conversation") {
+            ensure!(
+                tag.as_str().is_some_and(|tag| paired_conversation_id(
+                    agent.session(),
+                    Some(&agent)
+                )
+                .is_ok_and(|current| current == tag)),
+                "This conversation changed. Refresh Chat before sending."
+            );
+        }
         ensure!(
             (act["attachments"].is_null() || act["what"] == "send-message")
                 && act["quote"].is_null()
@@ -943,6 +962,21 @@ fn activity(
             Some(row)
         })
         .collect()
+}
+
+fn paired_conversation_id(session: &Session, agent: Option<&Agent<'_>>) -> Result<String> {
+    let root = codex::dev_home()?;
+    let material = match agent {
+        Some(Agent::Codex(active)) => {
+            codex::paired_conversation_material(session.id, Some(active))?
+        }
+        Some(Agent::Acp(active)) => {
+            acp::paired_conversation_material(&root, session.id, Some(active))?
+        }
+        None if session.acp => acp::paired_conversation_material(&root, session.id, None)?,
+        None => codex::paired_conversation_material(session.id, None)?,
+    };
+    Vault::new(&root)?.paired_conversation_id(&material)
 }
 
 fn conversation(

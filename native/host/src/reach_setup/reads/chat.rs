@@ -10,6 +10,7 @@ pub(super) fn request(id: &str, task: &str, at: u64, rich: bool) -> Value {
     if rich {
         query["native_history"] = json!(true);
         query["native_receipts"] = json!(true);
+        query["native_drafts"] = json!(true);
     }
     json!({"kind": "phone-read", "n": id, "at": at, "query": query})
 }
@@ -128,6 +129,15 @@ pub(super) fn view(note: &Value, task: &str) -> Result<PairedChat> {
         can_send: note["canSend"] == true,
         pending,
         receipts,
+        runner: note["runner"]
+            .as_str()
+            .filter(|runner| runner.len() <= 80)
+            .map(str::to_owned),
+        conversation: note["conversation"]
+            .as_str()
+            .filter(|tag| tag.len() == 64 && tag.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .map(str::to_owned),
+        ..PairedChat::default()
     })
 }
 

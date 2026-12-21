@@ -1,3 +1,4 @@
+use super::drafts::PeerBinding;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -7,13 +8,15 @@ use std::{
 };
 use togle_native_reach::{check_device_protocol, stamp_device_protocol};
 use togle_session::{
-    DeviceAgentRequest, DeviceAgentResult, PairedChatAction, Reply, SharedMessage, SharedSession,
+    DeviceAgentRequest, DeviceAgentResult, PairedChatAction, PairedChatDraft, Reply, SharedMessage,
+    SharedSession,
 };
 
 mod chat;
 
 pub struct Read {
     pub host: String,
+    pub(super) binding: Option<PeerBinding>,
     query: Query,
     reply: SyncSender<Result<Reply>>,
     pub requested: Instant,
@@ -39,6 +42,7 @@ enum Query {
         id: String,
         task: String,
         operation: PairedChatAction,
+        conversation: Option<(String, String)>,
     },
     Agent {
         id: String,
@@ -50,7 +54,10 @@ struct Ticket {
     client: u64,
     answer: Receiver<Result<Reply>>,
     expires: Instant,
+    draft: Option<DraftContext>,
 }
+
+pub(super) type DraftContext = (PeerBinding, String);
 
 pub struct Reads {
     send: SyncSender<Read>,
@@ -76,13 +83,14 @@ impl Reads {
         self.receive.take()
     }
 
-    pub fn start(
+    pub(super) fn start(
         &mut self,
         client: u64,
         host: String,
         task: Option<String>,
         include_setup: bool,
         rich_chat: bool,
+        binding: Option<PeerBinding>,
     ) -> Result<u64> {
         let query = if let Some(task) = task {
             ensure!((1..=200).contains(&task.len()), "Invalid session ID");
@@ -94,7 +102,7 @@ impl Reads {
         } else {
             Query::Sessions { include_setup }
         };
-        self.enqueue(client, host, query)
+        self.enqueue(client, host, query, binding)
     }
 
     pub fn chat_action(
@@ -115,7 +123,9 @@ impl Reads {
                 id,
                 task,
                 operation,
+                conversation: None,
             },
+            None,
         )?;
         Ok(Reply::DeviceChatTicket { ticket, message_id })
     }
@@ -133,10 +143,43 @@ impl Reads {
                 id: request_id()?,
                 operation,
             },
+            None,
         )
     }
 
-    fn enqueue(&mut self, client: u64, host: String, query: Query) -> Result<u64> {
+    pub(super) fn durable_reply(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        task: String,
+        draft: &PairedChatDraft,
+    ) -> Result<u64> {
+        let pending = draft
+            .pending
+            .as_ref()
+            .context("The saved reply is missing")?;
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::ChatAction {
+                id: pending.id.clone(),
+                task,
+                operation: PairedChatAction::Send {
+                    text: pending.text.clone(),
+                },
+                conversation: Some((draft.runner.clone(), draft.conversation.clone())),
+            },
+            Some(binding),
+        )
+    }
+
+    fn enqueue(
+        &mut self,
+        client: u64,
+        host: String,
+        query: Query,
+        binding: Option<PeerBinding>,
+    ) -> Result<u64> {
         ensure!(
             std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
             "Only a desktop can browse paired hosts"
@@ -155,6 +198,12 @@ impl Reads {
             "Too many device requests are waiting"
         );
         let (reply, answer) = sync_channel(1);
+        let draft = match &query {
+            Query::Chat {
+                task, rich: true, ..
+            } => binding.clone().map(|peer| (peer, task.clone())),
+            _ => None,
+        };
         self.next = self
             .next
             .checked_add(1)
@@ -162,6 +211,7 @@ impl Reads {
         self.send
             .try_send(Read {
                 host,
+                binding,
                 query,
                 reply,
                 requested: now,
@@ -175,12 +225,17 @@ impl Reads {
                 client,
                 answer,
                 expires: now + Duration::from_secs(35),
+                draft,
             },
         );
         Ok(self.next)
     }
 
-    pub fn result(&mut self, client: u64, ticket: u64) -> Result<Reply> {
+    pub(super) fn result(
+        &mut self,
+        client: u64,
+        ticket: u64,
+    ) -> Result<(Reply, Option<DraftContext>)> {
         let request = self
             .tickets
             .get(&ticket)
@@ -194,11 +249,14 @@ impl Reads {
                 Err(TryRecvError::Disconnected) => {
                     Err(anyhow::anyhow!("The paired host disconnected"))
                 }
-                Err(TryRecvError::Empty) => return Ok(Reply::DeviceReadPending),
+                Err(TryRecvError::Empty) => return Ok((Reply::DeviceReadPending, None)),
             }
         };
-        self.tickets.remove(&ticket);
-        result
+        let draft = self
+            .tickets
+            .remove(&ticket)
+            .and_then(|request| request.draft);
+        Ok((result?, draft))
     }
 
     pub fn disconnect(&mut self, client: u64) {
@@ -213,6 +271,10 @@ pub(crate) fn request_id() -> Result<String> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+pub(super) fn validate_reply(text: &str) -> Result<()> {
+    chat::validate(&PairedChatAction::Send { text: text.into() })
+}
+
 impl Read {
     pub fn expired(&self) -> bool {
         self.requested.elapsed() > Duration::from_secs(32)
@@ -222,14 +284,30 @@ impl Read {
         let mut note = match &self.query {
             _ if self.reading_list() => json!({"kind": "want", "at": at, "greeting": true}),
             Query::Chat { id, task, rich } => chat::request(id, task, at, *rich),
-            Query::ChatAction { id, task, .. } if !self.protocol_checked => {
-                chat::request(&format!("review-{id}"), task, at, false)
+            Query::ChatAction {
+                id,
+                task,
+                conversation,
+                ..
+            } if !self.protocol_checked => {
+                let mut request = chat::request(&format!("review-{id}"), task, at, false);
+                if conversation.is_some() {
+                    request["query"]["native_drafts"] = json!(true);
+                }
+                request
             }
             Query::ChatAction {
                 id,
                 task,
                 operation,
-            } => chat::action(id, task, at, operation),
+                conversation,
+            } => {
+                let mut request = chat::action(id, task, at, operation);
+                if let Some((_, tag)) = conversation {
+                    request["act"]["conversation"] = json!(tag);
+                }
+                request
+            }
             Query::Agent { id, operation } => {
                 json!({"kind":"native-agent-setup", "n": id, "at": at, "request":operation})
             }
@@ -304,13 +382,21 @@ impl Read {
                 id,
                 task,
                 operation,
+                conversation,
             } if !self.protocol_checked
                 && note["kind"] == "phone-report"
                 && note["n"] == format!("review-{id}") =>
             {
-                match chat::view(&note["report"], task)
-                    .and_then(|view| chat::authorize(&view, operation))
-                {
+                match chat::view(&note["report"], task).and_then(|view| {
+                    ensure!(
+                        conversation
+                            .as_ref()
+                            .is_none_or(|(runner, tag)| view.runner.as_ref() == Some(runner)
+                                && view.conversation.as_ref() == Some(tag)),
+                        "This conversation changed. Refresh Chat before sending."
+                    );
+                    chat::authorize(&view, operation)
+                }) {
                     Ok(()) => {
                         self.sent = false;
                         self.protocol_checked = true;
@@ -409,6 +495,7 @@ mod tests {
         let approval = "x".repeat(43);
         let mut read = Read {
             host: "fixture".into(),
+            binding: None,
             query: Query::ChatAction {
                 id: "fixture-action".into(),
                 task: "1".into(),
@@ -417,6 +504,7 @@ mod tests {
                     approval: SecretText(approval.clone()),
                     allow: true,
                 },
+                conversation: None,
             },
             reply,
             requested: Instant::now(),
@@ -486,6 +574,7 @@ mod tests {
         let (reply, answer) = sync_channel(1);
         let mut read = Read {
             host: "fixture".into(),
+            binding: None,
             query: Query::Agent {
                 id: "fixture-request".into(),
                 operation: DeviceAgentRequest::Install {

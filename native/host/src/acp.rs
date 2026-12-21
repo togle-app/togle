@@ -787,6 +787,41 @@ pub fn copied_sessions(root: &Path) -> Result<Vec<Session>> {
     saved_in(root, &[import::DIRECTORY])
 }
 
+#[cfg(feature = "reach-setup")]
+pub(crate) fn paired_conversation_material(
+    root: &Path,
+    id: u64,
+    active: Option<&Agent>,
+) -> Result<Vec<u8>> {
+    let material = |resume: &ResumeRecord| {
+        serde_json::to_vec(&(
+            resume.binding.provider,
+            &resume.binding.id,
+            resume.thread.0.as_ref(),
+        ))
+    };
+    if let Some(active) = active {
+        let state = active.state.lock().unwrap();
+        let resume = state
+            .archive
+            .resume
+            .as_ref()
+            .context("This adapter has no saved provider thread")?;
+        ensure!(
+            state.thread.as_ref() == Some(&resume.thread),
+            "The active ACP thread changed"
+        );
+        return Ok(material(resume)?);
+    }
+    let saved = base_archive(root, id)?;
+    Ok(material(
+        saved
+            .resume
+            .as_ref()
+            .context("This adapter has no saved provider thread")?,
+    )?)
+}
+
 fn saved_in(root: &Path, directories: &[&str]) -> Result<Vec<Session>> {
     let mut sessions = Vec::new();
     for &directory in directories {

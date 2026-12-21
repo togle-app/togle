@@ -5,8 +5,8 @@ use togle_native_host::Client;
 use togle_native_terminal::agent_setup::AgentSetup;
 use togle_session::{
     Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, DeviceInvitation, DeviceSetup,
-    ManageDevices, PairedChat, PairedChatAction, PairedChatMessage, PairedHost, Reply, SecretText,
-    SharedSession, WorkspaceView,
+    ManageDevices, PairedChat, PairedChatAction, PairedChatMessage, PairedDraftEdit,
+    PairedDraftRequest, PairedHost, Reply, SecretText, SharedSession, WorkspaceView,
 };
 
 mod chat;
@@ -166,8 +166,36 @@ impl PairedSessions {
             return;
         };
         let is_reply = matches!(request, PairedChatAction::Send { .. });
-        if is_reply && self.chat.waiting_for_receipt() {
-            return;
+        if is_reply {
+            if self.chat.waiting_for_receipt()
+                || self.chat.draft_unsaved()
+                || self.chat.local.changed_scope
+                || self.chat.check_send
+            {
+                return;
+            }
+            if let Some(action) = self.draft_request(PairedDraftEdit::Send) {
+                match client.call(action) {
+                    Ok(Reply::PairedChatDraftTicket {
+                        draft,
+                        ticket,
+                        notice,
+                    }) => {
+                        self.ticket = ticket;
+                        self.chat.durable_send_started(draft, ticket.is_some());
+                        self.chat.notice = notice;
+                    }
+                    result => {
+                        self.chat.check_send = true;
+                        self.chat.notice = Some(match result {
+                            Ok(Reply::Error(error)) => error,
+                            _ => "The host did not confirm this send. Refresh Chat to check its receipt.".into(),
+                        });
+                        self.read(client);
+                    }
+                }
+                return;
+            }
         }
         match client.call(Action::StartDeviceChatAction {
             device: device.clone(),
@@ -188,6 +216,41 @@ impl PairedSessions {
                             .into(),
                     ),
                 );
+            }
+        }
+    }
+
+    fn draft_request(&self, edit: PairedDraftEdit) -> Option<Action> {
+        let saved = self.chat.local.saved.as_ref()?;
+        Some(Action::EditPairedChatDraft {
+            request: PairedDraftRequest {
+                device: self.device.clone()?,
+                task: self.selected.as_ref()?.0.clone(),
+                runner: saved.runner.clone(),
+                conversation: saved.conversation.clone(),
+                scope: saved.scope.clone(),
+                version: saved.version,
+                edit,
+            },
+        })
+    }
+
+    fn edit_draft(&mut self, client: &mut Client, edit: PairedDraftEdit) {
+        let save = matches!(edit, PairedDraftEdit::Save { .. });
+        let Some(action) = self.draft_request(edit) else {
+            return;
+        };
+        match client.call(action) {
+            Ok(Reply::PairedChatDraft(draft)) => {
+                self.chat.use_snapshot(draft, save);
+                self.chat.notice = None;
+            }
+            result => {
+                self.chat.notice = Some(match result {
+                    Ok(Reply::Error(error)) => error,
+                    _ => "Could not confirm the saved draft. Refresh Chat to check the current draft.".into(),
+                });
+                self.chat_requested = None;
             }
         }
     }
@@ -449,16 +512,39 @@ impl PairedSessions {
             if let Some(notice) = &self.chat.notice {
                 ui.colored_label(ui.visuals().error_fg_color, notice);
             }
-            if let Some((key, _)) = &self.selected
-                && let Some(request) = ui
+            if let Some(error) = &self.chat.view.draft_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if let Some((key, _)) = &self.selected {
+                let before = self.chat.local.draft.clone();
+                let unsaved = self.chat.draft_unsaved();
+                self.chat.draft_recovery(ui);
+                let request = ui
                     .push_id((&self.device, key), |ui| {
                         self.chat
                             .show(ui, self.ticket.is_some(), self.chat_confirmed.is_some())
                     })
-                    .inner
-            {
-                self.chat_action(client, request);
-                ctx.request_repaint();
+                    .inner;
+                let retry = std::mem::take(&mut self.chat.retry_draft);
+                if retry
+                    || (!unsaved
+                        && before != self.chat.local.draft
+                        && !self.chat.local.changed_scope)
+                {
+                    self.edit_draft(
+                        client,
+                        PairedDraftEdit::Save {
+                            text: self.chat.local.draft.clone(),
+                        },
+                    );
+                }
+                if let Some(id) = self.chat.clear_reply.take() {
+                    self.edit_draft(client, PairedDraftEdit::Clear { id });
+                }
+                if let Some(request) = request {
+                    self.chat_action(client, request);
+                    ctx.request_repaint();
+                }
             }
         });
         true

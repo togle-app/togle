@@ -230,13 +230,8 @@ impl Host {
             } => {
                 #[cfg(feature = "reach-setup")]
                 {
-                    Ok(Reply::DeviceReadTicket(self.reach_setup.reads.start(
-                        client,
-                        device,
-                        task,
-                        include_setup,
-                        rich_chat,
-                    )?))
+                    self.reach_setup
+                        .start_read(client, device, task, include_setup, rich_chat)
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
@@ -258,6 +253,17 @@ impl Host {
                 #[cfg(not(feature = "reach-setup"))]
                 {
                     let _ = (device, task, request);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::EditPairedChatDraft { request } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.edit_draft(client, request)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = request;
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
@@ -289,7 +295,7 @@ impl Host {
             Action::DeviceRead { ticket } => {
                 #[cfg(feature = "reach-setup")]
                 {
-                    self.reach_setup.reads.result(client, ticket)
+                    self.reach_setup.read_result(client, ticket)
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {

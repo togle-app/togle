@@ -24,6 +24,8 @@ pub enum Record {
     ChatGrants,
     ProjectTaskGrants,
     ReplyReceipts,
+    PairedChatDrafts,
+    PairedConversationKey,
     ServerRegistration,
     #[cfg(all(target_os = "linux", feature = "geni-api"))]
     GeniConnection,
@@ -38,6 +40,8 @@ impl Record {
             Self::ChatGrants => "chat-grants",
             Self::ProjectTaskGrants => "project-task-grants",
             Self::ReplyReceipts => "reply-receipts",
+            Self::PairedChatDrafts => "paired-chat-drafts",
+            Self::PairedConversationKey => "paired-conversation-key",
             Self::ServerRegistration => "server-registration",
             #[cfg(all(target_os = "linux", feature = "geni-api"))]
             Self::GeniConnection => "geni-connection",
@@ -53,6 +57,31 @@ impl Vault {
             .context("Choose a Unicode Native Dev data path")?;
         let device_key = format!("{:x}", Sha256::digest(scope.as_bytes()));
         Ok(Self { root, device_key })
+    }
+
+    pub fn paired_conversation_id(&self, material: &[u8]) -> Result<String> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use hmac::Mac;
+
+        let key = match self.read(Record::PairedConversationKey)? {
+            Some(encoded) => Zeroizing::new(URL_SAFE_NO_PAD.decode(encoded.as_bytes())?),
+            None => {
+                let mut key = Zeroizing::new(vec![0; 32]);
+                getrandom::fill(&mut key)
+                    .map_err(|_| anyhow!("Could not identify paired conversations"))?;
+                self.save(
+                    Record::PairedConversationKey,
+                    &Zeroizing::new(URL_SAFE_NO_PAD.encode(&*key)),
+                )?;
+                key
+            }
+        };
+        ensure!(key.len() == 32, "The paired conversation key is invalid");
+        let mut tag = <hmac::Hmac<Sha256> as Mac>::new_from_slice(&key)
+            .map_err(|_| anyhow!("The paired conversation key is invalid"))?;
+        tag.update(b"togle-native-paired-chat-id-v1\0");
+        tag.update(material);
+        Ok(format!("{:x}", tag.finalize().into_bytes()))
     }
 
     pub fn read(&self, record: Record) -> Result<Option<Zeroizing<String>>> {
@@ -172,6 +201,8 @@ impl Vault {
             Record::ChatGrants,
             Record::ProjectTaskGrants,
             Record::ReplyReceipts,
+            Record::PairedChatDrafts,
+            Record::PairedConversationKey,
             Record::ServerRegistration,
             #[cfg(all(target_os = "linux", feature = "geni-api"))]
             Record::GeniConnection,

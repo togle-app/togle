@@ -1,5 +1,7 @@
 use eframe::egui;
-use togle_session::{PairedChat, PairedChatAction, PairedChatPrompt, PairedReplyState};
+use togle_session::{
+    PairedChat, PairedChatAction, PairedChatDraft, PairedChatPrompt, PairedReplyState,
+};
 
 #[derive(Default)]
 pub(super) struct ChatControls {
@@ -7,12 +9,17 @@ pub(super) struct ChatControls {
     pub sending: bool,
     pub notice: Option<String>,
     pub local: LocalChat,
+    pub retry_draft: bool,
+    pub clear_reply: Option<String>,
+    pub check_send: bool,
 }
 
 #[derive(Default)]
 pub(super) struct LocalChat {
     pub draft: String,
     local_reply: Option<LocalReply>,
+    pub saved: Option<PairedChatDraft>,
+    pub changed_scope: bool,
 }
 
 struct LocalReply {
@@ -29,8 +36,30 @@ enum LocalDelivery {
 }
 
 impl ChatControls {
-    pub fn confirm(&mut self, view: PairedChat) {
-        if let Some(local) = &mut self.local.local_reply
+    pub fn confirm(&mut self, mut view: PairedChat) {
+        let verified = view.draft.is_some();
+        if !verified && self.local.saved.is_some() {
+            view.can_send = false;
+            if view.draft_error.is_none() {
+                view.draft_error =
+                    Some("The paired host could not verify the saved conversation.".into());
+            }
+        }
+        if let Some(saved) = view.draft.take() {
+            let changed_scope = self
+                .local
+                .saved
+                .as_ref()
+                .is_some_and(|previous| previous.scope != saved.scope);
+            let keep_edit = self.draft_unsaved()
+                || (self.local.saved.is_none() && !self.local.draft.is_empty())
+                || (changed_scope && !self.local.draft.is_empty());
+            self.local.changed_scope = (changed_scope || self.local.changed_scope) && keep_edit;
+            self.use_snapshot(saved, !keep_edit);
+            self.check_send = false;
+        }
+        if (verified || self.local.saved.is_none())
+            && let Some(local) = &mut self.local.local_reply
             && let Some(receipt) = view
                 .receipts
                 .iter()
@@ -43,6 +72,39 @@ impl ChatControls {
             }
         }
         self.view = view;
+    }
+
+    pub fn draft_unsaved(&self) -> bool {
+        self.local
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.text != self.local.draft)
+    }
+
+    pub fn use_snapshot(&mut self, saved: PairedChatDraft, restore_text: bool) {
+        if restore_text {
+            self.local.draft.clone_from(&saved.text);
+            self.local.changed_scope = false;
+        }
+        let previous = self.local.local_reply.take();
+        self.local.local_reply = saved.pending.as_ref().map(|pending| LocalReply {
+            id: Some(pending.id.clone()),
+            text: pending.text.clone(),
+            status: previous
+                .as_ref()
+                .filter(|reply| reply.id.as_ref() == Some(&pending.id))
+                .map_or(LocalDelivery::Unconfirmed, |reply| reply.status),
+        });
+        self.local.saved = Some(saved);
+    }
+
+    pub fn durable_send_started(&mut self, saved: PairedChatDraft, sending: bool) {
+        self.use_snapshot(saved, true);
+        self.sending = sending;
+        self.check_send = false;
+        if sending && let Some(reply) = &mut self.local.local_reply {
+            reply.status = LocalDelivery::Sending;
+        }
     }
 
     pub fn submitted(&mut self, is_reply: bool, message_id: Option<String>) {
@@ -70,7 +132,13 @@ impl ChatControls {
         {
             reply.status = LocalDelivery::Unconfirmed;
         }
-        (!local.draft.is_empty() || local.local_reply.is_some()).then_some(local)
+        (!local.draft.is_empty()
+            || local.local_reply.is_some()
+            || local
+                .saved
+                .as_ref()
+                .is_some_and(|saved| !saved.text.is_empty()))
+        .then_some(local)
     }
 
     pub fn finished(&mut self, error: Option<String>) {
@@ -94,7 +162,12 @@ impl ChatControls {
 
     pub fn show(&mut self, ui: &mut egui::Ui, busy: bool, fresh: bool) -> Option<PairedChatAction> {
         let mut request = None;
-        let can_send = fresh && self.view.can_send && !self.waiting_for_receipt();
+        let can_send = fresh
+            && self.view.can_send
+            && !self.waiting_for_receipt()
+            && !self.check_send
+            && !self.draft_unsaved()
+            && !self.local.changed_scope;
         if (fresh && self.view.can_send) || !self.local.draft.is_empty() {
             let too_long = self.local.draft.len() > 4000;
             egui::TopBottomPanel::bottom(ui.id().with("paired-chat-composer"))
@@ -183,10 +256,19 @@ impl ChatControls {
                         LocalDelivery::Unconfirmed => "Delivery not confirmed",
                     });
                     if reply.status != LocalDelivery::Sending
-                        && ui.button("Copy and clear").clicked()
+                        && ui
+                            .add_enabled(
+                                !busy && !self.check_send,
+                                egui::Button::new("Copy and clear"),
+                            )
+                            .clicked()
                     {
                         ui.ctx().copy_text(reply.text.clone());
-                        self.local.local_reply = None;
+                        if self.local.saved.is_some() {
+                            self.clear_reply = reply.id.clone();
+                        } else {
+                            self.local.local_reply = None;
+                        }
                     }
                     ui.add_space(8.0);
                 }
@@ -246,12 +328,70 @@ impl ChatControls {
             });
         request
     }
+
+    pub fn draft_recovery(&mut self, ui: &mut egui::Ui) {
+        if !self.draft_unsaved() && !self.local.changed_scope {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(if self.local.changed_scope {
+                "This draft belongs to the previous pairing."
+            } else {
+                "Draft not saved."
+            });
+            if ui
+                .add_enabled(
+                    !self.local.changed_scope && !self.check_send,
+                    egui::Button::new("Save this draft"),
+                )
+                .clicked()
+            {
+                self.retry_draft = true;
+            }
+            if ui.button("Copy draft").clicked() {
+                ui.ctx().copy_text(self.local.draft.clone());
+            }
+            if let Some(saved) = &self.local.saved
+                && ui.button("Use saved draft").clicked()
+            {
+                self.local.draft.clone_from(&saved.text);
+                self.local.changed_scope = false;
+                self.notice = None;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use togle_session::{PairedChatRequest, SecretText};
+
+    #[test]
+    fn saved_snapshots_keep_unsaved_local_text_separate_from_a_conflict() {
+        let mut chat = ChatControls::default();
+        let view = |scope: &str, version, draft: &str| PairedChat {
+            draft: Some(PairedChatDraft {
+                scope: scope.into(),
+                runner: "codex".into(),
+                conversation: "f".repeat(64),
+                version,
+                text: draft.into(),
+                pending: None,
+            }),
+            ..PairedChat::default()
+        };
+        chat.confirm(view("scope-one", 1, "Saved text"));
+        assert_eq!(chat.local.draft, "Saved text");
+        chat.local.draft = "My unsaved edit".into();
+        chat.confirm(view("scope-one", 2, "Another window's draft"));
+        assert_eq!(chat.local.draft, "My unsaved edit");
+        assert_eq!(chat.local.saved.as_ref().unwrap().version, 2);
+        assert!(chat.draft_unsaved());
+        chat.confirm(view("scope-two", 0, ""));
+        assert_eq!(chat.local.draft, "My unsaved edit");
+        assert!(chat.local.changed_scope);
+    }
 
     #[test]
     fn unresolved_reply_survives_navigation_and_only_its_receipt_changes_it() {
