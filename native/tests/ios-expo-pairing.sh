@@ -10,12 +10,6 @@ fixture=$(mktemp -d "$output/same-app.XXXXXXXX")
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/target}"
 target=aarch64-apple-ios-sim
 
-(
-    cd "$root/native"
-    cargo build --locked -p togle-native-android-replay \
-        --features ios-simulator,workspace-client --bin togle-ios-expo-pairing-fixture \
-        --target "$target"
-)
 runner="$CARGO_TARGET_DIR/$target/debug/togle-ios-expo-pairing-fixture"
 device_spec=$(xcrun simctl list devices available --json | ruby -rjson -e '
     JSON.parse(STDIN.read).fetch("devices").each do |runtime, devices|
@@ -61,6 +55,21 @@ cat >"$fixture/entitlements.plist" <<PLIST
 <key>keychain-access-groups</key><array><string>TGLEF1XTR1.$bundle</string></array>
 </dict></plist>
 PLIST
+# Xcode links iOS Simulator entitlements into the executable and signs the host
+# executable separately. Both fixture versions use the same simulated access group.
+/usr/bin/derq query -f xml -i "$fixture/entitlements.plist" -o "$fixture/entitlements.der" --raw
+sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+(
+    cd "$root/native"
+    export SDKROOT="$sdk"
+    export CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER
+    CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER=$(xcrun --sdk iphonesimulator --find clang)
+    cargo rustc --locked -p togle-native-android-replay \
+        --features ios-simulator,workspace-client --bin togle-ios-expo-pairing-fixture \
+        --target "$target" -- \
+        -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$fixture/entitlements.plist" \
+        -C "link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$fixture/entitlements.der"
+)
 
 # This producer uses the same Security.framework attributes as Expo's
 # react-native-keychain write. All data and signing entitlements are fixtures.
@@ -117,9 +126,11 @@ final class Writer: UIResponder, UIApplicationDelegate {
     }
 }
 SWIFT
-sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target arm64-apple-ios15.0-simulator \
-    -parse-as-library "$fixture/Writer.swift" -o "$app/app"
+    -parse-as-library \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$fixture/entitlements.plist" \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __ents_der -Xlinker "$fixture/entitlements.der" \
+    "$fixture/Writer.swift" -o "$app/app"
 
 diagnostics() {
     local log=$1
@@ -150,7 +161,7 @@ install_and_launch() {
     local log=$1
     shift
     printf 'Install and launch %s\n' "${log##*/}"
-    /usr/bin/codesign --force --sign - --generate-entitlement-der --entitlements "$fixture/entitlements.plist" "$app"
+    /usr/bin/codesign --force --sign - "$app"
     /usr/bin/codesign --verify --deep --strict "$app"
     xcrun simctl install "$device" "$app"
     if ! xcrun simctl launch --stdout="$log" --stderr="$log.stderr" "$device" "$bundle" "$@"; then
