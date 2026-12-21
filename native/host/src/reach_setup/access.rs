@@ -68,15 +68,17 @@ impl Access {
     }
 
     pub fn terminal(&mut self, roster: &Roster, pass: &Pass) -> Result<bool> {
-        Ok(self
-            .current(roster, pass)?
-            .is_some_and(|grant| grant.terminal))
+        Ok(pass.role == DeviceKind::Phone
+            && self
+                .current(roster, pass)?
+                .is_some_and(|grant| grant.terminal))
     }
 
     pub fn yolo(&mut self, roster: &Roster, pass: &Pass) -> Result<bool> {
-        Ok(self
-            .current(roster, pass)?
-            .is_some_and(|grant| grant.terminal && grant.yolo))
+        Ok(pass.role == DeviceKind::Phone
+            && self
+                .current(roster, pass)?
+                .is_some_and(|grant| grant.terminal && grant.yolo))
     }
 
     fn project_grants(&mut self) -> Result<&BTreeMap<String, ProjectGrant>> {
@@ -155,7 +157,7 @@ impl Access {
 
     fn current(&mut self, roster: &Roster, pass: &Pass) -> Result<Option<&Grant>> {
         Ok(self.grants()?.get(&pass.keys.device).filter(|grant| {
-            pass.role == DeviceKind::Phone
+            matches!(pass.role, DeviceKind::Phone | DeviceKind::Computer)
                 && grant.owner == roster.owner().device
                 && grant.membership == pass.membership()
         }))
@@ -178,10 +180,13 @@ impl Access {
                     .then(|| (device.clone(), old.clone()))
             })
             .collect();
+        let member = roster.trusted(peer, at);
+        let phone = member.is_some_and(|pass| pass.role == DeviceKind::Phone);
         match permission {
             Permission::Terminal => {
                 let grant = next
                     .get_mut(peer)
+                    .filter(|_| phone)
                     .context("Allow Chat for this phone first")?;
                 grant.terminal = enabled;
                 if !enabled {
@@ -191,15 +196,14 @@ impl Access {
             Permission::Yolo => {
                 let grant = next
                     .get_mut(peer)
-                    .filter(|grant| grant.terminal)
+                    .filter(|grant| phone && grant.terminal)
                     .context("Allow Terminal for this phone first")?;
                 grant.yolo = enabled;
             }
             Permission::Chat if enabled => {
-                let pass = roster
-                    .trusted(peer, at)
-                    .filter(|pass| pass.role == DeviceKind::Phone)
-                    .context("This phone is no longer paired")?;
+                let pass = member
+                    .filter(|pass| matches!(pass.role, DeviceKind::Phone | DeviceKind::Computer))
+                    .context("This phone or computer is no longer paired")?;
                 next.entry(peer.to_owned())
                     .or_insert_with(|| binding(roster, pass));
             }

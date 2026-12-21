@@ -15,6 +15,7 @@ pub enum Record {
     Account,
     Membership,
     Drafts,
+    PictureDrafts,
 }
 
 impl Record {
@@ -23,6 +24,14 @@ impl Record {
             Self::Account => "studio-account",
             Self::Membership => "paired-membership",
             Self::Drafts => "chat-drafts",
+            Self::PictureDrafts => "chat-picture-drafts",
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::PictureDrafts => 12 * 1024 * 1024,
+            _ => MAX,
         }
     }
 }
@@ -41,9 +50,10 @@ impl Vault {
             Err(error) => return Err(error.into()),
         };
         let mut bytes = Vec::new();
-        file.take((MAX + 29) as u64).read_to_end(&mut bytes)?;
+        let limit = record.limit();
+        file.take((limit + 29) as u64).read_to_end(&mut bytes)?;
         ensure!(
-            (28..=MAX + 28).contains(&bytes.len()),
+            (28..=limit + 28).contains(&bytes.len()),
             "The saved device data is invalid"
         );
         let (nonce, ciphertext) = bytes.split_at(12);
@@ -52,7 +62,7 @@ impl Vault {
     }
 
     pub fn save(&self, record: Record, text: &str) -> Result<()> {
-        ensure!(text.len() <= MAX, "The device data is too large");
+        ensure!(text.len() <= record.limit(), "The device data is too large");
         let sealed = self.cipher(record, text.as_bytes(), None)?;
         fs::create_dir_all(&self.0)?;
         let mut file = tempfile::NamedTempFile::new_in(&self.0)?;
@@ -69,6 +79,7 @@ impl Vault {
         let create = nonce.is_none()
             && !self.0.join(Record::Account.name()).try_exists()?
             && !self.0.join(Record::Drafts.name()).try_exists()?
+            && !self.0.join(Record::PictureDrafts.name()).try_exists()?
             && !self.0.join(Record::Membership.name()).try_exists()?;
         let result = env.with_local_frame(32, |env| transform(env, input, record, nonce, create));
         if env.exception_check()? {

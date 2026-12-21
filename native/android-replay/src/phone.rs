@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+#[path = "phone/attachment.rs"]
+mod attachment;
 mod clipboard;
 #[path = "live_terminal.rs"]
 mod live_terminal;
@@ -21,6 +24,8 @@ use togle_native_reach::{
     DeviceTask, DeviceTasks, Identity, Invitation, JoinExchange, JoinProgress, JoinedDevice,
     ProjectEvent, ProjectInboxItem, ProjectTasks, RelayEndpoint,
 };
+#[cfg(target_os = "android")]
+use togle_native_reach::{PictureReply, PictureSubmission};
 use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
 };
@@ -70,6 +75,8 @@ enum Operation {
     Chat(String, String),
     EarlierChat(String, String, String),
     Picture(picture::Request),
+    #[cfg(target_os = "android")]
+    SendPicture(attachment::Submission),
     Act(String, String, DeviceAction),
     Resume(String, ResumeView),
 }
@@ -86,6 +93,8 @@ impl Operation {
             | Self::Act(host, _, _)
             | Self::Resume(host, _) => Some(host),
             Self::Picture(request) => Some(&request.host),
+            #[cfg(target_os = "android")]
+            Self::SendPicture(request) => Some(&request.attempt.host),
             _ => None,
         }
     }
@@ -96,6 +105,8 @@ enum Update {
         account: Option<String>,
         devices: Vec<(String, String)>,
         drafts: Option<Drafts>,
+        #[cfg(target_os = "android")]
+        picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
     },
     CodeSent,
@@ -106,6 +117,8 @@ enum Update {
     Chat(DeviceChat),
     EarlierChat(DeviceChat),
     Picture(picture::Request, Option<egui::ColorImage>),
+    #[cfg(target_os = "android")]
+    PictureSent(attachment::Attempt, PictureSubmission),
     Committed {
         host: String,
         task: String,
@@ -270,6 +283,12 @@ pub struct Phone {
     chat: Option<DeviceChat>,
     earlier_chat: Option<DeviceChat>,
     picture: Option<picture::Viewer>,
+    #[cfg(target_os = "android")]
+    picture_drafts: Option<attachment::Drafts>,
+    #[cfg(target_os = "android")]
+    picker: Option<attachment::Picker>,
+    #[cfg(target_os = "android")]
+    picture_upload: Option<attachment::Attempt>,
     drafts: BTreeMap<(String, String), String>,
     drafts_scope: Option<[String; 3]>,
     outgoing: Vec<OutgoingReply>,
@@ -343,6 +362,12 @@ impl Phone {
             chat: None,
             earlier_chat: None,
             picture: None,
+            #[cfg(target_os = "android")]
+            picture_drafts: None,
+            #[cfg(target_os = "android")]
+            picker: None,
+            #[cfg(target_os = "android")]
+            picture_upload: None,
             drafts: BTreeMap::new(),
             drafts_scope: None,
             outgoing: Vec::new(),
@@ -375,6 +400,8 @@ impl Phone {
             Operation::Chat(_, task)
             | Operation::EarlierChat(_, task, _)
             | Operation::Act(_, task, _) => Some(ResumeView::Chat(task.clone())),
+            #[cfg(target_os = "android")]
+            Operation::SendPicture(request) => Some(ResumeView::Chat(request.attempt.task.clone())),
             Operation::Resume(_, view) => Some(view.clone()),
             _ => None,
         };
@@ -391,6 +418,11 @@ impl Phone {
                 .terminal
                 .as_ref()
                 .filter(|terminal| terminal.matches(&request.host, &request.task)),
+            #[cfg(target_os = "android")]
+            Operation::SendPicture(request) => self
+                .terminal
+                .as_ref()
+                .filter(|terminal| terminal.matches(&request.attempt.host, &request.attempt.task)),
             _ => None,
         };
         let operation = if let Some(terminal) = related {
@@ -518,6 +550,18 @@ impl Phone {
             }
             Err(error) => {
                 self.picture = None;
+                #[cfg(target_os = "android")]
+                if let Some(attempt) = self.picture_upload.take() {
+                    let sent = attempt
+                        .committing
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    let outcome = if sent {
+                        PictureSubmission::Unconfirmed
+                    } else {
+                        PictureSubmission::Rejected(error.to_string())
+                    };
+                    self.apply_picture_submission(attempt, outcome);
+                }
                 if self.resume_view.is_some() {
                     return;
                 }
@@ -579,6 +623,8 @@ impl Phone {
                 account,
                 devices,
                 drafts,
+                #[cfg(target_os = "android")]
+                picture_drafts,
                 membership_saved,
             } => {
                 log::info!("Native workspace loaded");
@@ -608,6 +654,10 @@ impl Phone {
                     drafts.scope
                 });
                 self.account = account;
+                #[cfg(target_os = "android")]
+                {
+                    self.picture_drafts = picture_drafts;
+                }
                 self.devices = devices;
                 self.earlier_chat = None;
                 self.replacing_group = false;
@@ -685,6 +735,8 @@ impl Phone {
                         .is_some_and(|view| view.task == chat.task)
                 {
                     self.reconcile_outgoing(&chat);
+                    #[cfg(target_os = "android")]
+                    self.reconcile_picture(&chat);
                     if !chat.history_allowed
                         || self
                             .earlier_chat
@@ -736,6 +788,12 @@ impl Phone {
                     viewer.load(ctx, &request, image);
                 }
             }
+            #[cfg(target_os = "android")]
+            Update::PictureSent(attempt, outcome) => {
+                self.picture_upload = None;
+                self.apply_picture_submission(attempt, outcome);
+                self.last_chat_check = None;
+            }
             Update::Committed { host, task, reply } => {
                 let open = self.active.as_deref() == Some(&host)
                     && self.chat.as_ref().is_some_and(|chat| chat.task == task);
@@ -775,6 +833,8 @@ impl Phone {
                             && chat.pending.as_ref().is_some_and(Vec::is_empty)
                             && !chat.history_allowed;
                         self.reconcile_outgoing(&chat);
+                        #[cfg(target_os = "android")]
+                        self.reconcile_picture(&chat);
                         self.chat = Some(chat);
                         self.last_chat_check = Some(Instant::now());
                         self.needs_refresh = false;
@@ -918,6 +978,218 @@ impl Phone {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn poll_picker(&mut self, ctx: &egui::Context) {
+        let Some(picker) = &self.picker else { return };
+        let Some(result) = picker.take() else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        };
+        let picker = self.picker.take().expect("picker supplied this result");
+        if self.active.as_ref() != Some(&picker.host) {
+            return;
+        }
+        let result = result.and_then(|picked| {
+            if let (Some((name, data)), Some(drafts)) = (picked, &mut self.picture_drafts) {
+                let image = attachment::Attachment::new(
+                    picker.host.clone(),
+                    picker.task.clone(),
+                    &name,
+                    &data,
+                )?;
+                drafts.set(&self.store, image)?;
+                log::info!("Paired Chat image draft saved");
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn submit_picture(&mut self, host: String, task: String, text: String) -> Result<()> {
+        ensure!(
+            self.pending.is_none()
+                && self.picture_upload.is_none()
+                && self.active.as_ref() == Some(&host)
+                && self.chat.as_ref().is_some_and(|chat| chat.task == task
+                    && chat.native_image_upload
+                    && chat.can_send == Some(true)),
+            "Refresh Chat before sending this image"
+        );
+        ensure!(
+            self.checkpoint_drafts(),
+            "The reply draft could not be saved"
+        );
+        let drafts = self
+            .picture_drafts
+            .as_mut()
+            .context("Image draft storage is unavailable")?;
+        let image = drafts
+            .get(&host, &task)
+            .context("The image draft changed")?;
+        ensure!(
+            image.pending.is_none(),
+            "Check delivery before sending this image again"
+        );
+        let bytes = image.bytes()?;
+        let name = image.name.clone();
+        let DeviceAction::Send { id, .. } = DeviceAction::reply(text.clone())? else {
+            unreachable!()
+        };
+        let attempt = attachment::Attempt::new(host, task, id);
+        drafts.pending(
+            &self.store,
+            &attempt.host,
+            &attempt.task,
+            Some(attachment::Pending {
+                id: attempt.id.clone(),
+                text: text.clone(),
+                acknowledged: false,
+            }),
+        )?;
+        self.run(Operation::SendPicture(attachment::Submission {
+            attempt: attempt.clone(),
+            text,
+            name,
+            bytes,
+        }));
+        if self.pending.is_some() {
+            self.picture_upload = Some(attempt);
+        } else {
+            self.apply_picture_submission(
+                attempt,
+                PictureSubmission::Rejected("Could not start the image upload".into()),
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    fn apply_picture_submission(
+        &mut self,
+        attempt: attachment::Attempt,
+        outcome: PictureSubmission,
+    ) {
+        let Some(drafts) = &mut self.picture_drafts else {
+            return;
+        };
+        let Some(pending) = drafts
+            .get(&attempt.host, &attempt.task)
+            .and_then(|draft| draft.pending.as_ref())
+            .filter(|pending| pending.id == attempt.id)
+        else {
+            return;
+        };
+        let next = match outcome {
+            PictureSubmission::Queued => {
+                let mut pending = pending.clone();
+                pending.acknowledged = true;
+                Some(pending)
+            }
+            PictureSubmission::Rejected(message) => {
+                self.error = Some(message);
+                None
+            }
+            PictureSubmission::Unconfirmed => {
+                self.error = Some("Check Chat for image delivery before sending again.".into());
+                return;
+            }
+        };
+        if let Err(error) = drafts.pending(&self.store, &attempt.host, &attempt.task, next) {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn reconcile_picture(&mut self, chat: &DeviceChat) {
+        let (Some(host), Some(drafts), Some(receipts)) =
+            (&self.active, &mut self.picture_drafts, &chat.receipts)
+        else {
+            return;
+        };
+        let Some(pending) = drafts
+            .get(host, &chat.task)
+            .and_then(|draft| draft.pending.as_ref())
+        else {
+            return;
+        };
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.id == pending.id) else {
+            return;
+        };
+        if receipt.state == DeviceReplyState::Delivered {
+            self.remove_picture_draft(host.clone(), chat.task.clone());
+        } else {
+            let acknowledged = receipt.state == DeviceReplyState::Queued;
+            if acknowledged != pending.acknowledged {
+                let mut pending = pending.clone();
+                pending.acknowledged = acknowledged;
+                if let Err(error) = drafts.pending(&self.store, host, &chat.task, Some(pending)) {
+                    self.error = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn remove_picture_draft(&mut self, host: String, task: String) {
+        let Some(drafts) = &mut self.picture_drafts else {
+            return;
+        };
+        let pending = drafts
+            .get(&host, &task)
+            .and_then(|draft| draft.pending.clone());
+        if let Err(error) = drafts.remove(&self.store, &host, &task) {
+            self.error = Some(error.to_string());
+            return;
+        }
+        let key = (host, task);
+        if pending.is_some_and(|pending| self.drafts.get(&key) == Some(&pending.text)) {
+            self.drafts.remove(&key);
+            self.checkpoint_drafts();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn compose_picture(
+        &mut self,
+        ctx: &egui::Context,
+        host: String,
+        task: String,
+        action: attachment::Compose,
+    ) -> Result<()> {
+        match action {
+            attachment::Compose::Pick => {
+                self.picker = Some(attachment::Picker::open(&self.android, host, task)?);
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            attachment::Compose::Preview => {
+                let image = self
+                    .picture_drafts
+                    .as_ref()
+                    .and_then(|drafts| drafts.get(&host, &task))
+                    .context("The image draft changed")?;
+                let preview = image.preview()?;
+                self.picture = Some(picture::Viewer::draft(
+                    ctx,
+                    host,
+                    task,
+                    image.name.clone(),
+                    preview,
+                ));
+            }
+            attachment::Compose::Remove => self.remove_picture_draft(host, task),
+            attachment::Compose::Cancel => {
+                if let Some(attempt) = &self.picture_upload {
+                    attempt.cancel();
+                }
+            }
+            attachment::Compose::Send(text) => self.submit_picture(host, task, text)?,
+        }
+        Ok(())
+    }
+
     fn show_chat(&mut self, ui: &mut egui::Ui) {
         let Some(host) = self.active.clone() else {
             return;
@@ -928,8 +1200,12 @@ impl Phone {
         let title = summary.map_or("Conversation", |row| row.title.as_str());
         let mut refresh = false;
         let mut terminal = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Back to Agents").clicked() {
+                #[cfg(target_os = "android")]
+                if let Some(attempt) = &self.picture_upload {
+                    attempt.cancel();
+                }
                 self.picture = None;
                 self.chat = None;
                 self.earlier_chat = None;
@@ -954,6 +1230,24 @@ impl Phone {
         let can_send = chat
             .can_send
             .unwrap_or_else(|| summary.is_some_and(|row| row.can_send));
+        #[cfg(target_os = "android")]
+        let image = self
+            .picture_drafts
+            .as_ref()
+            .and_then(|drafts| drafts.get(&host, &task))
+            .map(|draft| (draft.name.clone(), draft.pending.clone()));
+        #[cfg(target_os = "android")]
+        let image_pending = image.as_ref().is_some_and(|(_, pending)| pending.is_some());
+        #[cfg(target_os = "android")]
+        let can_attach = can_send && chat.native_image_upload && self.picture_drafts.is_some();
+        #[cfg(target_os = "android")]
+        let has_draft_image = image.is_some();
+        #[cfg(target_os = "android")]
+        let can_send_image = has_draft_image && can_attach && !image_pending;
+        #[cfg(target_os = "android")]
+        let mut picture_action = None;
+        #[cfg(not(target_os = "android"))]
+        let (image_pending, has_draft_image, can_send_image) = (false, false, false);
         let pending = chat
             .pending
             .as_deref()
@@ -961,7 +1255,47 @@ impl Phone {
             .unwrap_or_default();
         let mut action = None;
         egui::TopBottomPanel::bottom("phone-chat-composer").show_inside(ui, |ui| {
-            if can_send {
+            #[cfg(target_os = "android")]
+            if let Some((name, pending)) = &image {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(name).clicked() {
+                        picture_action = Some(attachment::Compose::Preview);
+                    }
+                    if let Some(pending) = pending {
+                        if let Some(attempt) = self
+                            .picture_upload
+                            .as_ref()
+                            .filter(|attempt| attempt.id == pending.id)
+                        {
+                            if attempt
+                                .committing
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                ui.label("Sending image…");
+                            } else {
+                                ui.label("Uploading image…");
+                                if ui.button("Cancel upload").clicked() {
+                                    picture_action = Some(attachment::Compose::Cancel);
+                                }
+                            }
+                        } else {
+                            ui.weak(if pending.acknowledged {
+                                "Queued"
+                            } else {
+                                "Delivery unconfirmed"
+                            });
+                            if ui.button("Discard local image").clicked() {
+                                picture_action = Some(attachment::Compose::Remove);
+                            }
+                        }
+                    } else if ui.button("Remove image").clicked() {
+                        picture_action = Some(attachment::Compose::Remove);
+                    }
+                });
+            } else if can_attach && self.picker.is_none() && ui.button("Attach image").clicked() {
+                picture_action = Some(attachment::Compose::Pick);
+            }
+            if can_send && !image_pending {
                 let key = (host.clone(), task.clone());
                 if !self.drafts.contains_key(&key) && self.drafts.len() >= DRAFT_LIMIT {
                     self.drafts.retain(|_, text| !text.is_empty());
@@ -971,35 +1305,46 @@ impl Phone {
                     }
                 }
                 let draft = self.drafts.entry(key).or_default();
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(draft)
-                                .char_limit(1000)
-                                .desired_width((ui.available_width() - 65.0).max(100.0))
-                                .hint_text("Reply"),
-                        )
-                        .changed()
-                    {
-                        self.drafts_changed = Some(Instant::now());
-                        ui.ctx().request_repaint_after(Duration::from_millis(300));
-                    }
-                    if ui
-                        .add_enabled(
-                            self.pending.is_none()
-                                && !self.needs_refresh
-                                && !draft.trim().is_empty()
-                                && draft.len() <= 4000,
-                            egui::Button::new("Send"),
-                        )
-                        .clicked()
-                    {
-                        match DeviceAction::reply(draft.clone()) {
-                            Ok(reply) => action = Some(reply),
-                            Err(error) => self.error = Some(error.to_string()),
+                let row_size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(
+                    row_size,
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let send = ui
+                            .add_enabled(
+                                self.pending.is_none()
+                                    && !self.needs_refresh
+                                    && (can_send_image
+                                        || (!has_draft_image && !draft.trim().is_empty()))
+                                    && draft.len() <= 4000,
+                                egui::Button::new("Send"),
+                            )
+                            .clicked();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(draft)
+                                    .char_limit(1000)
+                                    .desired_width((ui.available_width() - 8.0).max(20.0))
+                                    .hint_text("Reply"),
+                            )
+                            .changed()
+                        {
+                            self.drafts_changed = Some(Instant::now());
+                            ui.ctx().request_repaint_after(Duration::from_millis(300));
                         }
-                    }
-                });
+                        if send {
+                            #[cfg(target_os = "android")]
+                            if can_send_image {
+                                picture_action = Some(attachment::Compose::Send(draft.clone()));
+                                return;
+                            }
+                            match DeviceAction::reply(draft.clone()) {
+                                Ok(reply) => action = Some(reply),
+                                Err(error) => self.error = Some(error.to_string()),
+                            }
+                        }
+                    },
+                );
             }
         });
         let mut earlier = None;
@@ -1180,6 +1525,13 @@ impl Phone {
             &transcript.inner,
             "You",
         );
+        #[cfg(target_os = "android")]
+        if let Some(picture_action) = picture_action {
+            if let Err(error) = self.compose_picture(ui.ctx(), host, task, picture_action) {
+                self.error = Some(error.to_string());
+            }
+            return;
+        }
         if let Some((name, picture)) = open_picture {
             self.picture = Some(picture::Viewer::new(host, task, name, picture));
         } else if let Some(action) = action {
@@ -1244,6 +1596,10 @@ impl eframe::App for Phone {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let active = self.observe_foreground();
+        #[cfg(target_os = "android")]
+        if active {
+            self.poll_picker(ctx);
+        }
         self.poll(ctx);
         let resume = if active && self.pending.is_none() {
             self.resume_view.take()
@@ -1308,6 +1664,8 @@ impl eframe::App for Phone {
             }
             let interactive =
                 self.pending.is_none() || (self.refresh_in_background && self.chat.is_some());
+            #[cfg(target_os = "android")]
+            let interactive = interactive || (self.picture_upload.is_some() && self.chat.is_some());
             ui.add_enabled_ui(interactive, |ui| {
                 if self.account.is_none() {
                     ui.add(
@@ -1502,17 +1860,30 @@ impl eframe::App for Phone {
         });
         if let Some(viewer) = &mut self.picture {
             let request = &viewer.request;
-            let offered = active
-                && self.active.as_ref() == Some(&request.host)
-                && self.chat.iter().chain(&self.earlier_chat).any(|page| {
-                    page.task == request.task
-                        && page.activity.iter().any(|row| {
-                            row.attachments.iter().any(|attachment| {
-                                attachment.picture.as_ref() == Some(&request.picture)
-                            })
-                        })
-                });
-            if !offered || viewer.show(ctx) {
+            let offered = self.chat.iter().chain(&self.earlier_chat).any(|page| {
+                page.task == request.task
+                    && page.activity.iter().any(|row| {
+                        row.attachments
+                            .iter()
+                            .any(|attachment| attachment.picture.as_ref() == Some(&request.picture))
+                    })
+            });
+            #[cfg(target_os = "android")]
+            let offered = offered
+                || (request.picture.is_empty()
+                    && self
+                        .chat
+                        .as_ref()
+                        .is_some_and(|chat| chat.task == request.task)
+                    && self
+                        .picture_drafts
+                        .as_ref()
+                        .is_some_and(|drafts| drafts.get(&request.host, &request.task).is_some()));
+            if !active
+                || self.active.as_ref() != Some(&request.host)
+                || !offered
+                || viewer.show(ctx)
+            {
                 self.picture = None;
             } else if self.pending.is_none()
                 && let Some(request) = viewer.start()
@@ -1601,6 +1972,8 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
             }
             session = Some(signed_in);
         }
+        #[cfg(target_os = "android")]
+        Operation::SendPicture(..) => unreachable!("Device connection operation"),
         Operation::Sessions(_)
         | Operation::Project(..)
         | Operation::Agent(..)
@@ -1654,6 +2027,10 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     Ok(Update::Status {
         account: session.map(|session| session.email().into()),
         devices,
+        #[cfg(target_os = "android")]
+        picture_drafts: drafts
+            .as_ref()
+            .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
         drafts,
         membership_saved: membership.is_some(),
     })
@@ -1690,6 +2067,22 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
                 .filter(|_| !request.canceled())
                 .and_then(|picture| picture::decode(picture).ok());
             Ok(Update::Picture(request, image))
+        }
+        #[cfg(target_os = "android")]
+        Operation::SendPicture(request) => {
+            let attempt = &request.attempt;
+            let outcome = reader.send_picture(
+                PictureReply {
+                    task: &attempt.task,
+                    id: &attempt.id,
+                    text: &request.text,
+                    name: &request.name,
+                    bytes: &request.bytes,
+                },
+                || attempt.canceled(),
+                || attempt.mark_committing(),
+            );
+            Ok(Update::PictureSent(request.attempt, outcome))
         }
         Operation::Act(host, task, action) => {
             let reply = match &action {

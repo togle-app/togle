@@ -46,6 +46,8 @@ The long-Chat X11 fixture opened an earlier page and displayed agent delivery ma
 
 Paired desktop Chat refreshes in place and clears its cached messages if a host stops confirming access. The Windows test covers a delayed response, a fresh response and the host withdrawing access.
 
+Two disposable Native Windows desktops exercised an explicit Chat grant, a Codex question, ACP command approval and denial, and queued and delivered reply receipts. The receiving host rejected an expired decision and stopped accepting actions when the grant was withdrawn. Desktop Chat saves pending text while changing conversations or reconnecting in the same window. A Windows test checked that an unresolved reply keeps its own receipt and that navigation discards cached approvals.
+
 The X11 Geni fixture opened each alert at its Chat approval card and moved keyboard focus to the card's heading. It approved one request, denied the other and verified that each notice cleared when its request resolved. The desktop regression also checks that a stale alert cannot select a different request in the same session.
 
 On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
@@ -118,11 +120,15 @@ Native phone Chat saves the outgoing reply locally before sending and keeps it a
 
 Native mobile Chat opens paired images on demand. The signed LDPlayer fixture rendered an image-only Codex message, closed the image when the app went to the background and reopened it from the refreshed conversation. The regular APK used the tested Rust and Ghostty binaries, installed over the existing signing identity and reopened with its saved device group. The ARM64 APK was also signed. Both Android builds omit microphone permission, and the calendar fixture requested preparation through the assigned Codex profile. The iPhone and simulator Rust targets compiled.
 
+Android can also attach an image to a reply in a paired Native Codex conversation. The signed LDPlayer fixture selected a PNG through Android's picker, displayed it in portrait, kept the draft after a foreground change and grant withdrawal, and sent it when access returned. The host delivered the exact image bytes and preserved the desktop's separate draft. The fixture also rejected view-only uploads and partial uploads whose grant was withdrawn.
+
 The Windows workspace showed **Update required** for a host with a different local protocol and sent only read-only probes. The same window reopened the workspace after compatibility returned. LDPlayer showed the notice for an incompatible paired host and then opened a compatible host. The host rejected incompatible terminal input before dispatch and preserved the sequence number for the next compatible input. The paired version check accepts the original version 1 message format without a version marker.
 
 The version checks also passed in the Linux release build. The TSOL Dev service activated revision `c39052f4b3e6` while idle and captured output from a disposable shell. Windows staged its candidate while existing sessions were active. The signed LDPlayer build kept its saved device group after installation.
 
 TSOL Native Dev activated revision `d8cba922325f` with the confirmed-picture host changes and checklist recovery command. A disposable shell returned process output and its Ghostty viewport on the new revision. The Windows host candidate staged and reported active sessions as its waiting reason.
+
+TSOL activated revision `a31df79733a1` with the new paired Chat grants and Android uploads. A disposable shell returned its process output and Ghostty viewport. Windows staged the matching host changes while active sessions continued running.
 
 Remaining Dev work includes provider sign-in checks and resuming legacy Hermes copies. The inspected Hermes adapters on Windows and TSOL load ACP-origin records. ACP Resume can create a fresh thread when lookup fails. Terminal-origin continuation needs the original provider store and a verified binding between that thread, its workspace, and the inference account. Portable exports remain available as archived Chat. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates. [Windows Hermes ACP source](https://github.com/NousResearch/hermes-agent/blob/32dbc1dcda2/acp_adapter/session.py#L539-L577) · [TSOL Hermes ACP source](https://github.com/NousResearch/hermes-agent/blob/79445a49/acp_adapter/session.py#L332-L340)
 

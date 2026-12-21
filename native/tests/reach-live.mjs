@@ -1,7 +1,7 @@
 // Loopback Dev only. The account email is delivered to the local test mailbox.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import net from 'node:net'
@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import { devConfig, Reach, StudioAccount } from '../../test/.build/togle.mjs'
 import { Reach as PhoneReach } from '../../test/.build/phone-reach.mjs'
+import { pairedDesktopChat, withPairedComputer } from './paired-desktop-chat.mjs'
 
 const settings = devConfig(process.cwd())
 assert.equal(settings.accountUrl, 'http://127.0.0.1:55431')
@@ -24,12 +25,18 @@ const verifyPairedProtocol = process.env.TOGLE_NATIVE_TEST_PAIRED_PROTOCOL === '
 const verifyHostProtocol = process.env.TOGLE_NATIVE_TEST_HOST_PROTOCOL === '1'
 const verifyChatReceipts = process.env.TOGLE_NATIVE_TEST_CHAT_RECEIPTS === '1'
 const verifyChatPictures = process.env.TOGLE_NATIVE_TEST_CHAT_PICTURES === '1'
+const verifyChatImageReply = process.env.TOGLE_NATIVE_TEST_CHAT_IMAGE_REPLY === '1'
+const verifyDesktopChat = process.env.TOGLE_NATIVE_TEST_DESKTOP_CHAT === '1'
 assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
 const preparationText = 'Fixture agenda from the approved meeting preparation.'
 const ssh = process.env.TOGLE_NATIVE_TEST_SSH
 const nativeOwner = process.env.TOGLE_NATIVE_TEST_OWNER === '1'
+assert(!verifyDesktopChat || (nativeOwner && !android && process.env.TOGLE_NATIVE_CODEX),
+  'Use the Native managing computer and installed Codex for paired desktop Chat')
 assert(!verifyChatPictures || (!ssh && !nativeOwner && process.env.TOGLE_NATIVE_CODEX),
   'Use the installed Codex and local pairing for Chat pictures')
+assert(!verifyChatImageReply || (android && !ssh && !nativeOwner && !verifyChatPictures && process.env.TOGLE_NATIVE_CODEX),
+  'Use LDPlayer, the installed Codex, and the Android image reply fixture alone')
 assert(!nativeOwner || !ssh, 'Use a disposable local computer for the group owner')
 assert(!ssh || /^[a-zA-Z][a-zA-Z0-9.-]{0,63}$/.test(ssh), 'Use a configured SSH host alias')
 assert(!(ssh && android), 'Run the headless and LDPlayer fixtures separately')
@@ -159,8 +166,8 @@ async function preparationModel() {
   return {calls, server}
 }
 
-async function createPictureSession(local, checkDraft) {
-  const profile = await local.call('save_profile', {provider: 'codex', name: 'Chat picture fixture'})
+async function openPictureCodex(local, name) {
+  const profile = await local.call('save_profile', {provider: 'codex', name})
   assert.equal(profile.result, 'profile')
   await writeFile(path.join(root, 'codex', profile.data.id, 'config.toml'), [
     'model = "gpt-5.1-codex"', 'model_provider = "picture_fixture"',
@@ -172,7 +179,10 @@ async function createPictureSession(local, checkDraft) {
   assert.equal(opened.result, 'started', JSON.stringify(opened))
   const session = opened.data.id
   await until(async () => (await local.call('codex_chat', {session})).data.ready, 'Codex Chat ready for a picture')
+  return {session, label: opened.data.label}
+}
 
+function fixturePicture() {
   const pngChunk = (type, bytes) => {
     const contents = Buffer.concat([Buffer.from(type), bytes])
     const length = Buffer.alloc(4)
@@ -196,11 +206,16 @@ async function createPictureSession(local, checkDraft) {
       pixels.set(color, y * rowBytes + 1 + 3 * x)
     }
   }
-  const png = Buffer.concat([
+  return Buffer.concat([
     Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
     pngChunk('tEXt', Buffer.concat([Buffer.from('Comment\0'), Buffer.alloc(460 * 1024, 'x')])),
     pngChunk('IDAT', deflateSync(pixels)), pngChunk('IEND', Buffer.alloc(0)),
   ])
+}
+
+async function createPictureSession(local, checkDraft) {
+  const {session, label} = await openPictureCodex(local, 'Chat picture fixture')
+  const png = fixturePicture()
   const source = path.join(root, 'mock-private-filename.png')
   await writeFile(source, png)
   const staged = await local.call('add_codex_image', {session, source, version: 0})
@@ -213,7 +228,7 @@ async function createPictureSession(local, checkDraft) {
   }, 'exact image-only Codex delivery')
   const saved = JSON.parse(await readFile(path.join(root, 'codex-sessions', `${session}.json`), 'utf8'))
   assert.deepEqual(saved.delivered_images, [{message: delivered.id, images: delivered.images}])
-  return {session, label: opened.data.label, png}
+  return {session, label, png}
 }
 
 async function pairedChatPicture(local, hostId, phoneId, otherSession) {
@@ -270,12 +285,12 @@ async function androidDevice() {
   const tap = (x, y) => adb('shell', 'input', 'tap', String(x), String(y))
   const type = (value) => adb('shell', 'input', 'text', value)
   const remoteUi = '/data/local/tmp/togle-native-' + run + '.xml'
-  const labels = () => {
+  const labels = (packageName = androidFixture) => {
     try {
       const dump = adb('shell', 'uiautomator', 'dump', remoteUi).toString()
       if (!dump.includes(`dumped to: ${remoteUi}`)) return []
       return Array.from(adb('shell', 'cat', remoteUi).toString().matchAll(/<node\s+([^>]+)>/g), row => row[1])
-        .filter(attributes => attributes.includes(`package="${androidFixture}"`))
+        .filter(attributes => !packageName || attributes.includes(`package="${packageName}"`))
     } finally {
       adb('shell', 'rm', '-f', remoteUi)
     }
@@ -299,6 +314,14 @@ async function androidDevice() {
     tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
   }
   const tapLabel = label => tapControl(label, attributes => named(attributes, label))
+  const systemBounds = label => {
+    const attributes = labels(null).find(attributes => named(attributes, label))
+    return attributes?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)?.slice(1).map(Number)
+  }
+  const tapSystemLabel = async label => {
+    const [left, top, right, bottom] = await until(() => systemBounds(label), `Android picker "${label}"`, 15)
+    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
+  }
   const tapReply = () => tapControl('Reply', attributes => attributes.includes('class="android.widget.EditText"'))
   const captures = path.resolve('test', '.work', 'rust-migration', 'android-' + run)
   const remoteCapture = '/data/local/tmp/togle-native-' + run + '.png'
@@ -346,11 +369,12 @@ async function androidDevice() {
     } catch { throw new Error('Android did not accept the fixture invitation') }
     tap(94, replacing ? 262 : 188)
   }
-  return {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas, enterInvitation}
+  return {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas,
+    enterInvitation, systemBounds, tapSystemLabel}
 }
 
 async function androidTerminal(session, manager, ids, local) {
-  const split = !verifyChatPictures && await local.call('open_shell', {parent: session})
+  const split = !verifyChatPictures && !verifyChatImageReply && await local.call('open_shell', {parent: session})
   if (split) assert.equal(split.result, 'started', JSON.stringify(split))
   const profile = await local.call('save_profile', {provider: 'codex', name: 'Project task fixture'})
   assert.equal(profile.result, 'profile', JSON.stringify(profile))
@@ -369,7 +393,8 @@ async function androidTerminal(session, manager, ids, local) {
     timezone: 'UTC', time: '09:00', repeat: 'daily',
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
-  const {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas, enterInvitation} = await androidDevice()
+  const {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas,
+    enterInvitation, systemBounds, tapSystemLabel} = await androidDevice()
   const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
     .split('Paired session list loaded').length
   const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
@@ -435,6 +460,85 @@ async function androidTerminal(session, manager, ids, local) {
     tap(385, 111)
   }
   await until(() => logHas('Paired session list loaded'), 'the Native phone session list', 28)
+  if (verifyChatImageReply) {
+    const {session: imageChat, label} = await openPictureCodex(local, 'Android image reply fixture')
+    const desktopDraft = await local.call('codex_draft', {session: imageChat, text: 'A separate desktop draft', version: 0})
+    assert.equal(desktopDraft.result, 'draft')
+    const grant = enabled => local.call('set_device_chat', {device: guest, enabled})
+    const name = `Togle-Image-${run.slice(0, 8)}.png`
+    const localImage = path.join(root, name)
+    const deviceImage = `/sdcard/Download/${name}`
+    const before = sessionReports()
+    const png = fixturePicture()
+    const verifier = phone.state().me.device
+    const takeAction = action => phone.requestAct(ids.native, action)
+    const grantVerifier = enabled => local.call('set_device_chat', {device: verifier, enabled})
+    const nonce = () => randomUUID().replaceAll('-', '').slice(0, 24)
+    const transfer = {task: String(imageChat), id: nonce(), transfer: nonce()}
+    const files = [{name, size: png.length, digest: createHash('sha256').update(png).digest('base64url')}]
+    const begin = {what: 'attachment-begin', ...transfer, files}
+    const chunk = {what: 'attachment-chunk', ...transfer, file: 0, offset: 0,
+      data: png.subarray(0, 96 * 1024).toString('base64url')}
+    await assert.rejects(takeAction(begin), /only view/)
+    assert.equal((await grantVerifier(true)).result, 'device_setup')
+    await assert.rejects(takeAction({...begin, task: String(session)}), /open an active Native Codex Chat|outside the shared folder/i)
+    await takeAction(begin)
+    await takeAction(chunk)
+    assert.equal((await grantVerifier(false)).result, 'device_setup')
+    await assert.rejects(takeAction(chunk), /only view/)
+    assert.equal((await grantVerifier(true)).result, 'device_setup')
+    await assert.rejects(takeAction(chunk), /choose the image again/i)
+    assert.equal((await grantVerifier(false)).result, 'device_setup')
+    await writeFile(localImage, png)
+    adb('push', localImage, deviceImage)
+    try {
+      adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${deviceImage}`)
+      await tapLabel('Refresh agents')
+      await until(() => sessionReports() > before, 'Android refreshes the paired agent list', 15)
+      await tapLabel(label)
+      await tapLabel('Attach image')
+      await until(() => systemBounds(name) || systemBounds('Show roots'), 'the Android system document picker', 18)
+      if (!systemBounds(name)) {
+        await tapSystemLabel('Show roots')
+        await tapSystemLabel('Downloads')
+      }
+      await tapSystemLabel(name)
+      await until(() => seeLabel('Remove image'), 'the chosen image draft in Chat', 20)
+      await tapLabel(name)
+      await until(() => seeLabel('Close image'), 'Android displays the selected image preview', 15)
+      capture('android-native-outgoing-picture-preview.png')
+      await tapLabel('Close image')
+      assert.equal((await local.call('codex_chat', {session: imageChat})).data.messages.length, 0)
+      assert.doesNotMatch(adb('shell', 'dumpsys', 'package', androidFixture).toString(), /android\.permission\.RECORD_AUDIO/)
+
+      await background()
+      assert.equal((await grant(false)).result, 'device_setup')
+      await foreground('read-only Chat')
+      await until(() => seeLabel('Remove image') && !seeLabel('Send'), 'the preserved image draft after Chat revocation', 15)
+      assert.equal((await local.call('codex_chat', {session: imageChat})).data.messages.length, 0)
+      assert.equal((await grant(true)).result, 'device_setup')
+      await tapLabel('Refresh')
+      await tapLabel('Send')
+      const delivered = await until(async () => {
+        const chat = (await local.call('codex_chat', {session: imageChat})).data
+        if (!chat.working) {
+          const row = chat.messages.find(row => row.user && row.images.length === 1)
+          if (row) return { row, chat }
+        }
+      }, 'the phone’s image-only Codex reply', 35)
+      assert.equal(delivered.row.text, '')
+      assert.equal(delivered.chat.draft.text, 'A separate desktop draft')
+      const saved = JSON.parse(await readFile(path.join(root, 'codex-sessions', `${imageChat}.json`), 'utf8'))
+      assert.deepEqual(saved.delivered_images, [{message: delivered.row.id, images: delivered.row.images}])
+      assert.deepEqual(await readFile(saved.assets[delivered.row.images[0].id]), png)
+      await until(() => seeLabel('Image 1') && !seeLabel('Remove image'), 'the delivered paired image replaces the Android draft', 15)
+      capture('android-native-outgoing-picture-delivered.png')
+      console.log('Android picked and previewed a PNG, preserved the local draft after Chat revocation, and sent a byte-identical image-only reply after access returned.')
+    } finally {
+      adb('shell', 'rm', '-f', deviceImage)
+    }
+    return
+  }
   if (verifyChatPictures) {
     const revoke = await local.call('set_device_chat', {device: guest, enabled: false})
     assert.equal(revoke.result, 'device_setup')
@@ -757,7 +861,7 @@ const env = { ...process.env, TOGLE_NATIVE_DEV_DATA: root, TOGLE_NATIVE_SHARED_F
   TOGLE_NATIVE_ACCOUNT_URL: settings.accountUrl, TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY: settings.key, TOGLE_NATIVE_RELAY_URL: settings.relay }
 delete env.TOGLE_NATIVE_HEADLESS
 delete env.TOGLE_NATIVE_UPDATE_GATE
-const model = verifyPreparation || verifyChatPictures ? await preparationModel() : null
+const model = verifyPreparation || verifyChatPictures || verifyChatImageReply ? await preparationModel() : null
 const host = ssh ? spawn('ssh', [...sshOptions, '-o', 'ExitOnForwardFailure=yes',
   '-L', `127.0.0.1:${forwardedPort}:${endpoint}`, ssh, 'sh -s'
 ], {windowsHide: true, stdio: ['pipe', 'ignore', 'pipe']})
@@ -832,6 +936,13 @@ try {
       if (!result.busy && !result.paired && result.notice) throw new Error(result.notice)
       return result.manager?.online
     }, 'Native managing computer')
+    if (verifyDesktopChat) {
+      const peerEndpoint = endpoint + '-paired-chat'
+      const connectComputer = check => withPairedComputer({ root, env, executable, client, until,
+        ipc, email, mailboxRows, codeFromMail, endpoint: peerEndpoint,
+        address: windows ? socketPath + '-paired-chat' : peerEndpoint }, check)
+      await pairedDesktopChat({ root, share, client, connectComputer, until })
+    }
     assert.equal((await manage('invite')).result, 'device_setup')
     const code = await until(async () => (await state()).manager?.invite?.code, 'Native invitation')
     await phone.start()
@@ -896,8 +1007,9 @@ try {
   console.log('The Rust host signed in and saved its approved enrollment.')
   const managerId = desktop.state().me.device
   assert((await client.call('device_setup')).data.hosts.some(host => host.device === managerId))
-  async function readDesktop(task) {
-    const issued = await client.call('start_device_read', {device: managerId, task})
+  async function readDesktop(task, richChat = false) {
+    const issued = await client.call('start_device_read', {device: managerId, task,
+      ...(richChat ? {rich_chat: true} : {})})
     assert.equal(issued.result, 'device_read_ticket', JSON.stringify(issued))
     const other = await ipc()
     try {
@@ -917,6 +1029,10 @@ try {
     const chat = await readDesktop(legacyTask.key)
     assert.equal(chat.result, 'shared_chat', JSON.stringify(chat))
     assert.equal(chat.data.at(-1)?.text, 'Paired desktop fixture')
+    const rich = await readDesktop(legacyTask.key, true)
+    assert.equal(rich.result, 'paired_chat', JSON.stringify(rich))
+    assert.equal(rich.data.messages.at(-1)?.text, 'Paired desktop fixture')
+    assert.equal(rich.data.can_send, false)
     console.log('The Rust desktop listed sessions and read Chat on the existing desktop. A second local client could not read either ticket.')
   }
 

@@ -467,6 +467,25 @@ impl Codex {
             .send_from(text, None, Some(reply))
     }
 
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn send_paired_image(
+        &self,
+        text: &str,
+        reply: togle_session::PairedReply,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.state
+            .lock()
+            .unwrap()
+            .send_paired_image(text, reply, name, bytes)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn accepts_paired_image(&self) -> bool {
+        self.state.lock().unwrap().ready()
+    }
+
     pub fn add_image(&self, source: &Path, version: u64) -> Result<Draft> {
         self.state.lock().unwrap().add_image(source, version)
     }

@@ -90,12 +90,23 @@ fn read_shared_in(folder: &Path, source: &Path) -> Result<SharedImage> {
     );
     let extension = suffix(&bytes)?;
     ensure!(name.ends_with(extension), "This image format changed");
+    let content_type = validated_type(&bytes)?;
+    Ok(SharedImage {
+        content_type,
+        bytes,
+    })
+}
+
+#[cfg(feature = "reach-setup")]
+pub(crate) fn validated_type(bytes: &[u8]) -> Result<&'static str> {
+    ensure!(bytes.len() as u64 <= MAX_BYTES, "This picture is too large");
+    let extension = suffix(bytes)?;
     let (format, content_type) = if extension == ".png" {
         (image::ImageFormat::Png, "image/png")
     } else {
         (image::ImageFormat::Jpeg, "image/jpeg")
     };
-    let mut reader = image::ImageReader::with_format(io::Cursor::new(&bytes), format);
+    let mut reader = image::ImageReader::with_format(io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -110,10 +121,7 @@ fn read_shared_in(folder: &Path, source: &Path) -> Result<SharedImage> {
             && u64::from(width) * u64::from(height) <= 16 * 1024 * 1024,
         "This picture is too large"
     );
-    Ok(SharedImage {
-        content_type,
-        bytes,
-    })
+    Ok(content_type)
 }
 
 pub fn copy(source: &Path) -> Result<(String, PathBuf)> {

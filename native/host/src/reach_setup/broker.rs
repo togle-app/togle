@@ -359,8 +359,11 @@ impl Link {
                 continue;
             }
             if let Some(peer) = self.peers.get_mut(&read.host).filter(|peer| peer.ready()) {
-                self.relay.send(peer.seal(&read.note(at), roster, at)?)?;
+                let packet = peer.seal(&read.note(at), roster, at)?;
+                // A write can fail after the relay has received the packet.
+                // Mutating reads must keep that outcome uncertain on reconnect.
                 read.sent = true;
+                self.relay.send(packet)?;
                 trace(|| "Paired workspace read sent".into());
             }
         }

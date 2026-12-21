@@ -38,6 +38,13 @@ pub enum Action {
         task: Option<String>,
         #[serde(default)]
         include_setup: bool,
+        #[serde(default)]
+        rich_chat: bool,
+    },
+    StartDeviceChatAction {
+        device: String,
+        task: String,
+        request: PairedChatAction,
     },
     StartDeviceAgentRequest {
         device: String,
@@ -1142,6 +1149,11 @@ pub enum Reply {
         can_setup: bool,
     },
     SharedChat(Vec<SharedMessage>),
+    PairedChat(PairedChat),
+    DeviceChatTicket {
+        ticket: u64,
+        message_id: Option<String>,
+    },
     TaskImport {
         new: usize,
         existing: usize,
@@ -1289,6 +1301,8 @@ pub struct PairedHost {
     pub can_start_here: bool,
     #[serde(default)]
     pub server: bool,
+    #[serde(default)]
+    pub chat_access: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1304,6 +1318,75 @@ pub struct SharedSession {
 pub struct SharedMessage {
     pub user: bool,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairedChatAction {
+    Send {
+        text: String,
+    },
+    Choice {
+        request: String,
+        index: usize,
+    },
+    Decide {
+        request: String,
+        approval: SecretText,
+        allow: bool,
+    },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct PairedChat {
+    pub messages: Vec<PairedChatMessage>,
+    pub can_send: bool,
+    pub pending: Vec<PairedChatRequest>,
+    pub receipts: Vec<PairedChatReceipt>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedChatMessage {
+    pub user: bool,
+    pub text: String,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedChatRequest {
+    pub id: String,
+    #[serde(flatten)]
+    pub prompt: PairedChatPrompt,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairedChatPrompt {
+    Question {
+        question: String,
+        choices: Vec<String>,
+    },
+    Command {
+        command: String,
+        folder: String,
+        approval: SecretText,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedChatReceipt {
+    pub id: String,
+    pub state: PairedReplyState,
+    pub cursor: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairedReplyState {
+    Queued,
+    Unconfirmed,
+    Delivered,
 }
 
 pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<T>> {

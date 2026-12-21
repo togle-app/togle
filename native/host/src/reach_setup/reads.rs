@@ -6,7 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 use togle_native_reach::{check_device_protocol, stamp_device_protocol};
-use togle_session::{DeviceAgentRequest, DeviceAgentResult, Reply, SharedMessage, SharedSession};
+use togle_session::{
+    DeviceAgentRequest, DeviceAgentResult, PairedChatAction, Reply, SharedMessage, SharedSession,
+};
+
+mod chat;
 
 pub struct Read {
     pub host: String,
@@ -29,6 +33,12 @@ enum Query {
     Chat {
         id: String,
         task: String,
+        rich: bool,
+    },
+    ChatAction {
+        id: String,
+        task: String,
+        operation: PairedChatAction,
     },
     Agent {
         id: String,
@@ -72,17 +82,42 @@ impl Reads {
         host: String,
         task: Option<String>,
         include_setup: bool,
+        rich_chat: bool,
     ) -> Result<u64> {
         let query = if let Some(task) = task {
             ensure!((1..=200).contains(&task.len()), "Invalid session ID");
             Query::Chat {
                 task,
                 id: request_id()?,
+                rich: rich_chat,
             }
         } else {
             Query::Sessions { include_setup }
         };
         self.enqueue(client, host, query)
+    }
+
+    pub fn chat_action(
+        &mut self,
+        client: u64,
+        host: String,
+        task: String,
+        operation: PairedChatAction,
+    ) -> Result<Reply> {
+        ensure!((1..=200).contains(&task.len()), "Invalid session ID");
+        chat::validate(&operation)?;
+        let id = request_id()?;
+        let message_id = matches!(operation, PairedChatAction::Send { .. }).then(|| id.clone());
+        let ticket = self.enqueue(
+            client,
+            host,
+            Query::ChatAction {
+                id,
+                task,
+                operation,
+            },
+        )?;
+        Ok(Reply::DeviceChatTicket { ticket, message_id })
     }
 
     pub fn agent(
@@ -186,8 +221,15 @@ impl Read {
     pub fn note(&self, at: u64) -> Value {
         let mut note = match &self.query {
             _ if self.reading_list() => json!({"kind": "want", "at": at, "greeting": true}),
-            Query::Chat { id, task } => json!({"kind": "phone-read", "n": id, "at": at,
-                "query": {"kind": "session", "task": task, "view": "chat"}}),
+            Query::Chat { id, task, rich } => chat::request(id, task, at, *rich),
+            Query::ChatAction { id, task, .. } if !self.protocol_checked => {
+                chat::request(&format!("review-{id}"), task, at, false)
+            }
+            Query::ChatAction {
+                id,
+                task,
+                operation,
+            } => chat::action(id, task, at, operation),
             Query::Agent { id, operation } => {
                 json!({"kind":"native-agent-setup", "n": id, "at": at, "request":operation})
             }
@@ -213,7 +255,8 @@ impl Read {
     pub fn reset(&mut self) -> bool {
         if self.sent
             && self.protocol_checked
-            && matches!(&self.query, Query::Agent {operation, ..} if operation.mutates())
+            && (matches!(&self.query, Query::ChatAction { .. })
+                || matches!(&self.query, Query::Agent {operation, ..} if operation.mutates()))
         {
             let _ = self.reply.try_send(Err(anyhow::anyhow!(
                 "The device did not confirm the action. Check its sessions before trying again."
@@ -248,8 +291,38 @@ impl Read {
             Query::Sessions { include_setup } if note["kind"] == "tasks" => {
                 session_list(note, *include_setup)
             }
-            Query::Chat { id, task } if note["kind"] == "phone-report" && note["n"] == *id => {
-                chat(&note["report"], task)
+            Query::Chat { id, task, rich }
+                if note["kind"] == "phone-report" && note["n"] == *id =>
+            {
+                if *rich {
+                    chat::view(&note["report"], task).map(Reply::PairedChat)
+                } else {
+                    shared_chat(&note["report"], task)
+                }
+            }
+            Query::ChatAction {
+                id,
+                task,
+                operation,
+            } if !self.protocol_checked
+                && note["kind"] == "phone-report"
+                && note["n"] == format!("review-{id}") =>
+            {
+                match chat::view(&note["report"], task)
+                    .and_then(|view| chat::authorize(&view, operation))
+                {
+                    Ok(()) => {
+                        self.sent = false;
+                        self.protocol_checked = true;
+                        return Some(ReadProgress::Checked);
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            Query::ChatAction { id, .. }
+                if self.protocol_checked && note["kind"] == "acted" && note["n"] == *id =>
+            {
+                chat::result(note)
             }
             Query::Agent { id, .. }
                 if note["kind"] == "native-agent-setup-report" && note["n"] == *id =>
@@ -302,7 +375,7 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
     }
 }
 
-fn chat(note: &Value, task: &str) -> Result<Reply> {
+fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
     ensure!(
         note["task"] == task && note["kind"] == "session",
         "The host did not share that conversation"
@@ -328,6 +401,85 @@ fn chat(note: &Value, task: &str) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use togle_session::{PairedChatPrompt, PairedReplyState, SecretText};
+
+    #[test]
+    fn paired_chat_controls_require_the_current_scoped_report_and_never_replay() {
+        let (reply, answer) = sync_channel(1);
+        let approval = "x".repeat(43);
+        let mut read = Read {
+            host: "fixture".into(),
+            query: Query::ChatAction {
+                id: "fixture-action".into(),
+                task: "1".into(),
+                operation: PairedChatAction::Decide {
+                    request: "4".into(),
+                    approval: SecretText(approval.clone()),
+                    allow: true,
+                },
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+        assert_eq!(read.note(1)["kind"], "phone-read");
+        assert!(
+            read.receive(&json!({"kind": "acted", "n": "fixture-action", "ok": true}))
+                .is_none()
+        );
+        let mut report = json!({"kind": "phone-report", "n": "review-fixture-action", "report": {
+            "kind": "session", "task": "1", "activity": [], "canSend": false, "pending": []
+        }});
+        assert!(matches!(
+            read.receive(&report),
+            Some(ReadProgress::Complete)
+        ));
+        assert!(answer.try_recv().unwrap().is_err());
+
+        report["report"]["pending"] = json!([{"id": "4", "kind": "command",
+            "command": "git status", "folder": "/fixture", "approval": "y".repeat(43)}]);
+        assert!(matches!(
+            read.receive(&report),
+            Some(ReadProgress::Complete)
+        ));
+        assert!(answer.try_recv().unwrap().is_err());
+        report["report"]["pending"][0]["approval"] = json!(approval);
+        assert!(matches!(read.receive(&report), Some(ReadProgress::Checked)));
+        assert_eq!(read.note(1)["act"]["what"], "allow-once");
+        assert_eq!(read.note(1)["act"]["task"], "1");
+        read.sent = true;
+        assert!(!read.reset());
+        assert!(answer.try_recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn rich_chat_keeps_only_supported_requests_and_current_device_receipts() {
+        let view = chat::view(&json!({
+            "kind": "session", "task": "41", "canSend": true,
+            "activity": [{"kind": "you", "text": "Fixture", "cursor": "c28"}],
+            "pending": [
+                {"id": "1", "kind": "question", "question": "Continue?", "choices": ["Yes", "No"]},
+                {"id": "2", "kind": "command", "command": "a".repeat(2401), "folder": "/test", "approval": "x".repeat(43)},
+                {"id": "3", "kind": "command", "command": "git status", "folder": "/test"}
+            ],
+            "receipts": [{"id": "0123456789abcdef01234567", "state": "delivered", "cursor": "c28"}]
+        }), "41").unwrap();
+        assert!(view.can_send);
+        assert_eq!(view.pending.len(), 1);
+        assert!(matches!(
+            view.pending[0].prompt,
+            PairedChatPrompt::Question { .. }
+        ));
+        assert_eq!(view.receipts[0].state, PairedReplyState::Delivered);
+        assert_eq!(view.receipts[0].cursor, view.messages[0].cursor);
+        let operation = |index| PairedChatAction::Choice {
+            request: "1".into(),
+            index,
+        };
+        assert!(chat::authorize(&view, &operation(1)).is_ok());
+        assert!(chat::authorize(&view, &operation(2)).is_err());
+    }
 
     #[test]
     fn agent_changes_wait_for_a_compatible_device_report() {

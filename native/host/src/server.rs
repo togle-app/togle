@@ -226,6 +226,7 @@ impl Host {
                 device,
                 task,
                 include_setup,
+                rich_chat,
             } => {
                 #[cfg(feature = "reach-setup")]
                 {
@@ -234,11 +235,29 @@ impl Host {
                         device,
                         task,
                         include_setup,
+                        rich_chat,
                     )?))
                 }
                 #[cfg(not(feature = "reach-setup"))]
                 {
-                    let _ = (device, task, include_setup);
+                    let _ = (device, task, include_setup, rich_chat);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::StartDeviceChatAction {
+                device,
+                task,
+                request,
+            } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup
+                        .reads
+                        .chat_action(client, device, task, request)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, task, request);
                     anyhow::bail!("Device connections are unavailable")
                 }
             }

@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const question = 'Which fixture should I use?'
+const choice = 'Second fixture'
+const text = 'Open the paired desktop fixture'
+
+export async function withPairedComputer({ root, env, executable, endpoint, address, client, until, ipc, email, mailboxRows, codeFromMail }, check) {
+  const isolated = path.join(root, 'paired-computer')
+  await mkdir(isolated)
+  const child = spawn(executable, [endpoint, 'serve'], {
+    env: { ...env, TOGLE_NATIVE_DEV_DATA: isolated }, windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  })
+  const finished = new Promise(resolve => {
+    child.once('exit', resolve)
+    child.once('error', () => resolve(-1))
+  })
+  let peer
+  try {
+    peer = await until(() => ipc(address).catch(() => undefined), 'the second Native computer')
+    const seen = new Set((await mailboxRows()).map(row => row.ID))
+    await delay(1200)
+    assert.equal((await peer.call('send_device_code', { email })).result, 'device_setup')
+    const code = await codeFromMail(seen)
+    await until(async () => (await peer.call('device_setup')).data?.busy === false, 'the second computer sends its code')
+    assert.equal((await peer.call('verify_device_code', { email, code })).result, 'device_setup')
+    await until(async () => (await peer.call('device_setup')).data?.email === email, 'the second computer signs in')
+    const state = async () => (await client.call('device_setup')).data
+    const manage = (operation, fields = {}) => client.call('manage_devices', { request: { operation, ...fields } })
+    assert.equal((await manage('invite')).result, 'device_setup')
+    const invitation = await until(async () => (await state()).manager?.invite?.code, 'the Native computer invitation')
+    assert.equal((await peer.call('join_device_group', { invitation, name: 'Paired desktop fixture' })).result, 'device_setup')
+    const review = await until(async () => {
+      const invite = (await state()).manager?.invite
+      return invite?.stage === 'review' && invite
+    }, 'the Native owner sees the second computer')
+    assert.equal(review.name, 'Paired desktop fixture')
+    assert.equal((await manage('approve', { device: review.device })).result, 'device_setup')
+    const hostId = await until(async () => {
+      const reply = await peer.call('device_setup')
+      if (reply.data?.paired && !reply.data.busy) return reply.data.hosts.find(host => host.name === 'Native fixture manager')?.device
+    }, 'the reviewed computer stores its membership')
+    await until(async () => !(await state()).manager?.invite, 'the second computer acknowledges pairing')
+    await check({ peer, peerId: review.device, hostId, secondConnection: () => ipc(address) })
+    assert.equal((await manage('remove', { device: review.device })).result, 'device_setup')
+    await until(async () => !(await state()).hosts.some(host => host.device === review.device), 'the fixture computer is removed')
+    await until(async () => (await peer.call('shutdown')).result === 'ok', 'the paired desktop test host stops')
+    assert.equal(await finished, 0)
+  } finally {
+    peer?.close()
+    if (child.exitCode === null) child.kill()
+    await finished
+  }
+}
+
+export async function pairedDesktopChat({ root, share, client, connectComputer, until }) {
+  const calls = []
+  const model = createServer(async (request, response) => {
+    if (!request.url?.startsWith('/v1/responses')) {
+      response.writeHead(404).end()
+      return
+    }
+    try {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      calls.push(JSON.parse(Buffer.concat(chunks).toString()).input)
+      const id = `resp_desktop_fixture_${calls.length}`
+      const item = calls.length === 1 ? {
+        id: 'fc_desktop_fixture', type: 'function_call', name: 'request_user_input',
+        call_id: 'call_desktop_fixture', arguments: JSON.stringify({ questions: [{
+          id: 'fixture', header: 'Fixture', question, options: [
+            { label: 'First fixture', description: 'Use fixture one' },
+            { label: choice, description: 'Use fixture two' },
+          ],
+        }] }),
+      } : {
+        id: 'msg_desktop_fixture', type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'The paired response arrived.', annotations: [] }],
+      }
+      const events = [
+        { type: 'response.created', response: { id, object: 'response', status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: item.type === 'function_call'
+          ? { ...item, arguments: '' } : { ...item, content: [], status: 'in_progress' } },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id, object: 'response', status: 'completed', output: [item] } },
+      ]
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.end(events.map((event, sequence_number) =>
+        `data: ${JSON.stringify({ ...event, sequence_number })}\n\n`).join(''))
+    } catch {
+      response.writeHead(400).end()
+    }
+  })
+  await new Promise((resolve, reject) => model.once('error', reject).listen(0, '127.0.0.1', resolve))
+  try {
+    await connectComputer(async ({ peer, peerId, hostId, secondConnection }) => {
+      const profile = await client.call('save_profile', { provider: 'codex', name: 'Desktop fixture' })
+      assert.equal(profile.result, 'profile')
+      const home = path.join(root, 'codex', profile.data.id)
+      await mkdir(home, { recursive: true })
+      await writeFile(path.join(home, 'config.toml'), [
+        'model = "gpt-5.1-codex"', 'model_provider = "desktop_fixture"',
+        'approval_policy = "on-request"', 'sandbox_mode = "read-only"',
+        '[features]', 'default_mode_request_user_input = true',
+        '[model_providers.desktop_fixture]', 'name = "Desktop fixture"', 'wire_api = "responses"',
+        `base_url = "http://127.0.0.1:${model.address().port}/v1"`,
+        'supports_websockets = false', 'request_max_retries = 0', 'stream_max_retries = 0', '',
+      ].join('\n'))
+      const opened = await client.call('launch_profile', { provider: 'codex', id: profile.data.id, folder: share })
+      assert.equal(opened.result, 'started', JSON.stringify(opened))
+      const session = opened.data.id
+      const task = String(session)
+      const localChat = async () => (await client.call('codex_chat', { session })).data
+      const grant = async enabled => {
+        const result = await client.call('set_device_chat', { device: peerId, enabled })
+        assert.equal(result.result, 'device_setup')
+        assert.equal(result.data.hosts.find(host => host.device === peerId).chat_access, enabled)
+      }
+      const result = ticket => until(async () => {
+        const reply = await peer.call('device_read', { ticket })
+        if (reply.result !== 'device_read_pending') return reply
+      }, 'the paired desktop request completes')
+      const readChat = async (target = task) => {
+        const started = await peer.call('start_device_read', { device: hostId, task: target, rich_chat: true })
+        assert.equal(started.result, 'device_read_ticket')
+        const reply = await result(started.data)
+        return reply.result === 'paired_chat' ? reply.data : undefined
+      }
+      const act = async (request, target = task) => {
+        const started = await peer.call('start_device_chat_action', { device: hostId, task: target, request })
+        assert.equal(started.result, 'device_chat_ticket', JSON.stringify(started))
+        const wrongClient = await secondConnection()
+        try {
+          assert.equal((await wrongClient.call('device_read', { ticket: started.data.ticket })).result, 'error')
+        } finally {
+          wrongClient.close()
+        }
+        return { reply: await result(started.data.ticket), id: started.data.message_id }
+      }
+      const send = { kind: 'send', text }
+      await until(async () => (await localChat()).ready, 'the local Codex fixture is ready')
+      const readOnly = await until(readChat, 'the paired desktop opens the same conversation')
+      assert.equal(readOnly.can_send, false)
+      assert.deepEqual(readOnly.pending, [])
+      assert.equal((await act(send)).reply.result, 'error')
+      assert.equal(calls.length, 0)
+
+      await grant(true)
+      for (const scope of ['set_device_terminal', 'set_device_yolo']) {
+        assert.equal((await client.call(scope, { device: peerId, enabled: true })).result, 'error')
+      }
+      await until(async () => (await readChat())?.can_send, 'the grant is visible to the paired desktop')
+      const sent = await act(send)
+      assert.equal(sent.reply.result, 'ok', JSON.stringify(sent.reply))
+      assert.match(sent.id, /^[0-9a-f]{24}$/)
+      const pending = await until(async () => {
+        const chat = await readChat()
+        return chat?.pending.find(request => request.question === question)
+      }, 'the paired desktop sees the actual Codex question')
+      assert.deepEqual(pending.choices, ['First fixture', choice])
+
+      await grant(false)
+      const response = { kind: 'choice', request: pending.id, index: 1 }
+      assert.equal((await act(response)).reply.result, 'error')
+      const revoked = await until(readChat, 'the paired desktop refreshes after revocation')
+      assert.deepEqual(revoked.pending, [])
+      assert.deepEqual(revoked.receipts, [])
+      assert.equal(revoked.can_send, false)
+      assert.equal(calls.length, 1)
+
+      await grant(true)
+      assert.equal((await act(response)).reply.result, 'ok')
+      await until(() => calls.length > 1 && calls.at(-1).some(item => item.type === 'function_call_output'
+        && JSON.stringify(item.output).includes(choice)), 'Codex receives the exact answer')
+      const delivered = await until(async () => {
+        const chat = await readChat()
+        const receipt = chat?.receipts.find(receipt => receipt.id === sent.id && receipt.state === 'delivered')
+        return receipt && chat.messages.some(message => message.user && message.text === text && message.cursor === receipt.cursor)
+      }, 'matching delivered receipt in paired Chat')
+      assert(delivered)
+      assert.equal((await act(response)).reply.result, 'error')
+      await until(async () => !(await localChat()).working, 'the paired fixture conversation finishes')
+      await client.call('stop', { session })
+
+      const acp = await client.call('start_acp', {
+        program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,
+      })
+      assert.equal(acp.result, 'started', JSON.stringify(acp))
+      const acpId = acp.data.id
+      const target = String(acpId)
+      const localAcp = async () => (await client.call('codex_chat', { session: acpId })).data
+      await until(async () => (await localAcp()).ready, 'the local ACP fixture is ready')
+      for (const allow of [true, false]) {
+        assert.equal((await client.call('codex_send', { session: acpId, text: 'Check command approval' })).result, 'queued')
+        const command = await until(async () => (await readChat(target))?.pending.find(request => request.kind === 'command'),
+          'the paired desktop sees the scoped ACP command')
+        assert.equal(command.command, 'echo ACP fixture')
+        assert.equal(path.resolve(command.folder), path.resolve(share))
+        const decision = { kind: 'decide', request: command.id, approval: command.approval, allow }
+        assert.equal((await act({ ...decision, approval: 'A'.repeat(43) }, target)).reply.result, 'error')
+        assert.equal((await act(decision, target)).reply.result, 'ok')
+        assert.equal((await act(decision, target)).reply.result, 'error')
+        await until(async () => {
+          const chat = await localAcp()
+          return !chat.working && chat.messages.some(message => message.text.includes(allow ? 'Approved once.' : 'Denied.'))
+        }, 'the exact ACP command decision reaches the agent')
+      }
+      assert.equal((await client.call('stop_acp', { session: acpId })).result, 'ok')
+      console.log('Two Native desktops shared a scoped Chat, matched a sent receipt, answered Codex, approved and denied exact ACP commands, and enforced grant revocation.')
+    })
+  } finally {
+    model.close()
+  }
+}

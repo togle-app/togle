@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Deserialize)]
@@ -116,6 +117,8 @@ pub struct DeviceChat {
     pub history_notice: Option<String>,
     #[serde(default)]
     pub receipts: Option<Vec<DeviceReplyReceipt>>,
+    #[serde(default)]
+    pub native_image_upload: bool,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +220,21 @@ pub struct DevicePicture {
 const PICTURE_CHUNK: usize = 96 * 1024;
 const MAX_PICTURE_BYTES: usize = 8 * 1024 * 1024;
 const PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+
+pub enum PictureSubmission {
+    Queued,
+    Rejected(String),
+    Unconfirmed,
+}
+
+pub struct PictureReply<'a> {
+    pub task: &'a str,
+    pub id: &'a str,
+    pub text: &'a str,
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+}
 
 fn picture_id(id: &str) -> bool {
     id.len() == 43
@@ -439,17 +457,11 @@ impl DeviceReader {
         let mut size = 0;
         let transfer_deadline = Instant::now() + PICTURE_TIMEOUT;
         loop {
-            let n = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
             let offset = bytes.len();
-            let request = json!({"kind": "act", "at": now()?, "n": n, "act": {
-                "what": "attachment-picture", "task": task, "picture": picture, "offset": offset,
-            }});
-            let deadline = (Instant::now() + Duration::from_secs(10)).min(transfer_deadline);
-            let packet = self.seal_request(&request)?;
-            self.relay.send_until(packet, deadline, &canceled)?;
-            let reply = self.wait_for_response(
-                |value| value["kind"] == "acted" && value["n"] == n,
-                deadline,
+            let reply = self.act_until(
+                json!({"what": "attachment-picture", "task": task,
+                "picture": picture, "offset": offset}),
+                transfer_deadline,
                 &canceled,
             )?;
             ensure!(reply["ok"] == true, "This image is unavailable");
@@ -472,6 +484,85 @@ impl DeviceReader {
                 });
             }
         }
+    }
+
+    pub fn send_picture(
+        &mut self,
+        reply: PictureReply<'_>,
+        canceled: impl Fn() -> bool,
+        before_commit: impl FnOnce(),
+    ) -> PictureSubmission {
+        let PictureReply {
+            task,
+            id,
+            text,
+            name,
+            bytes,
+        } = reply;
+        let limit = Instant::now() + UPLOAD_TIMEOUT;
+        let prepared = (|| -> Result<Value> {
+            ensure!(
+                (1..=200).contains(&task.len())
+                    && id.len() == 24
+                    && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && text.len() <= 4000
+                    && (1..=80).contains(&name.len())
+                    && (1..=MAX_PICTURE_BYTES).contains(&bytes.len()),
+                "The image draft is invalid"
+            );
+            let transfer = random_id::<12>()?
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let offers = json!([{"name": name, "size": bytes.len(), "digest": URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))}]);
+            let begin = json!({"what": "attachment-begin", "task": task, "id": id,
+                "transfer": transfer, "files": offers});
+            action_accepted(&self.act_until(begin, limit, &canceled)?)?;
+            for (index, data) in bytes.chunks(PICTURE_CHUNK).enumerate() {
+                let chunk = json!({"what": "attachment-chunk", "task": task, "id": id,
+                    "transfer": transfer, "file": 0, "offset": index * PICTURE_CHUNK,
+                    "data": URL_SAFE_NO_PAD.encode(data)});
+                action_accepted(&self.act_until(chunk, limit, &canceled)?)?;
+            }
+            ensure!(
+                !canceled() && Instant::now() < limit,
+                "The image was not sent"
+            );
+            Ok(
+                json!({"what": "send-message", "task": task, "id": id, "createdAt": now()?,
+                "text": text, "transfer": transfer, "attachments": offers}),
+            )
+        })();
+        let act = match prepared {
+            Ok(act) => act,
+            Err(error) => return PictureSubmission::Rejected(error.to_string()),
+        };
+        before_commit();
+        match self.act_until(act, limit, &canceled) {
+            Ok(reply) if reply["ok"] == true => PictureSubmission::Queued,
+            Ok(reply) if reply["image_rejected"] == true => {
+                PictureSubmission::Rejected(action_message(&reply).into())
+            }
+            _ => PictureSubmission::Unconfirmed,
+        }
+    }
+
+    fn act_until(
+        &mut self,
+        act: Value,
+        limit: Instant,
+        canceled: &impl Fn() -> bool,
+    ) -> Result<Value> {
+        let n = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
+        let request = json!({"kind": "act", "at": now()?, "n": n, "act": act});
+        let deadline = (Instant::now() + Duration::from_secs(10)).min(limit);
+        let packet = self.seal_request(&request)?;
+        self.relay.send_until(packet, deadline, canceled)?;
+        self.wait_for_response(
+            |value| value["kind"] == "acted" && value["n"] == n,
+            deadline,
+            canceled,
+        )
     }
 
     pub fn act(&mut self, task: &str, action: DeviceAction) -> Result<()> {
@@ -512,15 +603,7 @@ impl DeviceReader {
                 |value| value["kind"] == "acted" && value["n"] == n,
             )
             .context("The host did not confirm this action. Refresh Chat before trying again.")?;
-        ensure!(
-            reply["ok"] == true,
-            "{}",
-            reply["message"]
-                .as_str()
-                .filter(|message| message.len() <= 1000)
-                .unwrap_or("The host declined this action")
-        );
-        Ok(())
+        action_accepted(&reply)
     }
 
     fn query(&mut self, request: &Value, matches: impl Fn(&Value) -> bool) -> Result<Value> {
@@ -596,6 +679,18 @@ impl DeviceReader {
     }
 }
 
+fn action_accepted(reply: &Value) -> Result<()> {
+    ensure!(reply["ok"] == true, "{}", action_message(reply));
+    Ok(())
+}
+
+fn action_message(reply: &Value) -> &str {
+    reply["message"]
+        .as_str()
+        .filter(|message| message.len() <= 1000)
+        .unwrap_or("The host declined this action")
+}
+
 fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, Vec<u8>)> {
     let format = match value["type"].as_str() {
         Some("image/png") => PictureFormat::Png,
@@ -616,6 +711,19 @@ fn picture_chunk(value: &Value, offset: usize) -> Result<(PictureFormat, usize, 
         "Incomplete image data"
     );
     Ok((format, size, bytes))
+}
+
+pub(crate) fn random_id<const N: usize>() -> Result<[u8; N]> {
+    let mut random = [0; N];
+    getrandom::fill(&mut random).map_err(|_| anyhow!("Could not prepare the device request"))?;
+    Ok(random)
+}
+
+pub(crate) fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
 }
 
 #[cfg(test)]
@@ -642,17 +750,4 @@ mod tests {
             assert!(picture_chunk(&invalid, PICTURE_CHUNK).is_err());
         }
     }
-}
-
-pub(crate) fn random_id<const N: usize>() -> Result<[u8; N]> {
-    let mut random = [0; N];
-    getrandom::fill(&mut random).map_err(|_| anyhow!("Could not prepare the device request"))?;
-    Ok(random)
-}
-
-pub(crate) fn now() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
 }

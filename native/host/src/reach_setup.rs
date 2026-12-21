@@ -140,6 +140,12 @@ impl Setup {
                             device: member.keys.device.clone(),
                             name: member.name.clone(),
                             server: member.role == DeviceKind::Server,
+                            chat_access: match (member.role, folder.is_some()) {
+                                (DeviceKind::Computer, true) => {
+                                    Some(self.access.allowed(&members.roster, member)?)
+                                }
+                                _ => None,
+                            },
                             can_start_here: match &folder {
                                 Some(folder) => self.access.project(
                                     &members.roster,

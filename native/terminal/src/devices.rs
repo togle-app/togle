@@ -1,11 +1,17 @@
 use eframe::egui;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::agent_setup::AgentSetup;
 use togle_session::{
     Action, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup, DeviceInvitation, DeviceSetup,
-    ManageDevices, PairedHost, Reply, SecretText, SharedMessage, SharedSession, WorkspaceView,
+    ManageDevices, PairedChat, PairedChatAction, PairedChatMessage, PairedHost, Reply, SecretText,
+    SharedSession, WorkspaceView,
 };
+
+mod chat;
+
+use chat::{ChatControls, LocalChat};
 
 const CHAT_REFRESH: Duration = Duration::from_secs(5);
 const CHAT_ACCESS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -32,7 +38,8 @@ pub struct PairedSessions {
     device: Option<String>,
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,
-    messages: Vec<SharedMessage>,
+    chat: ChatControls,
+    drafts: BTreeMap<(String, String), LocalChat>,
     chat_requested: Option<Instant>,
     chat_confirmed: Option<Instant>,
     ticket: Option<u64>,
@@ -46,8 +53,8 @@ pub struct PairedSessions {
 
 impl PairedSessions {
     pub fn show_local(&mut self) {
-        self.device = None;
         self.reset_view();
+        self.device = None;
     }
 
     fn reset_view(&mut self) {
@@ -64,22 +71,38 @@ impl PairedSessions {
     }
 
     fn clear_chat(&mut self) {
-        self.messages.clear();
+        self.chat.view = PairedChat::default();
         self.chat_confirmed = None;
     }
 
     fn reset_chat(&mut self) {
-        self.clear_chat();
+        if let Some(local) = self.chat.leave()
+            && let (Some(device), Some((task, _))) = (&self.device, &self.selected)
+        {
+            self.drafts.insert((device.clone(), task.clone()), local);
+        }
+        self.chat_confirmed = None;
         self.chat_requested = None;
         self.notice = None;
     }
 
-    fn confirm_chat(&mut self, messages: Vec<SharedMessage>, now: Instant) {
+    fn select(&mut self, selection: (String, String)) {
+        self.reset_chat();
+        if let Some(device) = &self.device {
+            self.chat.local = self
+                .drafts
+                .remove(&(device.clone(), selection.0.clone()))
+                .unwrap_or_default();
+        }
+        self.selected = Some(selection);
+    }
+
+    fn confirm_chat(&mut self, view: PairedChat, now: Instant) {
         if let Some(requested) = self.chat_requested
             && self.selected.is_some()
             && now.duration_since(requested) < CHAT_ACCESS_TIMEOUT
         {
-            self.messages = messages;
+            self.chat.confirm(view);
             self.chat_confirmed = Some(requested);
             self.ticket = None;
             self.notice = None;
@@ -133,8 +156,46 @@ impl PairedSessions {
                 device,
                 task,
                 include_setup: true,
+                rich_chat: true,
             },
         );
+    }
+
+    fn chat_action(&mut self, client: &mut Client, request: PairedChatAction) {
+        let (Some(device), Some((task, _))) = (&self.device, &self.selected) else {
+            return;
+        };
+        let is_reply = matches!(request, PairedChatAction::Send { .. });
+        if is_reply && self.chat.waiting_for_receipt() {
+            return;
+        }
+        match client.call(Action::StartDeviceChatAction {
+            device: device.clone(),
+            task: task.clone(),
+            request,
+        }) {
+            Ok(Reply::DeviceChatTicket { ticket, message_id }) => {
+                self.ticket = Some(ticket);
+                self.chat.submitted(is_reply, message_id);
+            }
+            Ok(Reply::Error(error)) => self.chat.notice = Some(error),
+            _ => {
+                self.chat.submitted(is_reply, None);
+                self.chat_action_finished(
+                    client,
+                    Some(
+                        "The host did not confirm this action. Refresh Chat before trying again."
+                            .into(),
+                    ),
+                );
+            }
+        }
+    }
+
+    fn chat_action_finished(&mut self, client: &mut Client, error: Option<String>) {
+        self.ticket = None;
+        self.chat.finished(error);
+        self.read(client);
     }
 
     fn setup_request(&mut self, client: &mut Client, request: DeviceAgentRequest) {
@@ -168,16 +229,19 @@ impl PairedSessions {
         let interval = Duration::from_secs(5);
         if self.checked.is_none_or(|at| at.elapsed() >= interval) {
             self.checked = Some(Instant::now());
-            self.hosts = match client.call(Action::DeviceSetup) {
-                Ok(Reply::DeviceSetup(status)) if status.paired => status.hosts,
-                _ => Vec::new(),
-            };
-            if self
-                .device
-                .as_ref()
-                .is_some_and(|id| !self.hosts.iter().any(|host| host.device == *id))
+            if let Ok(Reply::DeviceSetup(status)) = client.call(Action::DeviceSetup)
+                && status.available
             {
-                self.show_local();
+                self.hosts = status.hosts;
+                if self
+                    .device
+                    .as_ref()
+                    .is_some_and(|id| !self.hosts.iter().any(|host| host.device == *id))
+                {
+                    self.show_local();
+                }
+            } else {
+                self.clear_chat();
             }
         }
         ctx.request_repaint_after(interval);
@@ -201,8 +265,8 @@ impl PairedSessions {
                 });
         });
         if self.device != device {
-            self.device = device;
             self.reset_view();
+            self.device = device;
             self.read(client);
         }
         if self.device.is_none() {
@@ -230,7 +294,7 @@ impl PairedSessions {
                             .iter()
                             .find(|row| row.key == id && row.can_read)
                     {
-                        self.selected = Some((row.key.clone(), row.title.clone()));
+                        self.select((row.key.clone(), row.title.clone()));
                         self.read(client);
                     }
                 }
@@ -264,8 +328,34 @@ impl PairedSessions {
                     }
                 }
                 Ok(Reply::SharedChat(messages)) => {
-                    self.confirm_chat(messages, Instant::now());
+                    let messages = messages
+                        .into_iter()
+                        .map(|message| PairedChatMessage {
+                            user: message.user,
+                            text: message.text,
+                            cursor: None,
+                        })
+                        .collect();
+                    self.confirm_chat(
+                        PairedChat {
+                            messages,
+                            ..PairedChat::default()
+                        },
+                        Instant::now(),
+                    );
                 }
+                Ok(Reply::PairedChat(view)) => self.confirm_chat(view, Instant::now()),
+                Ok(Reply::Ok) if self.chat.sending => self.chat_action_finished(client, None),
+                Ok(Reply::Error(error)) if self.chat.sending => {
+                    self.chat_action_finished(client, Some(error))
+                }
+                _ if self.chat.sending => self.chat_action_finished(
+                    client,
+                    Some(
+                        "The host did not confirm this action. Refresh Chat before trying again."
+                            .into(),
+                    ),
+                ),
                 Ok(Reply::Error(error)) => self.read_error(error),
                 _ => self.read_error("The device connection was interrupted".into()),
             }
@@ -280,8 +370,8 @@ impl PairedSessions {
                         .clicked()
                 {
                     self.new_session = true;
-                    self.selected = None;
                     self.reset_chat();
+                    self.selected = None;
                     self.setup_request(client, DeviceAgentRequest::Inventory);
                 }
                 if ui
@@ -306,6 +396,7 @@ impl PairedSessions {
                                 )
                                 .on_hover_text(&row.folder)
                                 .clicked()
+                                && !active
                             {
                                 selection = Some((row.key.clone(), row.title.clone()));
                             }
@@ -317,8 +408,7 @@ impl PairedSessions {
                 });
                 if let Some(selection) = selection {
                     self.new_session = false;
-                    self.selected = Some(selection);
-                    self.reset_chat();
+                    self.select(selection);
                     self.read(client);
                 }
             });
@@ -346,24 +436,30 @@ impl PairedSessions {
                 ui.colored_label(ui.visuals().error_fg_color, notice);
             } else if self.ticket.is_some() && self.chat_confirmed.is_none() {
                 ui.spinner();
-            } else if self.selected.is_some() && self.messages.is_empty() {
+            } else if self.selected.is_some()
+                && self.chat.view.messages.is_empty()
+                && self.chat.view.pending.is_empty()
+            {
                 ui.label("No messages shared yet.");
             } else if !self.new_session && self.sessions.is_empty() {
                 ui.label("No shared sessions.");
             } else if !self.new_session && self.selected.is_none() {
                 ui.label("Choose a shared conversation.");
             }
-            egui::ScrollArea::vertical()
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for message in &self.messages {
-                        if message.user {
-                            ui.strong("You");
-                        }
-                        ui.label(&message.text);
-                        ui.add_space(8.0);
-                    }
-                });
+            if let Some(notice) = &self.chat.notice {
+                ui.colored_label(ui.visuals().error_fg_color, notice);
+            }
+            if let Some((key, _)) = &self.selected
+                && let Some(request) = ui
+                    .push_id((&self.device, key), |ui| {
+                        self.chat
+                            .show(ui, self.ticket.is_some(), self.chat_confirmed.is_some())
+                    })
+                    .inner
+            {
+                self.chat_action(client, request);
+                ctx.request_repaint();
+            }
         });
         true
     }
@@ -639,6 +735,11 @@ impl Devices {
                 if status.shared_project {
                     for host in status.hosts.iter().filter(|host| !host.server) {
                         ui.collapsing(&host.name, |ui| {
+                            if let Some(mut enabled) = host.chat_access
+                                && ui.checkbox(&mut enabled, "Allow Chat and approvals").changed()
+                            {
+                                action = Some(Action::SetDeviceChat { device: host.device.clone(), enabled });
+                            }
                             let mut enabled = host.can_start_here;
                             if ui
                                 .checkbox(&mut enabled, "Allow agent setup in the shared project")
@@ -710,6 +811,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn paired_drafts_follow_the_device_and_conversation_without_cached_reports() {
+        let mut paired = PairedSessions {
+            device: Some("first".into()),
+            ..Default::default()
+        };
+        paired.select(("1".into(), "First conversation".into()));
+        paired.chat.local.draft = "draft on first device".into();
+        paired.chat.view.can_send = true;
+        paired.chat.view.pending = vec![togle_session::PairedChatRequest {
+            id: "approval".into(),
+            prompt: togle_session::PairedChatPrompt::Command {
+                command: "git status".into(),
+                folder: "/fixture".into(),
+                approval: SecretText("x".repeat(43)),
+            },
+        }];
+        paired.select(("2".into(), "Second conversation".into()));
+        assert!(paired.chat.local.draft.is_empty());
+        assert!(paired.chat.view.pending.is_empty());
+        paired.chat.local.draft = "another conversation".into();
+        paired.show_local();
+        paired.device = Some("second".into());
+        paired.select(("1".into(), "Conversation on the other device".into()));
+        assert!(paired.chat.local.draft.is_empty());
+        paired.show_local();
+        paired.device = Some("first".into());
+        paired.select(("1".into(), "First conversation".into()));
+        assert_eq!(paired.chat.local.draft, "draft on first device");
+        assert!(!paired.chat.view.can_send);
+        assert!(paired.chat.view.pending.is_empty());
+        paired.read_error("Connection temporarily unavailable".into());
+        assert_eq!(paired.chat.local.draft, "draft on first device");
+        paired.select(("2".into(), "Second conversation".into()));
+        assert_eq!(paired.chat.local.draft, "another conversation");
+    }
+
+    #[test]
     fn paired_chat_removes_cached_messages_when_access_expires_or_is_withdrawn() {
         let requested = Instant::now();
         let mut paired = PairedSessions {
@@ -717,13 +855,27 @@ mod tests {
             chat_requested: Some(requested),
             ..Default::default()
         };
-        let message = || SharedMessage {
-            user: true,
-            text: "Shared draft".into(),
+        let snapshot = || PairedChat {
+            messages: vec![PairedChatMessage {
+                user: true,
+                text: "Shared draft".into(),
+                cursor: None,
+            }],
+            can_send: true,
+            pending: vec![togle_session::PairedChatRequest {
+                id: "request".into(),
+                prompt: togle_session::PairedChatPrompt::Question {
+                    question: "Continue?".into(),
+                    choices: vec!["Yes".into()],
+                },
+            }],
+            ..PairedChat::default()
         };
         let answered = requested + Duration::from_secs(2);
-        paired.confirm_chat(vec![message()], answered);
-        assert_eq!(paired.messages.len(), 1);
+        paired.confirm_chat(snapshot(), answered);
+        assert_eq!(paired.chat.view.messages.len(), 1);
+        assert!(paired.chat.view.can_send);
+        assert_eq!(paired.chat.view.pending.len(), 1);
         assert_eq!(
             paired.chat_access_remaining(answered),
             Some(Duration::from_secs(13))
@@ -731,15 +883,18 @@ mod tests {
 
         let expired = requested + CHAT_ACCESS_TIMEOUT;
         assert_eq!(paired.chat_access_remaining(expired), None);
-        assert!(paired.messages.is_empty());
-        paired.confirm_chat(vec![message()], expired);
-        assert!(paired.messages.is_empty());
+        assert!(paired.chat.view.messages.is_empty());
+        assert!(!paired.chat.view.can_send);
+        assert!(paired.chat.view.pending.is_empty());
+        paired.confirm_chat(snapshot(), expired);
+        assert!(paired.chat.view.messages.is_empty());
 
         paired.chat_requested = Some(expired);
-        paired.confirm_chat(vec![message()], expired);
-        assert_eq!(paired.messages.len(), 1);
+        paired.confirm_chat(snapshot(), expired);
+        assert_eq!(paired.chat.view.messages.len(), 1);
         paired.read_error("The host did not share that conversation".into());
-        assert!(paired.messages.is_empty());
+        assert!(paired.chat.view.messages.is_empty());
+        assert!(!paired.chat.view.can_send);
         assert!(paired.chat_confirmed.is_none());
         assert!(paired.notice.is_some());
     }

@@ -59,6 +59,21 @@ impl Viewer {
         Some(self.request.clone())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn draft(
+        ctx: &egui::Context,
+        host: String,
+        task: String,
+        name: String,
+        image: egui::ColorImage,
+    ) -> Self {
+        let mut viewer = Self::new(host, task, name, String::new());
+        viewer.started = true;
+        viewer.state =
+            State::Ready(ctx.load_texture("chat-image-draft", image, Default::default()));
+        viewer
+    }
+
     pub fn load(
         &mut self,
         ctx: &egui::Context,
@@ -82,14 +97,22 @@ impl Viewer {
         let modal = egui::Modal::new(egui::Id::new("paired-chat-image-viewer")).show(ctx, |ui| {
             let width = (bounds.x - 40.0).clamp(100.0, 560.0);
             ui.set_width(width);
+            let row_size = egui::vec2(width, ui.spacing().interact_size.y);
             let closed = ui
-                .horizontal(|ui| {
-                    ui.strong(&self.name);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.button("Close image").clicked()
-                    })
-                    .inner
-                })
+                .allocate_ui_with_layout(
+                    row_size,
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let closed = ui.button("Close image").clicked();
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&self.name).strong())
+                                    .truncate(),
+                            );
+                        });
+                        closed
+                    },
+                )
                 .inner;
             ui.separator();
             match &self.state {

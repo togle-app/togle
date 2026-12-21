@@ -147,7 +147,7 @@ Choose **Continue** in Chat. The host checks the recorded account and organizati
 
 On Linux desktops with the Global Shortcuts portal, **Settings → Enable system quick-task shortcut** lets the desktop register the shortcut. The Notification portal can open Ask Geni from an alert. On macOS, the Togle menu bar item opens the workspace, Ask Geni and quick task entry.
 
-**Ask Geni** shows active agent questions and approvals. Reading an alert clears its unread badge. **Answer** or **Review** opens the same session in Chat. The alert disappears after the request resolves.
+**Ask Geni** shows active agent questions and approvals. Reading an alert clears its unread badge. **Answer** or **Review** opens Chat and moves keyboard focus to that request. The alert disappears after the request resolves.
 
 Connect an OpenAI API model in **Settings** to ask Geni open-ended questions. Native Dev saves the key in the system credential store. Type `/` for setup skills. **Connect profile**, **Email**, **Slack**, **Jira** and **Calendar** open the corresponding setup forms. Confirm the named worker that already has the service's authorized MCP connection. You can choose a different profile for each service. Choose automatic checks during setup to schedule them after the first successful check verifies the service account. The host publishes ACP reports after a completed turn and a valid structured response. [ACP prompt turn](https://agentclientprotocol.com/protocol/v1/prompt-turn)
 
@@ -174,6 +174,10 @@ Set the Native Dev host's `TOGLE_NATIVE_ACCOUNT_URL`, `TOGLE_NATIVE_ACCOUNT_PUBL
 Save the recovery key from the managing computer somewhere private. On a fresh computer, sign in to the same Togle account and use **Recover a device group**. Save the rotated recovery key and issue new invitations. A device with an existing membership uses **Pair with replacement** and verifies the recovery proof against its saved group before saving the new membership.
 
 Set `TOGLE_NATIVE_SHARED_FOLDER` to the absolute project folder this host can share. Paired devices can read session reports for that folder. In **Settings → Devices**, allow Chat and approvals for the phone that needs to respond. Terminal access has a separate switch. Revoke it to stop the phone's terminal lease. The Native phone shows one pane at a time.
+
+Use **Allow Chat and approvals** for a paired computer that needs to reply, answer a question or decide a command. The sharing host checks the grant and request before accepting the action. Paired desktop Chat shows host and agent delivery receipts.
+
+In Android Chat, use **Attach image** to pick one PNG or JPEG before sending. A Native host offers uploads for running Codex sessions with Chat access. The draft keeps the image during backgrounding and can be edited again after a definite rejection. An uncertain send stays visible until the agent confirms delivery or you discard the local image.
 
 In **Agents**, use the device picker to browse shared sessions and read Chat from a paired computer or server. Start local sessions under **This computer**. On a paired host, **Allow agent setup** lets the selected device see installed agents, add named profiles and start a session in the shared project. Codex sign-in shows a device code for approval in ChatGPT on the device you are using. Enable device-code authorization in your ChatGPT account if prompted. Account credentials stay on the host.
 

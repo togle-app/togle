@@ -28,7 +28,7 @@ pub use protocol::{DeviceUpdateRequired, check_device_protocol, stamp_device_pro
 pub use reader::{
     ChatAttachment, DeviceAction, DeviceChat, DevicePane, DevicePicture, DevicePrompt,
     DeviceReader, DeviceReplyState, DeviceRequest, DeviceTask, DeviceTasks, PictureFormat,
-    ProjectEvent, ProjectInboxItem, ProjectPrepare, ProjectTasks,
+    PictureReply, PictureSubmission, ProjectEvent, ProjectInboxItem, ProjectPrepare, ProjectTasks,
 };
 pub use relay::{
     Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,

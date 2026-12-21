@@ -347,10 +347,7 @@ impl Conversation {
     pub fn snapshot(&self) -> Chat {
         let recent = crate::chat_history::recent(&self.messages);
         Chat {
-            ready: self.thread.is_some()
-                && !self.checking_account
-                && !self.sign_in_needed
-                && !self.disconnected,
+            ready: self.ready(),
             working: self.working(),
             disconnected: self.disconnected,
             can_resume: self.disconnected && self.can_resume(),
@@ -381,6 +378,13 @@ impl Conversation {
                 && !self.interrupting
                 && !self.checking_account,
         }
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.thread.is_some()
+            && !self.checking_account
+            && !self.sign_in_needed
+            && !self.disconnected
     }
 
     pub fn earlier(&self, before: &str) -> Result<ChatPage> {
@@ -608,7 +612,8 @@ impl Conversation {
             self.check_draft(version)?;
         }
         let previous = self.draft.clone();
-        self.enqueue(message, draft_version.is_some(), paired_reply)?;
+        let images = draft_version.map_or_else(Vec::new, |_| self.draft.images.clone());
+        self.enqueue(message, images, paired_reply)?;
         if draft_version.is_some() {
             self.clear_draft();
         }
@@ -620,16 +625,58 @@ impl Conversation {
         Ok(())
     }
 
+    #[cfg(feature = "reach-setup")]
+    pub(super) fn send_paired_image(
+        &mut self,
+        text: &str,
+        reply: PairedReply,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let id = self
+            .next_image
+            .checked_add(1)
+            .context("Too many image attachments")?;
+        let asset = super::images::stage(&super::dev_home()?.join("attachments"), bytes)?;
+        ensure!(
+            asset.path().to_str().is_some(),
+            "The Native Dev attachment path is invalid"
+        );
+        self.enqueue(
+            text,
+            vec![ImageAttachment {
+                id,
+                name,
+                copied: false,
+            }],
+            Some(reply),
+        )?;
+        let saved = asset
+            .keep()
+            .map_err(anyhow::Error::from)
+            .and_then(|(_, path)| {
+                self.next_image = id;
+                self.image_assets.insert(id, path);
+                self.persist()
+            });
+        if let Err(error) = saved {
+            self.queued.pop_back();
+            self.discard_asset(id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn enqueue(
         &mut self,
         message: &str,
-        use_draft: bool,
+        images: Vec<ImageAttachment>,
         paired_reply: Option<PairedReply>,
     ) -> Result<()> {
         self.thread()?;
         self.account_ready()?;
         ensure!(
-            (!message.trim().is_empty() || (use_draft && !self.draft.images.is_empty()))
+            (!message.trim().is_empty() || !images.is_empty())
                 && message.len() <= 16_000
                 && message
                     .chars()
@@ -647,11 +694,7 @@ impl Conversation {
             state: Delivery::Queued,
             legacy_receipt: None,
             paired_reply,
-            images: if use_draft {
-                self.draft.images.clone()
-            } else {
-                Vec::new()
-            },
+            images,
         });
         Ok(())
     }
@@ -1338,9 +1381,9 @@ mod tests {
             membership: 7,
             request: "000000000000000000000001".into(),
         };
-        chat.enqueue("Same text", false, Some(origin.clone()))
+        chat.enqueue("Same text", Vec::new(), Some(origin.clone()))
             .unwrap();
-        chat.enqueue("Next", false, None).unwrap();
+        chat.enqueue("Next", Vec::new(), None).unwrap();
         let send = chat.next_send().unwrap();
         assert!(chat.next_send().is_none());
         let client = send["params"]["clientUserMessageId"].clone();

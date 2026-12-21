@@ -1,4 +1,5 @@
 mod pictures;
+mod uploads;
 
 use super::access::Access;
 use crate::server::SessionState;
@@ -15,11 +16,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
-use togle_native_reach::{Pass, Roster};
+use togle_native_reach::{DeviceKind, Pass, Roster};
 use togle_session::{
     Chat, ChatMessage, ChatPage, ChatRequest, Delivery, PairedReply, Prompt, Question, Service,
     ServiceRows, Session, WorkspaceView,
 };
+use uploads::Uploads;
 
 const REQUEST_WINDOW: u64 = 60_000;
 static FORMATTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -130,6 +132,19 @@ impl Shared<'_> {
                 && in_scope(session, self.folder)
         })
     }
+
+    fn attachment_agent(&self, id: u64, role: DeviceKind) -> Result<&Codex> {
+        self.chat_session(id)
+            .context("This conversation is outside the shared folder")?;
+        let Some(Agent::Codex(agent)) = self.agent(id) else {
+            anyhow::bail!("Open an active Native Codex Chat to attach an image");
+        };
+        ensure!(
+            role == DeviceKind::Phone && agent.accepts_paired_image(),
+            "This conversation cannot accept an image now"
+        );
+        Ok(agent)
+    }
 }
 
 pub struct Peer<'a> {
@@ -143,6 +158,7 @@ pub struct Peer<'a> {
 pub struct Control {
     reviews: BTreeMap<(String, u64, u64), Review>,
     pictures: Pictures,
+    uploads: Uploads,
 }
 
 struct Review {
@@ -151,10 +167,22 @@ struct Review {
     until: u64,
 }
 
+#[derive(Debug)]
+struct ReplyAlreadyReceived;
+
+impl std::fmt::Display for ReplyAlreadyReceived {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This message was already received. Check Chat for delivery.")
+    }
+}
+
+impl std::error::Error for ReplyAlreadyReceived {}
+
 impl Control {
     pub fn clear(&mut self, device: &str) {
         self.reviews.retain(|(peer, _, _), _| peer != device);
         self.pictures.clear(device);
+        self.uploads.clear(device);
     }
 }
 
@@ -177,6 +205,7 @@ pub fn response(
         "The paired device request expired"
     );
     let can_act = access.allowed(peer.book, peer.pass)?;
+    control.uploads.expire(now, peer.book.revision());
     let result = match query {
         Query::Act { n, act, .. } => {
             ensure!(receipt(&n), "Invalid device action ID");
@@ -185,8 +214,21 @@ pub fn response(
                 return Ok(Some(json!({"kind": "acted", "n": n, "ok": true,
                     "picture": picture, "at": now})));
             }
+            let image_reply = act["what"] == "send-message" && !act["attachments"].is_null();
             let dispatch = if can_act {
-                control.dispatch(access, &shared, &peer, act)
+                if matches!(
+                    act["what"].as_str(),
+                    Some("attachment-begin" | "attachment-chunk")
+                ) {
+                    (|| {
+                        let id = read_id(&act, "task").context("Unknown shared conversation")?;
+                        shared.attachment_agent(id, peer.pass.role)?;
+                        control.uploads.receive(&peer, shared.folder, id, &act)?;
+                        Ok(None)
+                    })()
+                } else {
+                    control.dispatch(access, &shared, &peer, act)
+                }
             } else {
                 Err(anyhow::anyhow!("This phone can only view shared sessions"))
             };
@@ -195,7 +237,11 @@ pub fn response(
                     json!({"kind": "acted", "n": n, "ok": true, "delivery": delivery, "at": now})
                 }
                 Err(error) => {
-                    json!({"kind": "acted", "n": n, "ok": false, "message": error.to_string(), "at": now})
+                    let mut reply = json!({"kind": "acted", "n": n, "ok": false, "message": error.to_string(), "at": now});
+                    if image_reply && !error.is::<ReplyAlreadyReceived>() {
+                        reply["image_rejected"] = json!(true);
+                    }
+                    reply
                 }
             }
         }
@@ -340,6 +386,14 @@ pub fn response(
                 report["receipts"] = json!(reply_receipts(&chat, peer.pass));
             }
             report["canSend"] = json!(can_act && chat.ready && !chat.disconnected);
+            if can_act
+                && peer.pass.role == DeviceKind::Phone
+                && chat.ready
+                && !chat.disconnected
+                && matches!(agent, Some(Agent::Codex(_)))
+            {
+                report["native_image_upload"] = json!(true);
+            }
             report["pending"] = json!(if can_act {
                 control.pending(id, &peer, shared.folder, chat.pending)
             } else {
@@ -608,15 +662,16 @@ impl Control {
             .agent(session)
             .context("This conversation is unavailable or outside the shared folder")?;
         ensure!(
-            act["attachments"].is_null() && act["quote"].is_null() && act["ifLogin"].is_null(),
+            (act["attachments"].is_null() || act["what"] == "send-message")
+                && act["quote"].is_null()
+                && act["ifLogin"].is_null(),
             "This host cannot accept that type of reply"
         );
         // The Reach wire encodes request and task IDs as strings.
         if let Some(request) = read_id(&act, "request") {
             act["request"] = json!(request);
         }
-        let operation: RemoteAct =
-            serde_json::from_value(act).context("This phone action is unavailable")?;
+        let operation = RemoteAct::deserialize(&act).context("This phone action is unavailable")?;
         let request_id = match operation {
             RemoteAct::SendMessage {
                 id,
@@ -624,7 +679,7 @@ impl Control {
                 text,
             } => {
                 ensure!(
-                    !text.trim().is_empty()
+                    (!text.trim().is_empty() || !act["attachments"].is_null())
                         && text.len() <= 4000
                         && text
                             .chars()
@@ -632,18 +687,28 @@ impl Control {
                     "Enter a message up to 4 KB"
                 );
                 ensure!(agent.chat().ready, "This agent is not ready");
-                ensure!(
-                    access.reserve_reply(peer.pass, &id, created_at, peer.now)?,
-                    "This message was already received. Check Chat for delivery."
-                );
-                agent.send(
-                    text,
-                    PairedReply {
-                        device: peer.pass.keys.device.clone(),
-                        membership: peer.pass.membership(),
-                        request: id,
-                    },
-                )?;
+                let image = if act["attachments"].is_null() {
+                    None
+                } else {
+                    let codex = shared.attachment_agent(session, peer.pass.role)?;
+                    Some((
+                        codex,
+                        self.uploads.finish(peer, shared.folder, session, &act)?,
+                    ))
+                };
+                if !access.reserve_reply(peer.pass, &id, created_at, peer.now)? {
+                    return Err(ReplyAlreadyReceived.into());
+                }
+                let origin = PairedReply {
+                    device: peer.pass.keys.device.clone(),
+                    membership: peer.pass.membership(),
+                    request: id,
+                };
+                if let Some((codex, (name, bytes))) = image {
+                    codex.send_paired_image(&text, origin, name, &bytes)?;
+                } else {
+                    agent.send(text, origin)?;
+                }
                 return Ok(Some("queued"));
             }
             RemoteAct::ReplyChoice { request, .. }
