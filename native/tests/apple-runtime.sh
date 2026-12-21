@@ -90,6 +90,14 @@ case "$platform" in
         ')
         xcrun simctl bootstatus "$device" -b
         for mode in replay workspace; do
+            if [[ $mode == workspace ]]; then
+                export TOGLE_NATIVE_ACCOUNT_URL=http://127.0.0.1:55431
+                export TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY=sb_publishable_native_ci_fixture_only
+                export TOGLE_NATIVE_RELAY_URL=ws://127.0.0.1:18787/v1
+                marker='Native workspace loaded'
+            else
+                marker='Rendered Agent · 40 columns (allow)'
+            fi
             bash "$root/native/android-replay/build-ios.sh" "$library" "" "$mode" simulator |
                 tee "$output/ios-$mode-package.log"
             app=$(tail -n 1 "$output/ios-$mode-package.log")
@@ -99,18 +107,14 @@ case "$platform" in
             launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
             pid=${launch##*: }
             [[ "$pid" =~ ^[0-9]+$ ]]
-            if [[ $mode == replay ]]; then
-                for _ in {1..25}; do
-                    kill -0 "$pid"
-                    if [[ -f "$log" ]] && grep -Fq 'Rendered Agent · 40 columns (allow)' "$log"; then
-                        break
-                    fi
-                    sleep 1
-                done
-                grep -Fq 'Rendered Agent · 40 columns (allow)' "$log"
-            else
-                sleep 5
-            fi
+            for _ in {1..25}; do
+                kill -0 "$pid"
+                if [[ -f "$log" ]] && grep -Fq "$marker" "$log"; then
+                    break
+                fi
+                sleep 1
+            done
+            grep -Fq "$marker" "$log"
             xcrun simctl io "$device" screenshot "$output/ios-$mode.png"
             kill -0 "$pid"
             xcrun simctl terminate "$device" "$bundle"

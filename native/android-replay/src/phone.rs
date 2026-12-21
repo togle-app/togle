@@ -611,7 +611,10 @@ impl Phone {
                 picture_drafts,
                 membership_saved,
             } => {
+                #[cfg(target_os = "android")]
                 log::info!("Native workspace loaded");
+                #[cfg(target_os = "ios")]
+                eprintln!("Native workspace loaded");
                 self.drafts.clear();
                 self.outgoing.clear();
                 self.drafts_scope = drafts.map(|drafts| {

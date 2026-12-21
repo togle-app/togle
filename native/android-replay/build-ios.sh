@@ -39,6 +39,54 @@ case "$mode" in
         bundle=app.togle.native.dev.ios
         display='Togle Native Dev'
         features=ios-simulator,workspace-client
+        config=$(ruby - "$(dirname -- "$native")" <<'RUBY'
+require 'base64'
+require 'json'
+
+names = {
+  'TOGLE_NATIVE_ACCOUNT_URL' => 'TOGLE_DEV_ACCOUNT_URL',
+  'TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY' => 'TOGLE_DEV_ACCOUNT_KEY',
+  'TOGLE_NATIVE_RELAY_URL' => 'TOGLE_DEV_RELAY'
+}
+file = File.join(ARGV.fetch(0), '.env.dev')
+file = File.join(ARGV.fetch(0), 'dist-dev/services.env') unless File.file?(file)
+values = {}
+if File.file?(file)
+  File.foreach(file) do |line|
+    setting = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/)
+    next unless setting && names.value?(setting[1])
+
+    values[setting[1]] = setting[2].sub(/\A(["'])(.*)\1\z/, '\2')
+  end
+end
+settings = names.map do |native_name, dev_name|
+  [ENV[native_name], ENV[dev_name], values[dev_name]].map { |value| value.to_s.strip }
+                                                   .find { |value| !value.empty? }
+end
+unless settings.all? { |value| value && !value.match?(/[\r\n]/) }
+  abort 'Configure the Dev account URL, public key and relay in .env.dev before building the iOS workspace.'
+end
+key = settings[1]
+unless key.match?(/\Asb_publishable_[A-Za-z0-9_-]+\z/)
+  parts = key.split('.', -1)
+  claims = begin
+    JSON.parse(Base64.urlsafe_decode64(parts[1])) if parts.length == 3
+  rescue ArgumentError, JSON::ParserError
+    nil
+  end
+  abort 'Use the Dev account service publishable or anon key.' unless claims.is_a?(Hash) && claims['role'] == 'anon'
+end
+puts settings
+RUBY
+)
+        {
+            IFS= read -r TOGLE_NATIVE_ACCOUNT_URL
+            IFS= read -r TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY
+            IFS= read -r TOGLE_NATIVE_RELAY_URL
+        } <<CONFIG
+$config
+CONFIG
+        export TOGLE_NATIVE_ACCOUNT_URL TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY TOGLE_NATIVE_RELAY_URL
         ;;
     *)
         printf '%s\n' 'Choose replay or workspace.' >&2

@@ -226,6 +226,6 @@ rustup target add aarch64-apple-ios-sim
 sh android-replay/build-ios.sh "$ghostty_ios_simulator" "$simulator_id"
 ```
 
-Pass `workspace` as the third argument to build the paired iOS app. The iOS workspace has passed a compile check for the simulator target. Installation and interactive checks require Xcode.
+Pass `workspace` as the third argument to build the paired iOS app. The packager uses the Dev account URL, public key and relay from `.env.dev` or local `dist-dev/services.env`. You can also set `TOGLE_NATIVE_ACCOUNT_URL`, `TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY` and `TOGLE_NATIVE_RELAY_URL` for the build.
 
-The Native Rust Dev workflow runs `bash native/tests/apple-runtime.sh ios <output-folder>` on an Apple Silicon runner. It uses the pinned Ghostty archive, captures the replay's render confirmation and saves screenshots of both simulator apps. Run the same command with `macos` to check terminal replay and reopen a live terminal after replacing the desktop window.
+The Native Rust Dev workflow runs `bash native/tests/apple-runtime.sh ios <output-folder>` on an Apple Silicon runner. It uses the pinned Ghostty archive, checks that both simulator apps can initialize, and saves screenshots of the replay and workspace sign-in screen. Run the same command with `macos` to check terminal replay and reopen a live terminal after replacing the desktop window.
