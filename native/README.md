@@ -227,3 +227,5 @@ sh android-replay/build-ios.sh "$ghostty_ios_simulator" "$simulator_id"
 ```
 
 Pass `workspace` as the third argument to build the paired iOS app. The iOS workspace has passed a compile check for the simulator target. Installation and interactive checks require Xcode.
+
+The Native Rust Dev workflow runs `bash native/tests/apple-runtime.sh ios <output-folder>` on an Apple Silicon runner. It uses the pinned Ghostty archive, captures the replay's render confirmation and saves screenshots of both simulator apps. Run the same command with `macos` to check terminal replay and reopen a live terminal after replacing the desktop window.
