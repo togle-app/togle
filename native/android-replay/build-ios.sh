@@ -191,8 +191,18 @@ xcrun --sdk "$sdk" vtool -arch arm64 -show-build "$library" |
         export SDKROOT
         export IPHONEOS_DEPLOYMENT_TARGET=15.0
     fi
-    cargo build --locked --release -p togle-native-android-replay --features "$features" \
-        --bin togle-native-ios-replay --target "$target" --target-dir "$cache"
+    if [ "$destination" = simulator ] && [ -n "${TOGLE_REHEARSAL_SIM_ENTITLEMENTS:-}" ]; then
+        export SDKROOT CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER
+        SDKROOT=$(xcrun --sdk iphonesimulator --show-sdk-path)
+        CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER=$(xcrun --sdk iphonesimulator --find clang)
+        cargo rustc --locked --release -p togle-native-android-replay --features "$features" \
+            --bin togle-native-ios-replay --target "$target" --target-dir "$cache" -- \
+            -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$TOGLE_REHEARSAL_SIM_ENTITLEMENTS.plist" \
+            -C "link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$TOGLE_REHEARSAL_SIM_ENTITLEMENTS.der"
+    else
+        cargo build --locked --release -p togle-native-android-replay --features "$features" \
+            --bin togle-native-ios-replay --target "$target" --target-dir "$cache"
+    fi
 )
 mkdir -p "$framework"
 cp "$cache/$target/release/togle-native-ios-replay" "$output/TogleNativeReplay"

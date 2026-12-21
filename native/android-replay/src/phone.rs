@@ -5,6 +5,11 @@ mod clipboard;
 mod live_terminal;
 #[path = "phone/navigation.rs"]
 mod navigation;
+#[cfg(all(target_os = "ios", target_abi = "sim"))]
+#[path = "fixtures/ios_dev_workspace.rs"]
+mod ios_dev_workspace;
+#[path = "phone/onboarding.rs"]
+mod onboarding;
 #[path = "phone/picture.rs"]
 mod picture;
 #[path = "phone/tasks.rs"]
@@ -142,6 +147,7 @@ impl Operation {
 enum Update {
     Status {
         account: Option<String>,
+        personal_tasks: Option<task_list::PersonalTasks>,
         devices: Vec<(String, String)>,
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
@@ -209,6 +215,13 @@ enum Project {
 }
 
 impl Project {
+    fn local_tasks() -> Self {
+        Self::Tasks(ProjectTasks {
+            tasks: Vec::new(),
+            scheduled: Vec::new(),
+        })
+    }
+
     fn page(&self) -> ProjectPage {
         match self {
             Self::Tasks(_) => ProjectPage::Tasks,
@@ -217,15 +230,10 @@ impl Project {
         }
     }
 
-    fn show(
-        &self,
-        ui: &mut egui::Ui,
-        can_prepare: bool,
-        scope: (Option<&str>, Option<&str>),
-    ) -> Option<u64> {
+    fn show(&self, ui: &mut egui::Ui, can_prepare: bool) -> Option<u64> {
         let mut selected = None;
         match self {
-            Self::Tasks(tasks) => task_list::show(ui, tasks, scope),
+            Self::Tasks(_) => {}
             Self::Inbox(items) => {
                 ui.heading("Inbox");
                 if items.is_empty() {
@@ -318,6 +326,7 @@ pub struct Phone {
     last_chat_check: Option<Instant>,
     connection: Option<Box<Connection>>,
     account: Option<String>,
+    personal_tasks: Option<task_list::PersonalTasks>,
     devices: Vec<(String, String)>,
     active: Option<String>,
     tasks: Vec<DeviceTask>,
@@ -344,13 +353,9 @@ pub struct Phone {
     needs_refresh: bool,
     terminal: Option<LiveTerminal>,
     terminal_visible: bool,
-    email: String,
-    code: Zeroizing<String>,
-    invite: Zeroizing<String>,
-    name: String,
+    onboarding: onboarding::Forms,
     replacing_group: bool,
     membership_saved: bool,
-    code_sent: bool,
     error: Option<String>,
 }
 
@@ -383,6 +388,8 @@ impl Phone {
             .join("Library/Application Support")
             .join(folder)
             .join("Devices");
+        #[cfg(target_abi = "sim")]
+        ios_dev_workspace::seed(&store)?;
         let observer = crate::foreground::Observer::new()?;
         Ok(Self::restore(store, observer))
     }
@@ -407,6 +414,7 @@ impl Phone {
             last_chat_check: None,
             connection: None,
             account: None,
+            personal_tasks: None,
             devices: Vec::new(),
             active: None,
             tasks: Vec::new(),
@@ -433,13 +441,9 @@ impl Phone {
             needs_refresh: false,
             terminal: None,
             terminal_visible: false,
-            email: String::new(),
-            code: Zeroizing::new(String::new()),
-            invite: Zeroizing::new(String::new()),
-            name: phone_name().into(),
+            onboarding: onboarding::Forms::new(phone_name()),
             replacing_group: false,
             membership_saved: false,
-            code_sent: false,
             error: None,
         };
         if ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some() {
@@ -452,6 +456,13 @@ impl Phone {
         if self.pending.is_some() {
             return;
         }
+        let first_use = match &operation {
+            Operation::Status => Some(onboarding::Request::Restore),
+            Operation::Code(_) => Some(onboarding::Request::EmailCode),
+            Operation::SignIn(..) => Some(onboarding::Request::VerifyCode),
+            Operation::Pair(..) => Some(onboarding::Request::Pair),
+            _ => None,
+        };
         let view_request = match &operation {
             Operation::Project(_, page) => Some(ResumeView::Project(*page)),
             Operation::PrepareMeeting(..) => Some(ResumeView::Project(ProjectPage::Meetings)),
@@ -535,6 +546,9 @@ impl Phone {
             });
         if worker.is_ok() {
             self.pending = Some(rx);
+            if let Some(request) = first_use {
+                self.onboarding.started(request);
+            }
             self.checking_agent_setup = checking_agent_setup;
             self.view_request = view_request;
             self.error = None;
@@ -622,6 +636,7 @@ impl Phone {
             Err(TryRecvError::Disconnected) => Err(anyhow!("The device request stopped")),
         };
         self.pending = None;
+        self.onboarding.finished(result.is_err());
         let view_request = self.view_request.take();
         let checking_agent_setup = std::mem::take(&mut self.checking_agent_setup);
         let background = std::mem::take(&mut self.refresh_in_background);
@@ -676,7 +691,7 @@ impl Phone {
                         .as_ref()
                         .is_some_and(|project| project.page() == page)
                     {
-                        self.project = None;
+                        self.project = (page == ProjectPage::Tasks).then(Project::local_tasks);
                         if background {
                             self.error = None;
                         }
@@ -702,6 +717,7 @@ impl Phone {
         match update {
             Update::Status {
                 account,
+                personal_tasks,
                 devices,
                 drafts,
                 picture_drafts,
@@ -738,8 +754,15 @@ impl Phone {
                     drafts.scope
                 });
                 self.account = account;
+                self.personal_tasks = personal_tasks;
+                if self.account.is_some() {
+                    self.onboarding.signed_in();
+                }
                 self.picture_drafts = picture_drafts;
                 self.devices = devices;
+                if !self.devices.is_empty() {
+                    self.onboarding.paired();
+                }
                 self.earlier_chat = None;
                 self.replacing_group = false;
                 self.membership_saved = membership_saved;
@@ -770,8 +793,10 @@ impl Phone {
                     self.agent_setup = None;
                     self.setup_form = AgentSetup::default();
                 }
+                #[cfg(all(target_os = "ios", target_abi = "sim"))]
+                ios_dev_workspace::ready(self);
             }
-            Update::CodeSent => self.code_sent = true,
+            Update::CodeSent => self.onboarding.code_sent(),
             Update::Sessions(report) => self.apply_sessions(report),
             Update::Project(project) => {
                 if project.page() == ProjectPage::Tasks {
@@ -914,11 +939,8 @@ impl Phone {
                 terminal,
             } => {
                 self.apply_sessions(sessions);
-                if matches!(view_request, Some(ResumeView::Home))
-                    && self.project_allowed[ProjectPage::Tasks as usize]
-                    && let Some(host) = self.active.clone()
-                {
-                    self.run(Operation::Project(host, ProjectPage::Tasks));
+                if matches!(view_request, Some(ResumeView::Home)) {
+                    self.open_phone_tasks();
                     return;
                 }
                 let checked = match view {
@@ -970,12 +992,74 @@ impl Phone {
             report.project_inbox,
             report.project_calendar,
         ];
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|project| !self.project_allowed[project.page() as usize])
+        if let Some(project) = &self.project
+            && !self.project_allowed[project.page() as usize]
         {
+            self.project = (project.page() == ProjectPage::Tasks).then(Project::local_tasks);
+        }
+    }
+
+    fn open_phone_tasks(&mut self) {
+        self.project = Some(Project::local_tasks());
+        self.project_check = None;
+        self.new_session = false;
+        if self.project_allowed[ProjectPage::Tasks as usize]
+            && let Some(host) = self.active.clone()
+        {
+            self.run(Operation::Project(host, ProjectPage::Tasks));
+        }
+    }
+
+    fn show_phone_tasks(&mut self, ui: &mut egui::Ui) {
+        let report = match &self.project {
+            Some(Project::Tasks(report)) if self.project_allowed[ProjectPage::Tasks as usize] => {
+                Some(report)
+            }
+            _ => None,
+        };
+        if self.active.is_none() && ui.link("Connect this phone").clicked() {
             self.project = None;
+            return;
+        }
+        let vault = Vault::new(self.store.clone());
+        let active = self.active.as_deref();
+        let sessions = &self.tasks;
+        let can_open = |link: &task_list::SessionLink| {
+            active == Some(link.host.as_str())
+                && sessions
+                    .iter()
+                    .any(|row| row.key == link.session && row.can_read)
+        };
+        let navigation =
+            task_list::show(ui, report, self.personal_tasks.as_mut(), can_open, |data| {
+                vault.save(Record::PersonalTasks, data).is_ok()
+            });
+        match navigation {
+            Some(task_list::Navigation::Retry) => {
+                if let Some(tasks) = &mut self.personal_tasks {
+                    restore_personal_tasks(&vault, tasks);
+                }
+            }
+            Some(task_list::Navigation::OpenSession(link))
+                if self.pending.is_none() && can_open(&link) =>
+            {
+                self.run(Operation::Chat(link.host, link.session));
+                return;
+            }
+            _ => {}
+        }
+        let refresh = Duration::from_secs(5);
+        if self.project_allowed[ProjectPage::Tasks as usize] {
+            if self.pending.is_none()
+                && self
+                    .project_check
+                    .is_none_or(|last| last.elapsed() >= refresh)
+                && let Some(host) = self.active.clone()
+            {
+                self.run(Operation::Project(host, ProjectPage::Tasks));
+                self.refresh_in_background = self.pending.is_some();
+            }
+            ui.ctx().request_repaint_after(refresh);
         }
     }
 
@@ -1307,6 +1391,48 @@ impl Phone {
         Ok(())
     }
 
+    fn show_onboarding(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "android")]
+        let bottom = navigation::android_bottom_inset(&self.android) / ui.ctx().pixels_per_point();
+        #[cfg(target_os = "ios")]
+        let bottom = 0.0;
+        let screen = if self.account.is_none() {
+            onboarding::Screen::SignIn {
+                configured: ACCOUNT.is_some() && PUBLIC.is_some() && RELAY.is_some(),
+                development: device_channel() == "dev",
+                local_mailbox: ACCOUNT == Some("http://127.0.0.1:55431"),
+            }
+        } else {
+            onboarding::Screen::Pair {
+                replacement: self.membership_saved,
+                back_to_devices: !self.devices.is_empty(),
+                local_tasks: self.devices.is_empty() && self.personal_tasks.is_some(),
+            }
+        };
+        match self
+            .onboarding
+            .show(ui, workspace_name(), screen, bottom, &mut self.error)
+        {
+            Some(onboarding::Action::SendCode(email)) => self.run(Operation::Code(email)),
+            Some(onboarding::Action::VerifyCode(email, code)) => {
+                self.run(Operation::SignIn(email, code))
+            }
+            Some(onboarding::Action::Pair(invitation, name)) => {
+                self.run(Operation::Pair(invitation, name, self.membership_saved));
+            }
+            Some(onboarding::Action::BackToDevices) => {
+                self.replacing_group = false;
+                self.error = None;
+            }
+            Some(onboarding::Action::RetryAccount) => self.run(Operation::Status),
+            Some(onboarding::Action::OpenTasks) => {
+                self.replacing_group = false;
+                self.open_phone_tasks();
+            }
+            None => {}
+        }
+    }
+
     fn show_chat(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let Some(host) = self.active.clone() else {
             return;
@@ -1317,8 +1443,14 @@ impl Phone {
         let title = summary.map_or("Conversation", |row| row.title.as_str());
         let mut refresh = false;
         let mut terminal = false;
+        let mut make_task = false;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Back to Agents").clicked() {
+            let back = if matches!(self.project, Some(Project::Tasks(_))) {
+                "Back to Tasks"
+            } else {
+                "Back to Agents"
+            };
+            if ui.button(back).clicked() {
                 if let Some(attempt) = &self.picture_upload {
                     attempt.cancel();
                 }
@@ -1332,12 +1464,45 @@ impl Phone {
             refresh = ui
                 .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
                 .clicked();
+            if summary.is_some_and(|row| row.can_read)
+                && self
+                    .personal_tasks
+                    .as_ref()
+                    .is_some_and(task_list::PersonalTasks::available)
+            {
+                make_task = ui
+                    .add_enabled(self.pending.is_none(), egui::Button::new("Make task"))
+                    .clicked();
+            }
             if summary.is_some_and(|row| row.remote_terminal) {
                 terminal = ui
                     .add_enabled(self.pending.is_none(), egui::Button::new("Terminal"))
                     .clicked();
             }
         });
+        if make_task {
+            let vault = Vault::new(self.store.clone());
+            let link = task_list::SessionLink {
+                host: host.clone(),
+                session: task.clone(),
+            };
+            if self.personal_tasks.as_mut().is_some_and(|personal| {
+                personal.link_session(title, link, |data| {
+                    vault.save(Record::PersonalTasks, data).is_ok()
+                })
+            }) {
+                if self.drafts_changed.is_some() {
+                    self.checkpoint_drafts();
+                }
+                self.chat = None;
+                self.earlier_chat = None;
+                self.picture = None;
+                self.open_phone_tasks();
+            } else {
+                self.error = Some("Could not save the task on this phone. Try again.".into());
+            }
+            return;
+        }
         if terminal && let Some(summary) = summary.cloned() {
             self.open_terminal(host, summary, None);
             return;
@@ -1739,21 +1904,18 @@ impl eframe::App for Phone {
             let bottom = navigation::android_bottom_inset(&self.android) / ctx.pixels_per_point();
             #[cfg(target_os = "ios")]
             let bottom = 0.0; // egui positions panels within UIKit's safe area.
+            let mut available = self.project_allowed;
+            available[ProjectPage::Tasks as usize] |= self.personal_tasks.is_some();
             let tab = self
                 .navigation
                 .get_or_insert_with(|| navigation::Navigation::new(ctx))
-                .show(
-                    ctx,
-                    bottom,
-                    selected,
-                    self.pending.is_none(),
-                    self.project_allowed,
-                );
+                .show(ctx, bottom, selected, self.pending.is_none(), available);
             match tab {
                 Some(navigation::Tab::Agents) => {
                     self.project = None;
                     self.new_session = false;
                 }
+                Some(navigation::Tab::Project(ProjectPage::Tasks)) => self.open_phone_tasks(),
                 Some(navigation::Tab::Project(page)) => {
                     if let Some(host) = self.active.clone() {
                         self.new_session = false;
@@ -1777,7 +1939,16 @@ impl eframe::App for Phone {
             0.0,
             egui::Color32::from_rgb(39, 40, 62),
         );
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let first_use = !self.terminal_visible
+            && (self.account.is_none()
+                || self.replacing_group
+                || self.devices.is_empty() && !matches!(self.project, Some(Project::Tasks(_))));
+        let mut panel = egui::CentralPanel::default();
+        if first_use {
+            let colors = togle_native_terminal::theme::palette(&ctx.style().visuals);
+            panel = panel.frame(egui::Frame::NONE.fill(colors.bg));
+        }
+        panel.show(ctx, |ui| {
             ui.add_space(top.max(24.0));
             if !active {
                 return;
@@ -1801,6 +1972,10 @@ impl eframe::App for Phone {
                 }
                 return;
             }
+            if first_use {
+                self.show_onboarding(ui);
+                return;
+            }
             ui.heading(workspace_name());
             if ACCOUNT.is_none() || PUBLIC.is_none() || RELAY.is_none() {
                 ui.label("This build needs the account and relay configuration.");
@@ -1818,71 +1993,10 @@ impl eframe::App for Phone {
                 || (self.refresh_in_background && matches!(self.project, Some(Project::Tasks(_))));
             let interactive = interactive || (self.picture_upload.is_some() && self.chat.is_some());
             ui.add_enabled_ui(interactive, |ui| {
-                if self.account.is_none() {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.email)
-                            .hint_text("Togle account email")
-                            .char_limit(254),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.email.trim().is_empty(),
-                            egui::Button::new("Send sign-in code"),
-                        )
-                        .clicked()
-                    {
-                        self.run(Operation::Code(self.email.trim().into()));
-                    }
-                    if self.code_sent {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut *self.code)
-                                .hint_text("Code from email")
-                                .char_limit(12)
-                                .password(true),
-                        );
-                        if ui
-                            .add_enabled(!self.code.trim().is_empty(), egui::Button::new("Sign in"))
-                            .clicked()
-                        {
-                            let code = std::mem::take(&mut self.code);
-                            self.run(Operation::SignIn(self.email.trim().into(), code));
-                        }
-                    }
-                } else if self.devices.is_empty() || self.replacing_group {
-                    if self.membership_saved {
-                        ui.heading("Pair with a replacement computer");
-                        if !self.devices.is_empty() && ui.button("Back to devices").clicked() {
-                            self.replacing_group = false;
-                            self.invite.clear();
-                        }
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.name)
-                            .hint_text("Name for this phone")
-                            .char_limit(60),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut *self.invite)
-                            .hint_text("Invitation from your computer")
-                            .char_limit(1200)
-                            .password(true),
-                    );
-                    if ui
-                        .add_enabled(
-                            !self.name.trim().is_empty() && !self.invite.trim().is_empty(),
-                            egui::Button::new("Pair this phone"),
-                        )
-                        .clicked()
-                    {
-                        let invitation = std::mem::take(&mut self.invite);
-                        self.run(Operation::Pair(
-                            invitation,
-                            self.name.clone(),
-                            self.membership_saved,
-                        ));
-                    }
-                } else if self.chat.is_some() {
+                if self.chat.is_some() {
                     self.show_chat(ui, frame);
+                } else if matches!(self.project, Some(Project::Tasks(_))) {
+                    self.show_phone_tasks(ui);
                 } else {
                     if self.project.is_none()
                         && !matches!(self.view_request, Some(ResumeView::Project(_)))
@@ -1950,11 +2064,7 @@ impl eframe::App for Phone {
                         return;
                     }
                     if let Some(project) = &self.project {
-                        let request = project.show(
-                            ui,
-                            self.agent_setup_allowed,
-                            (self.account.as_deref(), self.active.as_deref()),
-                        );
+                        let request = project.show(ui, self.agent_setup_allowed);
                         if let Some(meeting) = request
                             && self.pending.is_none()
                             && let Some(host) = self.active.clone()
@@ -2172,8 +2282,14 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
     } else {
         Vec::new()
     };
+    let personal_tasks = session.as_ref().map(|account| {
+        let mut tasks = task_list::PersonalTasks::new(scope.clone(), account.user().into());
+        restore_personal_tasks(&vault, &mut tasks);
+        tasks
+    });
     Ok(Update::Status {
         account: session.map(|session| session.email().into()),
+        personal_tasks,
         devices,
         picture_drafts: drafts
             .as_ref()
@@ -2182,6 +2298,40 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         membership_saved: membership.is_some(),
         recovery_failed,
     })
+}
+
+fn restore_personal_tasks(vault: &Vault, tasks: &mut task_list::PersonalTasks) {
+    match vault.read(Record::PersonalTasks) {
+        Ok(stored) => tasks.load(stored.as_deref().map(String::as_str)),
+        Err(_) => tasks.read_failed(),
+    }
+    let (scope, user) = tasks.scope();
+    if !tasks.needs_import() || scope != EXPO_BETA_SCOPE {
+        return;
+    }
+    let legacy = (|| -> Result<_> {
+        let (Some(origin), Some(public)) = (ACCOUNT, PUBLIC) else {
+            return Ok(None);
+        };
+        let Some(saved) = vault.read(Record::Account)? else {
+            return Ok(None);
+        };
+        let session = Account::new(origin, public)?.restore(&saved)?;
+        if session.user() != user || session.access(now()?).is_none() {
+            return Ok(None);
+        }
+        Vault::expo_personal_tasks(scope, user)
+    })();
+    match legacy {
+        Ok(Some(source)) => match std::str::from_utf8(&source) {
+            Ok(json) => {
+                tasks.import_expo(json, |data| vault.save(Record::PersonalTasks, data).is_ok())
+            }
+            Err(_) => tasks.import_failed(),
+        },
+        Ok(None) => {}
+        Err(_) => tasks.import_failed(),
+    }
 }
 
 fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<Update> {
@@ -2398,11 +2548,7 @@ fn android_main(app: AndroidApp) {
             .with_tag("TogleNative")
             .with_max_level(log::LevelFilter::Info),
     );
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        android_app: Some(app.clone()),
-        ..Default::default()
-    };
+    let options = crate::android_options(app.clone());
     if let Err(error) = eframe::run_native(
         window_name(),
         options,

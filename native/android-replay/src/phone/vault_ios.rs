@@ -14,9 +14,7 @@ use zeroize::Zeroizing;
 
 const MAX: usize = 256 * 1024;
 const EXPO_BETA_BUNDLE: &str = "app.togle.mobile";
-// Expo Beta pins both services in mobile/scripts/configure.mjs.
-pub(super) const EXPO_BETA_SCOPE: &str =
-    "native-beta|https://ipqnsfzjepjhdbbpwjfu.supabase.co|wss://togle-courier.togle.app/v1";
+use super::EXPO_BETA_SCOPE;
 
 #[derive(Clone, Copy)]
 pub enum Record {
@@ -24,6 +22,7 @@ pub enum Record {
     Membership,
     Drafts,
     PictureDrafts,
+    PersonalTasks,
 }
 
 impl Record {
@@ -33,6 +32,7 @@ impl Record {
             Self::Membership => "paired-membership",
             Self::Drafts => "chat-drafts",
             Self::PictureDrafts => "chat-picture-drafts",
+            Self::PersonalTasks => "personal-tasks",
         }
     }
 
@@ -82,6 +82,20 @@ impl Vault {
         self.write(record, value)?
             .persist(self.0.join(record.name()))?;
         Ok(())
+    }
+
+    pub(super) fn expo_personal_tasks(
+        scope: &str,
+        user: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if scope != EXPO_BETA_SCOPE
+            || !NSBundle::mainBundle()
+                .bundleIdentifier()
+                .is_some_and(|bundle| bundle.to_string() == EXPO_BETA_BUNDLE)
+        {
+            return Ok(None);
+        }
+        read_expo_record(user, "personal-todos-v1", MAX)
     }
 
     pub(super) fn recover_expo_pairing(
@@ -168,6 +182,7 @@ impl Vault {
                     && !self.0.join(Record::Account.name()).try_exists()?
                     && !self.0.join(Record::Drafts.name()).try_exists()?
                     && !self.0.join(Record::PictureDrafts.name()).try_exists()?
+                    && !self.0.join(Record::PersonalTasks.name()).try_exists()?
                     && !self.0.join(Record::Membership.name()).try_exists()? =>
             {
                 let mut key = Zeroizing::new([0; 32]);

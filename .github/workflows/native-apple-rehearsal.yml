@@ -24,10 +24,21 @@ jobs:
         with:
           node-version: '24'
       - run: rustup target add aarch64-apple-ios-sim
-      - name: Launch the Rust Dev workspace in the iPhone simulator
+      - name: Rehearse Native iPhone onboarding and personal Tasks
         run: |
           set -o pipefail
           export CARGO_TARGET_DIR="$RUNNER_TEMP/togle-native-ios"
+          export TOGLE_REHEARSAL_SIM_ENTITLEMENTS="$RUNNER_TEMP/togle-native-simulator-fixture"
+          bundle='app.togle.native.dev.ios'
+          cat >"$TOGLE_REHEARSAL_SIM_ENTITLEMENTS.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>application-identifier</key><string>TGLEF1XTR1.$bundle</string>
+          <key>keychain-access-groups</key><array><string>TGLEF1XTR1.$bundle</string></array>
+          </dict></plist>
+          PLIST
+          /usr/bin/derq query -f xml -i "$TOGLE_REHEARSAL_SIM_ENTITLEMENTS.plist" -o "$TOGLE_REHEARSAL_SIM_ENTITLEMENTS.der" --raw
           node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --input-type=module - <<'JS' | tee "$RUNNER_TEMP/togle-native-ios.log"
           import { launchNativeIos } from './scripts/dev-native-ios.mjs'
           await launchNativeIos({ root: process.cwd(), openSimulator: false })
@@ -36,12 +47,32 @@ jobs:
           [[ "$pid" =~ ^[0-9]+$ ]]
           sleep 3
           kill -0 "$pid"
-          echo 'The Native Dev iPhone app is running under its separate bundle ID.'
-          xcrun simctl io booted screenshot "$RUNNER_TEMP/togle-native-ios-startup.png"
-          test -s "$RUNNER_TEMP/togle-native-ios-startup.png"
+          captures="$RUNNER_TEMP/native-ios-rehearsal"
+          mkdir "$captures"
+          xcrun simctl io booted screenshot "$captures/sign-in.png"
+          for screen in pairing personal other-account reopened; do
+            xcrun simctl terminate booted "$bundle"
+            xcrun simctl launch --stderr="$captures/$screen.log" booted "$bundle" "--rehearsal-$screen" | tee "$captures/$screen.launch"
+            pid=$(awk '$1 == "app.togle.native.dev.ios:" { print $2 }' "$captures/$screen.launch")
+            [[ "$pid" =~ ^[0-9]+$ ]]
+            marker="The Dev simulator reached $screen with its scoped local account"
+            for attempt in {1..30}; do
+              if grep -Fq "$marker" "$captures/$screen.log"; then break; fi
+              sleep 1
+            done
+            if ! grep -Fq "$marker" "$captures/$screen.log"; then
+              cat "$captures/$screen.log"
+              exit 1
+            fi
+            sleep 1
+            kill -0 "$pid"
+            xcrun simctl io booted screenshot "$captures/$screen.png"
+            test -s "$captures/$screen.png"
+          done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Native-iPhone-Dev-startup
-          path: ${{ runner.temp }}/togle-native-ios-startup.png
-          if-no-files-found: error
+          name: Native-iPhone-Dev-account-rehearsal
+          path: ${{ runner.temp }}/native-ios-rehearsal/
+          if-no-files-found: warn
           retention-days: 3
