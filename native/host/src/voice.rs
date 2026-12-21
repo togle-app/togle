@@ -231,7 +231,8 @@ impl Voice {
         let feed = if live {
             let credential = crate::geni::api::load(&self.root)?
                 .context("Connect an AI model in Settings to use live transcription")?;
-            let (send, audio) = mpsc::sync_channel(32);
+            // Keep a bounded microphone backlog while the provider opens the session.
+            let (send, audio) = mpsc::sync_channel(256);
             let (complete, result) = mpsc::sync_channel(1);
             let captions = Arc::new(Mutex::new(realtime::Caption::default()));
             let worker_captions = captions.clone();

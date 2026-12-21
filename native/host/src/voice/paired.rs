@@ -48,7 +48,8 @@ impl PairedCaptions {
     ) -> Result<Self> {
         let control = Arc::new(AtomicU64::new(0));
         let text = Arc::new(Mutex::new(realtime::Caption::default()));
-        let (send, audio) = sync_channel(8);
+        // The phone can send several frames while the provider opens the session.
+        let (send, audio) = sync_channel(64);
         let (done, result) = sync_channel(1);
         let worker_control = control.clone();
         let worker_text = text.clone();

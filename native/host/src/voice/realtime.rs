@@ -3,7 +3,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    io::ErrorKind,
+    io::{ErrorKind, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc, Mutex,
@@ -19,7 +19,9 @@ use tungstenite::{
 
 const ENDPOINT: &str = "wss://api.openai.com/v1/realtime?intent=transcription";
 const RATE: u32 = 24_000;
+const MODEL: &str = "gpt-live-transcribe";
 const MAX_TEXT: usize = 64 * 1024;
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
 pub const STOP: u64 = u64::MAX;
 pub const CANCEL: u64 = u64::MAX - 1;
 pub type Feed = SyncSender<(u64, u32, Vec<u8>)>;
@@ -27,8 +29,11 @@ pub type Feed = SyncSender<(u64, u32, Vec<u8>)>;
 #[derive(Default)]
 pub struct Caption {
     items: Vec<CaptionItem>,
+    drafts: Vec<CaptionItem>,
+    show_drafts: bool,
 }
 
+#[derive(Default)]
 struct CaptionItem {
     id: String,
     text: String,
@@ -41,6 +46,11 @@ impl Caption {
             .items
             .iter()
             .filter(|item| include_partial || item.done)
+            .chain(
+                self.drafts
+                    .iter()
+                    .filter(|_| include_partial && self.show_drafts),
+            )
             .map(|item| item.text.as_str())
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
@@ -52,47 +62,88 @@ impl Caption {
         }
     }
 
-    fn receive(&mut self, event: &Value) -> Result<()> {
+    fn commit(&mut self, event: &Value) -> Result<bool> {
+        let id = segment_id(event)?;
+        if self.items.iter().any(|item| item.id == id) {
+            return Ok(false);
+        }
+        let position = event["previous_item_id"]
+            .as_str()
+            .and_then(|previous| self.items.iter().position(|item| item.id == previous))
+            .map_or(self.items.len(), |index| index + 1);
+        let item = self
+            .drafts
+            .iter()
+            .position(|item| item.id == id)
+            .map(|index| self.drafts.remove(index))
+            .unwrap_or_else(|| CaptionItem {
+                id: id.to_owned(),
+                ..Default::default()
+            });
+        self.items.insert(position, item);
+        if self.items.len() > 512 {
+            self.items.remove(0);
+        }
+        Ok(true)
+    }
+
+    fn receive(&mut self, event: &Value, accept_preview: bool) -> Result<()> {
         let kind = event["type"].as_str().unwrap_or_default();
         let done = match kind {
             "conversation.item.input_audio_transcription.delta" => false,
             "conversation.item.input_audio_transcription.completed" => true,
-            "conversation.item.input_audio_transcription.failed" | "error" => {
+            "conversation.item.input_audio_transcription.failed" => {
+                let id = segment_id(event)?;
+                ensure!(
+                    !self.items.iter().any(|item| item.id == id) && !accept_preview,
+                    "OpenAI could not transcribe part of the live audio"
+                );
+                return Ok(());
+            }
+            "error" => {
                 anyhow::bail!("OpenAI could not continue live transcription");
             }
             _ => return Ok(()),
         };
-        let id = event["item_id"]
-            .as_str()
-            .filter(|id| (1..=128).contains(&id.len()))
-            .context("The transcript omitted its segment ID")?;
+        let id = segment_id(event)?;
+        let item = if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item
+        } else if !accept_preview {
+            return Ok(());
+        } else if let Some(index) = self.drafts.iter().position(|item| item.id == id) {
+            &mut self.drafts[index]
+        } else {
+            if self.drafts.len() >= 8 {
+                self.drafts.remove(0);
+            }
+            self.drafts.push(CaptionItem {
+                id: id.to_owned(),
+                ..Default::default()
+            });
+            self.drafts.last_mut().expect("caption draft inserted")
+        };
+        if item.done {
+            return Ok(());
+        }
         let text = event[if done { "transcript" } else { "delta" }]
             .as_str()
             .filter(|text| text.len() <= 16_000)
             .context("The transcript segment is unavailable")?;
-        if self.items.iter().all(|item| item.id != id) {
-            if self.items.len() >= 512 {
-                self.items.remove(0);
-            }
-            self.items.push(CaptionItem {
-                id: id.to_owned(),
-                text: String::new(),
-                done: false,
-            });
-        }
-        let item = self
-            .items
-            .iter_mut()
-            .find(|item| item.id == id)
-            .expect("caption item inserted");
         if done {
             item.text = text.to_owned();
             item.done = true;
-        } else if !item.done && item.text.len() + text.len() <= 16_000 {
+        } else if item.text.len() + text.len() <= 16_000 {
             item.text.push_str(text);
         }
         Ok(())
     }
+}
+
+fn segment_id(event: &Value) -> Result<&str> {
+    event["item_id"]
+        .as_str()
+        .filter(|id| (1..=128).contains(&id.len()))
+        .context("The transcript omitted its segment ID")
 }
 
 pub fn transcribe(
@@ -104,7 +155,15 @@ pub fn transcribe(
     if control.load(Ordering::Acquire) >= CANCEL {
         return Ok(());
     }
-    let mut socket = connect(credential)?;
+    stream_transcript(connect(credential)?, samples, control, captions)
+}
+
+fn stream_transcript(
+    mut socket: WebSocket<impl Read + Write>,
+    samples: Receiver<(u64, u32, Vec<u8>)>,
+    control: Arc<AtomicU64>,
+    captions: Arc<Mutex<Caption>>,
+) -> Result<()> {
     if control.load(Ordering::Acquire) >= CANCEL {
         return Ok(());
     }
@@ -114,15 +173,45 @@ pub fn transcribe(
             "type": "transcription",
             "audio": {"input": {
                 "format": {"type": "audio/pcm", "rate": RATE},
-                "transcription": {"model": "gpt-live-transcribe"},
+                "transcription": {"model": MODEL},
                 "turn_detection": null
             }}
         }}),
     )?;
+    let setup_deadline = Instant::now() + RESPONSE_TIMEOUT;
+    loop {
+        if control.load(Ordering::Acquire) >= CANCEL {
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < setup_deadline,
+            "OpenAI did not confirm live transcription"
+        );
+        let Some(event) = read_event(&mut socket)? else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("session.updated") => {
+                let input = &event["session"]["audio"]["input"];
+                ensure!(
+                    event["session"]["type"] == "transcription"
+                        && input["transcription"]["model"] == MODEL
+                        && input["turn_detection"].is_null(),
+                    "OpenAI returned a different live transcription configuration"
+                );
+                break;
+            }
+            Some("error") => anyhow::bail!("OpenAI could not configure live transcription"),
+            _ => {}
+        }
+    }
     let mut audio = Resample::default();
     let mut pending_samples = 0usize;
     let mut silence = 0usize;
     let mut finish = None;
+    let mut clearing = None;
+    let mut commits = 0usize;
     let mut generation = control.load(Ordering::Acquire);
     loop {
         let current = control.load(Ordering::Acquire);
@@ -131,14 +220,25 @@ pub fn transcribe(
             return Ok(());
         }
         if current != generation && current != STOP {
-            send(&mut socket, json!({"type": "input_audio_buffer.clear"}))?;
+            captions.lock().unwrap().show_drafts = false;
+            if pending_samples > 0 {
+                send(&mut socket, json!({"type": "input_audio_buffer.clear"}))?;
+                clearing = Some(Instant::now() + RESPONSE_TIMEOUT);
+            }
             generation = current;
             pending_samples = 0;
             silence = 0;
             audio = Resample::default();
         }
+        ensure!(
+            clearing.is_none_or(|deadline| Instant::now() < deadline),
+            "OpenAI did not confirm the live audio buffer was cleared"
+        );
         let mut drained = current == STOP;
         for _ in 0..8 {
+            if clearing.is_some() || finish.is_some() || drained {
+                break;
+            }
             match samples.try_recv() {
                 Ok((epoch, rate, pcm)) if epoch == current && current & 1 == 0 => {
                     let encoded = audio.pcm(rate, &pcm);
@@ -165,6 +265,7 @@ pub fn transcribe(
                         && control.load(Ordering::Acquire) == current
                     {
                         send(&mut socket, json!({"type": "input_audio_buffer.commit"}))?;
+                        commits += 1;
                         pending_samples = 0;
                     }
                 }
@@ -177,30 +278,46 @@ pub fn transcribe(
             }
         }
         if drained && finish.is_none() {
-            let stopped_from_live = current == STOP && generation & 1 == 0;
-            if stopped_from_live
+            if generation & 1 == 0
                 && pending_samples >= RATE as usize / 10
-                && control.load(Ordering::Acquire) == STOP
+                && control.load(Ordering::Acquire) == current
             {
                 send(&mut socket, json!({"type": "input_audio_buffer.commit"}))?;
+                commits += 1;
             }
-            finish = Some(Instant::now() + Duration::from_secs(4));
+            finish = Some(Instant::now() + RESPONSE_TIMEOUT);
         }
-        if finish.is_some_and(|deadline| Instant::now() >= deadline) {
-            let _ = socket.close(None);
-            return Ok(());
+        if let Some(deadline) = finish {
+            if commits == 0 && captions.lock().unwrap().items.iter().all(|item| item.done) {
+                let _ = socket.close(None);
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Some live captions did not finish in time"
+            );
         }
-        match socket.read() {
-            Ok(Message::Text(message)) => captions
-                .lock()
-                .unwrap()
-                .receive(&serde_json::from_str(&message)?)?,
-            Ok(Message::Close(_)) if finish.is_some() => return Ok(()),
-            Ok(Message::Close(_)) => anyhow::bail!("Live transcription disconnected"),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(error))
-                if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
-            Err(_) => anyhow::bail!("Live transcription disconnected"),
+        let Some(event) = read_event(&mut socket)? else {
+            continue;
+        };
+        let mut captions = captions.lock().unwrap();
+        match event["type"].as_str() {
+            Some("input_audio_buffer.committed") if commits > 0 => {
+                if captions.commit(&event)? {
+                    commits -= 1;
+                }
+            }
+            Some("input_audio_buffer.cleared") if clearing.take().is_some() => {
+                captions.drafts.clear();
+            }
+            _ => {
+                captions.show_drafts = clearing.is_none()
+                    && (pending_samples > 0 || commits > 0)
+                    && current & 1 == 0
+                    && current == control.load(Ordering::Acquire);
+                let accept_preview = commits > 0 || captions.show_drafts;
+                captions.receive(&event, accept_preview)?;
+            }
         }
     }
 }
@@ -230,7 +347,21 @@ fn connect(credential: Credential) -> Result<WebSocket<MaybeTlsStream<TcpStream>
     Ok(socket)
 }
 
-fn send(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>, value: Value) -> Result<()> {
+fn read_event(socket: &mut WebSocket<impl Read + Write>) -> Result<Option<Value>> {
+    match socket.read() {
+        Ok(Message::Text(message)) => Ok(Some(serde_json::from_str(&message)?)),
+        Ok(Message::Close(_)) => anyhow::bail!("Live transcription disconnected"),
+        Ok(_) => Ok(None),
+        Err(tungstenite::Error::Io(error))
+            if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+        {
+            Ok(None)
+        }
+        Err(_) => anyhow::bail!("Live transcription disconnected"),
+    }
+}
+
+fn send(socket: &mut WebSocket<impl Read + Write>, value: Value) -> Result<()> {
     let text = value.to_string();
     ensure!(text.len() <= 300_000, "Live audio frame is too large");
     socket
@@ -271,28 +402,129 @@ fn voiced(pcm: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{net::TcpListener, sync::mpsc::sync_channel, thread};
 
     #[test]
-    fn final_caption_replaces_partial_never_duplicates_and_stays_in_order() -> Result<()> {
-        let mut captions = Caption::default();
+    fn final_captions_follow_audio_order_even_if_transcription_arrives_first() -> Result<()> {
+        let mut captions = Caption {
+            show_drafts: true,
+            ..Default::default()
+        };
         captions.receive(
             &json!({"type": "conversation.item.input_audio_transcription.delta",
             "item_id": "first", "delta": "Review"}),
+            true,
         )?;
+        assert_eq!(captions.visible(true), "Review");
+        assert!(captions.visible(false).is_empty());
         captions.receive(
             &json!({"type": "conversation.item.input_audio_transcription.completed",
             "item_id": "second", "transcript": "Thursday."}),
+            true,
         )?;
-        assert_eq!(captions.visible(false), "Thursday.");
+        assert!(captions.visible(false).is_empty());
+        assert!(captions.commit(&json!({"item_id": "first"}))?);
+        assert!(captions.commit(&json!({"item_id": "second", "previous_item_id": "first"}))?);
+        assert!(!captions.commit(&json!({"item_id": "first"}))?);
         captions.receive(
             &json!({"type": "conversation.item.input_audio_transcription.completed",
             "item_id": "first", "transcript": "Review the budget."}),
+            false,
         )?;
         captions.receive(
             &json!({"type": "conversation.item.input_audio_transcription.delta",
             "item_id": "first", "delta": "Ignored"}),
+            false,
         )?;
-        assert_eq!(captions.visible(true), "Review the budget.\nThursday.");
+        assert_eq!(captions.visible(false), "Review the budget.\nThursday.");
+        Ok(())
+    }
+
+    #[test]
+    fn websocket_waits_for_setup_clears_paused_audio_and_finishes_committed_captions() -> Result<()>
+    {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let address = listener.local_addr()?;
+        let (feed, samples) = sync_channel(8);
+        let control = Arc::new(AtomicU64::new(0));
+        let captions = Arc::new(Mutex::new(Caption::default()));
+        let audio = |tone: i16| tone.to_le_bytes().repeat(RATE as usize / 2);
+        feed.send((0, RATE, audio(900)))?;
+        let worker_control = control.clone();
+        let worker_text = captions.clone();
+        let worker = thread::spawn(move || -> Result<()> {
+            let stream = TcpStream::connect(address)?;
+            stream.set_read_timeout(Some(Duration::from_millis(40)))?;
+            let (socket, _) = tungstenite::client(format!("ws://{address}"), stream)?;
+            stream_transcript(socket, samples, worker_control, worker_text)
+        });
+        let (stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut server = tungstenite::accept(stream)?;
+        let config = read_event(&mut server)?.context("Missing setup")?;
+        assert_eq!(config["type"], "session.update");
+        let session = &config["session"];
+        assert_eq!(session["audio"]["input"]["format"]["rate"], RATE);
+        send(&mut server, json!({"type":"session.created"}))?;
+        server
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(150)))?;
+        assert!(read_event(&mut server)?.is_none());
+        server
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))?;
+        send(
+            &mut server,
+            json!({"type":"session.updated", "session":session}),
+        )?;
+        assert_eq!(
+            read_event(&mut server)?.context("Missing audio")?["audio"],
+            STANDARD.encode(audio(900))
+        );
+        send(
+            &mut server,
+            json!({"type":"conversation.item.input_audio_transcription.delta","item_id":"paused","delta":"Draft"}),
+        )?;
+
+        control.store(1, Ordering::Release);
+        assert_eq!(
+            read_event(&mut server)?.context("Missing clear")?["type"],
+            "input_audio_buffer.clear"
+        );
+        assert!(captions.lock().unwrap().visible(true).is_empty());
+        feed.send((0, RATE, audio(800)))?;
+        control.store(2, Ordering::Release);
+        feed.send((2, RATE, audio(700)))?;
+        feed.send((2, RATE, audio(0)))?;
+        send(
+            &mut server,
+            json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"paused","transcript":"Discarded"}),
+        )?;
+        send(&mut server, json!({"type":"input_audio_buffer.cleared"}))?;
+        assert_eq!(
+            read_event(&mut server)?.context("Missing resumed audio")?["audio"],
+            STANDARD.encode(audio(700))
+        );
+        assert_eq!(
+            read_event(&mut server)?.context("Missing silence")?["type"],
+            "input_audio_buffer.append"
+        );
+        assert_eq!(
+            read_event(&mut server)?.context("Missing commit")?["type"],
+            "input_audio_buffer.commit"
+        );
+        send(
+            &mut server,
+            json!({"type":"input_audio_buffer.committed","item_id":"resumed","previous_item_id":null}),
+        )?;
+        control.store(STOP, Ordering::Release);
+        send(
+            &mut server,
+            json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"resumed","transcript":"Resumed."}),
+        )?;
+        assert!(matches!(server.read()?, Message::Close(_)));
+        worker.join().expect("transcription worker panicked")?;
+        assert_eq!(captions.lock().unwrap().visible(false), "Resumed.");
         Ok(())
     }
 }
