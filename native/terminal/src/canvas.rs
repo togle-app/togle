@@ -89,14 +89,26 @@ impl Selection {
         self.cells = None;
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_none()
+    }
+
     fn selected(&self, index: usize) -> bool {
         self.cells
             .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&index))
     }
 
-    fn copy(&self, frame: &Frame, cols: usize) -> String {
-        let mut lines = Vec::new();
+    pub fn text(&self, frame: &Frame, continues: impl Fn(usize) -> bool) -> String {
+        let cols = frame.rows.first().map_or(0, Vec::len);
+        let Some((a, b)) = self.cells.filter(|_| cols > 0) else {
+            return String::new();
+        };
+        let last_row = a.max(b) / cols;
+        let mut output = String::new();
         for (y, row) in frame.rows.iter().enumerate() {
+            if !(a.min(b) / cols..=last_row).contains(&y) {
+                continue;
+            }
             let mut line = String::new();
             for (x, cell) in row
                 .iter()
@@ -115,14 +127,16 @@ impl Selection {
                     line.push_str(&cell.text);
                 }
             }
-            if self
-                .cells
-                .is_some_and(|(a, b)| (a.min(b) / cols..=a.max(b) / cols).contains(&y))
-            {
-                lines.push(line.trim_end_matches(' ').to_owned());
+            if continues(y) && y < last_row {
+                output.push_str(&line);
+            } else {
+                output.push_str(line.trim_end_matches(' '));
+                if y < last_row {
+                    output.push('\n');
+                }
             }
         }
-        lines.join("\n")
+        output
     }
 }
 
@@ -132,14 +146,18 @@ pub fn draw_selectable_terminal(
     fit_width: bool,
     selection: &mut Selection,
 ) -> egui::Response {
-    draw(ui, frame, fit_width, Some(selection))
+    draw(ui, frame, fit_width, Some((selection, false)))
+}
+
+pub fn draw_touch_selection(ui: &mut egui::Ui, frame: &Frame, selection: &mut Selection) {
+    draw(ui, frame, true, Some((selection, true)));
 }
 
 fn draw(
     ui: &mut egui::Ui,
     frame: &Frame,
     fit_width: bool,
-    selection: Option<&mut Selection>,
+    selection: Option<(&mut Selection, bool)>,
 ) -> egui::Response {
     let cols = frame.rows.first().map_or(0, Vec::len);
     let mut font = FontId::monospace(15.0);
@@ -166,7 +184,7 @@ fn draw(
     let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
     let mut copied = false;
-    if let Some(selection) = selection.as_deref()
+    if let Some((selection, false)) = selection.as_ref()
         && response.has_focus()
         && ui.input(|input| {
             input
@@ -177,11 +195,11 @@ fn draw(
         && selection.cells.is_some()
         && cols > 0
     {
-        ui.ctx().copy_text(selection.copy(frame, cols));
+        ui.ctx().copy_text(selection.text(frame, |_| false));
         copied = true;
     }
     let mut selection = selection;
-    if let Some(selection) = &mut selection
+    if let Some((selection, touch)) = &mut selection
         && cols != 0
         && !frame.rows.is_empty()
     {
@@ -191,7 +209,14 @@ fn draw(
             y.min(frame.rows.len() - 1) * cols + x.min(cols - 1)
         };
         if response.clicked() && !copied {
-            selection.clear();
+            if *touch && let Some(point) = response.interact_pointer_pos() {
+                let row = index(point) / cols;
+                let first = row * cols;
+                let last = first + frame.rows[row].len().saturating_sub(1);
+                selection.cells = Some((first, last));
+            } else {
+                selection.clear();
+            }
         } else if response.drag_started()
             && let Some(start) = ui.input(|input| input.pointer.press_origin())
         {
@@ -204,24 +229,23 @@ fn draw(
         {
             *last = index(point);
         }
-        response.context_menu(|ui| {
-            if ui
-                .add_enabled(
-                    selection.cells.is_some(),
-                    egui::Button::new("Copy selection"),
-                )
-                .clicked()
-            {
-                ui.ctx().copy_text(selection.copy(frame, cols));
-                ui.close();
-            }
-        });
+        if !*touch {
+            response.context_menu(|ui| {
+                if ui
+                    .add_enabled(!selection.is_empty(), egui::Button::new("Copy selection"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(selection.text(frame, |_| false));
+                    ui.close();
+                }
+            });
+        }
     }
     let selected = |x, y, terminal_selected| {
         terminal_selected
             || selection
-                .as_deref()
-                .is_some_and(|selection| selection.selected(y * cols + x))
+                .as_ref()
+                .is_some_and(|(selection, _)| selection.selected(y * cols + x))
     };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, color(frame.background));
@@ -280,4 +304,35 @@ fn draw(
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_wrapped_rows_and_wide_cells_without_adding_line_breaks() {
+        let cell = |text: &str| crate::Cell {
+            text: text.into(),
+            foreground: Rgb(255, 255, 255),
+            background: Rgb(0, 0, 0),
+            selected: false,
+        };
+        let row = |glyphs: &[&str]| glyphs.iter().map(|text| cell(text)).collect();
+        let frame = Frame {
+            rows: vec![
+                row(&["中", "", " "]),
+                row(&["e\u{301}", " ", " "]),
+                row(&["n", "e", "x"]),
+                row(&["t"]),
+            ],
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        };
+        let selection = Selection {
+            cells: Some((9, 0)),
+        };
+        assert_eq!(selection.text(&frame, |y| y % 2 == 0), "中 e\u{301}\nnext");
+        assert_eq!(selection.text(&frame, |_| false), "中\ne\u{301}\nnex\nt");
+    }
 }

@@ -1,3 +1,4 @@
+mod clipboard;
 #[path = "live_terminal.rs"]
 mod live_terminal;
 #[cfg(target_os = "android")]
@@ -1331,7 +1332,11 @@ impl eframe::App for Phone {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(top.max(24.0));
             if let Some(terminal) = self.terminal.as_mut().filter(|_| self.terminal_visible) {
-                match terminal.show(ui) {
+                #[cfg(target_os = "android")]
+                let clipboard = clipboard::Clipboard(&self.android);
+                #[cfg(target_os = "ios")]
+                let clipboard = clipboard::Clipboard;
+                match terminal.show(ui, clipboard) {
                     Some(ViewAction::Back) => {
                         terminal.keep_view(false);
                         self.terminal_visible = false;

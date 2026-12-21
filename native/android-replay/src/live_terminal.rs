@@ -1,4 +1,6 @@
-use super::{Answer, Connection, Operation, connect_device, remote_operation};
+use super::{
+    Answer, Connection, Operation, clipboard::Clipboard, connect_device, remote_operation,
+};
 use anyhow::Result;
 use eframe::egui::{self, Event, ImeEvent, Key};
 use std::{
@@ -14,7 +16,10 @@ use std::{
 use togle_native_reach::{
     ClosedPane, DevicePane, DeviceTask, TerminalStream, TerminalUpdate, TerminalYolo,
 };
-use togle_native_terminal::{Frame, Terminal, canvas::draw_terminal};
+use togle_native_terminal::{
+    Frame, Terminal,
+    canvas::{Selection, draw_terminal, draw_touch_selection},
+};
 
 enum Message {
     Select(Option<String>),
@@ -35,6 +40,12 @@ pub enum ViewAction {
     Reconnect,
 }
 
+struct TerminalSelection {
+    snapshot: Frame,
+    rows_per_line: usize,
+    cells: Selection,
+}
+
 pub struct LiveTerminal {
     host: String,
     task: DeviceTask,
@@ -46,6 +57,8 @@ pub struct LiveTerminal {
     latest: Screen,
     closed: Arc<Mutex<Vec<String>>>,
     frame: Option<Frame>,
+    selection: Option<TerminalSelection>,
+    copied_at: Option<Instant>,
     history: u32,
     gesture: Option<(f32, f32)>,
     scratch: String,
@@ -85,6 +98,8 @@ impl LiveTerminal {
             latest: screen.clone(),
             closed: closed.clone(),
             frame: None,
+            selection: None,
+            copied_at: None,
             history: 0,
             gesture: None,
             error: None,
@@ -246,12 +261,13 @@ impl LiveTerminal {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<ViewAction> {
+    pub fn show(&mut self, ui: &mut egui::Ui, clipboard: Clipboard) -> Option<ViewAction> {
         for closed in self.closed.lock().unwrap().drain(..) {
             if let Some(index) = self.panes.iter().position(|pane| pane.id == closed) {
                 self.panes.remove(index);
                 if self.selected == index + 1 {
                     self.selected = 0;
+                    self.selection = None;
                     self.pending_input.clear();
                     self.input_since = None;
                 } else if self.selected > index + 1 {
@@ -273,11 +289,34 @@ impl LiveTerminal {
             }
         }
         ui.ctx().request_repaint_after(Duration::from_millis(180));
+        let native_host = self.task.native_panes.is_some();
+        let writable = native_host && self.history == 0 && self.frame.is_some();
         let mut back = false;
+        let mut select = false;
+        let mut copy = false;
+        let mut paste = false;
         ui.horizontal(|ui| {
             back = ui.button("‹").on_hover_text("Back").clicked();
             ui.strong(&self.task.title);
-            ui.weak("Terminal");
+            if let Some(selection) = &self.selection {
+                copy = ui
+                    .add_enabled(
+                        !selection.cells.is_empty(),
+                        egui::Button::new("Copy").small(),
+                    )
+                    .clicked();
+                if ui.small_button("Cancel").clicked() {
+                    self.selection = None;
+                }
+            } else if self.frame.is_some() {
+                let just_copied = self
+                    .copied_at
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+                select = ui
+                    .small_button(if just_copied { "Copied" } else { "Select" })
+                    .clicked();
+                paste = writable && ui.small_button("Paste").clicked();
+            }
             if let Some(yolo) = self.yolo {
                 let label = if yolo.enabled() {
                     "YOLO on"
@@ -347,21 +386,52 @@ impl LiveTerminal {
             ui.spinner();
             return None;
         };
-        let native_host = self.task.native_panes.is_some();
-        let writable = native_host && self.history == 0;
         let input_id = ui.make_persistent_id("live-terminal-input");
         let cols = ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::monospace(14.0), 'M'));
         let width = (ui.available_width() / cols).floor().max(12.0) as usize;
         let fitted = wrap(frame, width);
+        if select {
+            self.selection = Some(TerminalSelection {
+                snapshot: fitted.clone(),
+                rows_per_line: frame
+                    .rows
+                    .first()
+                    .map_or(1, |row| row.len().div_ceil(width).max(1)),
+                cells: Selection::default(),
+            });
+            self.gesture = None;
+            ui.memory_mut(|memory| memory.surrender_focus(input_id));
+        }
+        if copy && let Some(selection) = self.selection.take() {
+            let text = selection.cells.text(&selection.snapshot, |row| {
+                !(row + 1).is_multiple_of(selection.rows_per_line)
+            });
+            if text.is_empty() {
+                self.selection = Some(selection);
+            } else if clipboard.copy(&text).is_ok() {
+                self.copied_at = Some(Instant::now());
+            } else {
+                self.selection = Some(selection);
+                *self.notice.lock().unwrap() = Some("Could not copy to the clipboard.".into());
+            }
+        }
+        let selecting = self.selection.is_some();
+        let mut source = egui::scroll_area::ScrollSource::ALL;
+        source.drag = !selecting;
         let mut activated = false;
         let output = egui::ScrollArea::vertical()
             .id_salt((&self.host, &self.task.key, self.selected))
             .max_height((ui.available_height() - if writable { 28.0 } else { 0.0 }).max(40.0))
             .stick_to_bottom(true)
+            .scroll_source(source)
             .show(ui, |ui| {
-                activated = draw_terminal(ui, &fitted, true).clicked();
+                if let Some(selection) = &mut self.selection {
+                    draw_touch_selection(ui, &selection.snapshot, &mut selection.cells);
+                } else {
+                    activated = draw_terminal(ui, &fitted, true).clicked();
+                }
             });
-        if native_host {
+        if native_host && !selecting {
             let (down, pointer, wheel) = ui.input(|input| {
                 (
                     input.pointer.primary_down(),
@@ -388,7 +458,23 @@ impl LiveTerminal {
                 self.send(Message::History(-step.max(3)));
             }
         }
-        if writable {
+        if writable && !selecting {
+            if paste {
+                let text = clipboard.paste().ok();
+                match text.as_deref() {
+                    Some(text)
+                        if !text.is_empty()
+                            && text.len() <= MAX_TERMINAL_WRITE
+                            && !text.chars().any(char::is_control) =>
+                    {
+                        self.queue_input(text);
+                    }
+                    _ => {
+                        *self.notice.lock().unwrap() =
+                            Some("Paste up to 4 KB of single-line plain text.".into())
+                    }
+                }
+            }
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.scratch)
                     .id(input_id)
@@ -396,22 +482,13 @@ impl LiveTerminal {
                     .frame(false)
                     .desired_width(f32::INFINITY),
             );
-            if activated {
+            if activated || paste {
                 response.request_focus();
             }
             if response.has_focus() || response.lost_focus() {
                 let keys = ui.input(|input| key_bytes(&input.events));
                 self.scratch.clear();
-                if !keys.is_empty() {
-                    if self.pending_input.len() + keys.len() <= MAX_PENDING_INPUT {
-                        self.input_since.get_or_insert_with(Instant::now);
-                        self.pending_input.push_str(&keys);
-                    } else {
-                        *self.notice.lock().unwrap() = Some(
-                            "Terminal input is busy. Wait for the current input to arrive.".into(),
-                        );
-                    }
-                }
+                self.queue_input(&keys);
                 if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                     response.request_focus();
                 }
@@ -419,6 +496,19 @@ impl LiveTerminal {
         }
         self.flush_input(ui, self.requested_pane.is_some());
         None
+    }
+
+    fn queue_input(&mut self, keys: &str) {
+        if keys.is_empty() {
+            return;
+        }
+        if self.pending_input.len() + keys.len() <= MAX_PENDING_INPUT {
+            self.input_since.get_or_insert_with(Instant::now);
+            self.pending_input.push_str(keys);
+        } else {
+            *self.notice.lock().unwrap() =
+                Some("Terminal input is busy. Wait for the current input to arrive.".into());
+        }
     }
 
     fn select_requested_pane(&mut self, ui: &egui::Ui) {
@@ -438,6 +528,7 @@ impl LiveTerminal {
             Ok(()) => {
                 self.selected = selected;
                 self.frame = None;
+                self.selection = None;
                 self.yolo = None;
                 self.history = 0;
                 ui.ctx().request_repaint();

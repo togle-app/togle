@@ -177,13 +177,15 @@ Build the Android replay on Windows with Android SDK Platform 36, Build Tools 36
 
 Add `-Workspace` for the paired Android app. It uses `app.togle.native.dev`. With the local Dev account service and relay, use ADB reverse for ports 55431 and 18787 in LDPlayer. The loopback fixture in `native/tests/reach-live.mjs` checks folder scope and grant revocation with disposable accounts.
 
-Build with `-Fixture` and install the resulting `Togle-Native-Dev-Fixture.apk` to run the LDPlayer pairing test. The fixture uses `app.togle.native.dev.fixture` and starts with fresh app data for each run. The paired workspace uses its own app storage on the same emulator.
+Build with `-Fixture` and install the resulting `Togle-Native-Dev-Fixture.apk` to run the LDPlayer pairing test. The fixture uses `app.togle.native.dev.fixture` and starts with fresh app data for each run. The paired workspace uses its own app storage on the same emulator. Set `TOGLE_NATIVE_TEST_CLIPBOARD=1` to exercise copy and paste with the emulator clipboard.
 
 The Android app uses GameActivity for the Rust window and Android text input. AccessKit exposes the UI to Android accessibility services. The Dev APK retains its package ID and signing key during this activity change. [GameActivity integration](https://developer.android.com/games/agdk/game-activity) · [AccessKit](https://github.com/AccessKit/accesskit)
 
 Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model. Set `TOGLE_NATIVE_TEST_MIC_PERMISSION=1` to check that denying the Android microphone prompt keeps capture off.
 
 Native phone drafts are stored in encrypted app storage with the paired account and device. Switching between Chat and Terminal for the same session keeps the existing device connection. Phones with the host's Chat grant can open earlier messages for shared conversations. Revocation clears those pages on refresh.
+
+In the phone's Terminal, tap **Select** and then tap a row or drag over several cells. **Copy** puts the selected text on the system clipboard. **Paste** inserts a single line of plain text. Press **Enter** when you're ready to submit it.
 
 Enable **Share project Tasks** for a paired phone from the host's **Settings → Devices**. The phone can read titles of tasks linked entirely to the shared project and the status of that project's scheduled jobs. It can refresh Tasks and returns to Agents if the grant is withdrawn.
 

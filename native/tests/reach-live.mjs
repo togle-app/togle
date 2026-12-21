@@ -19,6 +19,7 @@ const android = process.env.TOGLE_NATIVE_TEST_ANDROID
 const androidFixture = 'app.togle.native.dev.fixture'
 const verifyMicrophoneDenial = process.env.TOGLE_NATIVE_TEST_MIC_PERMISSION === '1'
 const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
+const verifyClipboard = process.env.TOGLE_NATIVE_TEST_CLIPBOARD === '1'
 assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
 const preparationText = 'Fixture agenda from the approved meeting preparation.'
 const ssh = process.env.TOGLE_NATIVE_TEST_SSH
@@ -298,6 +299,33 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   const keyboardLog = adb('logcat', '-d', '--pid=' + pid, '-s', 'gti.InputConnection:D').toString()
   assert(!keyboardLog.includes('ANDROID_NATIVE_FIXTURE'), 'The Android keyboard logged typed terminal input')
+  if (verifyClipboard) {
+    // Fill the visible CMD fixture with selectable text at the fixed portrait test dimensions.
+    const clipboardMarker = 'TOGLE_CLIPBOARD_FIXTURE'
+    await writeFile(path.join(share, 'clipboard-source.txt'), (clipboardMarker + '\r\n').repeat(24))
+    tap(115, 255)
+    adb('shell', "input text 'type%sclipboard-source.txt'")
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    await until(async () => {
+      const screen = await local.call('screen', {session})
+      return screen.data?.frame?.rows.some(row => row.map(cell => cell.text).join('').trim() === clipboardMarker)
+    }, 'selectable terminal output', 12)
+    await tapLabel('Select')
+    tap(115, 244)
+    capture('android-native-terminal-selection.png')
+    await tapLabel('Copy')
+    tap(115, 255)
+    adb('shell', "input text 'echo%s'")
+    await tapLabel('Paste')
+    adb('shell', "input text '>>android-clipboard-probe.txt'")
+    const pasted = path.join(share, 'android-clipboard-probe.txt')
+    await delay(650)
+    assert.equal(await readFile(pasted, 'utf8').catch(() => undefined), undefined)
+    adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+    await until(() => readFile(pasted, 'utf8').catch(() => undefined), 'pasted Android terminal text', 12)
+    assert.equal((await readFile(pasted, 'utf8')).trim(), clipboardMarker)
+    console.log('Native Android copied selected terminal output through the system clipboard. Paste waited for Enter.')
+  }
   assert.equal((await local.call('set_device_chat', {device: guest, enabled: false})).result, 'device_setup')
   const grantSetup = enabled => local.call('set_device_workspace', {device: guest, view: 'agent_setup', enabled})
   const canSetUp = reply => reply.data.phones.find(phone => phone.device === guest)?.can_start_here
