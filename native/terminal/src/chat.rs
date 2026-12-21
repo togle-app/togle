@@ -635,7 +635,17 @@ impl ChatPanel {
         let (focused, press, release) = ui.input(|input| {
             (
                 input.focused,
-                input.key_pressed(egui::Key::F9),
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::F9,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
                 input.key_released(egui::Key::F9),
             )
         });

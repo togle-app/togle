@@ -181,12 +181,9 @@ impl Voice {
         {
             stop_capture(&recording.control);
         }
-        if self
-            .dictation
-            .as_ref()
-            .is_some_and(|recording| recording.owner == client)
+        if let Some(recording) = &self.dictation
+            && recording.owner == client
         {
-            let recording = self.dictation.take().expect("checked dictation owner");
             recording.upload.store(false, Ordering::Release);
             stop_capture(&recording.control);
         }
@@ -339,6 +336,9 @@ impl Voice {
             .as_ref()
             .filter(|recording| recording.owner == client && recording.session == session)
             .context("This window has no matching dictation")?;
+        if capture_stopped(recording.control.load(Ordering::Acquire)) {
+            return Ok(());
+        }
         recording.upload.store(upload, Ordering::Release);
         stop_capture(&recording.control);
         Ok(())
@@ -646,6 +646,38 @@ fn wav(path: &Path, scope: Scope, key: &Key) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_dictation_cannot_upload_and_keeps_the_microphone_until_drained() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut voice = Voice::new(directory.path().into());
+        let (finished, result) = mpsc::sync_channel(1);
+        let control = Arc::new(AtomicU64::new(0));
+        let upload = Arc::new(AtomicBool::new(false));
+        voice.dictation = Some(Dictation {
+            owner: 2,
+            session: 7,
+            control: control.clone(),
+            upload: upload.clone(),
+            result,
+        });
+        assert!(voice.finish_dictation(3, 7, true).is_err());
+        assert!(voice.finish_dictation(2, 8, true).is_err());
+        voice.finish_dictation(2, 7, false)?;
+        voice.finish_dictation(2, 7, true)?;
+        assert!(capture_stopped(control.load(Ordering::Acquire)));
+        assert!(!upload.load(Ordering::Acquire));
+
+        voice.disconnect(2);
+        assert!(voice.busy());
+        assert_eq!(
+            voice.start_dictation(3, 7).unwrap_err().to_string(),
+            "Finish recording or playback first"
+        );
+        finished.send(Ok(None))?;
+        assert!(!voice.busy());
+        Ok(())
+    }
 
     #[test]
     fn only_the_recording_window_can_resume_and_disconnect_stops_capture() -> Result<()> {

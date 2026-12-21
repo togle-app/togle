@@ -100,6 +100,11 @@ fn acp_usage_is_scoped_to_its_session_and_survives_host_restart() -> anyhow::Res
     };
     let first = start_agent(&mut client)?;
     let second = start_agent(&mut client)?;
+    #[cfg(all(windows, feature = "voice"))]
+    assert!(matches!(
+        client.call(Action::StartDictation { session: first })?,
+        Reply::Error(error) if error == "Connect an AI model in Settings to use dictation"
+    ));
     assert!(matches!(
         client.call(Action::CodexSend {
             session: first,

@@ -1735,8 +1735,13 @@ impl Host {
             match action {
                 Action::StartDictation { .. } => {
                     self.ensure_job_idle(session)?;
+                    let chat = if let Some(agent) = self.acp.get(&session) {
+                        agent.chat()
+                    } else {
+                        self.codex(session)?.chat()
+                    };
                     anyhow::ensure!(
-                        self.codex(session)?.chat().ready,
+                        chat.ready && !chat.disconnected,
                         "Open a connected Chat first"
                     );
                     self.voice.start_dictation(client, session)?;
