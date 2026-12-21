@@ -815,6 +815,19 @@ impl Host {
             } => Ok(Reply::Draft(
                 self.codex(session)?.add_image(&source, version)?,
             )),
+            Action::SaveCopiedImage {
+                session,
+                image,
+                destination,
+            } => {
+                crate::acp::save_copied_image(
+                    &crate::codex::dev_home()?,
+                    session,
+                    image,
+                    &destination,
+                )?;
+                Ok(Reply::Ok)
+            }
             Action::RemoveCodexImage {
                 session,
                 image,

@@ -17,6 +17,7 @@ mod import;
 mod profile;
 pub(crate) use import::IMPORTED_SESSION as IMPORTED_SESSION_BASE;
 pub use import::import_conversation;
+pub(crate) use import::save_copied_image;
 pub(crate) use profile::replace_generation;
 
 pub struct Agent {
@@ -87,6 +88,8 @@ struct Archive {
     next_review: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume: Option<ResumeRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    imported_images: BTreeMap<u64, String>,
 }
 
 impl Archive {
@@ -164,6 +167,7 @@ impl Agent {
             next: 0,
             next_review: 0,
             resume: None,
+            imported_images: BTreeMap::new(),
         };
         Self::spawn(root, program, args, archive, profile)
     }
@@ -444,6 +448,7 @@ impl State {
             working: self.inflight.is_some() || self.answer.is_some(),
             disconnected: self.ended,
             can_resume: self.ended && self.archive.can_resume(),
+            can_save_copied_images: false,
             messages: recent.messages,
             earlier: recent.earlier,
             pending: self
@@ -634,6 +639,7 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         working: false,
         disconnected: true,
         can_resume: saved.session.can_resume,
+        can_save_copied_images: !saved.imported_images.is_empty(),
         messages: recent.messages,
         earlier: recent.earlier,
         pending: Vec::new(),
@@ -657,7 +663,14 @@ pub fn earlier_saved_chat(root: &Path, id: u64, before: &str) -> Result<togle_se
     crate::chat_history::before(&archive(root, id)?.messages, before)
 }
 
-pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<(Session, Draft, Vec<QueuedMessage>)> {
+pub(crate) struct CopiedCodex {
+    pub session: Session,
+    pub draft: Draft,
+    pub queue: Vec<QueuedMessage>,
+    pub images: BTreeMap<u64, PathBuf>,
+}
+
+pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<CopiedCodex> {
     let saved = archive(root, id)?;
     ensure!(
         saved
@@ -667,7 +680,17 @@ pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<(Session, Draft, Vec<
             .is_some_and(|source| { source.provider == togle_session::Provider::Codex }),
         "Choose an imported Codex conversation"
     );
-    Ok((saved.session, saved.draft, saved.queue))
+    let images = saved
+        .imported_images
+        .iter()
+        .map(|(&key, name)| Ok((key, import::copied_image_path(root, name)?)))
+        .collect::<Result<_>>()?;
+    Ok(CopiedCodex {
+        session: saved.session,
+        draft: saved.draft,
+        queue: saved.queue,
+        images,
+    })
 }
 
 pub(crate) fn copied_messages(root: &Path, id: u64) -> Result<Vec<ChatMessage>> {

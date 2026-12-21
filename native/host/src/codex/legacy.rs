@@ -145,7 +145,12 @@ pub(crate) fn stage(
         owner.is_absolute() && rollout.is_absolute(),
         "Use absolute paths to the copied Codex owner record and rollout"
     );
-    let (mut session, draft, queue) = crate::acp::copied_codex(root, id)?;
+    let crate::acp::CopiedCodex {
+        mut session,
+        draft,
+        queue,
+        images,
+    } = crate::acp::copied_codex(root, id)?;
     let source = session
         .imported
         .as_ref()
@@ -208,12 +213,26 @@ pub(crate) fn stage(
             .context("Install Codex on this device first")?;
         stage_rollout(&mut file, &destination)?;
         let mut saved = Checkpoint::new(session, program);
+        let mut staged_images = Vec::new();
+        for (id, source) in images {
+            let file = super::images::stage(&root.join("attachments"), File::open(source)?)?;
+            anyhow::ensure!(
+                file.path().to_str().is_some(),
+                "Choose a Unicode Native Dev data path for image attachments"
+            );
+            saved.assets.insert(id, file.path().to_path_buf());
+            saved.next_image = saved.next_image.max(id);
+            staged_images.push(file.into_temp_path());
+        }
         saved.legacy = Some(legacy);
         saved.thread = Some(thread);
         saved.draft = draft;
         saved.next_message = queue.iter().map(|row| row.id).max().unwrap_or_default();
         saved.unsent = queue;
         saved.create()?;
+        for mut image in staged_images {
+            image.disable_cleanup(true);
+        }
     }
     Ok(StageReport {
         session: id,

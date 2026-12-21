@@ -80,7 +80,7 @@ let windowState
 if (windowCopy) {
   assert(path.isAbsolute(windowCopy), 'Use an absolute path for the window copy.')
   const info = fs.statSync(windowCopy)
-  assert(info.isFile() && info.size <= 2 * 1024 * 1024, 'Choose a window copy up to 2 MB.')
+  assert(info.isFile() && info.size <= 24 * 1024 * 1024, 'Choose a window copy up to 24 MB.')
   const value = JSON.parse(fs.readFileSync(windowCopy, 'utf8'))
   assert(value?.format === 'togle-legacy-chat-window-1' && value.source?.provider === provider &&
     value.source.profile === profile && value.source.thread === source,
@@ -90,12 +90,25 @@ if (windowCopy) {
   assert(fits(value.draft) && Array.isArray(value.unsent) && value.unsent.length <= 16 &&
     value.unsent.every(row => row && fits(row.text) && receipts.has(row.receipt)),
   'The draft or pending messages exceed the Native Dev import limits.')
+  const images = value.draft_images ?? []
+  assert(Array.isArray(images) && images.length <= 4, 'A copied draft can contain up to four images.')
+  let total = 0
+  const draftImages = images.map(image => {
+    assert(typeof image?.name === 'string' && typeof image.data === 'string' &&
+      image.data.length <= Math.ceil(8 * 1024 * 1024 / 3) * 4, 'Choose images up to 8 MB each.')
+    const bytes = Buffer.from(image.data, 'base64')
+    assert(bytes.length <= 8 * 1024 * 1024 && bytes.toString('base64') === image.data, 'The copied image data is invalid.')
+    total += bytes.length
+    assert(total <= 16 * 1024 * 1024, 'Choose up to 16 MB of draft images.')
+    return {name: image.name, data: image.data}
+  })
   windowState = {
     window_copy: true,
     draft: value.draft,
     unsent: value.unsent.map(({text, receipt}, index) => ({
       id: index + 1, text, state: 'unconfirmed', legacy_receipt: receipt,
     })),
+    ...(draftImages.length ? {draft_images: draftImages} : {}),
   }
 }
 const copy = JSON.stringify({
@@ -103,6 +116,7 @@ const copy = JSON.stringify({
   title: Array.from(subject || 'Imported conversation').slice(0, 90).join(''),
   folder: destinationFolder, messages, ...windowState,
 })
-assert(messages.length <= 500 && Buffer.byteLength(copy) <= 700 * 1024, 'The copied Chat exceeds the supported import window.')
+assert(messages.length <= 500 && Buffer.byteLength(JSON.stringify(messages)) <= 700 * 1024 &&
+  Buffer.byteLength(copy) <= 24 * 1024 * 1024, 'The copied Chat exceeds the supported import window.')
 fs.writeFileSync(to, copy, { flag: 'wx', mode: 0o600 })
 console.log('Exported ' + messages.length + ' Chat messages.')

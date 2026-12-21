@@ -223,6 +223,11 @@ fn main() -> Result<()> {
         Some("chat") => client.call(Action::CodexChat {
             session: session_id(args.next())?,
         })?,
+        Some("save-copied-image") => client.call(Action::SaveCopiedImage {
+            session: session_id(args.next())?,
+            image: session_id(args.next())?,
+            destination: PathBuf::from(args.next().context("Pass an absolute image destination")?),
+        })?,
         Some("chat-before") => client.call(Action::EarlierChat {
             session: session_id(args.next())?,
             before: argument(args.next(), "first visible message ID")?,

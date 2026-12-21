@@ -3,9 +3,10 @@ mod conversation;
 pub(crate) mod device_login;
 #[cfg(feature = "geni-api")]
 mod geni;
-mod images;
+pub(crate) mod images;
 pub(crate) mod legacy;
 mod saved;
+pub(crate) use saved::has_imported_checkpoint;
 
 use crate::local;
 use anyhow::{Context, Result, anyhow, bail, ensure};

@@ -310,6 +310,11 @@ pub enum Action {
         source: PathBuf,
         version: u64,
     },
+    SaveCopiedImage {
+        session: u64,
+        image: u64,
+        destination: PathBuf,
+    },
     RemoveCodexImage {
         session: u64,
         image: u64,
@@ -978,6 +983,8 @@ pub struct Chat {
     pub disconnected: bool,
     #[serde(default)]
     pub can_resume: bool,
+    #[serde(default)]
+    pub can_save_copied_images: bool,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub earlier: bool,

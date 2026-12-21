@@ -1583,7 +1583,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
   const thread = useRef<HTMLDivElement>(null)
   const replyText = useRef<HTMLTextAreaElement>(null)
   // Pictures pasted into the reply box go with the words, as files (ReplyPictures.tsx).
-  const { pictures, attach, again: attachAgain, paste, remove: removePicture, clear: clearPictures } = useAttached(task.key)
+  const { pictures, attach, again: attachAgain, paste, remove: removePicture, clear: clearPictures } = useAttached(task.key, releaseChannel === 'dev', false)
   const [pasteNote, setPasteNote] = useState<string | null>(null)
   useEffect(() => setPasteNote(null), [task.key])
   const attachFiles = (files: File[]): void => { void attach(files).then(setPasteNote) }
@@ -1666,7 +1666,8 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
         .filter(({ place }) => place === 'tail')
         .map(({ message }) => message)
       const copy = nativeChatWindowCopy(copySource, typed, held, queue, recent, unplaced)
-      if (await api.exportNativeChatWindow(task.key, copy)) setCopyStatus('Draft and receipts exported.')
+      const images = await readSelectedAttachments(pictures)
+      if (await api.exportNativeChatWindow(task.key, copy, images)) setCopyStatus('Draft and receipts exported.')
     } catch (caught) { setCopyStatus(errorText(caught)) }
     finally { setCopyBusy(false) }
   } : undefined

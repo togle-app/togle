@@ -323,6 +323,7 @@ impl Conversation {
             working: self.working(),
             disconnected: self.disconnected,
             can_resume: self.disconnected && self.can_resume(),
+            can_save_copied_images: false,
             messages: recent.messages,
             earlier: recent.earlier,
             pending: self

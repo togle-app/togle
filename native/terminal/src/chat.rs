@@ -397,7 +397,20 @@ impl ChatPanel {
             for image in &view.draft.images {
                 ui.push_id(image.id, |ui| {
                     ui.label(&image.name);
-                    if ui.small_button("Remove").clicked() {
+                    if view.can_save_copied_images
+                        && ui.small_button("Save copy").clicked()
+                        && let Some(destination) = rfd::FileDialog::new()
+                            .set_file_name(&image.name)
+                            .add_filter("Images", &["png", "jpg", "jpeg"])
+                            .save_file()
+                    {
+                        action = Some(Action::SaveCopiedImage {
+                            session,
+                            image: image.id,
+                            destination,
+                        });
+                    }
+                    if !view.disconnected && ui.small_button("Remove").clicked() {
                         action = Some(Action::RemoveCodexImage {
                             session,
                             image: image.id,

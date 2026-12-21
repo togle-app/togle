@@ -54,6 +54,7 @@ fn list(client: &mut Client) -> Vec<Session> {
 
 #[test]
 fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyhow::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::{Value, json};
     use std::fs;
 
@@ -76,13 +77,15 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
         }))?,
     )?;
     let copy = dir.path().join("chat.json");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     fs::write(
         &copy,
         serde_json::to_vec(&json!({
             "format":"togle-legacy-conversation-1", "title":"Company discussion", "folder":dir.path(),
             "source":{"provider":"codex","profile":profile,"thread":thread},
             "messages":[{"id":"one","user":true,"text":"Read the agenda"}],
-            "draft":"A draft to keep", "unsent":[{"id":7,"text":"Unknown delivery","state":"sending"}],
+            "window_copy":true, "draft":"A draft to keep", "draft_images":[{"name":"Agenda.png","data":png}],
+            "unsent":[{"id":7,"text":"Unknown delivery","state":"sending"}],
         }))?,
     )?;
     let owner = dir.path().join("owner.json");
@@ -160,13 +163,31 @@ fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyh
     };
     assert_eq!(chat.messages[0].id, "one");
     assert_eq!(chat.draft.text, "A draft to keep");
+    assert_eq!(chat.draft.images[0].name, "Agenda.png");
+    let checkpoint = data.join("codex-legacy-resumes").join(format!("{id}.json"));
+    let record: Value = serde_json::from_slice(&fs::read(&checkpoint)?)?;
+    let active_asset = Path::new(record["assets"]["1"].as_str().unwrap());
+    assert_eq!(
+        active_asset.parent(),
+        Some(data.join("attachments").as_path())
+    );
+    assert_eq!(fs::read(active_asset)?, STANDARD.decode(png)?);
+    let archive_image = dir.path().join("recovered.png");
+    assert!(matches!(
+        client.call(Action::SaveCopiedImage {
+            session: id,
+            image: 1,
+            destination: archive_image.clone(),
+        })?,
+        Reply::Ok
+    ));
+    assert_eq!(fs::read(archive_image)?, STANDARD.decode(png)?);
     assert_eq!(chat.queued[0].state, togle_session::Delivery::Unconfirmed);
     assert!(!chat.ready);
     assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
     assert!(host.0.wait()?.success());
 
     if let Some(previous) = std::env::var_os("TOGLE_NATIVE_TEST_ROLLBACK_HOST") {
-        let checkpoint = data.join("codex-legacy-resumes").join(format!("{id}.json"));
         let staged = fs::read(&checkpoint)?;
         let mut old_host = Running(
             Command::new(previous)

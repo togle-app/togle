@@ -7,10 +7,10 @@ license.workspace = true
 
 [features]
 geni-api = ["dep:keyring", "dep:ureq"]
-agent-install = ["dep:base64", "dep:ureq"]
+agent-install = ["dep:ureq"]
 voice = ["voice-transcription", "dep:aes-gcm", "dep:cpal", "dep:zeroize"]
-voice-transcription = ["geni-api", "dep:base64", "tungstenite/native-tls"]
-reach-setup = ["dep:aes-gcm", "dep:base64", "dep:flate2", "dep:keyring", "dep:regex", "dep:togle-native-reach", "dep:unicode-width", "dep:zeroize"]
+voice-transcription = ["geni-api", "tungstenite/native-tls"]
+reach-setup = ["dep:aes-gcm", "dep:flate2", "dep:keyring", "dep:regex", "dep:togle-native-reach", "dep:unicode-width", "dep:zeroize"]
 
 [dependencies]
 agent-client-protocol = { version = "=5.9.0", features = ["process"] }
@@ -18,7 +18,7 @@ async-channel = "2"
 async-io = "2"
 aes-gcm = { version = "=0.10.3", features = ["zeroize"], optional = true }
 anyhow = "1"
-base64 = { version = "0.23", optional = true }
+base64 = "0.23"
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 cpal = { version = "=0.17.3", optional = true }

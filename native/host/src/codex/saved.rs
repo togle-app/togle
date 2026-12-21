@@ -12,6 +12,13 @@ const MAX_SAVED: usize = 240;
 const NATIVE_DIRECTORY: &str = "codex-sessions";
 const MIGRATED_DIRECTORY: &str = "codex-legacy-resumes";
 
+pub(crate) fn has_imported_checkpoint(root: &Path, id: u64) -> Result<bool> {
+    root.join(MIGRATED_DIRECTORY)
+        .join(format!("{id}.json"))
+        .try_exists()
+        .context("Could not check the Native resume record")
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     format: u16,
