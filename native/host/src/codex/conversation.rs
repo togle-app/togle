@@ -322,6 +322,7 @@ impl Conversation {
                 && !self.disconnected,
             working: self.working(),
             disconnected: self.disconnected,
+            can_resume: self.disconnected && self.can_resume(),
             messages: recent.messages,
             earlier: recent.earlier,
             pending: self

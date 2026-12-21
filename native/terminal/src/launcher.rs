@@ -132,10 +132,11 @@ impl Launcher {
         match self.client.call(action)? {
             Reply::Started(session) => {
                 self.refresh()?;
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == session.id)
+                if !session.acp
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == session.id)
                 {
                     self.active = None;
                 }
@@ -741,7 +742,15 @@ impl eframe::App for Launcher {
                             ui.small("Working");
                         } else if session.can_resume {
                             if ui.small_button("Continue").clicked() {
-                                resume = Some(session.id);
+                                resume = Some(if session.acp {
+                                    Action::ResumeAcp {
+                                        session: session.id,
+                                    }
+                                } else {
+                                    Action::ResumeCodex {
+                                        session: session.id,
+                                    }
+                                });
                             }
                         } else if session.ended {
                             ui.small(if session.sign_in {
@@ -757,12 +766,9 @@ impl eframe::App for Launcher {
             self.geni.suppress_navigation();
             self.error = self.open(id).err().map(|error| error.to_string());
         }
-        if let Some(session) = resume {
+        if let Some(action) = resume {
             self.geni.suppress_navigation();
-            self.error = self
-                .request(Action::ResumeCodex { session })
-                .err()
-                .map(|error| error.to_string());
+            self.error = self.request(action).err().map(|error| error.to_string());
         }
         if let Some(error) = &self.error {
             egui::TopBottomPanel::bottom("native-error").show(ctx, |ui| {

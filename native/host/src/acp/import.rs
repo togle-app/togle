@@ -145,6 +145,8 @@ pub fn import_conversation(root: &Path, path: &Path, apply: bool) -> Result<Impo
         messages: copy.messages,
         queue: copy.unsent,
         next: 0,
+        resume: None,
+        next_review: 0,
     };
     let bytes = serde_json::to_vec(&archive)?;
     ensure!(

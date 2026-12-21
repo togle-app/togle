@@ -271,6 +271,9 @@ pub enum Action {
     StopAcp {
         session: u64,
     },
+    ResumeAcp {
+        session: u64,
+    },
     ResumeCodex {
         session: u64,
     },
@@ -973,6 +976,8 @@ pub struct Chat {
     pub ready: bool,
     pub working: bool,
     pub disconnected: bool,
+    #[serde(default)]
+    pub can_resume: bool,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub earlier: bool,

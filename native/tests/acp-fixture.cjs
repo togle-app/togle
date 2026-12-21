@@ -2,27 +2,49 @@ const readline = require('node:readline')
 const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
+const {randomUUID} = require('node:crypto')
 const lines = readline.createInterface({input: process.stdin})
+const profile = process.env.TOGLE_ACP_FIXTURE_PROFILE
+const restore = profile === 'hermes' ? 'session/resume' : profile === 'claude' ? 'session/load' : undefined
 let folder
 let turn
+let sessionId
 const rpc = value => process.stdout.write(JSON.stringify({jsonrpc: '2.0', ...value}) + '\n')
 lines.on('line', line => {
   const request = JSON.parse(line)
   switch (request.method) {
     case 'initialize':
-      rpc({id: request.id, result: {protocolVersion: 1, agentCapabilities: {}}})
+      rpc({id: request.id, result: {protocolVersion: 1, agentCapabilities: {
+        loadSession: Boolean(profile),
+        ...(profile === 'hermes' ? {sessionCapabilities: {resume: {}}} : {}),
+      }}})
       break
     case 'session/new':
       folder = request.params.cwd
-      rpc({id: request.id, result: {sessionId: 'native-acp-fixture'}})
+      sessionId = randomUUID()
+      rpc({id: request.id, result: {sessionId}})
+      break
+    case 'session/load':
+    case 'session/resume':
+      assert.equal(request.method, restore)
+      assert.deepEqual(request.params.mcpServers ?? [], [])
+      folder = request.params.cwd
+      sessionId = request.params.sessionId
+      fs.appendFileSync(path.join(folder, 'acp-restores.jsonl'), JSON.stringify({
+        profile, method: request.method, sessionId,
+      }) + '\n')
+      rpc({method: 'session/update', params: {sessionId,
+        update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture replay to ignore.'}}}})
+      rpc({id: request.id, result: {}})
       break
     case 'session/prompt':
+      assert.equal(request.params.sessionId, sessionId)
       if (turn !== undefined) throw new Error('The same ACP conversation got two active prompts')
       if (process.env.TOGLE_ACP_FIXTURE_PROFILE) {
         const prompt = request.params.prompt.map(part => part.text).join('\n')
         const query = prompt.split('\n').at(-1)
         if (prompt.startsWith('Prepare a concise agenda,')) {
-          rpc({method: 'session/update', params: {sessionId: 'native-acp-fixture',
+          rpc({method: 'session/update', params: {sessionId,
             update: {sessionUpdate: 'agent_message_chunk', content: {
               type: 'text', text: `Fixture agenda prepared by ${process.env.TOGLE_ACP_FIXTURE_PROFILE}.`,
             }}}})
@@ -43,7 +65,7 @@ lines.on('line', line => {
           const text = JSON.stringify({jsonrpc: '2.0', id: check.id,
             result: {calendarId: `${provider}-team-calendar`, complete: true, events}})
           for (const chunk of text.match(/.{1,1000}/g)) {
-            rpc({method: 'session/update', params: {sessionId: 'native-acp-fixture',
+            rpc({method: 'session/update', params: {sessionId,
               update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: chunk}}}})
           }
           fs.appendFileSync(path.join(folder, 'acp-service-runs.jsonl'), JSON.stringify({provider, id: check.id}) + '\n')
@@ -52,10 +74,10 @@ lines.on('line', line => {
         }
       }
       turn = request.id
-      rpc({method: 'session/update', params: {sessionId: 'native-acp-fixture',
+      rpc({method: 'session/update', params: {sessionId,
         update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture received the prompt.'}}}})
       rpc({id: 'fixture-permission', method: 'session/request_permission', params: {
-        sessionId: 'native-acp-fixture',
+        sessionId,
         toolCall: {toolCallId: 'fixture-command', title: 'Fixture command',
           rawInput: {command: 'echo ACP fixture', cwd: folder}},
         options: [
@@ -67,7 +89,7 @@ lines.on('line', line => {
     default:
       if (request.id === 'fixture-permission' && turn !== undefined) {
         const granted = request.result?.outcome?.optionId === 'allow'
-        rpc({method: 'session/update', params: {sessionId: 'native-acp-fixture',
+        rpc({method: 'session/update', params: {sessionId,
           update: {sessionUpdate: 'agent_message_chunk', content: {
             type: 'text', text: granted ? ' Approved once.' : ' Denied.',
           }}}})

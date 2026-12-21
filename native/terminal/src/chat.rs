@@ -346,6 +346,19 @@ impl ChatPanel {
         if let Some(notice) = &view.notice {
             ui.label(notice);
         }
+        if view.can_resume && ui.button("Continue").clicked() {
+            let resume = if self.text_only {
+                Action::ResumeAcp { session }
+            } else {
+                Action::ResumeCodex { session }
+            };
+            match client.call(resume) {
+                Ok(Reply::Started(_)) => self.error = None,
+                Ok(Reply::Error(error)) => self.error = Some(error),
+                _ => self.error = Some("Could not continue this conversation.".into()),
+            }
+            self.updated = None;
+        }
         if let Some(error) = &self.error {
             ui.label(error);
         }

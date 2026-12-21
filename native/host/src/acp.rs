@@ -9,12 +9,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 use togle_session::{
-    Chat, ChatMessage, ChatRequest, Delivery, Draft, JobState, Prompt, QueuedMessage, Session,
+    Chat, ChatMessage, ChatRequest, Delivery, Draft, JobState, Prompt, Provider, QueuedMessage,
+    Session,
 };
 
 mod import;
+mod profile;
 pub(crate) use import::IMPORTED_SESSION as IMPORTED_SESSION_BASE;
 pub use import::import_conversation;
+pub(crate) use profile::replace_generation;
 
 pub struct Agent {
     pub session: Session,
@@ -24,10 +27,53 @@ pub struct Agent {
     stop: async_channel::Sender<()>,
 }
 
+#[derive(Clone)]
 pub struct ProfileLaunch {
+    pub provider: Provider,
+    pub id: String,
     pub home: PathBuf,
     pub label: String,
     pub background_job: Option<u64>,
+}
+
+impl ProfileLaunch {
+    pub fn command(&self, folder: &Path) -> Result<(PathBuf, Vec<String>)> {
+        ensure!(
+            crate::local::acp_profile_program(self.provider).is_some(),
+            "Install an ACP adapter for this agent"
+        );
+        let folder = folder
+            .to_str()
+            .context("Choose a Unicode project path")?
+            .to_owned();
+        Ok((
+            std::env::current_exe()?,
+            vec![
+                "profile-adapter".into(),
+                "serve".into(),
+                self.provider.key().into(),
+                self.id.clone(),
+                folder,
+            ],
+        ))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ResumeRecord {
+    thread: SessionId,
+    folder: PathBuf,
+    binding: profile::Binding,
+}
+
+impl ResumeRecord {
+    fn check(&self, folder: &Path) -> Result<()> {
+        ensure!(
+            folder.canonicalize()? == self.folder,
+            "The original project directory changed"
+        );
+        self.binding.check()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,6 +83,18 @@ struct Archive {
     messages: Vec<ChatMessage>,
     queue: Vec<QueuedMessage>,
     next: u64,
+    #[serde(default)]
+    next_review: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<ResumeRecord>,
+}
+
+impl Archive {
+    fn can_resume(&self) -> bool {
+        self.resume
+            .as_ref()
+            .is_some_and(|resume| resume.check(&self.session.folder).is_ok())
+    }
 }
 
 struct State {
@@ -44,7 +102,6 @@ struct State {
     path: PathBuf,
     thread: Option<SessionId>,
     pending: BTreeMap<u64, (ChatRequest, async_channel::Sender<bool>)>,
-    next_review: u64,
     inflight: Option<u64>,
     answer: Option<String>,
     truncated_answer: bool,
@@ -105,7 +162,55 @@ impl Agent {
             messages: Vec::new(),
             queue: Vec::new(),
             next: 0,
+            next_review: 0,
+            resume: None,
         };
+        Self::spawn(root, program, args, archive, profile)
+    }
+
+    pub fn resume(
+        root: &Path,
+        id: u64,
+        check_home: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
+        let mut archive = archive(root, id)?;
+        let recorded = archive
+            .resume
+            .as_ref()
+            .context("The adapter did not save a resumable session")?;
+        recorded.check(&archive.session.folder)?;
+        let provider = recorded.binding.provider;
+        let profile = crate::local::profile(provider, &recorded.binding.id)?;
+        let launch = ProfileLaunch {
+            provider,
+            home: crate::local::home(provider, &profile.id)?,
+            id: profile.id,
+            label: format!("{} · {}", provider.label(), profile.name),
+            background_job: archive.session.background_job,
+        };
+        check_home(&launch.home)?;
+        let (program, args) = launch.command(&archive.session.folder)?;
+        archive.session.ended = false;
+        archive.session.can_resume = false;
+        if archive.session.background_job.is_none() {
+            archive.session.label = Some(launch.label.clone());
+        }
+        Self::spawn(root, program, args, archive, Some(launch))
+    }
+
+    pub fn uses_profile(&self, home: &Path) -> bool {
+        self.profile_home.as_deref() == Some(home)
+    }
+
+    fn spawn(
+        root: &Path,
+        program: PathBuf,
+        args: Vec<String>,
+        archive: Archive,
+        profile: Option<ProfileLaunch>,
+    ) -> Result<Self> {
+        let session = archive.session.clone();
+        let id = session.id;
         let directory = root.join("acp-conversations");
         fs::create_dir_all(&directory)?;
         let state = State {
@@ -113,7 +218,6 @@ impl Agent {
             path: directory.join(format!("{id}.json")),
             thread: None,
             pending: BTreeMap::new(),
-            next_review: 0,
             inflight: None,
             answer: None,
             truncated_answer: false,
@@ -127,12 +231,19 @@ impl Agent {
         let (stop, ending) = async_channel::bounded(1);
         let worker = state.clone();
         let project = session.folder.clone();
+        let launched_profile = profile.clone();
         std::thread::Builder::new()
             .name(format!("togle-acp-{id}"))
             .spawn(move || {
                 let connector = acp::AcpAgent::new(acp::AcpAgentConfig::new(program).args(args));
-                let outcome =
-                    pollster::block_on(run(connector, project, worker.clone(), work, ending));
+                let outcome = pollster::block_on(run(
+                    connector,
+                    project,
+                    launched_profile,
+                    worker.clone(),
+                    work,
+                    ending,
+                ));
                 let mut state = worker.lock().unwrap();
                 state.ended = true;
                 state.pending.clear();
@@ -147,14 +258,16 @@ impl Agent {
                         JobState::Failed
                     });
                 }
-                state.notice = Some(
-                    if outcome.is_ok() {
-                        "ACP session stopped"
-                    } else {
-                        "The ACP connection closed. Reopen the agent to continue."
-                    }
-                    .into(),
-                );
+                if state.notice.is_none() {
+                    state.notice = Some(
+                        if outcome.is_ok() {
+                            "Agent session stopped."
+                        } else {
+                            "The ACP connection closed."
+                        }
+                        .into(),
+                    );
+                }
                 let _ = state.persist();
             })?;
         Ok(Self {
@@ -179,6 +292,7 @@ impl Agent {
         let state = self.state.lock().unwrap();
         let mut session = self.session.clone();
         session.ended = state.ended;
+        session.can_resume = state.ended && state.archive.can_resume();
         session.working = state.inflight.is_some() || state.answer.is_some();
         session.waiting = state.pending.len().min(u16::MAX as usize) as u16;
         session
@@ -328,6 +442,7 @@ impl State {
             ready: self.thread.is_some() && !self.ended,
             working: self.inflight.is_some() || self.answer.is_some(),
             disconnected: self.ended,
+            can_resume: self.ended && self.archive.can_resume(),
             messages: recent.messages,
             earlier: recent.earlier,
             pending: self
@@ -463,6 +578,7 @@ fn archive(root: &Path, id: u64) -> Result<Archive> {
         "This conversation record is invalid"
     );
     archive.session.ended = true;
+    archive.session.can_resume = archive.can_resume();
     for reply in &mut archive.queue {
         reply.state = Delivery::Unconfirmed;
     }
@@ -471,6 +587,10 @@ fn archive(root: &Path, id: u64) -> Result<Archive> {
 
 pub fn saved(root: &Path) -> Result<Vec<Session>> {
     saved_in(root, &["acp-conversations", import::DIRECTORY])
+}
+
+pub fn can_resume(root: &Path, id: u64) -> bool {
+    archive(root, id).is_ok_and(|archive| archive.session.can_resume)
 }
 
 pub fn copied_sessions(root: &Path) -> Result<Vec<Session>> {
@@ -512,6 +632,7 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         ready: false,
         working: false,
         disconnected: true,
+        can_resume: saved.session.can_resume,
         messages: recent.messages,
         earlier: recent.earlier,
         pending: Vec::new(),
@@ -555,6 +676,7 @@ pub(crate) fn copied_messages(root: &Path, id: u64) -> Result<Vec<ChatMessage>> 
 async fn run(
     connector: acp::AcpAgent,
     folder: PathBuf,
+    profile: Option<ProfileLaunch>,
     state: Arc<Mutex<State>>,
     work: async_channel::Receiver<()>,
     stop: async_channel::Receiver<()>,
@@ -610,26 +732,12 @@ async fn run(
             connector,
             |connection: ConnectionTo<acp::Agent>| async move {
                 let lifetime = async {
-                    let initialize = async {
-                        let init = connection
-                            .send_request(InitializeRequest::new(acp::schema::ProtocolVersion::V1))
-                            .block_task()
-                            .await?;
-                        if init.protocol_version != acp::schema::ProtocolVersion::V1 {
-                            return Err(Error::internal_error());
-                        }
-                        Ok(connection
-                            .send_request(NewSessionRequest::new(folder))
-                            .block_task()
-                            .await?
-                            .session_id)
-                    };
+                    let initialize = initialize(&connection, &folder, profile.as_ref(), &state);
                     let thread = futures_lite::future::race(initialize, async {
                         async_io::Timer::after(std::time::Duration::from_secs(20)).await;
                         Err(Error::internal_error())
                     })
                     .await?;
-                    state.lock().unwrap().thread = Some(thread.clone());
                     loop {
                         let reply = state
                             .lock()
@@ -662,6 +770,93 @@ async fn run(
         );
     connected.await?;
     Ok(())
+}
+
+async fn initialize(
+    connection: &ConnectionTo<acp::Agent>,
+    folder: &Path,
+    profile: Option<&ProfileLaunch>,
+    state: &Mutex<State>,
+) -> std::result::Result<SessionId, Error> {
+    let init = connection
+        .send_request(InitializeRequest::new(acp::schema::ProtocolVersion::V1))
+        .block_task()
+        .await?;
+    if init.protocol_version != acp::schema::ProtocolVersion::V1 {
+        return Err(Error::internal_error());
+    }
+    let can_load = init.agent_capabilities.load_session;
+    let can_resume = init
+        .agent_capabilities
+        .session_capabilities
+        .resume
+        .is_some();
+    let saved = state.lock().unwrap().archive.resume.clone();
+    let thread = if let Some(saved) = saved {
+        saved
+            .check(folder)
+            .map_err(|error| setup_error(state, error.to_string()))?;
+        let result = if can_resume {
+            connection
+                .send_request(ResumeSessionRequest::new(saved.thread.clone(), folder))
+                .block_task()
+                .await
+                .map(|_| ())
+        } else if can_load {
+            connection
+                .send_request(LoadSessionRequest::new(saved.thread.clone(), folder))
+                .block_task()
+                .await
+                .map(|_| ())
+        } else {
+            return Err(setup_error(
+                state,
+                "This adapter version cannot continue a saved conversation.".into(),
+            ));
+        };
+        result.map_err(|_| {
+            setup_error(
+                state,
+                "The adapter could not reopen the original conversation.".into(),
+            )
+        })?;
+        saved
+            .check(folder)
+            .map_err(|error| setup_error(state, error.to_string()))?;
+        saved.thread
+    } else {
+        let thread = connection
+            .send_request(NewSessionRequest::new(folder))
+            .block_task()
+            .await?
+            .session_id;
+        if (can_resume || can_load)
+            && (1..=256).contains(&thread.0.len())
+            && !thread.0.chars().any(char::is_control)
+            && let Some(profile) = profile
+            && profile.background_job.is_none()
+            && let Ok(binding) =
+                profile::Binding::record(profile.provider, &profile.id, &profile.home)
+            && let Ok(folder) = folder.canonicalize()
+        {
+            let mut state = state.lock().unwrap();
+            state.archive.resume = Some(ResumeRecord {
+                thread: thread.clone(),
+                folder,
+                binding,
+            });
+            state.persist().map_err(|_| Error::internal_error())?;
+        }
+        thread
+    };
+    // Replay is ignored while the thread is unset. The host already has the saved Chat and queue.
+    state.lock().unwrap().thread = Some(thread.clone());
+    Ok(thread)
+}
+
+fn setup_error(state: &Mutex<State>, notice: String) -> Error {
+    state.lock().unwrap().notice = Some(notice);
+    Error::internal_error()
 }
 
 fn review(
@@ -699,8 +894,13 @@ fn review(
     {
         return (0, None);
     }
-    state.next_review = state.next_review.saturating_add(1);
-    let id = state.next_review;
+    let Some(id) = state.archive.next_review.checked_add(1) else {
+        return (0, None);
+    };
+    state.archive.next_review = id;
+    if state.persist().is_err() {
+        return (0, None);
+    }
     let (send, receive) = async_channel::bounded(1);
     state.pending.insert(
         id,

@@ -748,6 +748,7 @@ impl Host {
                     .stop();
                 Ok(Reply::Ok)
             }
+            Action::ResumeAcp { session } => self.resume_acp(session),
             Action::ResumeCodex { session } => self.resume_codex(session),
             Action::CodexChat { session } => {
                 Ok(Reply::Chat(if let Some(codex) = self.codex.get(&session) {
@@ -1266,33 +1267,18 @@ impl Host {
         let provider = profile.provider;
         let home = local::home(provider, &profile.id)?;
         self.ensure_sign_in_idle(&home)?;
-        anyhow::ensure!(
-            local::acp_profile_program(provider).is_some(),
-            "Install an ACP adapter for this agent"
-        );
-        let folder_arg = folder
-            .to_str()
-            .context("Choose a Unicode project path")?
-            .to_owned();
-        self.start_acp(
-            std::env::current_exe()?,
-            vec![
-                "profile-adapter".into(),
-                "serve".into(),
-                provider.key().into(),
-                profile.id,
-                folder_arg,
-            ],
-            folder,
-            Some(crate::acp::ProfileLaunch {
-                home,
-                background_job: background.as_ref().map(|(job, _)| *job),
-                label: background.map_or_else(
-                    || format!("{} · {}", provider.label(), profile.name),
-                    |(_, title)| title,
-                ),
-            }),
-        )
+        let launch = crate::acp::ProfileLaunch {
+            provider,
+            id: profile.id,
+            home,
+            background_job: background.as_ref().map(|(job, _)| *job),
+            label: background.map_or_else(
+                || format!("{} · {}", provider.label(), profile.name),
+                |(_, title)| title,
+            ),
+        };
+        let (program, args) = launch.command(&folder)?;
+        self.start_acp(program, args, folder, Some(launch))
     }
 
     fn start_acp(
@@ -2375,6 +2361,23 @@ impl Host {
         Ok(Reply::Started(session))
     }
 
+    fn resume_acp(&mut self, id: u64) -> Result<Reply> {
+        if let Some(agent) = self.acp.get(&id)
+            && !agent.live().ended
+        {
+            return Ok(Reply::Started(agent.session.clone()));
+        }
+        anyhow::ensure!(
+            self.acp.contains_key(&id) || self.acp.len() < MAX_SESSIONS,
+            "Too many ACP sessions are open"
+        );
+        let root = crate::codex::dev_home()?;
+        let agent = crate::acp::Agent::resume(&root, id, |home| self.ensure_sign_in_idle(home))?;
+        let session = agent.session.clone();
+        self.acp.insert(id, agent);
+        Ok(Reply::Started(session))
+    }
+
     fn resume_codex(&mut self, id: u64) -> Result<Reply> {
         if let Some(running) = self.codex.get(&id)
             && !running.live_status().0
@@ -2454,6 +2457,16 @@ impl Host {
             .ok_or_else(|| anyhow::anyhow!("Install {} on this device first", provider.label()))?;
         if provider == Provider::Codex {
             self.profiles.close_server(&home);
+        } else {
+            crate::acp::replace_generation(&home)?;
+            let root = crate::codex::dev_home()?;
+            for session in self
+                .saved
+                .iter_mut()
+                .filter(|session| session.acp && session.can_resume)
+            {
+                session.can_resume = crate::acp::can_resume(&root, session.id);
+            }
         }
         let mut process =
             self.start_profile_terminal(provider, &home, program, args, home.clone())?;
@@ -2470,7 +2483,7 @@ impl Host {
                 && self
                     .acp
                     .values()
-                    .all(|agent| agent.profile_home.as_deref() != Some(home) || agent.live().ended)
+                    .all(|agent| !agent.uses_profile(home) || agent.live().ended)
                 && self
                     .codex
                     .values()

@@ -671,6 +671,8 @@ async function run() {
     assert.equal(currentSources.result, 'meeting_sources')
     assert(currentSources.data.some(source => source.id.kind === 'agent' && source.id.id === externalId))
     assert.equal((await second.request('stop_acp', {session: externalId})).result, 'ok')
+    await until('the unnamed ACP session stops', async () => (await acpChat()).disconnected)
+    assert.equal((await second.request('resume_acp', {session: externalId})).result, 'error')
     const hermes = await second.request('save_profile', {provider: 'hermes', name: 'Hermes fixture'})
     assert.equal(hermes.result, 'profile', JSON.stringify(hermes))
     const expectedHome = path.join(root, 'hermes', hermes.data.id)
@@ -690,11 +692,35 @@ async function run() {
       return (await second.request('codex_chat', {session: named.data.id})).data?.ready
     })
     assert.equal((await second.request('sign_in_profile', {provider: 'hermes', id: hermes.data.id})).result, 'error')
-    assert.equal((await second.request('stop_acp', {session: named.data.id})).result, 'ok')
     const claude = await second.request('save_profile', {provider: 'claude', name: 'Claude fixture'})
     assert.equal(claude.result, 'profile', JSON.stringify(claude))
     assert.equal(hermes.data.id, personal.id)
     assert.equal(claude.data.id, personal.id)
+    const namedClaude = await second.request('launch_profile_chat', {provider: 'claude', id: claude.data.id, folder: project})
+    assert.equal(namedClaude.result, 'started', JSON.stringify(namedClaude))
+    const restoreCases = []
+    const readAcp = async session => (await second.request('codex_chat', {session})).data
+    for (const [profile, session] of [['hermes', named.data.id], ['claude', namedClaude.data.id]]) {
+      await until(`${profile} is ready for Chat`, async () => (await readAcp(session)).ready)
+      assert.equal((await second.request('codex_send', {session, text: `Follow up with ${profile}`})).result, 'queued')
+      const prompt = await until(`${profile} asks for a decision`, async () => (await readAcp(session)).pending[0])
+      assert.equal((await second.request('codex_decide', {session, request: prompt.id, allow: false})).result, 'queued')
+      await until(`${profile} records the answer`, async () => {
+        const chat = await readAcp(session)
+        return !chat.working && chat.messages.some(message => message.text.includes('Denied.'))
+      })
+      const draft = await second.request('codex_draft', {
+        session, text: `Draft for ${profile}`, version: (await readAcp(session)).draft.version,
+      })
+      assert.equal(draft.result, 'draft', JSON.stringify(draft))
+      assert.equal((await second.request('stop_acp', {session})).result, 'ok')
+      const saved = await until(`${profile} stops and remains resumable`, async () => {
+        const chat = await readAcp(session)
+        return chat.disconnected && chat.can_resume && chat
+      })
+      const archive = JSON.parse(fs.readFileSync(path.join(root, 'acp-conversations', `${session}.json`), 'utf8'))
+      restoreCases.push({profile, session, prompt, saved, thread: archive.resume.thread})
+    }
     const connected = await checkServiceProfiles(second, personal.id)
 
     const scheduleReport = (await second.request('scheduled_jobs')).data
@@ -776,6 +802,48 @@ async function run() {
     assert.equal(recoveredOccurrence.latest.state, 'finished')
     assert.equal(runs().length, 4)
     assert.equal(calls.length, 5)
+    const restores = path.join(project, 'acp-restores.jsonl')
+    assert.equal(fs.existsSync(restores), false)
+    for (const {profile, session, prompt, saved} of restoreCases) {
+      assert.equal((await second.request('list')).data.find(row => row.id === session).can_resume, true)
+      assert.equal((await readAcp(session)).can_resume, true)
+      const restored = await second.request('resume_acp', {session})
+      assert.equal(restored.result, 'started', JSON.stringify(restored))
+      assert.equal(restored.data.id, session)
+      assert.equal((await second.request('resume_acp', {session})).data.id, session)
+      const chat = await until(`${profile} reopens its saved Chat`, async () => {
+        const view = await readAcp(session)
+        assert.equal(view.disconnected, false, view.notice)
+        return view.ready && view
+      })
+      assert.equal(chat.can_resume, false)
+      assert.deepEqual(chat.messages, saved.messages)
+      assert.deepEqual(chat.draft, saved.draft)
+      assert.equal((await second.request('codex_send', {session, text: `Resume ${profile}`})).result, 'queued')
+      const newPrompt = await until(`${profile} requests a new decision`, async () => (await readAcp(session)).pending[0])
+      assert.notEqual(newPrompt.id, prompt.id)
+      assert.equal((await second.request('codex_decide', {session, request: prompt.id, allow: true})).result, 'error')
+      assert.equal((await second.request('codex_decide', {session, request: newPrompt.id, allow: false})).result, 'queued')
+      await until(`${profile} finishes the resumed turn`, async () => !(await readAcp(session)).working)
+      assert.equal((await second.request('stop_acp', {session})).result, 'ok')
+      const archived = await until(`${profile} stops again`, async () => {
+        const view = await readAcp(session)
+        return view.disconnected && view
+      })
+      assert(archived.can_resume)
+      const settings = profile === 'claude' ? 'settings.json' : 'config.yaml'
+      fs.writeFileSync(path.join(root, profile, personal.id, settings), 'fixture changed settings')
+      const refused = await second.request('resume_acp', {session})
+      assert.equal(refused.result, 'error', JSON.stringify(refused))
+      assert.match(refused.data, /original profile setup changed/i)
+      const retained = await readAcp(session)
+      assert.equal(retained.can_resume, false)
+      assert.deepEqual(retained.messages, archived.messages)
+    }
+    assert.deepEqual(fs.readFileSync(restores, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+      restoreCases.map(({profile, thread}) => ({
+        profile, method: profile === 'hermes' ? 'session/resume' : 'session/load', sessionId: thread,
+      })))
     console.log(
       'Two named profiles started independently in the same project. Codex received the attached image, restored the waiting question, draft and terminal after reconnect, and accepted one answer.',
     )
@@ -786,6 +854,7 @@ async function run() {
     console.log('The installed Codex discovered the copied rollout in the isolated profile and kept its original thread ID without sending a prompt.')
     console.log('The ACP fixture opened in the requested folder and delivered one structured approval.')
     console.log('The named Hermes ACP fixture kept its project, profile directory and isolated provider environment.')
+    console.log('Named Claude and Hermes conversations reopened by their original thread ID after restart, retained Chat and draft, and rejected stale approvals and changed settings.')
     console.log('Claude and Hermes checked separate calendars with the same profile ID. An incomplete turn kept the previously verified report.')
     console.log('Hermes prepared the meeting and ran its recurring calendar check once across two host restarts.')
     console.log('A scheduled task used its Hermes profile and waited for one human command decision.')
@@ -837,7 +906,7 @@ async function run() {
 }
 run()
   .catch((error) => {
-    console.error(error.message)
+    console.error(error.stack)
     process.exitCode = 1
   })
   .finally(async () => {

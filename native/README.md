@@ -12,6 +12,8 @@ Choose **Other program** to run an executable in the project terminal. Enable **
 
 For a named Hermes profile, **Start in Chat** uses the installed CLI's `hermes acp` mode. For Claude Code, install the Claude Agent ACP adapter or set `TOGLE_NATIVE_CLAUDE_ACP` to its executable on the host. Both routes use the selected Native Dev profile directory. **Start in Terminal** opens the provider CLI in the same project. [Claude Agent ACP](https://zed.dev/acp/agent/claude-agent)
 
+**Continue** appears for a named Claude Code or Hermes Chat created in Native Dev when the adapter supports reopening its session. Togle uses the original project folder and profile directory, keeps its saved Chat and draft, and leaves uncertain sends for review. Signing in again from Togle or changing a tracked local credential or configuration file leaves the saved Chat readable and disables Continue. ACP session setup does not provide a verified billing account identity. [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
+
 The Windows launcher stages an updated host and keeps active sessions running until the host is idle. Use `native/dev.ps1 -RollbackHost` to reopen the previous compatible host with the same Native Dev data.
 
 On Windows, the desktop and Android build caches default to `%LOCALAPPDATA%/togle-native-build` and `%LOCALAPPDATA%/togle-native-android-build`. Set an absolute `CARGO_TARGET_DIR` to choose a different cache. The Android builder reuses an existing Dev debug signing identity when moving from the checkout's cache.
