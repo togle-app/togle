@@ -30,6 +30,8 @@ use crate::{
     native::{epi_integration::EpiIntegration, winit_integration::EventResult},
 };
 
+#[cfg(all(target_os = "ios", feature = "accesskit"))]
+use super::ios_accesskit;
 use super::{epi_integration, event_loop_context, winit_integration, winit_integration::WinitApp};
 
 // ----------------------------------------------------------------------------
@@ -72,6 +74,8 @@ pub struct SharedState {
     viewport_from_window: HashMap<WindowId, ViewportId>,
     focused_viewport: Option<ViewportId>,
     resized_viewport: Option<ViewportId>,
+    #[cfg(all(target_os = "ios", feature = "accesskit"))]
+    ios_accesskit_events: EventLoopProxy<UserEvent>,
 }
 
 pub type Viewports = egui::OrderedViewportIdMap<Viewport>;
@@ -86,6 +90,9 @@ pub struct Viewport {
 
     /// `None` for sync viewports.
     viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
+
+    #[cfg(all(target_os = "ios", feature = "accesskit"))]
+    ios_accesskit: Option<ios_accesskit::Adapter>,
 
     /// Window surface state that's initialized when the app starts running via a Resumed event
     /// and on Android will also be destroyed if the application is paused.
@@ -131,6 +138,8 @@ impl<'app> WgpuWinitApp<'app> {
             viewports,
             painter,
             viewport_from_window,
+            #[cfg(all(target_os = "ios", feature = "accesskit"))]
+            ios_accesskit_events,
             ..
         } = &mut *shared;
 
@@ -141,6 +150,8 @@ impl<'app> WgpuWinitApp<'app> {
                 viewport_from_window,
                 painter,
             );
+            #[cfg(all(target_os = "ios", feature = "accesskit"))]
+            viewport.install_ios_accesskit(ios_accesskit_events);
         }
     }
 
@@ -275,11 +286,14 @@ impl<'app> WgpuWinitApp<'app> {
             painter.max_texture_side(),
         );
 
-        #[cfg(feature = "accesskit")]
+        #[cfg(all(not(target_os = "ios"), feature = "accesskit"))]
         {
             let event_loop_proxy = self.repaint_proxy.lock().clone();
             egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
         }
+        #[cfg(all(target_os = "ios", feature = "accesskit"))]
+        let ios_accesskit =
+            ios_accesskit::Adapter::install(&window, self.repaint_proxy.lock().clone());
 
         let app_creator = std::mem::take(&mut self.app_creator)
             .expect("Single-use AppCreator has unexpectedly already been taken");
@@ -314,6 +328,8 @@ impl<'app> WgpuWinitApp<'app> {
                 info: viewport_info,
                 actions_requested: Default::default(),
                 viewport_ui_cb: None,
+                #[cfg(all(target_os = "ios", feature = "accesskit"))]
+                ios_accesskit,
                 window: Some(window),
                 egui_winit: Some(egui_winit),
             },
@@ -326,6 +342,8 @@ impl<'app> WgpuWinitApp<'app> {
             painter,
             focused_viewport: Some(ViewportId::ROOT),
             resized_viewport: None,
+            #[cfg(all(target_os = "ios", feature = "accesskit"))]
+            ios_accesskit_events: self.repaint_proxy.lock().clone(),
         }));
 
         {
@@ -683,6 +701,9 @@ impl WgpuWinitRunning<'_> {
             return Ok(EventResult::Wait);
         };
 
+        #[cfg(all(target_os = "ios", feature = "accesskit"))]
+        let platform_output =
+            ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
         egui_winit.handle_platform_output(window, platform_output);
 
         let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
@@ -905,6 +926,15 @@ impl WgpuWinitRunning<'_> {
 }
 
 impl Viewport {
+    #[cfg(all(target_os = "ios", feature = "accesskit"))]
+    fn install_ios_accesskit(&mut self, proxy: &EventLoopProxy<UserEvent>) {
+        if self.ios_accesskit.is_none()
+            && let Some(window) = &self.window
+        {
+            self.ios_accesskit = ios_accesskit::Adapter::install(window, proxy.clone());
+        }
+    }
+
     /// Create winit window, if needed.
     fn initialize_window(
         &mut self,
@@ -993,6 +1023,8 @@ fn render_immediate_viewport(
             viewports,
             painter,
             viewport_from_window,
+            #[cfg(all(target_os = "ios", feature = "accesskit"))]
+            ios_accesskit_events,
             ..
         } = &mut *shared.borrow_mut();
 
@@ -1009,6 +1041,8 @@ fn render_immediate_viewport(
                 viewport.initialize_window(event_loop, egui_ctx, viewport_from_window, painter);
             });
         }
+        #[cfg(all(target_os = "ios", feature = "accesskit"))]
+        viewport.install_ios_accesskit(ios_accesskit_events);
 
         let (Some(window), Some(egui_winit)) = (&viewport.window, &mut viewport.egui_winit) else {
             return;
@@ -1078,6 +1112,8 @@ fn render_immediate_viewport(
         vec![],
     );
 
+    #[cfg(all(target_os = "ios", feature = "accesskit"))]
+    let platform_output = ios_accesskit::update(viewport.ios_accesskit.as_ref(), platform_output);
     egui_winit.handle_platform_output(window, platform_output);
 
     handle_viewport_output(
@@ -1190,6 +1226,8 @@ fn initialize_or_update_viewport<'a>(
                 info: Default::default(),
                 actions_requested: Vec::new(),
                 viewport_ui_cb,
+                #[cfg(all(target_os = "ios", feature = "accesskit"))]
+                ios_accesskit: None,
                 window: None,
                 egui_winit: None,
             })
@@ -1211,6 +1249,10 @@ fn initialize_or_update_viewport<'a>(
                     ids.this,
                     viewport.builder.title
                 );
+                #[cfg(all(target_os = "ios", feature = "accesskit"))]
+                {
+                    viewport.ios_accesskit = None;
+                }
                 viewport.window = None;
                 viewport.egui_winit = None;
                 if let Err(err) = pollster::block_on(painter.set_window(viewport.ids.this, None)) {

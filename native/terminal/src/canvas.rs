@@ -188,10 +188,8 @@ fn draw(
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, title));
-    #[cfg(feature = "window")]
-    if selection.as_ref().is_some_and(|(_, touch)| !touch) {
-        describe_terminal(ui, &response, frame, &font, cell);
-    }
+    #[cfg(feature = "terminal-accessibility")]
+    describe_terminal(ui, &response, frame, &font, cell);
     let mut copied = false;
     if let Some((selection, false)) = selection.as_ref()
         && response.has_focus()
@@ -315,7 +313,7 @@ fn draw(
     response
 }
 
-#[cfg(feature = "window")]
+#[cfg(feature = "terminal-accessibility")]
 fn describe_terminal(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -403,7 +401,7 @@ mod tests {
         assert_eq!(selection.text(&frame, |_| false), "中\ne\u{301}\nnex\nt");
     }
 
-    #[cfg(feature = "window")]
+    #[cfg(feature = "terminal-accessibility")]
     #[test]
     fn desktop_terminal_exposes_visible_text_and_can_be_focused() {
         use egui::accesskit::{Action, Role};
@@ -454,6 +452,43 @@ mod tests {
                 })
                 .collect();
             assert_eq!(text, expected);
+        }
+    }
+
+    #[cfg(feature = "terminal-accessibility")]
+    #[test]
+    fn mobile_terminal_and_touch_selection_expose_read_only_text() {
+        use egui::accesskit::{Action, Role};
+
+        let frame = Frame {
+            rows: vec![vec![cell("x"), cell("y")]],
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(draw_terminal(ui, &frame, true).sense.senses_click());
+                draw_touch_selection(ui, &frame, &mut Selection::default());
+            });
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let terminals = nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Terminal)
+            .collect::<Vec<_>>();
+        assert_eq!(terminals.len(), 2);
+        for (_, terminal) in terminals {
+            assert_eq!(terminal.label(), Some("Terminal"));
+            assert!(terminal.is_read_only());
+            assert!(terminal.supports_action(Action::Click));
+            assert!(!terminal.supports_action(Action::SetValue));
+            let (_, row) = nodes
+                .iter()
+                .find(|(id, _)| terminal.children().contains(id))
+                .unwrap();
+            assert_eq!(row.value(), Some("xy"));
         }
     }
 }

@@ -44,4 +44,5 @@ getrandom = { version = "0.4", optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"], optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"], optional = true }
+togle-native-terminal = { path = "../terminal", features = ["terminal-accessibility"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }

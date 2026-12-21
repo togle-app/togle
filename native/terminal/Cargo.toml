@@ -16,8 +16,9 @@ unicode-width = { version = "0.2", optional = true }
 
 [features]
 canvas = ["dep:egui", "dep:unicode-width", "dep:togle-session"]
+terminal-accessibility = ["canvas", "egui/accesskit"]
 voice = ["window", "togle-native-host/voice"]
-window = ["canvas", "dep:ashpd", "dep:async-channel", "dep:chrono", "dep:chrono-tz", "dep:eframe", "dep:futures-lite", "dep:image", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:pollster", "dep:rfd", "dep:tempfile", "dep:togle-native-host", "dep:wgpu", "dep:windows-sys", "dep:url"]
+window = ["terminal-accessibility", "dep:ashpd", "dep:async-channel", "dep:chrono", "dep:chrono-tz", "dep:eframe", "dep:futures-lite", "dep:image", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:pollster", "dep:rfd", "dep:tempfile", "dep:togle-native-host", "dep:wgpu", "dep:windows-sys", "dep:url"]
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"], optional = true }

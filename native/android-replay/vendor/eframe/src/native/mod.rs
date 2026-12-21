@@ -14,3 +14,6 @@ mod glow_integration;
 
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;
+
+#[cfg(all(target_os = "ios", feature = "wgpu", feature = "accesskit"))]
+mod ios_accesskit;
