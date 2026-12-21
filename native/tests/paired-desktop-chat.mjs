@@ -192,9 +192,8 @@ export async function pairedDesktopChat({ root, share, client: firstClient, conn
       assert.deepEqual((await until(readChat, 'the unresolved reply after restarting')).draft, uncertain.data.draft)
 
       await grant(true)
-      for (const scope of ['set_device_terminal', 'set_device_yolo']) {
-        assert.equal((await client.call(scope, { device: peerId, enabled: true })).result, 'error')
-      }
+      assert.equal((await client.call('set_device_yolo', { device: peerId, enabled: true })).result, 'error')
+      assert.equal((await client.call('device_setup')).data.hosts.find(host => host.device === peerId).terminal_access, false)
       const granted = await until(async () => {
         const view = await readChat()
         return view?.can_send && view
@@ -236,6 +235,7 @@ export async function pairedDesktopChat({ root, share, client: firstClient, conn
       assert(delivered)
       assert.equal((await act(response)).reply.result, 'error')
       await until(async () => !(await localChat()).working, 'the paired fixture conversation finishes')
+      await checkTerminal({ peer, peerId, hostId, client, share, session, task, readChat, result, until, secondConnection })
       const original = await until(readChat, 'the original Codex conversation identity')
       const threadDraft = await edit(original.draft, { kind: 'save', text: 'For the original provider thread' })
       assert.equal(threadDraft.result, 'paired_chat_draft')
@@ -286,4 +286,69 @@ export async function pairedDesktopChat({ root, share, client: firstClient, conn
   } finally {
     model.close()
   }
+}
+
+async function checkTerminal({ peer, peerId, hostId, client, share, session, task, readChat, result, until, secondConnection }) {
+  const call = async (action, fields) => {
+    const started = await peer.call(action, fields)
+    return started.result === 'device_read_ticket' ? result(started.data) : started
+  }
+  const open = pane => call('open_paired_terminal', { device: hostId, task, pane })
+  const terminal = (handle, request) => call('paired_terminal', { handle, request })
+  const grant = async enabled => {
+    const device = (await client.call('set_device_terminal', { device: peerId, enabled })).data.hosts
+      .find(host => host.device === peerId)
+    assert.equal(device.terminal_access, enabled)
+  }
+  assert.equal((await open()).result, 'error', 'Chat alone does not open a terminal')
+  await grant(true)
+  const catalog = await call('start_device_read', { device: hostId, include_setup: true })
+  assert(catalog.data.sessions.some(row => row.key === task && row.terminal))
+  const primary = await open()
+  assert.equal(primary.result, 'paired_terminal', JSON.stringify(primary))
+  const main = primary.data.handle
+  const again = await open()
+  assert.equal(again.result, 'error', 'a second lease cannot take over the same pane')
+
+  const first = await client.call('open_shell', { parent: session })
+  const second = await client.call('open_shell', { parent: session })
+  assert.equal(first.result, 'started', JSON.stringify(first))
+  assert.equal(second.result, 'started', JSON.stringify(second))
+  const panes = (await terminal(main, { kind: 'read' })).data.panes
+  assert.equal(panes.length, 2)
+  const splitOne = await open(panes[0].id)
+  const splitTwo = await open(panes[1].id)
+  assert.equal(splitOne.result, 'paired_terminal', JSON.stringify(splitOne))
+  assert.equal(splitTwo.result, 'paired_terminal', JSON.stringify(splitTwo))
+  const one = splitOne.data.handle
+  const two = splitTwo.data.handle
+  const other = await secondConnection()
+  try {
+    assert.equal((await other.call('paired_terminal', { handle: one, request: { kind: 'input', text: 'echo WRONG\r' } })).result, 'error')
+  } finally {
+    other.close()
+  }
+
+  // Read Chat while all three terminal leases remain usable.
+  assert((await readChat()).can_send)
+  assert.equal((await terminal(main, { kind: 'read' })).data.handle, main)
+  assert.equal((await terminal(one, { kind: 'input', text: 'echo TOGLE_PAIRED_DESKTOP > desktop-first.txt\r' })).result, 'paired_terminal')
+  const marker = await until(() => readFile(path.join(share, 'desktop-first.txt'), 'utf8').catch(() => undefined), 'the first remote split writes in the agent folder')
+  assert.match(marker.replaceAll('\0', ''), /TOGLE_PAIRED_DESKTOP/)
+  const exited = await terminal(one, { kind: 'input', text: 'exit\r' })
+  assert(exited.result === 'paired_terminal' || (exited.result === 'error' && /terminal closed/i.test(exited.data)), JSON.stringify(exited))
+  await until(async () => (await terminal(main, { kind: 'read' })).data?.panes.length === 1, 'the closed split disappears while the primary remains')
+
+  assert.equal((await terminal(two, { kind: 'input', text: 'echo TOGLE_REVOKED > desktop-revoked.txt' })).result, 'paired_terminal')
+  await grant(false)
+  assert.equal((await terminal(two, { kind: 'input', text: '\r' })).result, 'error')
+  assert.equal((await terminal(main, { kind: 'read' })).result, 'error')
+  await assert.rejects(readFile(path.join(share, 'desktop-revoked.txt')), { code: 'ENOENT' })
+  assert((await readChat()).can_send, 'withdrawing Terminal leaves the Chat grant active')
+  for (const row of [second, { data: { id: session } }]) {
+    const target = row.data.id
+    assert.equal((await client.call('acquire', { session: target })).result, 'acquired')
+    assert.equal((await client.call('stop', { session: target })).result, 'ok')
+  }
+  console.log('Paired desktop Terminal kept independent primary and split leases across Chat, rejected a second writer, and stopped input when Terminal access was revoked.')
 }

@@ -703,7 +703,7 @@ impl eframe::App for Launcher {
             }
             return;
         }
-        if self.paired.show(ctx, &mut self.client) {
+        if self.paired.show(ctx, &mut self.client, &self.ghostty) {
             return;
         }
         let interval = Duration::from_secs(1);

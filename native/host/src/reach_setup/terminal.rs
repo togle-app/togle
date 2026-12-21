@@ -10,7 +10,8 @@ use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::Path};
-use togle_session::{Frame, INPUT_BYTES, Rgb};
+use togle_native_reach::DeviceKind;
+use togle_session::{Frame, INPUT_BYTES, Rgb, SharedTerminalPane};
 use unicode_width::UnicodeWidthStr;
 
 const LEASE: u64 = 24_000;
@@ -123,6 +124,11 @@ impl Terminals {
             {
                 self.leases.remove(id);
             }
+            if operation == "close" && peer.pass.role == DeviceKind::Computer {
+                return Ok(vec![
+                    json!({"kind": "terminal-response", "id": id, "closed": true}),
+                ]);
+            }
             return Ok(Vec::new());
         }
         let result = if operation == "open" {
@@ -157,6 +163,12 @@ impl Terminals {
             let (state, controlled) = agent.remote_yolo_status(lease.yolo.as_ref());
             frame["nativeYolo"] = json!({"state": state, "controlled": controlled});
         }
+        if peer.pass.role == DeviceKind::Computer
+            && let Some(lease) = frame["lease"].as_str().and_then(|key| self.leases.get(key))
+            && lease.session == lease.primary
+        {
+            frame["desktopPanes"] = json!(panes(sessions, lease.primary));
+        }
         let mut response = Vec::new();
         if !matches!(operation, "open" | "history") && frame["reset"] == true {
             response.push(json!({"kind": "terminal-output", "frame": frame}));
@@ -178,11 +190,13 @@ impl Terminals {
             Some(shell) => pane_session(shell).context("Invalid split")?,
         };
         let state = scoped(sessions, root, primary, session)?;
-        self.clear(&peer.pass.keys.device);
+        if peer.pass.role == DeviceKind::Phone {
+            self.clear(&peer.pass.keys.device);
+        }
         ensure!(self.leases.len() < 16, "Too many remote terminals are open");
         ensure!(
             !self.leases.values().any(|lease| lease.session == session),
-            "Another phone is using this terminal"
+            "Another paired view is using this terminal"
         );
         let mut random = [0; 16];
         getrandom::fill(&mut random)
@@ -284,6 +298,22 @@ impl Terminals {
         lease.until = peer.now.saturating_add(LEASE);
         screen(state, id, Some(after), 0, lease.compressed)
     }
+}
+
+pub(super) fn panes(
+    sessions: &BTreeMap<u64, SessionState>,
+    primary: u64,
+) -> Vec<SharedTerminalPane> {
+    sessions
+        .iter()
+        .filter_map(|(id, state)| {
+            let row = &state.process.session;
+            (row.parent == Some(primary) && !state.process.ended()).then(|| SharedTerminalPane {
+                id: pane_key(*id),
+                label: row.label.clone().unwrap_or_else(|| "Project shell".into()),
+            })
+        })
+        .collect()
 }
 
 fn fresh(at: u64, now: u64) -> bool {

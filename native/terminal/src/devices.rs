@@ -1,5 +1,6 @@
 use eframe::egui;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_native_terminal::agent_setup::AgentSetup;
@@ -10,6 +11,7 @@ use togle_session::{
 };
 
 mod chat;
+mod terminal;
 
 use chat::{ChatControls, LocalChat};
 
@@ -39,6 +41,9 @@ pub struct PairedSessions {
     sessions: Vec<SharedSession>,
     selected: Option<(String, String)>,
     chat: ChatControls,
+    terminals: terminal::Terminals,
+    show_terminal: bool,
+    reset_terminal: bool,
     drafts: BTreeMap<(String, String), LocalChat>,
     chat_requested: Option<Instant>,
     chat_confirmed: Option<Instant>,
@@ -84,6 +89,8 @@ impl PairedSessions {
         self.chat_confirmed = None;
         self.chat_requested = None;
         self.notice = None;
+        self.reset_terminal = true;
+        self.show_terminal = false;
     }
 
     fn select(&mut self, selection: (String, String)) {
@@ -288,7 +295,10 @@ impl PairedSessions {
         self.ticket = None;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, client: &mut Client) -> bool {
+    pub fn show(&mut self, ctx: &egui::Context, client: &mut Client, ghostty: &Path) -> bool {
+        if std::mem::take(&mut self.reset_terminal) {
+            self.terminals.close(client);
+        }
         let interval = Duration::from_secs(5);
         if self.checked.is_none_or(|at| at.elapsed() >= interval) {
             self.checked = Some(Instant::now());
@@ -423,7 +433,13 @@ impl PairedSessions {
                 _ => self.read_error("The device connection was interrupted".into()),
             }
         }
-        self.refresh_chat(ctx, client);
+        if self.selected.as_ref().is_some_and(|(task, _)| {
+            self.sessions
+                .iter()
+                .any(|row| row.key == *task && row.can_read)
+        }) {
+            self.refresh_chat(ctx, client);
+        }
         egui::SidePanel::left("paired-sessions")
             .default_width(180.0)
             .show(ctx, |ui| {
@@ -454,7 +470,7 @@ impl PairedSessions {
                                 .is_some_and(|(key, _)| key == &row.key);
                             if ui
                                 .add_enabled(
-                                    self.ticket.is_none() && row.can_read,
+                                    self.ticket.is_none() && (row.can_read || row.terminal),
                                     egui::Button::selectable(active, &row.title),
                                 )
                                 .on_hover_text(&row.folder)
@@ -472,9 +488,21 @@ impl PairedSessions {
                 if let Some(selection) = selection {
                     self.new_session = false;
                     self.select(selection);
-                    self.read(client);
+                    if self.sessions.iter().any(|row| {
+                        self.selected
+                            .as_ref()
+                            .is_some_and(|(key, _)| row.key == *key)
+                            && row.can_read
+                    }) {
+                        self.read(client);
+                    } else {
+                        self.show_terminal = true;
+                    }
                 }
             });
+        if std::mem::take(&mut self.reset_terminal) {
+            self.terminals.close(client);
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.new_session
                 && let Some(setup) = &self.setup
@@ -486,8 +514,25 @@ impl PairedSessions {
                     self.setup_request(client, request);
                 }
             }
-            if let Some((_, title)) = &self.selected {
+            if let Some((task, title)) = &self.selected {
                 ui.heading(title);
+                let row = self.sessions.iter().find(|row| row.key == *task);
+                let can_read = row.is_some_and(|row| row.can_read);
+                let can_open_terminal = row.is_some_and(|row| row.terminal);
+                if can_read && can_open_terminal {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.show_terminal, false, "Chat");
+                        ui.selectable_value(&mut self.show_terminal, true, "Terminal");
+                    });
+                }
+                if can_open_terminal && let Some(device) = &self.device {
+                    self.terminals
+                        .update(ctx, client, ghostty, device, task, self.show_terminal);
+                }
+                if self.show_terminal {
+                    self.terminals.show(ui);
+                    return;
+                }
                 if ui
                     .add_enabled(self.ticket.is_none(), egui::Button::new("Refresh Chat"))
                     .clicked()
@@ -836,6 +881,11 @@ impl Devices {
                                     view: WorkspaceView::AgentSetup,
                                     enabled,
                                 });
+                            }
+                            if let Some(mut enabled) = host.terminal_access
+                                && ui.add_enabled(host.chat_access == Some(true), egui::Checkbox::new(&mut enabled, "Allow Terminal")).changed()
+                            {
+                                action = Some(Action::SetDeviceTerminal { device: host.device.clone(), enabled });
                             }
                         });
                     }

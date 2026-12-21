@@ -248,6 +248,8 @@ pub fn response(
             }
         }
         Query::Want { .. } => {
+            let desktop_terminal =
+                peer.pass.role == DeviceKind::Computer && access.terminal(peer.book, peer.pass)?;
             let project_tasks =
                 access.project(peer.book, peer.pass, shared.folder, WorkspaceView::Tasks)?;
             let inbox =
@@ -300,7 +302,8 @@ pub fn response(
             }
             json!({"kind": "tasks", "at": now, "canAct": can_act, "phoneReports": true,
                 "desktopReports": true, "nativeProjectTasks": project_tasks, "nativeProjectInbox": inbox,
-                "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup, "tasks": tasks})
+                "nativeProjectCalendar": calendar, "nativeAgentSetup": agent_setup,
+                "nativeDesktopTerminal": desktop_terminal, "tasks": tasks})
         }
         Query::PhoneRead {
             n,

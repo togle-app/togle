@@ -22,7 +22,7 @@ use togle_native_reach::{
 };
 use togle_session::{
     DeviceSetup, ManageDevices, PairedDraftEdit, PairedDraftReply, PairedDraftRequest, PairedHost,
-    PairedPhone, Reply, SecretText, WorkspaceView,
+    PairedPhone, PairedTerminalRequest, Reply, SecretText, WorkspaceView,
 };
 use vault::{Record, Vault};
 
@@ -145,6 +145,12 @@ impl Setup {
                             chat_access: match (member.role, folder.is_some()) {
                                 (DeviceKind::Computer, true) => {
                                     Some(self.access.allowed(&members.roster, member)?)
+                                }
+                                _ => None,
+                            },
+                            terminal_access: match (member.role, folder.is_some()) {
+                                (DeviceKind::Computer, true) => {
+                                    Some(self.access.terminal(&members.roster, member)?)
                                 }
                                 _ => None,
                             },
@@ -286,10 +292,10 @@ impl Setup {
         Ok((identity, joined, at))
     }
 
-    fn draft_peer(&self, host: &str) -> Result<drafts::PeerBinding> {
+    fn paired_peer(&self, host: &str) -> Result<drafts::PeerBinding> {
         ensure!(
             std::env::var_os("TOGLE_NATIVE_HEADLESS").is_none(),
-            "Only a desktop can manage paired drafts"
+            "Only a desktop can open paired conversations"
         );
         let (identity, joined, at) = self.membership()?;
         let local = identity.public_keys().device;
@@ -322,7 +328,7 @@ impl Setup {
         rich_chat: bool,
     ) -> Result<Reply> {
         let binding = (rich_chat && task.is_some())
-            .then(|| self.draft_peer(&device))
+            .then(|| self.paired_peer(&device))
             .transpose()?;
         Ok(Reply::DeviceReadTicket(self.reads.start(
             client,
@@ -336,9 +342,12 @@ impl Setup {
 
     pub fn read_result(&mut self, client: u64, ticket: u64) -> Result<Reply> {
         let (mut reply, metadata) = self.reads.result(client, ticket)?;
+        if let Reply::PairedTerminal(view) = &reply {
+            self.check_terminal_binding(client, view.handle)?;
+        }
         if let (Reply::PairedChat(view), Some((binding, task))) = (&mut reply, metadata) {
             ensure!(
-                binding == self.draft_peer(&binding.remote)?,
+                binding == self.paired_peer(&binding.remote)?,
                 "Pairing changed. Reopen this conversation."
             );
             let Some(conversation) = view.conversation.clone() else {
@@ -363,6 +372,43 @@ impl Setup {
         Ok(reply)
     }
 
+    pub fn open_terminal(
+        &mut self,
+        client: u64,
+        device: String,
+        task: String,
+        pane: Option<String>,
+    ) -> Result<Reply> {
+        let binding = self.paired_peer(&device)?;
+        self.reads.open_terminal(client, binding, task, pane)
+    }
+
+    pub fn terminal(
+        &mut self,
+        client: u64,
+        handle: u64,
+        request: PairedTerminalRequest,
+    ) -> Result<Reply> {
+        if !matches!(request, PairedTerminalRequest::Close) {
+            self.check_terminal_binding(client, handle)?;
+        }
+        self.reads.terminal(client, handle, request)
+    }
+
+    fn check_terminal_binding(&mut self, client: u64, handle: u64) -> Result<()> {
+        let binding = self.reads.terminal_binding(client, handle)?;
+        if self
+            .paired_peer(&binding.remote)
+            .is_ok_and(|current| *binding == current)
+        {
+            return Ok(());
+        }
+        let _ = self
+            .reads
+            .terminal(client, handle, PairedTerminalRequest::Close);
+        anyhow::bail!("Pairing changed. Reopen Terminal.")
+    }
+
     pub fn edit_draft(&mut self, client: u64, request: PairedDraftRequest) -> Result<Reply> {
         let PairedDraftRequest {
             device,
@@ -373,7 +419,7 @@ impl Setup {
             version,
             edit,
         } = request;
-        let binding = self.draft_peer(&device)?;
+        let binding = self.paired_peer(&device)?;
         ensure!(
             scope == binding.scope(&task, &runner, &conversation)?,
             "Pairing or agent changed. Reopen this conversation."

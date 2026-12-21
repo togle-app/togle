@@ -68,10 +68,9 @@ impl Access {
     }
 
     pub fn terminal(&mut self, roster: &Roster, pass: &Pass) -> Result<bool> {
-        Ok(pass.role == DeviceKind::Phone
-            && self
-                .current(roster, pass)?
-                .is_some_and(|grant| grant.terminal))
+        Ok(self
+            .current(roster, pass)?
+            .is_some_and(|grant| grant.terminal))
     }
 
     pub fn yolo(&mut self, roster: &Roster, pass: &Pass) -> Result<bool> {
@@ -186,8 +185,12 @@ impl Access {
             Permission::Terminal => {
                 let grant = next
                     .get_mut(peer)
-                    .filter(|_| phone)
-                    .context("Allow Chat for this phone first")?;
+                    .filter(|_| {
+                        member.is_some_and(|pass| {
+                            matches!(pass.role, DeviceKind::Phone | DeviceKind::Computer)
+                        })
+                    })
+                    .context("Allow Chat for this device first")?;
                 grant.terminal = enabled;
                 if !enabled {
                     grant.yolo = false;

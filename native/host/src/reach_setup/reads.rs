@@ -13,12 +13,13 @@ use togle_session::{
 };
 
 mod chat;
+mod terminal;
 
 pub struct Read {
     pub host: String,
     pub(super) binding: Option<PeerBinding>,
     query: Query,
-    reply: SyncSender<Result<Reply>>,
+    reply: SyncSender<Result<ReadReply>>,
     pub requested: Instant,
     pub sent: bool,
     protocol_checked: bool,
@@ -48,13 +49,21 @@ enum Query {
         id: String,
         operation: DeviceAgentRequest,
     },
+    Terminal(terminal::Operation),
+}
+
+#[derive(Debug)]
+enum ReadReply {
+    Local(Box<Reply>),
+    Terminal(terminal::Response),
 }
 
 struct Ticket {
     client: u64,
-    answer: Receiver<Result<Reply>>,
+    answer: Receiver<Result<ReadReply>>,
     expires: Instant,
     draft: Option<DraftContext>,
+    terminal: Option<terminal::Pending>,
 }
 
 pub(super) type DraftContext = (PeerBinding, String);
@@ -64,6 +73,7 @@ pub struct Reads {
     receive: Option<Receiver<Read>>,
     tickets: BTreeMap<u64, Ticket>,
     next: u64,
+    terminals: BTreeMap<u64, terminal::Lease>,
 }
 
 impl Default for Reads {
@@ -74,6 +84,7 @@ impl Default for Reads {
             receive: Some(receive),
             tickets: BTreeMap::new(),
             next: 0,
+            terminals: BTreeMap::new(),
         }
     }
 }
@@ -204,6 +215,11 @@ impl Reads {
             } => binding.clone().map(|peer| (peer, task.clone())),
             _ => None,
         };
+        let terminal = if let Query::Terminal(operation) = &query {
+            Some(operation.pending.clone())
+        } else {
+            None
+        };
         self.next = self
             .next
             .checked_add(1)
@@ -226,6 +242,7 @@ impl Reads {
                 answer,
                 expires: now + Duration::from_secs(35),
                 draft,
+                terminal,
             },
         );
         Ok(self.next)
@@ -252,14 +269,20 @@ impl Reads {
                 Err(TryRecvError::Empty) => return Ok((Reply::DeviceReadPending, None)),
             }
         };
-        let draft = self
-            .tickets
-            .remove(&ticket)
-            .and_then(|request| request.draft);
-        Ok((result?, draft))
+        let request = self.tickets.remove(&ticket).expect("current device ticket");
+        if let Some(terminal) = request.terminal {
+            return self
+                .finish_terminal(client, ticket, terminal, result)
+                .map(|reply| (reply, None));
+        }
+        match result? {
+            ReadReply::Local(reply) => Ok((*reply, request.draft)),
+            ReadReply::Terminal(_) => unreachable!("terminal ticket metadata"),
+        }
     }
 
     pub fn disconnect(&mut self, client: u64) {
+        self.close_client_terminals(client);
         self.tickets.retain(|_, ticket| ticket.client != client);
     }
 }
@@ -311,6 +334,7 @@ impl Read {
             Query::Agent { id, operation } => {
                 json!({"kind":"native-agent-setup", "n": id, "at": at, "request":operation})
             }
+            Query::Terminal(operation) => operation.note(at),
             Query::Sessions { .. } => unreachable!("session requests read the list"),
         };
         stamp_device_protocol(&mut note);
@@ -332,9 +356,10 @@ impl Read {
 
     pub fn reset(&mut self) -> bool {
         if self.sent
-            && self.protocol_checked
-            && (matches!(&self.query, Query::ChatAction { .. })
-                || matches!(&self.query, Query::Agent {operation, ..} if operation.mutates()))
+            && (matches!(&self.query, Query::Terminal(_))
+                || self.protocol_checked
+                    && (matches!(&self.query, Query::ChatAction { .. })
+                        || matches!(&self.query, Query::Agent {operation, ..} if operation.mutates())))
         {
             let _ = self.reply.try_send(Err(anyhow::anyhow!(
                 "The device did not confirm the action. Check its sessions before trying again."
@@ -352,6 +377,11 @@ impl Read {
         }
         if let Err(error) = check_device_protocol(note) {
             let _ = self.reply.try_send(Err(error.into()));
+            return Some(ReadProgress::Complete);
+        }
+        if let Query::Terminal(operation) = &self.query {
+            let response = operation.receive(note)?;
+            let _ = self.reply.try_send(response.map(ReadReply::Terminal));
             return Some(ReadProgress::Complete);
         }
         if self.checking_protocol() && note["kind"] == "tasks" {
@@ -419,7 +449,9 @@ impl Read {
             }
             _ => return None,
         };
-        let _ = self.reply.try_send(result);
+        let _ = self
+            .reply
+            .try_send(result.map(|reply| ReadReply::Local(Box::new(reply))));
         Some(ReadProgress::Complete)
     }
 }
@@ -449,6 +481,9 @@ fn session_list(note: &Value, include_setup: bool) -> Result<Reply> {
             folder: text("folder", 180),
             state: text("state", 24),
             can_read: row["canRead"].as_bool().unwrap_or(row["mine"] == true),
+            terminal: include_setup
+                && note["nativeDesktopTerminal"] == true
+                && row["remoteTerminal"] == true,
         });
     }
     if include_setup {
@@ -488,6 +523,35 @@ fn shared_chat(note: &Value, task: &str) -> Result<Reply> {
 mod tests {
     use super::*;
     use togle_session::{PairedChatPrompt, PairedReplyState, SecretText};
+
+    #[test]
+    fn paired_terminal_requires_advertised_desktop_grant_and_session_scope() {
+        let mut catalog = json!({"desktopReports": true, "tasks": [
+            {"key": "47", "canRead": true, "remoteTerminal": true},
+            {"key": "48", "canRead": true}
+        ]});
+        let visible = |note: &Value| {
+            let Reply::PairedSessions { sessions, .. } = session_list(note, true).unwrap() else {
+                panic!("paired sessions")
+            };
+            sessions
+                .into_iter()
+                .map(|row| row.terminal)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible(&catalog),
+            [false, false],
+            "an older remote host does not grant desktop Terminal"
+        );
+        catalog["nativeDesktopTerminal"] = json!(true);
+        assert_eq!(visible(&catalog), [true, false]);
+        let legacy: SharedSession = serde_json::from_value(json!({"key":"47", "title":"Fixture", "folder":"test", "state":"working", "can_read":true})).unwrap();
+        assert!(
+            !legacy.terminal,
+            "an older local broker never enables the Terminal tab"
+        );
+    }
 
     #[test]
     fn paired_chat_controls_require_the_current_scoped_report_and_never_replay() {

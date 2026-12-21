@@ -57,6 +57,15 @@ pub enum Action {
     DeviceRead {
         ticket: u64,
     },
+    OpenPairedTerminal {
+        device: String,
+        task: String,
+        pane: Option<String>,
+    },
+    PairedTerminal {
+        handle: u64,
+        request: PairedTerminalRequest,
+    },
     SendDeviceCode {
         email: String,
     },
@@ -1158,6 +1167,7 @@ pub enum Reply {
         can_setup: bool,
     },
     SharedChat(Vec<SharedMessage>),
+    PairedTerminal(PairedTerminalView),
     PairedChat(PairedChat),
     DeviceChatTicket {
         ticket: u64,
@@ -1320,6 +1330,8 @@ pub struct PairedHost {
     pub server: bool,
     #[serde(default)]
     pub chat_access: Option<bool>,
+    #[serde(default)]
+    pub terminal_access: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1329,6 +1341,38 @@ pub struct SharedSession {
     pub folder: String,
     pub state: String,
     pub can_read: bool,
+    #[serde(default)]
+    pub terminal: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PairedTerminalRequest {
+    Read,
+    Input { text: String },
+    History { rows: u32 },
+    Close,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedTerminalView {
+    pub handle: u64,
+    pub screen: Option<PairedTerminalScreen>,
+    pub panes: Option<Vec<SharedTerminalPane>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PairedTerminalScreen {
+    pub cols: u16,
+    pub rows: u16,
+    pub history: u32,
+    pub ansi: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SharedTerminalPane {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

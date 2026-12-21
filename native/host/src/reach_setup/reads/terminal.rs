@@ -1,0 +1,367 @@
+use super::{PeerBinding, Query, ReadReply, Reads};
+use anyhow::{Context, Result, ensure};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use flate2::read::DeflateDecoder;
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    time::{Duration, Instant},
+};
+use togle_session::{
+    INPUT_BYTES, PairedTerminalRequest, PairedTerminalScreen, PairedTerminalView, Reply,
+    SharedTerminalPane,
+};
+
+const LEASE_TIMEOUT: Duration = Duration::from_secs(24);
+const MAX_SCREEN: usize = 384 * 1024;
+
+pub(super) struct Operation {
+    id: String,
+    request: Value,
+    pub pending: Pending,
+}
+
+#[derive(Clone)]
+pub(super) enum Pending {
+    Open(PeerBinding),
+    Update { handle: u64, history: Option<u32> },
+    Close,
+}
+
+#[derive(Debug)]
+pub(super) struct Response {
+    lease: String,
+    revision: u64,
+    screen: Option<PairedTerminalScreen>,
+    panes: Option<Vec<SharedTerminalPane>>,
+}
+
+pub(super) struct Lease {
+    client: u64,
+    binding: PeerBinding,
+    remote: String,
+    revision: u64,
+    sequence: u64,
+    busy: bool,
+    expires: Instant,
+}
+
+impl Reads {
+    pub(in crate::reach_setup) fn open_terminal(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        task: String,
+        pane: Option<String>,
+    ) -> Result<Reply> {
+        ensure!(
+            (1..=200).contains(&task.len()) && !task.chars().any(char::is_control),
+            "Invalid terminal session"
+        );
+        let mut request = json!({"op": "open", "task": task, "screenCompression": true});
+        if let Some(pane) = pane {
+            ensure!(valid_pane(&pane), "Invalid split");
+            request["shell"] = json!(pane);
+        }
+        self.terminals
+            .retain(|_, lease| lease.expires > Instant::now());
+        ensure!(
+            self.terminals.len() < 16,
+            "Too many paired terminals are open"
+        );
+        let pending = Pending::Open(binding.clone());
+        let ticket = self.send_terminal(client, binding, request, pending)?;
+        Ok(Reply::DeviceReadTicket(ticket))
+    }
+
+    pub(in crate::reach_setup) fn terminal_binding(
+        &self,
+        client: u64,
+        handle: u64,
+    ) -> Result<&PeerBinding> {
+        self.terminals
+            .get(&handle)
+            .filter(|lease| lease.client == client && lease.expires > Instant::now())
+            .map(|lease| &lease.binding)
+            .context("The paired terminal disconnected")
+    }
+
+    pub(in crate::reach_setup) fn terminal(
+        &mut self,
+        client: u64,
+        handle: u64,
+        request: PairedTerminalRequest,
+    ) -> Result<Reply> {
+        if matches!(request, PairedTerminalRequest::Close) {
+            self.close_terminal(client, handle);
+            return Ok(Reply::Ok);
+        }
+        let lease = self
+            .terminals
+            .get(&handle)
+            .filter(|lease| lease.client == client && lease.expires > Instant::now())
+            .context("The paired terminal disconnected")?;
+        ensure!(!lease.busy, "Wait for the previous terminal request");
+        let mut history = None;
+        let mut sequence = lease.sequence;
+        let note = match request {
+            PairedTerminalRequest::Read => {
+                json!({"op": "keep", "lease": lease.remote, "from": lease.revision})
+            }
+            PairedTerminalRequest::History { rows } => {
+                ensure!(rows <= 50_000, "Invalid terminal history position");
+                history = Some(rows);
+                json!({"op": "history", "lease": lease.remote, "rows": rows})
+            }
+            PairedTerminalRequest::Input { text } => {
+                ensure!(
+                    !text.is_empty() && text.len() <= INPUT_BYTES && !text.contains('\0'),
+                    "Invalid terminal input"
+                );
+                sequence = sequence.checked_add(1).context("Reopen the terminal")?;
+                json!({"op": "sync", "lease": lease.remote, "from": lease.revision, "sequence": sequence, "input": text})
+            }
+            PairedTerminalRequest::Close => unreachable!("close handled before polling"),
+        };
+        let ticket = self.send_terminal(
+            client,
+            lease.binding.clone(),
+            note,
+            Pending::Update { handle, history },
+        )?;
+        let lease = self
+            .terminals
+            .get_mut(&handle)
+            .expect("current paired terminal");
+        lease.sequence = sequence;
+        lease.busy = true;
+        Ok(Reply::DeviceReadTicket(ticket))
+    }
+
+    fn send_terminal(
+        &mut self,
+        client: u64,
+        binding: PeerBinding,
+        request: Value,
+        pending: Pending,
+    ) -> Result<u64> {
+        let operation = Operation {
+            id: {
+                let mut random = [0; 16];
+                getrandom::fill(&mut random)
+                    .map_err(|_| anyhow::anyhow!("Could not prepare the terminal request"))?;
+                URL_SAFE_NO_PAD.encode(random)
+            },
+            request,
+            pending,
+        };
+        self.enqueue(
+            client,
+            binding.remote.clone(),
+            Query::Terminal(operation),
+            Some(binding),
+        )
+    }
+
+    fn close_terminal(&mut self, client: u64, handle: u64) {
+        if self
+            .terminals
+            .get(&handle)
+            .is_some_and(|lease| lease.client == client)
+            && let Some(lease) = self.terminals.remove(&handle)
+        {
+            let note = json!({"op": "close", "lease": lease.remote});
+            if let Ok(ticket) = self.send_terminal(client, lease.binding, note, Pending::Close) {
+                // Closing releases local access immediately. The remote lease also expires.
+                self.tickets.remove(&ticket);
+            }
+        }
+    }
+
+    pub(super) fn close_client_terminals(&mut self, client: u64) {
+        let handles: Vec<_> = self
+            .terminals
+            .iter()
+            .filter_map(|(handle, lease)| (lease.client == client).then_some(*handle))
+            .collect();
+        for handle in handles {
+            self.close_terminal(client, handle);
+        }
+    }
+
+    pub(super) fn finish_terminal(
+        &mut self,
+        client: u64,
+        ticket: u64,
+        pending: Pending,
+        result: Result<ReadReply>,
+    ) -> Result<Reply> {
+        let frame = || match result? {
+            ReadReply::Terminal(frame) => Ok(frame),
+            ReadReply::Local(_) => anyhow::bail!("Invalid terminal response"),
+        };
+        let expires = Instant::now() + LEASE_TIMEOUT;
+        let (handle, response) = match pending {
+            Pending::Open(binding) => {
+                let response = frame()?;
+                ensure!(
+                    response.screen.is_some(),
+                    "The paired host did not return a terminal screen"
+                );
+                self.terminals.insert(
+                    ticket,
+                    Lease {
+                        client,
+                        binding,
+                        remote: response.lease.clone(),
+                        revision: response.revision,
+                        sequence: 0,
+                        busy: false,
+                        expires,
+                    },
+                );
+                (ticket, response)
+            }
+            Pending::Update { handle, history } => {
+                let updated = frame().and_then(|response| {
+                    let lease = self
+                        .terminals
+                        .get_mut(&handle)
+                        .filter(|lease| lease.client == client)
+                        .context("The paired terminal disconnected")?;
+                    ensure!(
+                        response.lease == lease.remote,
+                        "The paired terminal changed"
+                    );
+                    if let Some(rows) = history {
+                        ensure!(
+                            response
+                                .screen
+                                .as_ref()
+                                .is_some_and(|screen| screen.history <= rows),
+                            "Terminal history is unavailable"
+                        );
+                    } else {
+                        ensure!(
+                            response.revision >= lease.revision,
+                            "The paired terminal went back to an earlier screen"
+                        );
+                        lease.revision = response.revision;
+                    }
+                    lease.busy = false;
+                    lease.expires = expires;
+                    Ok(response)
+                });
+                if updated.is_err() {
+                    self.close_terminal(client, handle);
+                }
+                (handle, updated?)
+            }
+            Pending::Close => return Ok(Reply::Ok),
+        };
+        Ok(Reply::PairedTerminal(PairedTerminalView {
+            handle,
+            screen: response.screen,
+            panes: response.panes,
+        }))
+    }
+}
+
+impl Operation {
+    pub fn note(&self, at: u64) -> Value {
+        json!({"kind": "terminal-request", "id": self.id, "at": at, "request": self.request})
+    }
+
+    pub fn receive(&self, note: &Value) -> Option<Result<Response>> {
+        (note["kind"] == "terminal-response" && note["id"] == self.id).then(|| {
+            if let Some(message) = note["error"].as_str() {
+                anyhow::bail!("{}", message.chars().take(240).collect::<String>());
+            }
+            if matches!(self.pending, Pending::Close) {
+                anyhow::bail!("The terminal closed");
+            }
+            response(&note["frame"])
+        })
+    }
+}
+
+fn response(frame: &Value) -> Result<Response> {
+    let lease = frame["lease"]
+        .as_str()
+        .filter(|lease| valid_id(lease))
+        .context("Invalid paired terminal lease")?;
+    let revision = frame["next"]
+        .as_u64()
+        .filter(|revision| Some(*revision) == frame["end"].as_u64())
+        .context("Invalid terminal revision")?;
+    let data = frame["data"].as_str().context("Invalid terminal output")?;
+    let screen = if frame["reset"] == true {
+        let dimension = |field| {
+            frame["size"][field]
+                .as_u64()
+                .filter(|size| (2..=500).contains(size))
+                .map(|size| size as u16)
+                .context("Invalid terminal dimensions")
+        };
+        let history = frame["historyRows"]
+            .as_u64()
+            .filter(|rows| *rows <= 50_000)
+            .context("Invalid terminal history position")? as u32;
+        let ansi = if frame["compressed"] == true {
+            ensure!(data.len() <= 48_000, "The terminal screen is too large");
+            let compressed = STANDARD.decode(data)?;
+            let mut ansi = String::new();
+            DeflateDecoder::new(compressed.as_slice())
+                .take((MAX_SCREEN + 1) as u64)
+                .read_to_string(&mut ansi)?;
+            ensure!(ansi.len() <= MAX_SCREEN, "The terminal screen is too large");
+            ansi
+        } else {
+            ensure!(data.len() <= MAX_SCREEN, "The terminal screen is too large");
+            data.into()
+        };
+        Some(PairedTerminalScreen {
+            cols: dimension("cols")?,
+            rows: dimension("rows")?,
+            history,
+            ansi,
+        })
+    } else {
+        ensure!(
+            data.is_empty(),
+            "The paired host sent unsupported terminal output"
+        );
+        None
+    };
+    let panes = frame["desktopPanes"].as_array().map(|panes| {
+        panes
+            .iter()
+            .filter_map(|value| {
+                let id = value["id"].as_str().filter(|id| valid_pane(id))?.to_owned();
+                let label = value["label"].as_str()?.chars().take(80).collect();
+                Some(SharedTerminalPane { id, label })
+            })
+            .take(5)
+            .collect()
+    });
+    Ok(Response {
+        lease: lease.into(),
+        revision,
+        screen,
+        panes,
+    })
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 22
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+}
+
+fn valid_pane(id: &str) -> bool {
+    id.strip_prefix("pane/").is_some_and(valid_id)
+}

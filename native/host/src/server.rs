@@ -304,6 +304,28 @@ impl Host {
                     anyhow::bail!("Device connections are unavailable")
                 }
             }
+            Action::OpenPairedTerminal { device, task, pane } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.open_terminal(client, device, task, pane)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (device, task, pane);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
+            Action::PairedTerminal { handle, request } => {
+                #[cfg(feature = "reach-setup")]
+                {
+                    self.reach_setup.terminal(client, handle, request)
+                }
+                #[cfg(not(feature = "reach-setup"))]
+                {
+                    let _ = (handle, request);
+                    anyhow::bail!("Device connections are unavailable")
+                }
+            }
             Action::StartDeviceAgentRequest { device, request } => {
                 #[cfg(feature = "reach-setup")]
                 {
