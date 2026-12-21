@@ -107,6 +107,21 @@ pub fn stage_legacy_codex(
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+pub fn stage_legacy_claude(
+    session: u64,
+    owner: &Path,
+    transcript: &Path,
+    apply: bool,
+) -> anyhow::Result<String> {
+    let _owner = if apply {
+        Some(local::claim_data()?)
+    } else {
+        None
+    };
+    let report = acp::stage_legacy_claude(&codex::dev_home()?, session, owner, transcript, apply)?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
 pub fn run_profile_adapter(
     provider: togle_session::Provider,
     id: &str,

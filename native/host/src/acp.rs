@@ -14,10 +14,12 @@ use togle_session::{
 };
 
 mod import;
+mod legacy_claude;
 mod profile;
 pub(crate) use import::IMPORTED_SESSION as IMPORTED_SESSION_BASE;
 pub use import::import_conversation;
 pub(crate) use import::save_copied_image;
+pub(crate) use legacy_claude::stage as stage_legacy_claude;
 pub(crate) use profile::replace_generation;
 
 pub struct Agent {
@@ -90,6 +92,10 @@ struct Archive {
     resume: Option<ResumeRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     imported_images: BTreeMap<u64, String>,
+    #[serde(default)]
+    legacy_loaded: bool,
+    #[serde(skip)]
+    copied_messages: usize,
 }
 
 impl Archive {
@@ -104,6 +110,7 @@ struct State {
     archive: Archive,
     path: PathBuf,
     thread: Option<SessionId>,
+    replay: Option<ReplayWitness>,
     pending: BTreeMap<u64, (ChatRequest, async_channel::Sender<bool>)>,
     inflight: Option<u64>,
     answer: Option<String>,
@@ -111,6 +118,31 @@ struct State {
     job_outcome: Option<JobState>,
     ended: bool,
     notice: Option<String>,
+}
+
+struct ReplayWitness {
+    thread: SessionId,
+    text: String,
+    tail: String,
+    matched: bool,
+}
+
+impl ReplayWitness {
+    fn observe(&mut self, note: &SessionNotification) {
+        if self.matched || note.session_id != self.thread {
+            return;
+        }
+        if let SessionUpdate::UserMessageChunk(chunk) = &note.update
+            && let ContentBlock::Text(content) = &chunk.content
+        {
+            self.tail.push_str(&content.text);
+            self.matched = self.tail.contains(&self.text);
+            let start = self.tail.len().saturating_sub(self.text.len());
+            self.tail.drain(..self.tail.floor_char_boundary(start));
+        } else if matches!(note.update, SessionUpdate::AgentMessageChunk(_)) {
+            self.tail.clear();
+        }
+    }
 }
 
 impl Agent {
@@ -168,8 +200,10 @@ impl Agent {
             next_review: 0,
             resume: None,
             imported_images: BTreeMap::new(),
+            legacy_loaded: false,
+            copied_messages: 0,
         };
-        Self::spawn(root, program, args, archive, profile)
+        Self::spawn(root, program, args, archive, profile, None)
     }
 
     pub fn resume(
@@ -178,13 +212,18 @@ impl Agent {
         check_home: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
         let mut archive = archive(root, id)?;
-        let recorded = archive
-            .resume
-            .as_ref()
-            .context("The adapter did not save a resumable session")?;
-        recorded.check(&archive.session.folder)?;
-        let provider = recorded.binding.provider;
-        let profile = crate::local::profile(provider, &recorded.binding.id)?;
+        let copied = legacy_claude::Prepared::read(root, &archive.session)?;
+        let (provider, id) = if let Some(copied) = &copied {
+            (Provider::Claude, copied.profile.as_str())
+        } else {
+            let recorded = archive
+                .resume
+                .as_ref()
+                .context("The adapter did not save a resumable session")?;
+            recorded.check(&archive.session.folder)?;
+            (recorded.binding.provider, recorded.binding.id.as_str())
+        };
+        let profile = crate::local::profile(provider, id)?;
         let launch = ProfileLaunch {
             provider,
             home: crate::local::home(provider, &profile.id)?,
@@ -196,10 +235,10 @@ impl Agent {
         let (program, args) = launch.command(&archive.session.folder)?;
         archive.session.ended = false;
         archive.session.can_resume = false;
-        if archive.session.background_job.is_none() {
+        if copied.is_none() && archive.session.background_job.is_none() {
             archive.session.label = Some(launch.label.clone());
         }
-        Self::spawn(root, program, args, archive, Some(launch))
+        Self::spawn(root, program, args, archive, Some(launch), copied)
     }
 
     pub fn uses_profile(&self, home: &Path) -> bool {
@@ -212,15 +251,21 @@ impl Agent {
         args: Vec<String>,
         archive: Archive,
         profile: Option<ProfileLaunch>,
+        copied: Option<legacy_claude::Prepared>,
     ) -> Result<Self> {
         let session = archive.session.clone();
         let id = session.id;
-        let directory = root.join("acp-conversations");
+        let directory = root.join(if copied.is_some() {
+            legacy_claude::CHECKPOINTS
+        } else {
+            "acp-conversations"
+        });
         fs::create_dir_all(&directory)?;
         let state = State {
             archive,
             path: directory.join(format!("{id}.json")),
             thread: None,
+            replay: None,
             pending: BTreeMap::new(),
             inflight: None,
             answer: None,
@@ -236,18 +281,42 @@ impl Agent {
         let worker = state.clone();
         let project = session.folder.clone();
         let launched_profile = profile.clone();
+        let root = root.to_path_buf();
         std::thread::Builder::new()
             .name(format!("togle-acp-{id}"))
             .spawn(move || {
-                let connector = acp::AcpAgent::new(acp::AcpAgentConfig::new(program).args(args));
-                let outcome = pollster::block_on(run(
-                    connector,
-                    project,
-                    launched_profile,
-                    worker.clone(),
-                    work,
-                    ending,
-                ));
+                let outcome = (|| {
+                    let legacy = if let Some(copied) = copied {
+                        let profile = launched_profile
+                            .as_ref()
+                            .context("Select a Claude profile")?;
+                        let saved = worker.lock().unwrap().archive.clone();
+                        let legacy = legacy_claude::Launch::prepare(
+                            copied,
+                            &root,
+                            &saved.session,
+                            &profile.home,
+                            saved.legacy_loaded,
+                        )
+                        .inspect_err(|error| {
+                            setup_error(&worker, error.to_string());
+                        })?;
+                        Some(legacy)
+                    } else {
+                        None
+                    };
+                    let connector =
+                        acp::AcpAgent::new(acp::AcpAgentConfig::new(program).args(args));
+                    pollster::block_on(run(
+                        connector,
+                        project,
+                        launched_profile,
+                        legacy,
+                        worker.clone(),
+                        work,
+                        ending,
+                    ))
+                })();
                 let mut state = worker.lock().unwrap();
                 state.ended = true;
                 state.pending.clear();
@@ -296,7 +365,7 @@ impl Agent {
         let state = self.state.lock().unwrap();
         let mut session = self.session.clone();
         session.ended = state.ended;
-        session.can_resume = state.ended && state.archive.can_resume();
+        session.can_resume = state.ended && state.can_resume();
         session.working = state.inflight.is_some() || state.answer.is_some();
         session.waiting = state.pending.len().min(u16::MAX as usize) as u16;
         session
@@ -353,6 +422,25 @@ impl Agent {
         Ok(state.archive.draft.clone())
     }
 
+    pub fn remove_copied_image(&self, image: u64, version: u64) -> Result<Draft> {
+        let mut state = self.state.lock().unwrap();
+        ensure!(
+            state.archive.draft.version == version,
+            "The draft changed in another window"
+        );
+        let mut next = state.archive.clone();
+        let index = next
+            .draft
+            .images
+            .iter()
+            .position(|row| row.id == image)
+            .context("This copied image is no longer attached")?;
+        next.draft.images.remove(index);
+        next.draft.version = version.checked_add(1).context("Draft version overflow")?;
+        state.replace(next)?;
+        Ok(state.archive.draft.clone())
+    }
+
     pub fn send(&self, text: String, version: Option<u64>) -> Result<()> {
         let limit = if self.session.background_job.is_some() {
             16_000
@@ -377,6 +465,10 @@ impl Agent {
             ensure!(
                 next.draft.version == version && next.draft.text == text,
                 "The draft changed in another window"
+            );
+            ensure!(
+                next.draft.images.is_empty(),
+                "Save the copied images and remove them from this draft before sending in Chat"
             );
             next.draft.text.clear();
             next.draft.version = version.checked_add(1).context("Draft version overflow")?;
@@ -431,6 +523,10 @@ impl Drop for Agent {
 }
 
 impl State {
+    fn can_resume(&self) -> bool {
+        self.archive.session.imported.is_some() || self.archive.can_resume()
+    }
+
     fn persist(&self) -> Result<()> {
         persist(&self.path, &self.archive)
     }
@@ -447,8 +543,8 @@ impl State {
             ready: self.thread.is_some() && !self.ended,
             working: self.inflight.is_some() || self.answer.is_some(),
             disconnected: self.ended,
-            can_resume: self.ended && self.archive.can_resume(),
-            can_save_copied_images: false,
+            can_resume: self.ended && self.can_resume(),
+            can_save_copied_images: !self.archive.imported_images.is_empty(),
             messages: recent.messages,
             earlier: recent.earlier,
             pending: self
@@ -500,8 +596,9 @@ impl State {
     }
 
     fn push(&mut self, message: ChatMessage) {
-        if self.archive.messages.len() == 64 {
-            self.archive.messages.remove(0);
+        let preserved = self.archive.copied_messages.min(self.archive.messages.len());
+        if self.archive.messages.len() >= preserved + 64 {
+            self.archive.messages.remove(preserved);
         }
         self.archive.messages.push(message);
     }
@@ -571,20 +668,50 @@ fn persist(path: &Path, archive: &Archive) -> Result<()> {
     Ok(())
 }
 
-fn archive(root: &Path, id: u64) -> Result<Archive> {
+fn base_archive(root: &Path, id: u64) -> Result<Archive> {
     let directory = if id >= import::IMPORTED_SESSION {
         import::DIRECTORY
     } else {
         "acp-conversations"
     };
     let path = root.join(directory).join(format!("{id}.json"));
-    let mut archive: Archive = serde_json::from_reader(fs::File::open(path)?)?;
+    read_archive(&path, id)
+}
+
+fn read_archive(path: &Path, id: u64) -> Result<Archive> {
+    let archive: Archive = serde_json::from_reader(fs::File::open(path)?)?;
     ensure!(
         archive.session.id == id && (archive.session.acp || archive.session.imported.is_some()),
         "This conversation record is invalid"
     );
+    Ok(archive)
+}
+
+fn archive(root: &Path, id: u64) -> Result<Archive> {
+    let mut archive = base_archive(root, id)?;
+    let copied =
+        legacy_claude::Prepared::read(root, &archive.session).is_ok_and(|record| record.is_some());
+    if archive
+        .session
+        .imported
+        .as_ref()
+        .is_some_and(|source| source.provider == Provider::Claude)
+    {
+        let copied_messages = archive.messages.len();
+        let path = legacy_claude::checkpoint(root, id);
+        if path.try_exists()? {
+            let latest = read_archive(&path, id)?;
+            ensure!(
+                latest.session.imported == archive.session.imported,
+                "This checkpoint belongs to another conversation"
+            );
+            archive = latest;
+        }
+        archive.session.acp |= copied;
+        archive.copied_messages = copied_messages;
+    }
     archive.session.ended = true;
-    archive.session.can_resume = archive.can_resume();
+    archive.session.can_resume = copied || archive.can_resume();
     for reply in &mut archive.queue {
         reply.state = Delivery::Unconfirmed;
     }
@@ -716,6 +843,7 @@ async fn run(
     connector: acp::AcpAgent,
     folder: PathBuf,
     profile: Option<ProfileLaunch>,
+    legacy: Option<legacy_claude::Launch>,
     state: Arc<Mutex<State>>,
     work: async_channel::Receiver<()>,
     stop: async_channel::Receiver<()>,
@@ -727,6 +855,9 @@ async fn run(
         .on_receive_notification(
             async move |note: SessionNotification, _| {
                 let mut state = updates.lock().unwrap();
+                if let Some(replay) = &mut state.replay {
+                    replay.observe(&note);
+                }
                 if state.thread.as_ref() == Some(&note.session_id)
                     && let SessionUpdate::AgentMessageChunk(chunk) = note.update
                     && let ContentBlock::Text(text) = chunk.content
@@ -771,7 +902,13 @@ async fn run(
             connector,
             |connection: ConnectionTo<acp::Agent>| async move {
                 let lifetime = async {
-                    let initialize = initialize(&connection, &folder, profile.as_ref(), &state);
+                    let initialize = initialize(
+                        &connection,
+                        &folder,
+                        profile.as_ref(),
+                        legacy.as_ref(),
+                        &state,
+                    );
                     let thread = futures_lite::future::race(initialize, async {
                         async_io::Timer::after(std::time::Duration::from_secs(20)).await;
                         Err(Error::internal_error())
@@ -784,6 +921,11 @@ async fn run(
                             .begin()
                             .map_err(|_| Error::internal_error())?;
                         if let Some(reply) = reply {
+                            if let Some(legacy) = &legacy {
+                                legacy
+                                    .verify_account()
+                                    .map_err(|error| setup_error(&state, error.to_string()))?;
+                            }
                             let response = connection
                                 .send_request(PromptRequest::new(
                                     thread.clone(),
@@ -815,6 +957,7 @@ async fn initialize(
     connection: &ConnectionTo<acp::Agent>,
     folder: &Path,
     profile: Option<&ProfileLaunch>,
+    legacy: Option<&legacy_claude::Launch>,
     state: &Mutex<State>,
 ) -> std::result::Result<SessionId, Error> {
     let init = connection
@@ -831,7 +974,9 @@ async fn initialize(
         .resume
         .is_some();
     let saved = state.lock().unwrap().archive.resume.clone();
-    let thread = if let Some(saved) = saved {
+    let thread = if let Some(legacy) = legacy {
+        reopen_copied_claude(connection, folder, legacy, can_load, can_resume, state).await?
+    } else if let Some(saved) = saved {
         saved
             .check(folder)
             .map_err(|error| setup_error(state, error.to_string()))?;
@@ -890,6 +1035,69 @@ async fn initialize(
     };
     // Replay is ignored while the thread is unset. The host already has the saved Chat and queue.
     state.lock().unwrap().thread = Some(thread.clone());
+    Ok(thread)
+}
+
+async fn reopen_copied_claude(
+    connection: &ConnectionTo<acp::Agent>,
+    folder: &Path,
+    legacy: &legacy_claude::Launch,
+    can_load: bool,
+    can_resume: bool,
+    state: &Mutex<State>,
+) -> std::result::Result<SessionId, Error> {
+    let thread = SessionId::new(legacy.copy.thread.clone());
+    let loaded = state.lock().unwrap().archive.legacy_loaded;
+    let result = if loaded && can_resume {
+        connection
+            .send_request(ResumeSessionRequest::new(thread.clone(), folder))
+            .block_task()
+            .await
+            .map(|_| ())
+    } else if can_load {
+        state.lock().unwrap().replay = Some(ReplayWitness {
+            thread: thread.clone(),
+            text: legacy.copy.witness.clone(),
+            tail: String::new(),
+            matched: false,
+        });
+        connection
+            .send_request(LoadSessionRequest::new(thread.clone(), folder))
+            .block_task()
+            .await
+            .map(|_| ())
+    } else {
+        return Err(setup_error(
+            state,
+            "This Claude Code adapter cannot load a copied conversation.".into(),
+        ));
+    };
+    result.map_err(|_| {
+        setup_error(
+            state,
+            "Claude Code could not reopen the copied conversation.".into(),
+        )
+    })?;
+    let mut current = state.lock().unwrap();
+    if current
+        .replay
+        .take()
+        .is_some_and(|witness| !witness.matched)
+    {
+        current.notice =
+            Some("Claude Code did not replay the copied conversation. Chat is still saved.".into());
+        return Err(Error::internal_error());
+    }
+    drop(current);
+    legacy
+        .verify_account()
+        .map_err(|error| setup_error(state, error.to_string()))?;
+    let mut current = state.lock().unwrap();
+    let mut checkpoint = current.archive.clone();
+    checkpoint.legacy_loaded = true;
+    current
+        .replace(checkpoint)
+        .map_err(|_| Error::internal_error())?;
     Ok(thread)
 }
 

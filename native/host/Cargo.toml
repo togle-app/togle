@@ -51,6 +51,7 @@ keyring = { version = "=3.6.3", default-features = false, features = ["async-sec
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"], optional = true }
+unicode-normalization = "=0.1.25"
 
 [target.'cfg(windows)'.dependencies]
 widestring = "1"

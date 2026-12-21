@@ -35,6 +35,19 @@ lines.on('line', line => {
       }) + '\n')
       rpc({method: 'session/update', params: {sessionId,
         update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture replay to ignore.'}}}})
+      if (process.env.TOGLE_ACP_COPY_FIXTURE) {
+        const home = process.env.CLAUDE_CONFIG_DIR
+        const project = fs.realpathSync(folder).replace(/[^a-zA-Z0-9]/g, '-')
+        const file = path.join(home, 'projects', project, sessionId + '.jsonl')
+        const text = JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[0]).message.content
+        const middle = Math.floor(text.length / 2)
+        const missing = fs.existsSync(path.join(home, 'omit-replay'))
+        const replayId = missing ? randomUUID() : sessionId
+        for (const chunk of [text.slice(0, middle), text.slice(middle)]) {
+          rpc({method: 'session/update', params: {sessionId: replayId,
+            update: {sessionUpdate: 'user_message_chunk', content: {type: 'text', text: chunk}}}})
+        }
+      }
       rpc({id: request.id, result: {}})
       break
     case 'session/prompt':

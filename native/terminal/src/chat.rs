@@ -427,14 +427,22 @@ impl ChatPanel {
                     .interactive(!view.disconnected)
                     .desired_width((ui.available_width() - 58.0).max(100.0))
                     .desired_rows(2)
-                    .hint_text("Message Codex"),
+                    .hint_text(if self.text_only {
+                        "Message agent"
+                    } else {
+                        "Message Codex"
+                    }),
             );
             save = edit.changed() && !self.draft_conflict;
             if ui
                 .add_enabled(
                     can_send
                         && !self.draft_conflict
-                        && (!self.draft.trim().is_empty() || !view.draft.images.is_empty()),
+                        && if self.text_only {
+                            !self.draft.trim().is_empty() && view.draft.images.is_empty()
+                        } else {
+                            !self.draft.trim().is_empty() || !view.draft.images.is_empty()
+                        },
                     egui::Button::new(send_label),
                 )
                 .clicked()

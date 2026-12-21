@@ -195,7 +195,9 @@ pub fn import_conversation(root: &Path, path: &Path, apply: bool) -> Result<Impo
     )?;
     if changed || !added.is_empty() {
         ensure!(
-            !report.already_imported || !has_imported_checkpoint(root, id)?,
+            !report.already_imported
+                || (!has_imported_checkpoint(root, id)?
+                    && !super::legacy_claude::checkpoint(root, id).try_exists()?),
             "This Native conversation already has a resume record. Its saved state was preserved."
         );
         store(
@@ -257,6 +259,8 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         resume: None,
         next_review: 0,
         imported_images: Default::default(),
+        legacy_loaded: false,
+        copied_messages: copy.messages.len(),
     }
 }
 

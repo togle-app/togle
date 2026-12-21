@@ -101,16 +101,16 @@ fn main() -> Result<()> {
         println!("{result}");
         return Ok(());
     }
-    if action == "stage-legacy-codex" {
+    if action == "stage-legacy-codex" || action == "stage-legacy-claude" {
         let session = session_id(args.next())?;
         let owner = args
             .next()
             .map(PathBuf::from)
-            .context("Pass the copied Codex owner record")?;
-        let rollout = args
+            .context("Pass the copied account binding")?;
+        let transcript = args
             .next()
             .map(PathBuf::from)
-            .context("Pass the copied Codex rollout")?;
+            .context("Pass the copied provider transcript")?;
         let apply = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
             None | Some("--preview") => false,
             Some("--apply") => true,
@@ -118,12 +118,14 @@ fn main() -> Result<()> {
         };
         anyhow::ensure!(
             args.next().is_none(),
-            "Unexpected Codex migration arguments"
+            "Unexpected conversation migration arguments"
         );
-        println!(
-            "{}",
-            togle_native_host::stage_legacy_codex(session, &owner, &rollout, apply)?
-        );
+        let result = if action == "stage-legacy-codex" {
+            togle_native_host::stage_legacy_codex(session, &owner, &transcript, apply)?
+        } else {
+            togle_native_host::stage_legacy_claude(session, &owner, &transcript, apply)?
+        };
+        println!("{result}");
         return Ok(());
     }
     if action == "codex-login" {
@@ -183,6 +185,9 @@ fn main() -> Result<()> {
             })?
         }
         Some("list") => client.call(Action::List)?,
+        Some("resume-acp") => client.call(Action::ResumeAcp {
+            session: session_id(args.next())?,
+        })?,
         Some("import-tasks") => {
             let source = args
                 .next()

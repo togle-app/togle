@@ -52,7 +52,11 @@ The Dev window copy includes its PNG and JPEG draft images. Native Dev can save 
 
 Copied transcripts from Codex, Claude Code and Hermes can retain earlier embedded PNG and JPEG images. The exporter can also include referenced files from an explicitly selected copy directory. The Dev window export retains PNG and JPEG images still available to pending sends. A Native archive keeps each image with its original message and holds pending sends for review.
 
-Remaining Dev work includes provider sign-in checks and resuming legacy Claude Code and Hermes copies. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
+The Windows and TSOL Claude Code copy rehearsals reopened the same thread after restart and recovered its draft, picture and unconfirmed send. Both rollback checks reopened the original archive. The fixture refused a different organization, an email-only identity and an ACP response without replay from the same thread. The installed Claude Code and its ACP adapter replayed a disposable transcript without a model call. A full sign-in rehearsal with the original verified account is pending. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
+
+LDPlayer's Android accessibility tree currently exposes the window without labeled controls. The phone client needs a platform accessibility adapter and an interactive screen-reader check.
+
+Remaining Dev work includes provider sign-in checks and resuming legacy Hermes copies. Hermes exports retain the messages, while its documented import restores them as archived history. A legacy export has no verified billing-account binding. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates. [Hermes session storage and backup](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/sessions.md)
 
 **First demo** — Start a Codex session on Windows, open a PowerShell split, then close and reopen the entire Togle window while both are busy. The same two processes should still be running. Switch between Chat and Terminal, answer a queued question once, and type `exit` in the split. The split should disappear and the original agent should keep its screen, draft and working directory.
 

@@ -832,9 +832,14 @@ impl Host {
                 session,
                 image,
                 version,
-            } => Ok(Reply::Draft(
-                self.codex(session)?.remove_image(image, version)?,
-            )),
+            } => {
+                let draft = if let Some(agent) = self.acp.get(&session) {
+                    agent.remove_copied_image(image, version)?
+                } else {
+                    self.codex(session)?.remove_image(image, version)?
+                };
+                Ok(Reply::Draft(draft))
+            }
             Action::RemoveCodexMessage { session, message } => {
                 if let Some(agent) = self.acp.get(&session) {
                     agent.remove(message)?;

@@ -115,6 +115,16 @@ togle-native-host <endpoint> stage-legacy-codex <native-session-id> <absolute-ow
 
 Sign in to the original account and workspace in the Native profile, then choose **Continue**. The host compares the selected Codex identity with the saved binding before opening the rollout. Use the archive for conversations with missing or email-only bindings. Native Dev keeps the archive and resume data separately, so earlier hosts can still show the archive. The staging command holds the Native data lock and preserves the local task link, draft and uncertain messages in the copy.
 
+To continue an imported Claude Code conversation, stop the original session and use its copied JSONL transcript. Install Claude Code and its ACP adapter on the host. Import the original profile, sign in to the same Claude account and organization, and stage the transcript while the Native host is stopped.
+
+```text
+electron native/tools/export-legacy-claude-owner.cjs <absolute-agent-profiles-copy> <absolute-owner-export> "Togle Dev" <original-profile-id> <original-thread-id>
+togle-native-host <endpoint> stage-legacy-claude <native-session-id> <absolute-owner-export> <absolute-transcript-copy> --preview
+togle-native-host <endpoint> stage-legacy-claude <native-session-id> <absolute-owner-export> <absolute-transcript-copy> --apply
+```
+
+Choose **Continue** in Chat. The host checks the recorded account and organization against `claude auth status --json` for the selected profile. It verifies the original project path and waits for the adapter to replay a saved user message from that thread. The Native draft and pending sends stay available for review. Use **Save copy** to recover a copied draft image before removing it to send text in ACP Chat. Conversations with no verified binding or replay stay available as archives. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference) · [ACP session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
+
 **Ctrl+Shift+F10** opens quick task entry while Native Dev is running on Windows. On Linux and macOS, use the shortcut inside the Native Dev window with **Ctrl** or **Cmd** respectively. Send to an existing Codex session or start one with a named profile. The draft stays in the box if the session fails to start.
 
 On Linux desktops with the Global Shortcuts portal, **Settings → Enable system quick-task shortcut** lets the desktop register the shortcut. The Notification portal can open Ask Geni from an alert. On macOS, the Togle menu bar item opens the workspace, Ask Geni and quick task entry.
