@@ -1,4 +1,4 @@
-name: Native iOS migration rehearsal
+name: Native iPhone Dev launch rehearsal
 on:
   push:
     branches:
@@ -8,23 +8,32 @@ permissions:
 jobs:
   ios:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+      TOGLE_DEV_ACCOUNT_URL: http://127.0.0.1:55431
+      TOGLE_DEV_ACCOUNT_KEY: sb_publishable_native_ci_fixture_only
+      TOGLE_DEV_RELAY: ws://127.0.0.1:18787/v1
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
-      - name: Rehearse a same-app Expo pairing upgrade
-        run: bash native/tests/ios-expo-pairing.sh "$RUNNER_TEMP/togle-native-apple"
-      - name: Check Native release code for an iPhone
-        env:
-          TOGLE_NATIVE_IOS_RELEASE_CHANNEL: beta
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup target add aarch64-apple-ios-sim
+      - name: Launch the Rust Dev workspace in the iPhone simulator
         run: |
-          cargo check --locked --manifest-path native/Cargo.toml -p togle-native-android-replay \
-            --features ios-simulator,workspace-client --bin togle-native-ios-replay \
-            --target aarch64-apple-ios --target-dir "$RUNNER_TEMP/togle-native-apple/target"
+          set -o pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/togle-native-ios"
+          node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --input-type=module - <<'JS' | tee "$RUNNER_TEMP/togle-native-ios.log"
+          import { launchNativeIos } from './scripts/dev-native-ios.mjs'
+          await launchNativeIos({ root: process.cwd(), openSimulator: false })
+          JS
+          pid=$(awk '$1 == "app.togle.native.dev.ios:" { print $2 }' "$RUNNER_TEMP/togle-native-ios.log")
+          [[ "$pid" =~ ^[0-9]+$ ]]
+          sleep 3
+          kill -0 "$pid"
+          echo 'The Native Dev iPhone app is running under its separate bundle ID.'
