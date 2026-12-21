@@ -18,6 +18,8 @@ The Windows launcher stages an updated host while work is active. It switches au
 
 On Windows, the desktop and Android build caches default to `%LOCALAPPDATA%/togle-native-build` and `%LOCALAPPDATA%/togle-native-android-build`. Set an absolute `CARGO_TARGET_DIR` to choose a different cache. The Android builder reuses an existing Dev debug signing identity when moving from the checkout's cache.
 
+The checkout launcher on Linux and macOS caches each host and its Ghostty library under `native/target/unix-dev-hosts` or the configured `CARGO_TARGET_DIR`. Keep the Dev window open to apply a staged host once its work finishes. Settings shows the active revision and any waiting reason. To roll back, run `sh native/dev.sh --host-revision <cached revision>` using the full cache directory name. If a host started by an earlier launcher has no cached revision, the new window can connect while it waits. Close that host using the `shutdown` command once its work is idle, and the open window can start the staged host.
+
 On a Mac with Xcode, run `sh native/build-macos.sh <ghostty-vt.dylib> --launch` to package and open the versioned Native Dev app. It contains the desktop client, host helper and Ghostty library. A staged host switches when idle while the new window is open. Settings shows the waiting reason. If the candidate fails validation, the launcher reopens the previous bundle with the same workspace. Open an earlier compatible bundle to roll back. Set `TOGLE_NATIVE_MAC_SIGN_IDENTITY` to use an existing Apple signing identity. The default creates a local ad-hoc Dev signature. [Apple code signing guide](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
 
 ## Test the host

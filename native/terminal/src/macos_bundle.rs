@@ -16,7 +16,6 @@ pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
         contents,
         std::env::var_os("TOGLE_NATIVE_DEV_DATA").map(PathBuf::from),
     )?;
-    let ghostty = bundle.library();
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .context("Could not locate your home folder")?;
@@ -36,7 +35,7 @@ pub fn launch_arguments() -> Result<([OsString; 3], BundleUpdate)> {
     }
     Ok((
         [
-            ghostty.into_os_string(),
+            update.library.clone().into_os_string(),
             "workspace".into(),
             endpoint.into_os_string(),
         ],

@@ -2,6 +2,8 @@ use crate::{Client, STORE_FORMAT, server};
 use anyhow::{Context, Result, bail, ensure};
 use interprocess::local_socket::prelude::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::os::unix::process::CommandExt;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -20,21 +22,74 @@ pub struct HostBundle {
     contents: PathBuf,
     revision: String,
     data: PathBuf,
+    #[serde(default)]
+    layout: BundleLayout,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+enum BundleLayout {
+    #[default]
+    MacApp,
+    DevCache,
 }
 
 impl HostBundle {
     pub fn open(contents: &Path, data: Option<PathBuf>) -> Result<Self> {
+        Self::open_at(contents, data, BundleLayout::MacApp)
+    }
+
+    pub fn open_dev(releases: &Path, revision: &str, data: Option<PathBuf>) -> Result<Self> {
+        ensure!(valid_revision(revision), "Invalid Native Dev host revision");
+        let bundle = Self::open_at(&releases.join(revision), data, BundleLayout::DevCache)?;
+        ensure!(
+            bundle.revision == revision
+                && dev_revision(&bundle.helper(), &bundle.library())? == revision,
+            "Native Dev host files do not match their cache revision"
+        );
+        Ok(bundle)
+    }
+
+    pub fn stage_dev(
+        releases: &Path,
+        host: &Path,
+        ghostty: &Path,
+        data: Option<PathBuf>,
+    ) -> Result<Self> {
+        let revision = dev_revision(host, ghostty)?;
+        fs::create_dir_all(releases)?;
+        let destination = releases.join(&revision);
+        if !destination.try_exists()? {
+            let staging = tempfile::tempdir_in(releases)?;
+            let host_copy = staging.path().join("togle-native-host");
+            let library_copy = staging.path().join(dev_library_name());
+            fs::copy(host, &host_copy)?;
+            fs::copy(ghostty, &library_copy)?;
+            ensure!(
+                dev_revision(&host_copy, &library_copy)? == revision,
+                "The build changed while staging. Run the Native Dev launcher again."
+            );
+            fs::write(staging.path().join("native-revision"), &revision)?;
+            // Another launcher may have installed the same immutable build.
+            if let Err(error) = fs::rename(staging.path(), &destination)
+                && !destination.is_dir()
+            {
+                return Err(error.into());
+            }
+        }
+        Self::open_dev(releases, &revision, data)
+    }
+
+    fn open_at(contents: &Path, data: Option<PathBuf>, layout: BundleLayout) -> Result<Self> {
         let contents = contents
             .canonicalize()
             .context("Could not open the Native Dev bundle")?;
-        let revision = fs::read_to_string(contents.join("Resources/native-revision"))?
-            .trim()
-            .to_owned();
+        let marker = match layout {
+            BundleLayout::MacApp => "Resources/native-revision",
+            BundleLayout::DevCache => "native-revision",
+        };
+        let revision = fs::read_to_string(contents.join(marker))?.trim().to_owned();
         ensure!(
-            revision.len() == 64
-                && revision
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            valid_revision(&revision),
             "Invalid Native Dev bundle revision"
         );
         let data = data.map_or_else(crate::codex::dev_home, Ok)?;
@@ -46,6 +101,7 @@ impl HostBundle {
             contents,
             revision,
             data,
+            layout,
         };
         ensure!(
             bundle.helper().is_file() && bundle.library().is_file(),
@@ -55,30 +111,62 @@ impl HostBundle {
     }
 
     fn helper(&self) -> PathBuf {
-        self.contents.join("Helpers/togle-native-host")
+        self.contents.join(match self.layout {
+            BundleLayout::MacApp => "Helpers/togle-native-host",
+            BundleLayout::DevCache => "togle-native-host",
+        })
     }
 
-    pub fn library(&self) -> PathBuf {
-        self.contents.join("Frameworks/libghostty-vt.dylib")
+    fn library(&self) -> PathBuf {
+        match self.layout {
+            BundleLayout::MacApp => self.contents.join("Frameworks/libghostty-vt.dylib"),
+            BundleLayout::DevCache => self.contents.join(dev_library_name()),
+        }
     }
 
     fn previous(&self, revision: &str, saved: Option<&Self>) -> Option<Self> {
-        if revision.len() != 64 || !revision.bytes().all(|c| c.is_ascii_hexdigit()) {
+        if !valid_revision(revision) {
             return None;
         }
-        let contents = if let Some(saved) = saved.filter(|saved| saved.revision == revision) {
-            saved.contents.clone()
-        } else {
-            self.contents
+        let data = Some(self.data.clone());
+        let bundle = if let Some(saved) = saved.filter(|saved| saved.revision == revision) {
+            Self::open_at(&saved.contents, data, saved.layout)
+        } else if self.layout == BundleLayout::MacApp {
+            let contents = self
+                .contents
                 .ancestors()
                 .nth(3)?
                 .join(revision)
-                .join("Togle Native Dev.app/Contents")
+                .join("Togle Native Dev.app/Contents");
+            Self::open(&contents, data)
+        } else {
+            Self::open_dev(self.contents.parent()?, revision, data)
         };
-        Self::open(&contents, Some(self.data.clone()))
-            .ok()
-            .filter(|bundle| bundle.revision == revision)
+        bundle.ok().filter(|bundle| bundle.revision == revision)
     }
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64
+        && revision
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn dev_library_name() -> String {
+    format!("libghostty-vt.{}", std::env::consts::DLL_EXTENSION)
+}
+
+fn dev_revision(host: &Path, ghostty: &Path) -> Result<String> {
+    let digest = |path: &Path| -> io::Result<_> {
+        let mut digest = Sha256::new();
+        io::copy(&mut File::open(path)?, &mut digest)?;
+        Ok(digest.finalize())
+    };
+    let mut revision = Sha256::new();
+    revision.update(digest(host).with_context(|| format!("Read {}", host.display()))?);
+    revision.update(digest(ghostty).with_context(|| format!("Read {}", ghostty.display()))?);
+    Ok(format!("{:x}", revision.finalize()))
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -108,6 +196,7 @@ struct Updater {
 
 pub struct BundleUpdate {
     pub record: PathBuf,
+    pub library: PathBuf,
     worker: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
@@ -153,6 +242,11 @@ pub fn launch_bundle_host(
     pending.pending = updater.candidate.revision.clone();
     pending.pending_data = Some(updater.candidate.data.clone());
     let waiting = updater.attempt(&mut pending)?;
+    let library = pending
+        .current
+        .as_ref()
+        .unwrap_or(&updater.candidate)
+        .library();
     drop(lock);
     let worker = if waiting {
         let (stop, quit) = mpsc::channel();
@@ -185,7 +279,11 @@ pub fn launch_bundle_host(
     } else {
         None
     };
-    Ok(BundleUpdate { record, worker })
+    Ok(BundleUpdate {
+        record,
+        library,
+        worker,
+    })
 }
 
 fn beside(endpoint: &Path, suffix: &str) -> PathBuf {
@@ -380,7 +478,8 @@ impl Updater {
 
     fn start(&self, bundle: &HostBundle) -> Result<()> {
         ensure!(
-            HostBundle::open(&bundle.contents, Some(bundle.data.clone()))? == *bundle,
+            HostBundle::open_at(&bundle.contents, Some(bundle.data.clone()), bundle.layout)?
+                == *bundle,
             "The Native Dev bundle changed before it could be started"
         );
         ensure!(
@@ -422,6 +521,7 @@ impl Updater {
             .open(&self.log)?;
         let mut command = Command::new(bundle.helper());
         command
+            .process_group(0)
             .arg(&self.endpoint)
             .arg("serve")
             .current_dir(&self.cwd)

@@ -615,17 +615,23 @@ fn input_bytes(ctx: &egui::Context, composing: &mut bool) -> Result<Vec<u8>> {
 
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1);
-    #[cfg(target_os = "macos")]
-    let bundled = if args.len() == 0 {
-        Some(macos_bundle::launch_arguments()?)
-    } else {
-        None
+    #[cfg(unix)]
+    let mut args = args.peekable();
+    #[cfg(unix)]
+    let bundled = match args.peek() {
+        #[cfg(target_os = "macos")]
+        None => Some(macos_bundle::launch_arguments()?),
+        Some(mode) if mode == "dev-workspace" => {
+            args.next();
+            Some(unix_dev::launch_arguments(&mut args)?)
+        }
+        _ => None,
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let args = args.chain(bundled.iter().flat_map(|(args, _)| args.iter().cloned()));
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     let update_record = bundled.as_ref().map(|(_, update)| update.record.clone());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(unix))]
     let update_record = None;
     let mut args = args;
     let ghostty = args.next().map(PathBuf::from).context(
@@ -707,3 +713,5 @@ mod services;
 mod tasks;
 #[cfg(windows)]
 mod tray;
+#[cfg(unix)]
+mod unix_dev;

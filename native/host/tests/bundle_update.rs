@@ -265,6 +265,10 @@ fn mac_bundle_restores_the_previous_bundle_after_a_failed_validation() -> Result
     let restored = fixture.launch(fixture.bundle(&rejected, &bad_library)?)?;
     assert!(original.wait()?.success());
     assert_eq!(fixture.revision()?, old);
+    assert_eq!(
+        fs::canonicalize(&restored.library)?,
+        fs::canonicalize(&fixture.ghostty)?
+    );
     let result = record(&restored.record)?;
     assert_eq!(result["pending"], "");
     assert!(

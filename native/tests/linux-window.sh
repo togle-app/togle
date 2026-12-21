@@ -10,6 +10,8 @@ host_pid=
 window_pid=
 xvfb_pid=
 weston_pid=
+managed_endpoint=
+managed_session=
 
 cleanup() {
     status=$?
@@ -20,6 +22,12 @@ cleanup() {
     if [ -n "$host_pid" ]; then
         kill "$host_pid" 2>/dev/null || true
         wait "$host_pid" 2>/dev/null || true
+    fi
+    if [ -n "$managed_endpoint" ]; then
+        if [ -n "$managed_session" ]; then
+            "$host" "$managed_endpoint" stop "$managed_session" 2>/dev/null || true
+        fi
+        "$host" "$managed_endpoint" shutdown 2>/dev/null || true
     fi
     if [ -n "$weston_pid" ]; then
         kill "$weston_pid" 2>/dev/null || true
@@ -177,3 +185,72 @@ wait_for "$host" "$endpoint" shutdown
 wait "$host_pid"
 host_pid=
 printf '%s\n' "$backend rendered the Ghostty replay, accepted keyboard input and kept the shell running after the window closed."
+
+if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_DESKTOP_UPGRADE:-0}" = 1 ]; then
+    native=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+    cache="$work/cache/unix-dev-hosts"
+    update="$endpoint.update.json"
+    managed_endpoint="$endpoint"
+    mkdir -p "$work/cache/debug"
+    ln -s "$client" "$work/cache/debug/togle-native-terminal"
+
+    revision() { "$host" "$endpoint" status 2>/dev/null | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p'; }
+    switched() {
+        active=$(revision)
+        [ -n "$active" ] && [ "$active" != "$first" ] && grep -q '"pending":""' "$update"
+    }
+    first_running() { [ "$(revision)" = "$first" ] && grep -q '"pending":""' "$update"; }
+    finish_window() {
+        kill "$window_pid"
+        wait "$window_pid" 2>/dev/null || true
+        window_pid=
+    }
+
+    setsid "$client" dev-workspace "$host" "$ghostty" "$cache" "$endpoint" >"$work/managed-first.log" 2>&1 &
+    window_pid=$!
+    wait_for rendered "$work/managed-first.log"
+    first=$(revision)
+    [ "${#first}" -eq 64 ]
+
+    started=$("$host" "$endpoint" start "$work" /bin/sh)
+    session=${started%% *}
+    managed_session="$session"
+    /bin/kill -HUP -- "-$window_pid"
+    wait "$window_pid" 2>/dev/null || true
+    window_pid=
+    wait_for first_running
+    "$host" "$endpoint" input "$session" 'touch managed-shell-survived'
+    wait_for test -f "$work/managed-shell-survived"
+
+    cp "$host" "$work/next-host"
+    # The ELF loader ignores trailing bytes. This is a compatible but distinct artifact.
+    printf '%s\n' 'Desktop upgrade fixture' >>"$work/next-host"
+    run_window dev-workspace "$work/next-host" "$ghostty" "$cache" "$endpoint" >"$work/managed-next.log" 2>&1 &
+    window_pid=$!
+    wait_for rendered "$work/managed-next.log"
+    wait_for grep -q 'Host has active sessions' "$update"
+    [ "$(revision)" = "$first" ]
+    "$host" "$endpoint" stop "$session"
+    managed_session=
+    wait_for switched
+    next=$(revision)
+    finish_window
+
+    printf '%s\n' 'Invalid Ghostty fixture' >"$work/invalid-ghostty.so"
+    run_window dev-workspace "$host" "$work/invalid-ghostty.so" "$cache" "$endpoint" >"$work/managed-invalid.log" 2>&1 &
+    window_pid=$!
+    wait_for rendered "$work/managed-invalid.log"
+    wait_for grep -q 'The previous host is running' "$update"
+    [ "$(revision)" = "$next" ]
+    finish_window
+
+    TOGLE_NATIVE_DEV_SOCKET="$endpoint" CARGO_TARGET_DIR="$work/cache" TOGLE_GHOSTTY_VT= \
+        sh "$native/dev.sh" --host-revision "$first" >"$work/managed-rollback.log" 2>&1 &
+    window_pid=$!
+    wait_for rendered "$work/managed-rollback.log"
+    wait_for first_running
+    finish_window
+    wait_for "$host" "$endpoint" shutdown
+    managed_endpoint=
+    printf '%s\n' 'Linux Native Dev staged a busy desktop upgrade, survived SIGHUP, restored a failed candidate and rolled back to a cached host.'
+fi
