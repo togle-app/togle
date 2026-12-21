@@ -86,6 +86,8 @@ On TSOL, Codex 0.179 initially rejected its shared local socket directory becaus
 
 The original Dev session menu can copy a draft and pending delivery receipts while the window still has them. The Windows rehearsal merged a window copy into an existing archive. It retained the draft and four prior delivery states across a host rollback and return to the new build, with every send held for review. The exporter requires the transcript and window copy to match by provider, profile and thread. The importer preserves edits already saved in Native Dev.
 
+The checklist rollback command makes a new Markdown copy with Native title and completion edits for tasks that already have a checklist ID. The Windows fixture verified reordered rows, preserved agent links and rejected a concurrent edit before publishing. New tasks, changed notes or links, and other workspace records still require separate recovery.
+
 The Dev window copy includes its PNG and JPEG draft images. Native Dev can save a local copy from archived Chat. Staging a copied Codex conversation gives its resumed draft separate working files, so editing that draft cannot remove the archived copy.
 
 Copied transcripts from Codex, Claude Code and Hermes can retain earlier embedded PNG and JPEG images. The exporter can also include referenced files from an explicitly selected copy directory. The Dev window export retains PNG and JPEG images still available to pending sends. A Native archive keeps each image with its original message and holds pending sends for review.

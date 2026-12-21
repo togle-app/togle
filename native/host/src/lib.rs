@@ -51,6 +51,18 @@ pub fn copy_workspace(path: &Path, restore: Option<bool>) -> anyhow::Result<Stri
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+pub fn prepare_task_rollback(
+    workspace_copy: &Path,
+    original: &Path,
+    current: &Path,
+    candidate: &Path,
+) -> anyhow::Result<String> {
+    let _owner = local::claim_data()?;
+    let workspace = workspace::Workspace::load(&codex::dev_home()?)?;
+    let report = workspace.prepare_task_rollback(workspace_copy, original, current, candidate)?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
 pub fn copy_agent_profiles(path: &Path, apply: bool) -> anyhow::Result<String> {
     let _owner = if apply {
         Some(local::claim_data()?)

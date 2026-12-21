@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use togle_session::{ImportedConversation, Provider, Reply, Schedule, ScheduledJob, Task};
 
+mod rollback;
+
 const LIMIT: u64 = 512 * 1024;
 // Keep deterministically imported IDs in a range ordinary task creation cannot reach.
 const IMPORTED: u64 = 1 << 48;
@@ -254,8 +256,7 @@ impl Workspace {
                     item.reference.unwrap_or("")
                 )
             };
-            let hash = Sha256::digest(key.as_bytes());
-            let id = IMPORTED | (u64::from_le_bytes(hash[..8].try_into()?) & (IMPORTED - 1));
+            let id = imported_task_id(&key);
             if next.tasks.iter().any(|task| task.id == id) {
                 existing += 1;
                 continue;
@@ -354,6 +355,13 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+fn imported_task_id(key: &str) -> u64 {
+    let hash = Sha256::digest(key.as_bytes());
+    let mut low = [0; 8];
+    low.copy_from_slice(&hash[..8]);
+    IMPORTED | (u64::from_le_bytes(low) & (IMPORTED - 1))
 }
 
 struct Item<'a> {

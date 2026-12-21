@@ -77,6 +77,30 @@ fn main() -> Result<()> {
         println!("{}", togle_native_host::copy_workspace(&path, restore)?);
         return Ok(());
     }
+    if action == "prepare-task-rollback" {
+        let baseline = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the Native workspace baseline copy")?;
+        let original = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the original checklist copy")?;
+        let current = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the current checklist copy")?;
+        let candidate = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the path for the new checklist")?;
+        anyhow::ensure!(args.next().is_none(), "Unexpected task rollback arguments");
+        println!(
+            "{}",
+            togle_native_host::prepare_task_rollback(&baseline, &original, &current, &candidate)?
+        );
+        return Ok(());
+    }
     if action == "import-agent-profiles"
         || action == "import-legacy-schedules"
         || action == "import-legacy-conversation"
