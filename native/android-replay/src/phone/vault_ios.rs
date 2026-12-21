@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 const MAX: usize = 256 * 1024;
 const EXPO_BETA_BUNDLE: &str = "app.togle.mobile";
 // Expo Beta pins both services in mobile/scripts/configure.mjs.
-const EXPO_BETA_SCOPE: &str =
+pub(super) const EXPO_BETA_SCOPE: &str =
     "native-beta|https://ipqnsfzjepjhdbbpwjfu.supabase.co|wss://togle-courier.togle.app/v1";
 
 #[derive(Clone, Copy)]
@@ -198,65 +198,5 @@ fn read_expo_record(user: &str, record: &str, limit: usize) -> Result<Option<Zer
         }
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(_) => Err(anyhow!("The saved pairing in Keychain could not be read")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use togle_native_reach::{Account, DeviceKeys};
-
-    #[test]
-    #[ignore = "requires the separate Expo Keychain writer in a disposable iPhone simulator"]
-    fn recovers_expo_beta_pairing() -> Result<()> {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../reach/tests/legacy-phone-fixture.json"
-        ))?;
-        let at = fixture["now"].as_u64().context("Missing fixture time")?;
-        let user = fixture["account"]
-            .as_str()
-            .context("Missing fixture user")?;
-        let expected: DeviceKeys = serde_json::from_value(fixture["identity"].clone())?;
-        let expected_origin = "https://ipqnsfzjepjhdbbpwjfu.supabase.co";
-        let account = Account::new(expected_origin, "sb_publishable_fixture_only")?;
-        let restore_session = |user: &str| {
-            // This test uses a local session shape. The normal UI requires successful OTP.
-            account.restore(
-                &serde_json::json!({
-                    "access": "fixture", "refresh": "fixture", "email": "test@example.invalid",
-                    "user": user, "origin": expected_origin, "expires_at": at + 600_000,
-                })
-                .to_string(),
-            )
-        };
-        let session = restore_session(user)?;
-        let root = tempfile::tempdir()?;
-        let vault = Vault::new(root.path().into());
-        let record = Record::Membership;
-        vault.recover_expo_pairing(&restore_session("different-user")?, EXPO_BETA_SCOPE, at)?;
-        vault.recover_expo_pairing(&session, "native-production", at)?;
-        ensure!(
-            vault.read(record)?.is_none(),
-            "Recovered another scope or account"
-        );
-        vault.recover_expo_pairing(&session, EXPO_BETA_SCOPE, at)?;
-        let saved = vault.read(record)?.context("The pairing was not saved")?;
-        let (identity, joined) = JoinedDevice::restore(&saved, EXPO_BETA_SCOPE, at)?;
-        assert_eq!(identity.public_keys(), expected);
-        assert_eq!(joined.relay_pass.account_id(), user);
-        let path = root.path().join(record.name());
-        let encrypted = fs::read(&path)?;
-        vault.recover_expo_pairing(&session, EXPO_BETA_SCOPE, at)?;
-        assert_eq!(
-            fs::read(&path)?,
-            encrypted,
-            "Rewrote the saved Native pairing"
-        );
-        for (record, field) in [("reach-identity", "identity"), ("reach-book", "membership")] {
-            let legacy = read_expo_record(user, record, MAX)?.context("Removed the Expo record")?;
-            let parsed: serde_json::Value = serde_json::from_slice(&legacy)?;
-            assert_eq!(parsed, fixture[field]);
-        }
-        Ok(())
     }
 }

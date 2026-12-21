@@ -8,25 +8,15 @@ mkdir -p "$output"
 output=$(cd "$output" && pwd)
 fixture=$(mktemp -d "$output/same-app.XXXXXXXX")
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$output/target}"
-export TOGLE_NATIVE_IOS_RELEASE_CHANNEL=beta
 target=aarch64-apple-ios-sim
 
-runner=$(
+(
     cd "$root/native"
-    cargo test --locked --release -p togle-native-android-replay \
-        --features ios-simulator,workspace-client --bin togle-native-ios-replay \
-        --target "$target" --no-run --message-format=json |
-        ruby -rjson -e '
-            artifacts = STDIN.each_line.map do |line|
-                result = JSON.parse(line)
-                result["executable"] if result["reason"] == "compiler-artifact" &&
-                    result.dig("target", "name") == "togle-native-ios-replay" &&
-                    result.dig("profile", "test")
-            end.compact
-            abort "Could not locate the iOS pairing test" unless artifacts.length == 1
-            puts artifacts.first
-        '
+    cargo build --locked -p togle-native-android-replay \
+        --features ios-simulator,workspace-client --bin togle-ios-expo-pairing-fixture \
+        --target "$target"
 )
+runner="$CARGO_TARGET_DIR/$target/debug/togle-ios-expo-pairing-fixture"
 device_spec=$(xcrun simctl list devices available --json | ruby -rjson -e '
     JSON.parse(STDIN.read).fetch("devices").each do |runtime, devices|
         next unless runtime.include?(".SimRuntime.iOS-")
@@ -56,8 +46,11 @@ cat >"$app/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+<key>LSRequiresIPhoneOS</key><true/>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+<key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
 cat >"$fixture/entitlements.plist" <<PLIST
@@ -73,44 +66,75 @@ PLIST
 # This producer uses the same Security.framework attributes as Expo's
 # react-native-keychain write. All data and signing entitlements are fixtures.
 cp "$root/native/reach/tests/legacy-phone-fixture.json" "$app/pairing.json"
-cat >"$fixture/main.swift" <<'SWIFT'
+cat >"$fixture/Writer.swift" <<'SWIFT'
 import Foundation
 import Security
+import UIKit
 
-let source = Bundle.main.url(forResource: "pairing", withExtension: "json")!
-let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as! [String: Any]
-let account = fixture["account"] as! String
-for (record, key) in [("reach-identity", "identity"), ("reach-book", "membership")] {
-    let data = try JSONSerialization.data(withJSONObject: fixture[key]!)
-    let attributes: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "app.togle.mobile.v1:account:\(account):\(record)",
-        kSecAttrAccount as String: "Togle",
-        kSecAttrSynchronizable as String: false,
-        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        kSecValueData as String: data,
-    ]
-    let status = SecItemAdd(attributes as CFDictionary, nil)
-    guard status == errSecSuccess else { fatalError("Could not write fixture Keychain item: \(status)") }
+@main
+final class Writer: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+
+    func application(
+        _ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?
+    ) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        self.window = window
+        DispatchQueue.main.async {
+            do {
+                try self.savePairing()
+                FileHandle.standardOutput.write(Data("Expo-format Keychain entries saved\n".utf8))
+            } catch {
+                FileHandle.standardError.write(Data("Could not write fixture Keychain items: \(error)\n".utf8))
+            }
+        }
+        return true
+    }
+
+    private func savePairing() throws {
+        let source = Bundle.main.url(forResource: "pairing", withExtension: "json")!
+        let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as! [String: Any]
+        let account = fixture["account"] as! String
+        for (record, key) in [("reach-identity", "identity"), ("reach-book", "membership")] {
+            let data = try JSONSerialization.data(withJSONObject: fixture[key]!)
+            let attributes: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "app.togle.mobile.v1:account:\(account):\(record)",
+                kSecAttrAccount as String: "Togle",
+                kSecAttrSynchronizable as String: false,
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                kSecValueData as String: data,
+            ]
+            let status = SecItemAdd(attributes as CFDictionary, nil)
+            guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        }
+    }
 }
-print("Expo-format Keychain entries saved")
 SWIFT
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target arm64-apple-ios15.0-simulator \
-    "$fixture/main.swift" -o "$app/app"
+    -parse-as-library "$fixture/Writer.swift" -o "$app/app"
 
 install_and_launch() {
     local log=$1
     shift
+    printf 'Install and launch %s\n' "${log##*/}"
     /usr/bin/codesign --force --sign - --entitlements "$fixture/entitlements.plist" "$app"
     xcrun simctl install "$device" "$app"
-    xcrun simctl launch --stdout="$log" --stderr="$log.stderr" "$device" "$bundle" "$@"
+    if ! xcrun simctl launch --stdout="$log" --stderr="$log.stderr" "$device" "$bundle" "$@"; then
+        cat "$log" "$log.stderr" >&2 || true
+        xcrun simctl spawn "$device" log show --last 2m --style compact \
+            --predicate 'eventMessage CONTAINS "app.togle.mobile"' | tail -n 50 >&2 || true
+        return 1
+    fi
 }
 
 expect() {
     local log=$1 marker=$2
     for _ in {1..30}; do
-        if [[ -f $log ]] && grep -Fq "$marker" "$log"; then
+        if grep -Fq "$marker" "$log" "$log.stderr" 2>/dev/null; then
             return
         fi
         sleep 1
@@ -128,6 +152,6 @@ xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
 rm "$app/pairing.json"
 cp "$runner" "$app/app"
 /usr/bin/plutil -replace CFBundleVersion -string 2 "$app/Info.plist"
-install_and_launch "$fixture/native.log" --ignored --exact phone::vault::tests::recovers_expo_beta_pairing
-expect "$fixture/native.log" 'test result: ok. 1 passed; 0 failed'
+install_and_launch "$fixture/native.log"
+expect "$fixture/native.log" 'Same-app Expo Keychain recovery passed'
 printf '%s\n' 'The in-place iPhone simulator upgrade restored the signed Expo pairing without replacing either credential record.'

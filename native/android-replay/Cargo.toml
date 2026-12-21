@@ -13,6 +13,11 @@ name = "togle-native-ios-replay"
 path = "src/ios.rs"
 required-features = ["ios-simulator"]
 
+[[bin]]
+name = "togle-ios-expo-pairing-fixture"
+path = "src/fixtures/ios_expo_pairing.rs"
+required-features = ["ios-simulator", "workspace-client"]
+
 [features]
 ios-simulator = []
 workspace-client = ["dep:aes-gcm", "dep:anyhow", "dep:base64", "dep:block2", "dep:getrandom", "dep:image", "dep:keyring", "dep:ndk-context", "dep:objc2", "dep:objc2-foundation", "dep:objc2-ui-kit", "dep:objc2-uniform-type-identifiers", "dep:raw-window-handle", "dep:serde", "dep:serde_json", "dep:tempfile", "dep:togle-native-reach", "dep:togle-session", "dep:zeroize"]
