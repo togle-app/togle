@@ -1061,6 +1061,8 @@ pub struct Draft {
 pub struct ImageAttachment {
     pub id: u64,
     pub name: String,
+    #[serde(default)]
+    pub copied: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

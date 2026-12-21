@@ -50,7 +50,9 @@ The original Dev session menu can copy a draft and pending delivery receipts whi
 
 The Dev window copy includes its PNG and JPEG draft images. Native Dev can save a local copy from archived Chat. Staging a copied Codex conversation gives its resumed draft separate working files, so editing that draft cannot remove the archived copy.
 
-Remaining Dev work includes provider sign-in checks, resuming legacy Claude Code and Hermes copies, and migrating images from earlier messages and pending sends. Receipts that disappeared before the original window was exported remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
+Copied transcripts from Codex, Claude Code and Hermes can retain earlier embedded PNG and JPEG images. The exporter can also include referenced files from an explicitly selected copy directory. The Dev window export retains PNG and JPEG images still available to pending sends. A Native archive keeps each image with its original message and holds pending sends for review.
+
+Remaining Dev work includes provider sign-in checks and resuming legacy Claude Code and Hermes copies. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
 
 **First demo** — Start a Codex session on Windows, open a PowerShell split, then close and reopen the entire Togle window while both are busy. The same two processes should still be running. Switch between Chat and Terminal, answer a queued question once, and type `exit` in the split. The split should disappear and the original agent should keep its screen, draft and working directory.
 

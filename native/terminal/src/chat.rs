@@ -221,12 +221,12 @@ impl ChatPanel {
                                     togle_native_terminal::canvas::draw_receipt(ui, true);
                                 });
                                 ui.label(&message.text);
-                                image_labels(ui, &message.images);
+                                copied_images(ui, &message.images, session, false, &mut action);
                             });
                         sections.push((response.response.rect, message.text.as_str()));
                     } else {
                         ui.label(&message.text);
-                        image_labels(ui, &message.images);
+                        copied_images(ui, &message.images, session, false, &mut action);
                     }
                     ui.add_space(10.0);
                 }
@@ -256,6 +256,7 @@ impl ChatPanel {
                                 LegacyReceipt::Failed => "Previous send failed",
                             });
                         }
+                        copied_images(ui, &message.images, session, false, &mut action);
                         let button = match message.state {
                             Delivery::Queued => Some("Remove"),
                             Delivery::Unconfirmed if view.ready => Some("Dismiss"),
@@ -397,19 +398,7 @@ impl ChatPanel {
             for image in &view.draft.images {
                 ui.push_id(image.id, |ui| {
                     ui.label(&image.name);
-                    if view.can_save_copied_images
-                        && ui.small_button("Save copy").clicked()
-                        && let Some(destination) = rfd::FileDialog::new()
-                            .set_file_name(&image.name)
-                            .add_filter("Images", &["png", "jpg", "jpeg"])
-                            .save_file()
-                    {
-                        action = Some(Action::SaveCopiedImage {
-                            session,
-                            image: image.id,
-                            destination,
-                        });
-                    }
+                    save_image(ui, image, session, view.can_save_copied_images, &mut action);
                     if !view.disconnected && ui.small_button("Remove").clicked() {
                         action = Some(Action::RemoveCodexImage {
                             session,
@@ -643,14 +632,39 @@ impl ChatPanel {
     }
 }
 
-fn image_labels(ui: &mut egui::Ui, images: &[ImageAttachment]) {
-    if !images.is_empty() {
-        ui.small(
-            images
-                .iter()
-                .map(|image| image.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" · "),
-        );
+fn copied_images(
+    ui: &mut egui::Ui,
+    images: &[ImageAttachment],
+    session: u64,
+    allow_legacy: bool,
+    action: &mut Option<Action>,
+) {
+    for image in images {
+        ui.horizontal_wrapped(|ui| {
+            ui.small(&image.name);
+            save_image(ui, image, session, allow_legacy, action);
+        });
+    }
+}
+
+fn save_image(
+    ui: &mut egui::Ui,
+    image: &ImageAttachment,
+    session: u64,
+    allow_legacy: bool,
+    action: &mut Option<Action>,
+) {
+    if (image.copied || allow_legacy)
+        && ui.small_button("Save copy").clicked()
+        && let Some(destination) = rfd::FileDialog::new()
+            .set_file_name(&image.name)
+            .add_filter("Images", &["png", "jpg", "jpeg"])
+            .save_file()
+    {
+        *action = Some(Action::SaveCopiedImage {
+            session,
+            image: image.id,
+            destination,
+        });
     }
 }

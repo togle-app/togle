@@ -668,6 +668,7 @@ pub(crate) struct CopiedCodex {
     pub draft: Draft,
     pub queue: Vec<QueuedMessage>,
     pub images: BTreeMap<u64, PathBuf>,
+    pub next_image: u64,
 }
 
 pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<CopiedCodex> {
@@ -681,15 +682,29 @@ pub(crate) fn copied_codex(root: &Path, id: u64) -> Result<CopiedCodex> {
         "Choose an imported Codex conversation"
     );
     let images = saved
-        .imported_images
+        .draft
+        .images
         .iter()
-        .map(|(&key, name)| Ok((key, import::copied_image_path(root, name)?)))
+        .chain(saved.queue.iter().flat_map(|message| &message.images))
+        .map(|image| {
+            let name = saved
+                .imported_images
+                .get(&image.id)
+                .context("A copied draft or pending image is missing")?;
+            Ok((image.id, import::copied_image_path(root, name)?))
+        })
         .collect::<Result<_>>()?;
     Ok(CopiedCodex {
         session: saved.session,
         draft: saved.draft,
         queue: saved.queue,
         images,
+        next_image: saved
+            .imported_images
+            .keys()
+            .copied()
+            .max()
+            .unwrap_or_default(),
     })
 }
 

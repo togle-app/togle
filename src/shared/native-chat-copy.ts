@@ -24,8 +24,13 @@ export function nativeChatSource(task: Pick<TaskView, 'runner' | 'id' | 'session
 }
 
 export function nativeChatWindowCopy(source: Source, draft: string, held: readonly string[],
-  agentQueue: readonly string[], entries: readonly LogEntry[], tail: readonly SentMessage[]): NativeChatWindowCopy {
-  const row = (text: string, receipt: Receipt): Pending => ({ text: splitPictures(text).words, receipt })
+  agentQueue: readonly string[], entries: readonly LogEntry[], tail: readonly SentMessage[]) {
+  const paths: string[][] = []
+  const row = (text: string, receipt: Receipt): Pending => {
+    const { words, files } = splitPictures(text)
+    paths.push(files)
+    return { text: words, receipt }
+  }
   const unsent = [
     ...agentQueue.map(text => row(text, 'agent_queue')),
     ...held.map(text => row(text, 'togle_queue')),
@@ -33,7 +38,8 @@ export function nativeChatWindowCopy(source: Source, draft: string, held: readon
       .map(entry => row(entry.text, 'handed_to_agent')),
     ...tail.map(message => row(message.text, message.state === 'sent' ? 'handed_to_agent' : message.state))
   ]
-  return { format: 'togle-legacy-chat-window-1', source, draft, unsent }
+  const copy: NativeChatWindowCopy = { format: 'togle-legacy-chat-window-1', source, draft, unsent }
+  return { copy, paths }
 }
 
 export function validateNativeChatWindowCopy(input: unknown, source: Source): NativeChatWindowCopy {

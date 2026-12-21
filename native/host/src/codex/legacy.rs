@@ -150,6 +150,7 @@ pub(crate) fn stage(
         draft,
         queue,
         images,
+        next_image,
     } = crate::acp::copied_codex(root, id)?;
     let source = session
         .imported
@@ -221,9 +222,9 @@ pub(crate) fn stage(
                 "Choose a Unicode Native Dev data path for image attachments"
             );
             saved.assets.insert(id, file.path().to_path_buf());
-            saved.next_image = saved.next_image.max(id);
             staged_images.push(file.into_temp_path());
         }
+        saved.next_image = next_image;
         saved.legacy = Some(legacy);
         saved.thread = Some(thread);
         saved.draft = draft;

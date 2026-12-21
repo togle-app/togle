@@ -157,10 +157,16 @@ impl Conversation {
         let Some(turns) = history.as_array() else {
             return;
         };
-        if self.viewing_archive && !turns.is_empty() {
-            self.messages.clear();
+        let mut archival = if self.viewing_archive && !turns.is_empty() {
             self.viewing_archive = false;
-        }
+            std::mem::take(&mut self.messages)
+                .into_iter()
+                .filter(|row| !row.images.is_empty())
+                .map(|row| ((row.id, row.user), row.images))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        } else {
+            std::collections::BTreeMap::new()
+        };
         for turn in turns.iter().skip(turns.len().saturating_sub(MAX_MESSAGES)) {
             if let Some(items) = turn["items"].as_array() {
                 for item in items {
@@ -179,6 +185,11 @@ impl Conversation {
                             && let Some(text) = item["text"].as_str()
                         {
                             self.message(id, false, text);
+                        }
+                        if let Some(message) = self.messages.iter_mut().find(|row| row.id == id)
+                            && let Some(images) = archival.remove(&(id.to_owned(), message.user))
+                        {
+                            message.images = images;
                         }
                     }
                 }
@@ -691,6 +702,7 @@ impl Conversation {
         self.draft.images.push(ImageAttachment {
             id: self.next_image,
             name,
+            copied: false,
         });
         self.draft.version += 1;
         if let Err(error) = self.persist() {

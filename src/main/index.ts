@@ -64,7 +64,7 @@ import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
 import { betaBuild, devBuild, productName } from './release-channel'
 import { nativeChatSource, validateNativeChatWindowCopy } from '@shared/native-chat-copy'
-import { encodeNativeDraftImages } from './native-chat-images'
+import { encodeNativeChatCopy } from './native-chat-images'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
 import { RemoteStartUnconfirmed } from './reach/start-receipts'
@@ -1590,7 +1590,7 @@ async function setHotkey(id: HotkeyId, keys: string): Promise<HotkeyInfo[]> {
 }
 
 function registerIpc(): void {
-  if (devBuild) ipcMain.handle('dev:export-native-chat-window', async (event, key: unknown, input: unknown, files: unknown) => {
+  if (devBuild) ipcMain.handle('dev:export-native-chat-window', async (event, key: unknown, input: unknown, files: unknown, queued: unknown) => {
     const parent = win
     if (!parent || event.sender !== parent.webContents || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Open the local conversation to export its draft and receipts.')
@@ -1598,8 +1598,7 @@ function registerIpc(): void {
     const { task } = await runners.detail(key)
     const source = nativeChatSource(task)
     if (!source) throw new Error('This conversation cannot be copied to Native Dev.')
-    const copy = validateNativeChatWindowCopy(input, source)
-    const images = encodeNativeDraftImages(files)
+    const payload = encodeNativeChatCopy(validateNativeChatWindowCopy(input, source), files, queued)
     const chosen = await dialog.showSaveDialog(parent, {
       title: 'Export draft and delivery receipts',
       defaultPath: path.join(app.getPath('documents'), `togle-window-${source.thread}-${Date.now()}.json`),
@@ -1608,7 +1607,6 @@ function registerIpc(): void {
     })
     if (chosen.canceled || !chosen.filePath) return false
     try {
-      const payload = images.length ? { ...copy, draft_images: images } : copy
       await fs.writeFile(chosen.filePath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Choose a new filename for the window copy.')

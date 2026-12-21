@@ -29,8 +29,8 @@ import { FormOver } from './Rows'
 import { ResizeHandle } from './ResizeHandle'
 import { applyGroupChange, madeKey, NO_GROUPS, ownGroupOf, projectFolderOf, projectKeyOf, subjectFolded, type GroupChange, type TaskGroups } from '@shared/task-groups'
 import { cleanQuote, replyWords, withQuote, splitQuote } from '@shared/quote'
-import { attachmentCount, splitPictures } from '@shared/pasted-pictures'
-import { attachmentName } from '@shared/remote-attachments'
+import { attachmentCount, isChatPicture, rasterType, splitPictures } from '@shared/pasted-pictures'
+import { attachmentName, ATTACHMENT_BYTES, type FileInput } from '@shared/remote-attachments'
 import { knownWith, placeSent, SENT_GIVE_UP_MS, tailDelivery, type SentMessage } from '@shared/sent-messages'
 import { hideSecrets } from '@shared/secret-redaction'
 import { messageOf, QuoteBar, QuoteBlock, QuoteFloat, selectionIn, useQuoteSpot, wordsOfMessage } from './Quote'
@@ -51,7 +51,8 @@ import { FolderTrustReview } from './FolderTrustReview'
 const api = window.togle
 
 // Nothing sent yet, nothing queued: one list each, so that a state that is back to it is not kept.
-const NO_SENT: SentMessage[] = []
+type LocalSentMessage = SentMessage & { copyFiles?: Attached[] }
+const NO_SENT: LocalSentMessage[] = []
 const NO_WORDS: string[] = []
 
 interface ReplyRecall {
@@ -1616,7 +1617,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
   const shown = history ? history.entries : historyLoaded ? log : []
   // What the person just sent from here: drawn at the end of the conversation the moment it is sent (the agent's record has it a moment later),
   // with the ticks of how far it got, until the agent's record, its own queue or what Togle holds for it has it (shared/sent-messages.ts).
-  const [sent, setSent] = useKeptState<SentMessage[]>(`sent:${task.key}`, NO_SENT)
+  const [sent, setSent] = useKeptState<LocalSentMessage[]>(`sent:${task.key}`, NO_SENT)
   const held = task.held ?? NO_WORDS
   const queuedByAgent = useMemo(() => agentQueueWords(history) ?? NO_WORDS, [history])
   const placed = placeSent(sent, shown, queuedByAgent, held)
@@ -1632,7 +1633,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
     if (!webShown) return
     const now = Date.now()
     setSent((was) => {
-      const next: SentMessage[] = []
+      const next: LocalSentMessage[] = []
       placeSent(was, shown, queuedByAgent, held).forEach(({ message, place, entry }) => {
         if (place === 'thread') {
           // The host can withdraw this temporary row if submitting it fails.
@@ -1665,9 +1666,30 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
       const unplaced = placeSent(sent, recent, queue, held)
         .filter(({ place }) => place === 'tail')
         .map(({ message }) => message)
-      const copy = nativeChatWindowCopy(copySource, typed, held, queue, recent, unplaced)
+      const { copy, paths } = nativeChatWindowCopy(copySource, typed, held, queue, recent, unplaced)
+      if (paths.length > 16) throw new Error('A window copy can contain up to 16 pending messages.')
+      const selected = new Map(sent.flatMap(message => message.copyFiles ?? []).map(file => [file.path, file]))
       const images = await readSelectedAttachments(pictures)
-      if (await api.exportNativeChatWindow(task.key, copy, images)) setCopyStatus('Draft and receipts exported.')
+      const pendingImages: FileInput[][] = []
+      let bytes = images.reduce((total, file) => total + file.bytes.length, 0)
+      if (images.length > 4 || paths.some(files => files.length > 4))
+        throw new Error('A copied message or draft can contain up to four images.')
+      for (const [index, pathsForMessage] of paths.entries()) {
+        const files: FileInput[] = []
+        for (const path of pathsForMessage) {
+          const name = path.split(/[\\/]/).pop() || 'Image'
+          const known = selected.get(path) ?? (isChatPicture(path) ? { path, name } : undefined)
+          const [file] = known ? await readSelectedAttachments([known]).catch(() => []) : []
+          const type = file && rasterType(file.bytes)
+          if (file && (type === 'image/png' || type === 'image/jpeg')) {
+            bytes += file.bytes.length
+            if (bytes > ATTACHMENT_BYTES) throw new Error('Choose up to 16 MB of images for the window copy.')
+            files.push(file)
+          } else copy.unsent[index].text += `\n[Attachment unavailable in this copy: ${name}]`
+        }
+        pendingImages.push(files)
+      }
+      if (await api.exportNativeChatWindow(task.key, copy, images, pendingImages)) setCopyStatus('Draft and receipts exported.')
     } catch (caught) { setCopyStatus(errorText(caught)) }
     finally { setCopyBusy(false) }
   } : undefined
@@ -1798,26 +1820,31 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
     return attachmentMessage(message, pictures)
   }
   /** A message just sent is drawn at the end of the conversation, with how far it got; a command of the agent's own is not a message and has no card. */
-  const newSent = (body: string): SentMessage => ({ id: sentCounter++, text: body, at: Date.now(), known: knownWith(shown, body), state: 'sending' })
-  const settle = (one: SentMessage, failed: string | null): SentMessage =>
-    failed === null ? { id: one.id, text: one.text, at: one.at, known: one.known, state: 'sent', ...(one.seen ? { seen: one.seen } : {}) } : { ...one, state: 'failed', error: failed }
+  const newSent = (body: string, copyFiles: Attached[]): LocalSentMessage => ({
+    id: sentCounter++, text: body, at: Date.now(), known: knownWith(shown, body), state: 'sending',
+    ...(releaseChannel === 'dev' && copyFiles.length
+      ? { copyFiles: copyFiles.map(({ path, name, file }) => ({ path, name, file })) }
+      : {})
+  })
+  const settle = (one: LocalSentMessage, failed: string | null): LocalSentMessage =>
+    failed === null ? { ...one, state: 'sent', error: undefined } : { ...one, state: 'failed', error: failed }
   const goSend = async (id: number, body: string): Promise<void> => {
     const failed = await onSend(body)
     setSent((was) => was.map((one) => (one.id === id ? settle(one, failed) : one)))
   }
-  const sendTracked = (body: string): void => {
+  const sendTracked = (body: string, copyFiles: Attached[]): void => {
     if (/^[/!]/.test(body)) {
       void onSend(body)
       return
     }
-    const message = newSent(body)
+    const message = newSent(body, copyFiles)
     setSent((was) => [...was, message])
     void goSend(message.id, body)
   }
   const resend = (id: number): void => {
     const message = sent.find((one) => one.id === id)
     if (!message) return
-    setSent((was) => was.map((one) => (one.id === id ? { id: one.id, text: one.text, at: one.at, known: one.known, state: 'sending' } : one)))
+    setSent((was) => was.map((one) => (one.id === id ? { ...one, state: 'sending', seen: undefined, error: undefined } : one)))
     void goSend(id, message.text)
   }
   const forgetSent = (id: number): void => setSent((was) => was.filter((one) => one.id !== id))
@@ -1828,12 +1855,13 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
     stick.current = true
     toEnd()
     const full = goes(message)
+    const copyFiles = takesPictures(message) ? pictures : []
     if (question) onReply(question.id, full)
     // A command of the agent's own (it starts with / or !) goes alone, and the quote waits for a reply that is words.
     else if (quoted && !/^[/!]/.test(message)) {
-      sendTracked(withQuote(quoted, full))
+      sendTracked(withQuote(quoted, full), copyFiles)
       setQuoted(null)
-    } else sendTracked(full)
+    } else sendTracked(full, copyFiles)
     setText('')
     if (takesPictures(message)) clearPictures()
   }
@@ -1860,7 +1888,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
     const said = withIt && quoted ? withQuote(quoted, full) : full
     // The message is drawn at once, as any is, while the agent is stopped (that takes a moment); if it could not go in, the words stay in the box
     // and the card is let go of.
-    const card = /^[/!]/.test(said) ? undefined : newSent(said)
+    const card = /^[/!]/.test(said) ? undefined : newSent(said, takesPictures(message) ? pictures : [])
     if (card) setSent((was) => [...was, card])
     // A Claude Code task is stopped as Esc stops it on its screen: what it had queued starts as its next turns, and these words come after.
     const went = await onInterrupt(said)

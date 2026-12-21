@@ -186,7 +186,7 @@ const api: TogleApi = {
   handBackRunnerTask: key => ipcRenderer.invoke('runners:hand-back', key),
   runnerOffers: key => ipcRenderer.invoke('runners:offers', key),
   runnerHistory: (key, all, before) => ipcRenderer.invoke('runners:history', key, all === true, before),
-  exportNativeChatWindow: (key, copy, files) => ipcRenderer.invoke('dev:export-native-chat-window', key, copy, files),
+  exportNativeChatWindow: (key, copy, files, queued) => ipcRenderer.invoke('dev:export-native-chat-window', key, copy, files, queued),
   runnerStep: (key, more) => ipcRenderer.invoke('runners:step', key, more),
   stopRunnerTask: key => ipcRenderer.invoke('runners:stop', key),
   endRunnerCommands: key => ipcRenderer.invoke('runners:end-commands', key),
