@@ -23,6 +23,7 @@ pub enum Record {
     Drafts,
     PictureDrafts,
     PersonalTasks,
+    GeniDesktop,
 }
 
 impl Record {
@@ -33,6 +34,7 @@ impl Record {
             Self::Drafts => "chat-drafts",
             Self::PictureDrafts => "chat-picture-drafts",
             Self::PersonalTasks => "personal-tasks",
+            Self::GeniDesktop => "geni-desktop",
         }
     }
 
@@ -82,6 +84,14 @@ impl Vault {
         self.write(record, value)?
             .persist(self.0.join(record.name()))?;
         Ok(())
+    }
+
+    pub fn forget_account(&self) -> Result<()> {
+        match fs::remove_file(self.0.join(Record::Account.name())) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("Could not clear the saved Togle sign-in"),
+        }
     }
 
     pub(super) fn expo_personal_tasks(
@@ -183,6 +193,7 @@ impl Vault {
                     && !self.0.join(Record::Drafts.name()).try_exists()?
                     && !self.0.join(Record::PictureDrafts.name()).try_exists()?
                     && !self.0.join(Record::PersonalTasks.name()).try_exists()?
+                    && !self.0.join(Record::GeniDesktop.name()).try_exists()?
                     && !self.0.join(Record::Membership.name()).try_exists()? =>
             {
                 let mut key = Zeroizing::new([0; 32]);

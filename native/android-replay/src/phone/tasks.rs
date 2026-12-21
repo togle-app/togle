@@ -334,10 +334,10 @@ pub(super) fn show(
             view.show(ui, report, personal.as_deref_mut(), &mut save)
         })
         .inner;
-    if let Some(personal) = personal {
-        if let Some(open) = view.review(ui.ctx(), id, personal, can_open, &mut save) {
-            navigation = Some(Navigation::OpenSession(open));
-        }
+    if let Some(personal) = personal
+        && let Some(open) = view.review(ui.ctx(), id, personal, can_open, &mut save)
+    {
+        navigation = Some(Navigation::OpenSession(open));
     }
     ui.data_mut(|data| data.insert_temp(id, view));
     navigation
@@ -359,7 +359,7 @@ impl TaskList {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(9, 9))
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("Tasks").size(22.0).strong());
+                super::onboarding::workspace_title(ui, "Tasks");
                 ui.add_space(8.0);
                 self.toolbar(ui, report.is_some());
                 ui.add_space(8.0);
@@ -887,9 +887,8 @@ fn show_task(ui: &mut egui::Ui, title: &str, done: bool, local: bool) -> Option<
             ));
         }
         ui.vertical(|ui| {
-            ui.add(
-                egui::Label::new(egui::RichText::new(title).size(14.0).strong()).selectable(false),
-            );
+            let font = super::onboarding::workspace_semibold(ui, 14.0);
+            ui.add(egui::Label::new(egui::RichText::new(title).font(font)).selectable(false));
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(if done { "Done" } else { "To do" })

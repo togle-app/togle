@@ -145,11 +145,7 @@ fn android_main(app: AndroidApp) {
             .with_tag("TogleNative")
             .with_max_level(log::LevelFilter::Info),
     );
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        android_app: Some(app.clone()),
-        ..Default::default()
-    };
+    let options = crate::android_options(app.clone());
     if let Err(error) = eframe::run_native(
         "Togle Native Dev",
         options,

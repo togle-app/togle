@@ -28,6 +28,10 @@ pub enum Action {
         device: String,
         enabled: bool,
     },
+    SetDeviceGeni {
+        device: String,
+        enabled: bool,
+    },
     SetDeviceWorkspace {
         device: String,
         view: WorkspaceView,
@@ -40,6 +44,9 @@ pub enum Action {
         include_setup: bool,
         #[serde(default)]
         rich_chat: bool,
+    },
+    StartPairedProjectTasks {
+        device: String,
     },
     StartDeviceChatAction {
         device: String,
@@ -103,6 +110,11 @@ pub enum Action {
         enabled: bool,
     },
     Tasks,
+    TaskSuggestions,
+    ResolveTaskSuggestion {
+        id: u64,
+        add: bool,
+    },
     ImportMarkdownTasks {
         source: PathBuf,
         apply: bool,
@@ -130,6 +142,11 @@ pub enum Action {
     ScheduledJobs,
     ServiceReports {
         job: u64,
+    },
+    InboxUnread,
+    SetInboxHandled {
+        update: InboxUpdateRef,
+        handled: bool,
     },
     Meetings,
     Meeting {
@@ -167,6 +184,12 @@ pub enum Action {
         title: String,
         starts_at: Option<i64>,
         calendar: Option<MeetingCalendar>,
+    },
+    SaveMeetingRecap {
+        id: u64,
+        version: u64,
+        text: String,
+        follow_ups: Vec<String>,
     },
     MeetingSources,
     SetMeetingSources {
@@ -637,6 +660,8 @@ pub struct Task {
     pub title: String,
     pub notes: String,
     pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,7 +677,7 @@ pub enum Repeat {
     Every30Minutes,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     pub title: String,
     pub instructions: String,
@@ -701,7 +726,18 @@ impl Service {
 pub struct ServiceReport {
     pub job: u64,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_run: Option<u64>,
     pub rows: ServiceRows,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct InboxUpdateRef {
+    pub job: u64,
+    pub checked_at: i64,
+    pub published_run: Option<u64>,
+    pub index: usize,
+    pub version: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -724,6 +760,12 @@ pub struct InboxItem {
     pub urgent: bool,
     pub next: String,
     pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handled: bool,
+    #[serde(default)]
+    pub state_version: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -754,6 +796,12 @@ pub struct MeetingAudio {
     pub playing: Option<u64>,
     #[serde(default)]
     pub can_stop_playback: bool,
+}
+
+impl MeetingAudio {
+    pub fn can_review_recap(&self) -> bool {
+        self.available && !self.capturing && self.clips.iter().any(|clip| clip.seconds > 0)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -788,6 +836,8 @@ pub struct Meeting {
     pub calendar: Option<MeetingCalendar>,
     pub sources: Vec<MeetingSource>,
     pub preparation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<MeetingRecap>,
     #[serde(default)]
     pub share_preparation: bool,
     #[serde(default)]
@@ -807,6 +857,22 @@ pub struct Meeting {
     pub geni_context: Option<String>,
     #[serde(default)]
     pub geni_context_start: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MeetingRecap {
+    pub text: String,
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskSuggestion {
+    pub id: u64,
+    pub meeting: u64,
+    pub meeting_title: String,
+    pub text: String,
 }
 
 fn is_private_meeting_chat() -> bool {
@@ -868,6 +934,8 @@ pub struct ScheduledJobs {
     pub jobs: Vec<ScheduledJob>,
     pub today: String,
     pub timezone: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub history: std::collections::BTreeMap<u64, Vec<JobRun>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -920,6 +988,44 @@ impl GeniConnection {
 pub struct GeniChatMessage {
     pub user: bool,
     pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceGeniScope {
+    pub grant: String,
+    pub connection: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum DeviceGeniRequest {
+    Status,
+    Ask {
+        scope: DeviceGeniScope,
+        messages: Vec<GeniChatMessage>,
+    },
+    Answer {
+        scope: DeviceGeniScope,
+        ticket: String,
+    },
+    Cancel {
+        scope: DeviceGeniScope,
+        ticket: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum DeviceGeniResult {
+    Denied,
+    NoConnection,
+    Ready { scope: DeviceGeniScope },
+    Started { ticket: String },
+    Pending,
+    Answer { text: String },
+    Canceled,
+    Unavailable,
+    Error { message: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1160,6 +1266,11 @@ pub enum Reply {
     DeviceRecoveryKey(SecretText),
     DeviceReadTicket(u64),
     DeviceReadPending,
+    PairedProjectTasks {
+        device: String,
+        scope: String,
+        tasks: Option<Vec<PairedProjectTask>>,
+    },
     DeviceAgentResult(DeviceAgentResult),
     DeviceSessions(Vec<SharedSession>),
     PairedSessions {
@@ -1193,6 +1304,12 @@ pub enum Reply {
         update_review: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         task_removal: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        inbox_handling: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        meeting_followups: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        paired_project_tasks: bool,
     },
     HostUpdateReview {
         host: [u8; 16],
@@ -1208,9 +1325,18 @@ pub enum Reply {
     LocalSetup(LocalSetup),
     Profile(AgentProfile),
     Tasks(Vec<Task>),
+    TaskSuggestions(Vec<TaskSuggestion>),
+    TaskSuggestionResolved {
+        task: Option<Task>,
+    },
     Task(Task),
     ScheduledJobs(ScheduledJobs),
     ServiceReports(Vec<ServiceReport>),
+    InboxUnread(usize),
+    InboxHandled {
+        report: ServiceReport,
+        unread: usize,
+    },
     Meetings(Vec<Meeting>),
     Meeting(Meeting),
     MeetingSources(Vec<MeetingSource>),
@@ -1308,6 +1434,8 @@ pub struct PairedPhone {
     #[serde(default)]
     pub calendar: bool,
     #[serde(default)]
+    pub geni: Option<bool>,
+    #[serde(default)]
     pub can_start_here: bool,
 }
 
@@ -1332,6 +1460,17 @@ pub struct PairedHost {
     pub chat_access: Option<bool>,
     #[serde(default)]
     pub terminal_access: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_tasks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_task_scope: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedProjectTask {
+    pub id: u64,
+    pub title: String,
+    pub done: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

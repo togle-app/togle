@@ -45,6 +45,8 @@ pub struct DeviceTasks {
     pub project_calendar: bool,
     #[serde(default, rename = "nativeAgentSetup")]
     pub agent_setup: bool,
+    #[serde(default, rename = "nativeGeniQueries")]
+    geni_queries: bool,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +255,7 @@ pub struct DeviceReader {
     peer: PeerExchange,
     membership_changed: Changed,
     initial_report: Option<DeviceTasks>,
+    geni_queries: bool,
 }
 
 impl DeviceReader {
@@ -288,6 +291,7 @@ impl DeviceReader {
             peer,
             membership_changed: Box::new(membership_changed),
             initial_report: None,
+            geni_queries: false,
         };
         let deadline = Instant::now() + Duration::from_secs(22);
         let mut sent = Instant::now();
@@ -300,7 +304,9 @@ impl DeviceReader {
             }
         }
         // A read-only request establishes the wire version before sending any action.
-        connected.initial_report = Some(connected.session_report()?);
+        let report = connected.session_report()?;
+        connected.geni_queries = report.geni_queries;
+        connected.initial_report = Some(report);
         Ok(connected)
     }
 
@@ -376,6 +382,21 @@ impl DeviceReader {
             "native-meeting-chat",
             serde_json::json!({"operation": "prepare", "meeting": meeting}),
         )
+    }
+
+    pub fn geni(&mut self, request: Value) -> Result<Value> {
+        ensure!(
+            self.joined
+                .roster
+                .trusted(&self.remote, now()?)
+                .is_some_and(|pass| pass.role == crate::DeviceKind::Computer),
+            "Ask Geni needs a paired computer"
+        );
+        ensure!(
+            self.geni_queries,
+            "This desktop does not support Ask Geni on a phone"
+        );
+        self.native_request("native-geni", request)
     }
 
     fn native_request(&mut self, kind: &str, request: Value) -> Result<Value> {

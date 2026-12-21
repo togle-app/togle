@@ -1,6 +1,8 @@
 #[path = "phone/attachment.rs"]
 mod attachment;
 mod clipboard;
+#[path = "phone/geni.rs"]
+mod geni;
 #[path = "live_terminal.rs"]
 mod live_terminal;
 #[path = "phone/navigation.rs"]
@@ -113,11 +115,14 @@ enum Operation {
     Status,
     Code(String),
     SignIn(String, Zeroizing<String>),
+    SignOut,
     Pair(Zeroizing<String>, String, bool),
     Sessions(String),
     Project(String, ProjectPage),
     Agent(String, DeviceAgentRequest),
     PrepareMeeting(String, u64),
+    GeniDiscover(Vec<String>),
+    Geni(String, togle_session::DeviceGeniRequest),
     Chat(String, String),
     EarlierChat(String, String, String),
     Picture(picture::Request),
@@ -133,6 +138,7 @@ impl Operation {
             | Self::Project(host, _)
             | Self::Agent(host, _)
             | Self::PrepareMeeting(host, _)
+            | Self::Geni(host, _)
             | Self::Chat(host, _)
             | Self::EarlierChat(host, _, _)
             | Self::Act(host, _, _)
@@ -149,6 +155,7 @@ enum Update {
         account: Option<String>,
         personal_tasks: Option<task_list::PersonalTasks>,
         devices: Vec<(String, String)>,
+        computers: Vec<(String, String)>,
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
@@ -159,6 +166,12 @@ enum Update {
     Project(Project),
     Agent(DeviceAgentResult),
     MeetingPreparation(DeviceMeetingResult),
+    GeniDiscovery(Vec<(String, togle_session::DeviceGeniResult)>),
+    Geni(
+        String,
+        togle_session::DeviceGeniRequest,
+        togle_session::DeviceGeniResult,
+    ),
     Chat(DeviceChat),
     EarlierChat(DeviceChat),
     Picture(picture::Request, Option<egui::ColorImage>),
@@ -333,6 +346,8 @@ pub struct Phone {
     project_allowed: [bool; 3],
     project: Option<Project>,
     navigation: Option<navigation::Navigation>,
+    geni: geni::Panel,
+    geni_generation: Option<u32>,
     view_request: Option<ResumeView>,
     checking_agent_setup: bool,
     project_check: Option<Instant>,
@@ -354,6 +369,8 @@ pub struct Phone {
     terminal: Option<LiveTerminal>,
     terminal_visible: bool,
     onboarding: onboarding::Forms,
+    account_open: bool,
+    signing_out: bool,
     replacing_group: bool,
     membership_saved: bool,
     error: Option<String>,
@@ -421,6 +438,8 @@ impl Phone {
             project_allowed: [false; 3],
             project: None,
             navigation: None,
+            geni: geni::Panel::default(),
+            geni_generation: None,
             view_request: None,
             checking_agent_setup: false,
             project_check: None,
@@ -442,6 +461,8 @@ impl Phone {
             terminal: None,
             terminal_visible: false,
             onboarding: onboarding::Forms::new(phone_name()),
+            account_open: false,
+            signing_out: false,
             replacing_group: false,
             membership_saved: false,
             error: None,
@@ -474,6 +495,7 @@ impl Phone {
             _ => None,
         };
         let checking_agent_setup = matches!(&operation, Operation::Agent(..));
+        let signing_out = matches!(&operation, Operation::SignOut);
         let (tx, rx) = sync_channel(1);
         let related = match &operation {
             Operation::Chat(host, task)
@@ -550,6 +572,7 @@ impl Phone {
                 self.onboarding.started(request);
             }
             self.checking_agent_setup = checking_agent_setup;
+            self.signing_out = signing_out;
             self.view_request = view_request;
             self.error = None;
         } else {
@@ -561,9 +584,10 @@ impl Phone {
         let generation = crate::foreground::generation();
         if generation != self.foreground_generation {
             self.foreground_generation = generation;
+            self.geni.suspend();
             self.picture = None;
             if self.active.is_some() {
-                if self.resume_view.is_none() {
+                if self.resume_view.is_none() && !self.geni.open {
                     self.resume_view = Some(
                         self.terminal
                             .as_ref()
@@ -615,6 +639,22 @@ impl Phone {
         generation.is_multiple_of(2)
     }
 
+    fn run_geni(&mut self, command: geni::Command) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.run(match command {
+            geni::Command::Discover(hosts) => Operation::GeniDiscover(hosts),
+            geni::Command::Request(host, request) => Operation::Geni(host, request),
+        });
+        if self.pending.is_some() {
+            self.geni_generation = Some(self.foreground_generation);
+            self.geni.requesting = true;
+        } else {
+            self.geni.failed();
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(changed) = self.drafts_changed {
             let delay = Duration::from_millis(300);
@@ -636,6 +676,17 @@ impl Phone {
             Err(TryRecvError::Disconnected) => Err(anyhow!("The device request stopped")),
         };
         self.pending = None;
+        self.signing_out = false;
+        if let Some(generation) = self.geni_generation.take() {
+            self.geni.requesting = false;
+            if generation != self.foreground_generation {
+                return;
+            }
+            if result.is_err() {
+                self.geni.failed();
+                return;
+            }
+        }
         self.onboarding.finished(result.is_err());
         let view_request = self.view_request.take();
         let checking_agent_setup = std::mem::take(&mut self.checking_agent_setup);
@@ -719,6 +770,7 @@ impl Phone {
                 account,
                 personal_tasks,
                 devices,
+                computers,
                 drafts,
                 picture_drafts,
                 membership_saved,
@@ -757,8 +809,19 @@ impl Phone {
                 self.personal_tasks = personal_tasks;
                 if self.account.is_some() {
                     self.onboarding.signed_in();
+                } else {
+                    self.account_open = false;
+                    self.chat = None;
+                    self.picture = None;
+                    self.resume_view = None;
+                    self.geni.open = false;
                 }
                 self.picture_drafts = picture_drafts;
+                self.geni.configure(
+                    &Vault::new(self.store.clone()),
+                    self.drafts_scope.as_ref(),
+                    computers,
+                );
                 self.devices = devices;
                 if !self.devices.is_empty() {
                     self.onboarding.paired();
@@ -797,6 +860,10 @@ impl Phone {
                 ios_dev_workspace::ready(self);
             }
             Update::CodeSent => self.onboarding.code_sent(),
+            Update::GeniDiscovery(results) => self
+                .geni
+                .discovered(&Vault::new(self.store.clone()), results),
+            Update::Geni(host, request, reply) => self.geni.received(host, request, reply),
             Update::Sessions(report) => self.apply_sessions(report),
             Update::Project(project) => {
                 if project.page() == ProjectPage::Tasks {
@@ -1420,6 +1487,18 @@ impl Phone {
             Some(onboarding::Action::Pair(invitation, name)) => {
                 self.run(Operation::Pair(invitation, name, self.membership_saved));
             }
+            Some(onboarding::Action::Paste(field)) => {
+                #[cfg(target_os = "android")]
+                let clipboard = clipboard::Clipboard(&self.android);
+                #[cfg(target_os = "ios")]
+                let clipboard = clipboard::Clipboard;
+                self.onboarding.paste(
+                    field,
+                    clipboard.paste().ok().map(Zeroizing::new),
+                    |text| Invitation::parse(text).is_ok(),
+                    &mut self.error,
+                );
+            }
             Some(onboarding::Action::BackToDevices) => {
                 self.replacing_group = false;
                 self.error = None;
@@ -1891,14 +1970,18 @@ impl eframe::App for Phone {
             && self.chat.is_none()
             && !self.terminal_visible
         {
-            let selected = match self.view_request {
-                Some(ResumeView::Project(page)) => navigation::Tab::Project(page),
-                _ => self
-                    .project
-                    .as_ref()
-                    .map_or(navigation::Tab::Agents, |project| {
-                        navigation::Tab::Project(project.page())
-                    }),
+            let selected = if self.geni.open {
+                navigation::Tab::Geni
+            } else {
+                match self.view_request {
+                    Some(ResumeView::Project(page)) => navigation::Tab::Project(page),
+                    _ => self
+                        .project
+                        .as_ref()
+                        .map_or(navigation::Tab::Agents, |project| {
+                            navigation::Tab::Project(project.page())
+                        }),
+                }
             };
             #[cfg(target_os = "android")]
             let bottom = navigation::android_bottom_inset(&self.android) / ctx.pixels_per_point();
@@ -1909,7 +1992,17 @@ impl eframe::App for Phone {
             let tab = self
                 .navigation
                 .get_or_insert_with(|| navigation::Navigation::new(ctx))
-                .show(ctx, bottom, selected, self.pending.is_none(), available);
+                .show(
+                    ctx,
+                    bottom,
+                    selected,
+                    self.pending.is_none(),
+                    available,
+                    self.geni.available(),
+                );
+            if tab.is_some_and(|tab| tab != navigation::Tab::Geni) {
+                self.geni.open = false;
+            }
             match tab {
                 Some(navigation::Tab::Agents) => {
                     self.project = None;
@@ -1922,8 +2015,22 @@ impl eframe::App for Phone {
                         self.run(Operation::Project(host, page));
                     }
                 }
+                Some(navigation::Tab::Geni) if !self.geni.open => self.geni.open(),
+                Some(navigation::Tab::Geni) => {}
                 None => {}
             }
+        }
+        if active
+            && self.account.is_some()
+            && self.geni.available()
+            && self.geni.open
+            && self.pending.is_none()
+            && !self.replacing_group
+        {
+            if let Some(command) = self.geni.next() {
+                self.run_geni(command);
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         #[cfg(target_os = "android")]
         let top = self.android.content_rect().top as f32 / ctx.pixels_per_point();
@@ -1976,7 +2083,66 @@ impl eframe::App for Phone {
                 self.show_onboarding(ui);
                 return;
             }
-            ui.heading(workspace_name());
+            if self
+                .onboarding
+                .workspace_header(ui, workspace_name(), self.account.as_deref())
+            {
+                self.account_open = true;
+            }
+            if self.account_open
+                && let Some(email) = &self.account
+            {
+                let dialog = egui::Modal::new(egui::Id::new("phone-account"))
+                    .area(
+                        egui::Modal::default_area(egui::Id::new("phone-account"))
+                            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -22.0)),
+                    )
+                    .show(ui.ctx(), |ui| {
+                        ui.set_width((ui.ctx().content_rect().width() - 50.0).clamp(190.0, 414.0));
+                        onboarding::workspace_title(ui, "Togle account");
+                        ui.add_space(8.0);
+                        ui.label("Email");
+                        ui.label(egui::RichText::new(email).strong());
+                        if let Some(error) = &self.error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let sign_out = ui
+                                .add_enabled(
+                                    self.pending.is_none(),
+                                    egui::Button::new(if self.signing_out {
+                                        "Signing out…"
+                                    } else {
+                                        "Sign out"
+                                    })
+                                    .min_size(egui::vec2(96.0, 42.0)),
+                                )
+                                .clicked();
+                            let close = ui
+                                .add_enabled(
+                                    !self.signing_out,
+                                    egui::Button::new("Close").min_size(egui::vec2(80.0, 42.0)),
+                                )
+                                .clicked();
+                            (sign_out, close)
+                        })
+                        .inner
+                    });
+                if dialog.inner.0 {
+                    self.run(Operation::SignOut);
+                }
+                if !self.signing_out && (dialog.inner.1 || dialog.should_close()) {
+                    self.account_open = false;
+                }
+            }
+            if self.geni.open {
+                let vault = Vault::new(self.store.clone());
+                if let Some(command) = self.geni.show(ui, &vault, self.pending.is_some()) {
+                    self.run_geni(command);
+                }
+                return;
+            }
             if ACCOUNT.is_none() || PUBLIC.is_none() || RELAY.is_none() {
                 ui.label("This build needs the account and relay configuration.");
                 return;
@@ -2151,6 +2317,23 @@ impl eframe::App for Phone {
 }
 
 fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
+    if let Operation::GeniDiscover(hosts) = operation {
+        let results = hosts
+            .into_iter()
+            .map(|host| {
+                let result = connect_device(root.clone(), host.clone())
+                    .and_then(|mut reader| {
+                        reader.geni(serde_json::to_value(
+                            togle_session::DeviceGeniRequest::Status,
+                        )?)
+                    })
+                    .and_then(|reply| Ok(serde_json::from_value(reply)?))
+                    .unwrap_or(togle_session::DeviceGeniResult::Unavailable);
+                (host, result)
+            })
+            .collect();
+        return Ok(Update::GeniDiscovery(results));
+    }
     let origin = ACCOUNT.context("This build has no account endpoint")?;
     let relay_url = RELAY.context("This build has no relay endpoint")?;
     let account = Account::new(origin, PUBLIC.context("This build has no account key")?)?;
@@ -2174,6 +2357,24 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
             vault.save(Record::Account, &verified.store_payload()?)?;
             recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
             session = Some(verified);
+        }
+        Operation::SignOut => {
+            if let Some(previous) = session.take() {
+                let at = now()?;
+                let current = if previous.access(at).is_some() {
+                    Some(previous)
+                } else {
+                    let renewed = account.refresh(&previous, at)?;
+                    if let Some(renewed) = &renewed {
+                        vault.save(Record::Account, &renewed.store_payload()?)?;
+                    }
+                    renewed
+                };
+                if let Some(current) = current {
+                    account.sign_out(&current)?;
+                }
+            }
+            vault.forget_account()?;
         }
         Operation::Pair(invitation, name, replace) => {
             let previous = vault.read(Record::Membership)?;
@@ -2236,6 +2437,8 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         | Operation::Project(..)
         | Operation::Agent(..)
         | Operation::PrepareMeeting(..)
+        | Operation::GeniDiscover(..)
+        | Operation::Geni(..)
         | Operation::Chat(..)
         | Operation::EarlierChat(..)
         | Operation::Picture(..)
@@ -2246,6 +2449,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         Operation::Status => {}
     }
     let mut drafts = None;
+    let mut computers = Vec::new();
     let membership = vault.read(Record::Membership)?;
     let devices = if let Some(data) = &membership {
         let time = now()?;
@@ -2274,7 +2478,13 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
                 .roster
                 .devices(time)
                 .filter(|pass| matches!(pass.role, DeviceKind::Computer | DeviceKind::Server))
-                .map(|pass| (pass.keys.device.clone(), pass.name.clone()))
+                .map(|pass| {
+                    let entry = (pass.keys.device.clone(), pass.name.clone());
+                    if pass.role == DeviceKind::Computer {
+                        computers.push(entry.clone());
+                    }
+                    entry
+                })
                 .collect()
         } else {
             Vec::new()
@@ -2291,6 +2501,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         account: session.map(|session| session.email().into()),
         personal_tasks,
         devices,
+        computers,
         picture_drafts: drafts
             .as_ref()
             .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
@@ -2347,6 +2558,10 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
             Ok(Update::MeetingPreparation(serde_json::from_value(
                 response,
             )?))
+        }
+        Operation::Geni(host, request) => {
+            let result = reader.geni(serde_json::to_value(&request)?)?;
+            Ok(Update::Geni(host, request, serde_json::from_value(result)?))
         }
         Operation::Chat(_, task) => Ok(Update::Chat(reader.chat(&task)?)),
         Operation::EarlierChat(_, task, cursor) => {

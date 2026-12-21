@@ -18,7 +18,7 @@ unicode-width = { version = "0.2", optional = true }
 canvas = ["dep:egui", "dep:unicode-width", "dep:togle-session"]
 terminal-accessibility = ["canvas", "egui/accesskit"]
 voice = ["window", "togle-native-host/voice"]
-window = ["terminal-accessibility", "dep:ashpd", "dep:async-channel", "dep:chrono", "dep:chrono-tz", "dep:eframe", "dep:futures-lite", "dep:image", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:pollster", "dep:rfd", "dep:tempfile", "dep:togle-native-host", "dep:wgpu", "dep:windows-sys", "dep:url"]
+window = ["terminal-accessibility", "dep:ashpd", "dep:async-channel", "dep:chrono", "dep:chrono-tz", "dep:eframe", "dep:futures-lite", "dep:image", "dep:libc", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:pollster", "dep:raw-window-handle", "dep:rfd", "dep:tempfile", "dep:togle-native-host", "dep:wgpu", "dep:windows-sys", "dep:url"]
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"], optional = true }
@@ -30,6 +30,7 @@ tempfile = { version = "3", optional = true }
 togle-native-host = { path = "../host", features = ["agent-install", "geni-api", "reach-setup"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6.2", optional = true }
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"], optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 

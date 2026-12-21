@@ -21,9 +21,16 @@ pub(super) enum Action {
     SendCode(String),
     VerifyCode(String, Zeroizing<String>),
     Pair(Zeroizing<String>, String),
+    Paste(ClipboardField),
     BackToDevices,
     OpenTasks,
     RetryAccount,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ClipboardField {
+    Code,
+    Invitation,
 }
 
 pub(super) enum Screen {
@@ -102,14 +109,49 @@ impl Forms {
         self.invitation = Default::default();
     }
 
-    pub(super) fn show(
+    pub(super) fn paste(
+        &mut self,
+        field: ClipboardField,
+        text: Option<Zeroizing<String>>,
+        valid_invitation: impl FnOnce(&str) -> bool,
+        error: &mut Option<String>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        match field {
+            ClipboardField::Code if self.sent => {
+                if let Some(code) = text.as_ref().and_then(|value| clipboard_code(value)) {
+                    self.code = code;
+                    self.resent = false;
+                    *error = None;
+                } else {
+                    *error = Some(
+                        "Copy the sign-in code from your email, then try pasting it again.".into(),
+                    );
+                }
+            }
+            ClipboardField::Invitation if self.show_invitation => {
+                let value = text.as_ref().map(|value| value.trim());
+                if let Some(invitation) =
+                    value.filter(|value| value.len() <= 1200 && valid_invitation(value))
+                {
+                    self.invitation = Zeroizing::new(invitation.to_owned());
+                    *error = None;
+                } else {
+                    *error = Some("Copy the pairing invitation from Togle on your computer, then try pasting it again.".into());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_brand(
         &mut self,
         ui: &mut egui::Ui,
         brand: &str,
-        screen: Screen,
-        bottom: f32,
-        error: &mut Option<String>,
-    ) -> Option<Action> {
+        account: Option<&str>,
+    ) -> (Fonts, bool) {
         if self.logo.is_none() {
             register_fonts(ui.ctx());
             let png = image::load_from_memory_with_format(
@@ -134,12 +176,34 @@ impl Forms {
                 .families
                 .contains_key(&egui::FontFamily::Name(DISPLAY.into()))
         }));
-        header(
+        let pressed = header(
             ui,
             self.logo.as_ref().expect("onboarding logo loaded"),
             brand,
             fonts,
+            account,
         );
+        (fonts, pressed)
+    }
+
+    pub(super) fn workspace_header(
+        &mut self,
+        ui: &mut egui::Ui,
+        brand: &str,
+        account: Option<&str>,
+    ) -> bool {
+        self.draw_brand(ui, brand, account).1
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        brand: &str,
+        screen: Screen,
+        bottom: f32,
+        error: &mut Option<String>,
+    ) -> Option<Action> {
+        let (fonts, _) = self.draw_brand(ui, brand, None);
         let colors = palette(ui.visuals());
         let width = ui.available_width();
         let gutter = (width / 23.0).clamp(13.0, 22.0);
@@ -274,17 +338,7 @@ impl Forms {
         };
         secondary(ui, fonts, instructions);
         if code_step {
-            let code = input(
-                ui,
-                fonts,
-                "Code",
-                "Code from the email",
-                "",
-                &mut self.code,
-                10,
-                true,
-                !busy,
-            );
+            let code = input(ui, fonts, Field::Code, &mut self.code, !busy);
             if self.focus_code && !busy {
                 code.request_focus();
                 self.focus_code = false;
@@ -316,6 +370,9 @@ impl Forms {
             }
             let mut action = None;
             ui.horizontal_wrapped(|ui| {
+                if button(ui, fonts, "Paste code", !busy, ButtonStyle::Link) {
+                    action = Some(Action::Paste(ClipboardField::Code));
+                }
                 if button(
                     ui,
                     fonts,
@@ -340,17 +397,7 @@ impl Forms {
             return action;
         }
 
-        let email = input(
-            ui,
-            fonts,
-            "Email",
-            "Email address",
-            "you@example.com",
-            &mut self.email,
-            254,
-            false,
-            !busy,
-        );
+        let email = input(ui, fonts, Field::Email, &mut self.email, !busy);
         if email.changed() {
             *error = None;
         }
@@ -431,28 +478,8 @@ impl Forms {
                 fonts,
                 "On your computer, choose Copy invitation below the QR code, then paste it here.",
             );
-            let name = input(
-                ui,
-                fonts,
-                "Device name",
-                "Device name",
-                "",
-                &mut self.name,
-                60,
-                false,
-                true,
-            );
-            let invitation = input(
-                ui,
-                fonts,
-                "Pairing invitation",
-                "Pairing invitation",
-                "",
-                &mut self.invitation,
-                1200,
-                true,
-                true,
-            );
+            let name = input(ui, fonts, Field::DeviceName, &mut self.name, true);
+            let invitation = input(ui, fonts, Field::Invitation, &mut self.invitation, true);
             if self.focus_invitation {
                 invitation.request_focus();
                 self.focus_invitation = false;
@@ -468,10 +495,17 @@ impl Forms {
                     self.name.clone(),
                 ));
             }
-            if button(ui, fonts, "Back", true, ButtonStyle::Link) {
-                self.show_invitation = false;
-                self.invitation = Default::default();
-                *error = None;
+            let mut paste = false;
+            ui.horizontal_wrapped(|ui| {
+                paste = button(ui, fonts, "Paste from clipboard", true, ButtonStyle::Link);
+                if button(ui, fonts, "Back", true, ButtonStyle::Link) {
+                    self.show_invitation = false;
+                    self.invitation = Default::default();
+                    *error = None;
+                }
+            });
+            if paste {
+                return Some(Action::Paste(ClipboardField::Invitation));
             }
         }
         if back_to_devices && button(ui, fonts, "Back to devices", true, ButtonStyle::Link) {
@@ -486,6 +520,24 @@ impl Forms {
         }
         None
     }
+}
+
+fn clipboard_code(value: &str) -> Option<Zeroizing<String>> {
+    let value = value.trim();
+    if value.len() > 24
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b' ' | b'-'))
+    {
+        return None;
+    }
+    let code = Zeroizing::new(
+        value
+            .chars()
+            .filter(|character| character.is_ascii_digit())
+            .collect::<String>(),
+    );
+    (6..=10).contains(&code.len()).then_some(code)
 }
 
 fn valid_address(email: &str) -> bool {
@@ -557,10 +609,38 @@ fn register_fonts(ctx: &egui::Context) {
             .families
             .insert(egui::FontFamily::Name(name.into()), names);
     }
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, BODY.into());
     ctx.set_fonts(fonts);
 }
 
-fn header(ui: &mut egui::Ui, logo: &egui::TextureHandle, brand: &str, fonts: Fonts) {
+pub(super) fn workspace_title(ui: &mut egui::Ui, title: &str) {
+    heading(ui, fonts_loaded(ui), title, 23.0);
+}
+
+pub(super) fn workspace_semibold(ui: &egui::Ui, size: f32) -> egui::FontId {
+    fonts_loaded(ui).id(SEMIBOLD, size)
+}
+
+fn fonts_loaded(ui: &egui::Ui) -> Fonts {
+    Fonts(ui.fonts(|fonts| {
+        fonts
+            .definitions()
+            .families
+            .contains_key(&egui::FontFamily::Name(DISPLAY.into()))
+    }))
+}
+
+fn header(
+    ui: &mut egui::Ui,
+    logo: &egui::TextureHandle,
+    brand: &str,
+    fonts: Fonts,
+    account: Option<&str>,
+) -> bool {
     let colors = palette(ui.visuals());
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 60.0), egui::Sense::hover());
@@ -570,6 +650,7 @@ fn header(ui: &mut egui::Ui, logo: &egui::TextureHandle, brand: &str, fonts: Fon
         rect.bottom(),
         egui::Stroke::new(1.0_f32, colors.line),
     );
+    let mut pressed = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.horizontal(|ui| {
             ui.add_space(13.0);
@@ -583,10 +664,47 @@ fn header(ui: &mut egui::Ui, logo: &egui::TextureHandle, brand: &str, fonts: Fon
                             .font(fonts.id(DISPLAY, 23.0))
                             .color(colors.ink),
                     );
+                    if let Some(account) = account {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (target, button) = ui
+                                .allocate_exact_size(egui::Vec2::splat(44.0), egui::Sense::click());
+                            button.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    true,
+                                    "Togle account",
+                                )
+                            });
+                            let fill = if button.hovered() || button.has_focus() {
+                                colors.accent
+                            } else {
+                                colors.accent_soft
+                            };
+                            ui.painter().circle_filled(target.center(), 17.0, fill);
+                            let initial = account
+                                .chars()
+                                .take(2)
+                                .flat_map(char::to_uppercase)
+                                .collect::<String>();
+                            ui.painter().text(
+                                target.center(),
+                                egui::Align2::CENTER_CENTER,
+                                initial,
+                                fonts.id(SEMIBOLD, 12.0),
+                                if button.hovered() || button.has_focus() {
+                                    colors.surface
+                                } else {
+                                    colors.accent
+                                },
+                            );
+                            pressed = button.clicked();
+                        });
+                    }
                 },
             );
         });
     });
+    pressed
 }
 
 fn heading(ui: &mut egui::Ui, fonts: Fonts, title: &str, size: f32) {
@@ -630,17 +748,27 @@ fn show_error(ui: &mut egui::Ui, fonts: Fonts, error: Option<&str>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Field {
+    Email,
+    Code,
+    DeviceName,
+    Invitation,
+}
+
 fn input(
     ui: &mut egui::Ui,
     fonts: Fonts,
-    label: &str,
-    accessibility_label: &str,
-    hint: &str,
+    field: Field,
     value: &mut String,
-    max_chars: usize,
-    private: bool,
     enabled: bool,
 ) -> egui::Response {
+    let (label, accessibility_label, hint, max_chars, private) = match field {
+        Field::Email => ("Email", "Email address", "you@example.com", 254, false),
+        Field::Code => ("Code", "Code from the email", "", 10, true),
+        Field::DeviceName => ("Device name", "Device name", "", 60, false),
+        Field::Invitation => ("Pairing invitation", "Pairing invitation", "", 1200, true),
+    };
     let colors = palette(ui.visuals());
     let id = ui.make_persistent_id(("phone-account-input", accessibility_label));
     let focused = ui.memory(|memory| memory.has_focus(id));
@@ -677,6 +805,19 @@ fn input(
     ui.spacing_mut().item_spacing.y += 7.0;
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(accessibility_label));
+    #[cfg(target_os = "android")]
+    {
+        use crate::android_ime::{OnboardingInput, onboarding_input};
+        let mode = match field {
+            Field::Email => Some(OnboardingInput::Email),
+            Field::Code => Some(OnboardingInput::Code),
+            Field::Invitation => Some(OnboardingInput::Invitation),
+            Field::DeviceName => None,
+        };
+        if let Some(mode) = mode {
+            onboarding_input(ui.ctx(), response.id, mode);
+        }
+    }
     response
 }
 
@@ -866,6 +1007,25 @@ mod tests {
         phone.forms.finished(false);
         phone.forms.code_sent();
         assert!(phone.has_text("Enter the sign-in code sent to fixture@example.test."));
+        assert!(matches!(
+            phone.tap("Paste code"),
+            Some(Action::Paste(ClipboardField::Code))
+        ));
+        phone.forms.paste(
+            ClipboardField::Code,
+            Some(Zeroizing::new(" 012-345 ".into())),
+            |_| false,
+            &mut phone.error,
+        );
+        assert_eq!(phone.forms.code.as_str(), "012345");
+        phone.forms.paste(
+            ClipboardField::Code,
+            Some(Zeroizing::new("Code: 654321".into())),
+            |_| false,
+            &mut phone.error,
+        );
+        assert_eq!(phone.forms.code.as_str(), "012345");
+        assert!(phone.error.is_some());
         assert!(
             matches!(phone.tap("Resend code"), Some(Action::SendCode(address)) if address == "fixture@example.test")
         );
@@ -900,7 +1060,25 @@ mod tests {
         assert!(phone.has_text("Device name"));
         assert!(phone.has_text("Pairing invitation"));
         assert!(phone.tap("Use invitation").is_none());
-        phone.forms.invitation = Zeroizing::new("fixture-only invitation".into());
+        assert!(matches!(
+            phone.tap("Paste from clipboard"),
+            Some(Action::Paste(ClipboardField::Invitation))
+        ));
+        phone.forms.paste(
+            ClipboardField::Invitation,
+            Some(Zeroizing::new("https://example.test".into())),
+            |_| false,
+            &mut phone.error,
+        );
+        assert!(phone.forms.invitation.is_empty());
+        assert!(phone.error.is_some());
+        phone.forms.paste(
+            ClipboardField::Invitation,
+            Some(Zeroizing::new(" fixture-only invitation ".into())),
+            |value| value == "fixture-only invitation",
+            &mut phone.error,
+        );
+        assert!(phone.error.is_none());
         let frame = phone.draw(Vec::new()).0;
         let invitation = field(&frame, "Pairing invitation");
         assert_eq!(invitation.role(), egui::accesskit::Role::PasswordInput);
@@ -910,6 +1088,13 @@ mod tests {
             if invitation.as_str() == "fixture-only invitation" && name == "Fixture phone")
         );
         phone.forms.started(Request::Pair);
+        phone.forms.paste(
+            ClipboardField::Invitation,
+            Some(Zeroizing::new("late clipboard text".into())),
+            |_| true,
+            &mut phone.error,
+        );
+        assert!(phone.forms.invitation.is_empty());
         assert!(phone.has_text("Approve this phone on your computer when prompted."));
         assert!(!phone.has_text("Use invitation"));
 

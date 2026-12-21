@@ -4,23 +4,26 @@ use togle_native_terminal::theme::palette;
 
 const TAB_HEIGHT: f32 = 54.0;
 const ICON_EDGE: f32 = 19.0;
-const TABS: [(Tab, &str); 4] = [
+const TABS: [(Tab, &str); 5] = [
     (Tab::Project(ProjectPage::Tasks), "Tasks"),
     (Tab::Agents, "Agents"),
     (Tab::Project(ProjectPage::Inbox), "Inbox"),
     (Tab::Project(ProjectPage::Meetings), "Meetings"),
+    (Tab::Geni, "Ask Geni"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     Agents,
     Project(ProjectPage),
+    Geni,
 }
 
 pub(super) struct Navigation {
     agents: TextureHandle,
     inbox: TextureHandle,
     meetings: TextureHandle,
+    geni: TextureHandle,
 }
 
 impl Navigation {
@@ -41,6 +44,11 @@ impl Navigation {
                 "phone-meetings",
                 include_bytes!("../../../../mobile/assets/icons/calendar.png"),
             ),
+            geni: load_icon(
+                ctx,
+                "phone-geni",
+                include_bytes!("../../../../mobile/assets/icons/geniSpark.png"),
+            ),
         }
     }
 
@@ -51,6 +59,7 @@ impl Navigation {
         selected: Tab,
         enabled: bool,
         project_allowed: [bool; 3],
+        geni_available: bool,
     ) -> Option<Tab> {
         let colors = palette(&ctx.style().visuals);
         let viewport = ctx.viewport_rect();
@@ -78,12 +87,17 @@ impl Navigation {
                     edge.top() + 0.5,
                     Stroke::new(1.0_f32, colors.line),
                 );
-                let width = (edge.width() / TABS.len() as f32).max(48.0);
+                let tabs = if geni_available {
+                    &TABS[..]
+                } else {
+                    &TABS[..TABS.len() - 1]
+                };
+                let width = (edge.width() / tabs.len() as f32).max(48.0);
                 ui.horizontal(|ui| {
                     let mut clicked = None;
-                    for (tab, label) in TABS {
+                    for &(tab, label) in tabs {
                         let available = match tab {
-                            Tab::Agents => true,
+                            Tab::Agents | Tab::Geni => true,
                             Tab::Project(page) => project_allowed[page as usize],
                         };
                         let current = tab == selected;
@@ -138,6 +152,7 @@ impl Navigation {
     fn paint_icon(&self, painter: &egui::Painter, tab: Tab, center: egui::Pos2, color: Color32) {
         let texture = match tab {
             Tab::Agents => &self.agents,
+            Tab::Geni => &self.geni,
             Tab::Project(ProjectPage::Inbox) => &self.inbox,
             Tab::Project(ProjectPage::Meetings) => &self.meetings,
             Tab::Project(ProjectPage::Tasks) => {
