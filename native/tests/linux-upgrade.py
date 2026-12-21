@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -73,6 +74,71 @@ def main():
         broken_host.write_text('#!/bin/sh\n[ "$2" != serve ] || exit 1\nexec ' + shlex.quote(str(host)) + ' "$@"\n')
         broken_host.chmod(0o700)
 
+        # Pause after real OS operations to simulate losing the deployment process.
+        # The fixture's systemd services are outside the deployment process group.
+        wrapper_dir = root / "checkpoints"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "checkpoint"
+        wrapper.write_text("""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+status = subprocess.call([json.loads(os.environ["FIXTURE_TOOLS"])[tool], *args])
+if status == 0 and [tool, *args] == json.loads(os.environ["FIXTURE_CHECKPOINT"]):
+    Path(os.environ["FIXTURE_READY"]).touch()
+    signal.pause()
+sys.exit(status)
+""")
+        wrapper.chmod(0o700)
+        tools = {tool: shutil.which(tool) for tool in ("mv", "systemctl", "rm")}
+        assert all(tools.values()), tools
+        for tool in tools:
+            (wrapper_dir / tool).symlink_to(wrapper)
+        gate = data_path / "validating"
+        activation = data_path / "activation"
+
+        def wait_for(probe):
+            for _ in range(100):
+                try:
+                    checked = probe()
+                    if checked:
+                        return checked
+                except OSError:
+                    pass
+                time.sleep(0.1)
+            raise AssertionError("The deployment checkpoint did not become ready")
+
+        def interrupt_at(checkpoint, assert_checkpoint):
+            ready = wrapper_dir / "ready"
+            ready.unlink(missing_ok=True)
+            checkpoint_env = dict(env,
+                PATH=os.pathsep.join((str(wrapper_dir), env["PATH"])),
+                FIXTURE_TOOLS=json.dumps(tools), FIXTURE_CHECKPOINT=json.dumps(checkpoint),
+                FIXTURE_READY=str(ready))
+            with subprocess.Popen(deploy_args(alternate), env=checkpoint_env,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    start_new_session=True) as deployment:
+                try:
+                    def reached():
+                        if deployment.poll() is not None:
+                            raise AssertionError(deployment.communicate())
+                        return ready.exists()
+                    wait_for(reached)
+                    assert_checkpoint()
+                finally:
+                    if deployment.poll() is None:
+                        os.killpg(deployment.pid, signal.SIGKILL)
+                    deployment.communicate(timeout=10)
+
+        def recover():
+            command("sh", args.deployer, "--recover", check=True, capture_output=True)
+            assert not activation.exists() and not gate.exists()
+
         waiter = None
         try:
             command(*deploy_args(initial_files), check=True, capture_output=True)
@@ -92,6 +158,18 @@ def main():
 
             shell = call("start", program="/bin/sh", args=[], folder=str(alternate))
             assert shell["result"] == "started", shell
+
+            def before_switch():
+                assert activation.is_dir() and not gate.exists()
+                assert call("host_info")["data"]["revision"] == initial
+
+            interrupt_at(["mv", "-T", "--", str(data_path / "activation.new"), str(activation)], before_switch)
+            assert "awaiting --recover" in status() and initial in status()
+            recover()
+            assert any(row["id"] == shell["data"]["id"] and not row["ended"]
+                for row in call("list")["data"])
+            assert_workspace()
+
             deferred = command(*deploy_args(alternate), capture_output=True)
             assert deferred.returncode != 0 and "Host has active sessions" in deferred.stderr, deferred
             waiting = status()
@@ -114,6 +192,35 @@ def main():
             command("sh", args.deployer, "--rollback", check=True, capture_output=True)
             assert call("host_info")["data"]["revision"] == initial
             assert_workspace()
+
+            def gated_candidate():
+                candidate = wait_for(lambda: call("host_info")["data"])
+                assert candidate["revision"] == active and candidate["staged"]
+                assert "changes paused" in status()
+                refused = call("save_task", title="Must wait", notes="", done=False)
+                assert refused["result"] == "error", refused
+
+            interrupt_at(["systemctl", "--user", "start", unit], gated_candidate)
+            recover()
+            assert call("host_info")["data"]["revision"] == initial
+            assert_workspace()
+
+            def committed_candidate():
+                nonlocal task
+                candidate = call("host_info")["data"]
+                assert candidate["revision"] == active and not candidate["staged"]
+                task = call("save_task", id=task["data"]["id"], version=task["data"]["version"],
+                    title=task["data"]["title"], notes="Edited after activation", done=False)
+                assert task["result"] == "task", task
+
+            interrupt_at(["rm", "-f", "--", str(gate)], committed_candidate)
+            recover()
+            assert call("host_info")["data"]["revision"] == active
+            assert_workspace()
+            command("sh", args.deployer, "--rollback", check=True, capture_output=True)
+            assert call("host_info")["data"]["revision"] == initial
+            assert_workspace()
+
             failed = command(*deploy_args(unhealthy), capture_output=True)
             assert failed.returncode != 0 and "Restored the previous" in failed.stderr, failed
             for _ in range(40):
@@ -127,7 +234,7 @@ def main():
             assert restored == initial
             assert "Review the Native Dev service logs." in status()
             assert_workspace()
-            print("Idle activation, rollback and recovery from a failed candidate preserved the fixture workspace.")
+            print("Idle activation, interrupted activation, rollback and failed-candidate recovery preserved the fixture workspace.")
         finally:
             if waiter is not None and waiter.poll() is None:
                 waiter.terminate()

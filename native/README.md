@@ -56,6 +56,8 @@ For the headless systemd trial, place the Linux `togle-native-host` release bina
 
 Use `sh deploy-linux.sh --activate "$incoming" "$host_sha256" "$ghostty_sha256"` to switch an idle host. Add `--wait` before `--activate` to keep the deployment running until the host is idle. Run `sh deploy-linux.sh --status` from another SSH session to see the active revision, staged revision and waiting reason. Use the host CLI’s `update-work` command to list the activity holding up the switch. The candidate starts with changes paused until its health check confirms the revision. Use `sh deploy-linux.sh --rollback` to switch back to the previous compatible revision, with `--wait` before `--rollback` if needed. Both revisions open the same Native Dev workspace in turn. Run `togle-native-host "$XDG_RUNTIME_DIR/togle-native-dev/host.sock" status` to inspect the active revision and data format. The upgrade rehearsal uses a named `TOGLE_NATIVE_DEPLOY_INSTANCE` with its own service and data directory.
 
+If the SSH session ends during activation, run `sh deploy-linux.sh --status` to check the live revision. Run `sh deploy-linux.sh --recover` to finish recovery, or retry the deployment to recover before switching. Recovery retains the previous service until activation commits. Once activation commits, recovery keeps the new revision and its workspace edits.
+
 Run `python3 native/tests/linux-upgrade.py "$incoming"` on a Linux system with a systemd user manager to rehearse idle activation, rollback and recovery from an unhealthy candidate in a disposable workspace.
 
 Input receipts from this tool mean the host accepted bytes for its PTY writer. The host retains a bounded output window in memory. This Dev interface opens programs explicitly chosen by the local user.
