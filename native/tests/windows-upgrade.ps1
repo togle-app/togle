@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string] $Previous,
     [Parameter(Mandatory)][string] $Candidate,
     [Parameter(Mandatory)][string] $Ghostty,
-    [string] $FixtureSigningKey
+    [string] $FixtureSigningKey,
+    [switch] $RehearseBootstrap
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,7 @@ $library = (Resolve-Path -LiteralPath $Ghostty).Path
 if ((Get-FileHash -LiteralPath $previous).Hash -eq (Get-FileHash -LiteralPath $candidate).Hash) {
     throw 'Pass two different compatible host builds.'
 }
+if ($RehearseBootstrap -and !$FixtureSigningKey) { throw 'Use a disposable signing key for bootstrap rehearsal.' }
 $endpoint = 'togle-native-upgrade-fixture-' + [Guid]::NewGuid().ToString('N')
 $root = Join-Path ([IO.Path]::GetTempPath()) $endpoint
 [IO.Directory]::CreateDirectory($root) | Out-Null
@@ -48,7 +50,103 @@ function Assert-UpdateRejected([scriptblock] $Operation, [string] $Expected) {
         if ($_.Exception.Message -match $Expected) { return }
         throw
     }
-    throw 'The fixture update accepted the wrong workspace.'
+    throw 'The fixture accepted an update that should have been refused.'
+}
+
+function Invoke-SignedNativeBootstrapFixture {
+    $signer = Join-Path (Split-Path -Parent $native) 'scripts/release-key.mjs'
+    $key = (Resolve-Path -LiteralPath $FixtureSigningKey).ProviderPath
+    $fixtureArtifacts = "$root-bootstrap"
+    $assets = Join-Path $fixtureArtifacts 'input'
+    $out = Join-Path $fixtureArtifacts 'output'
+    [IO.Directory]::CreateDirectory($assets) | Out-Null
+    [IO.Directory]::CreateDirectory($out) | Out-Null
+    Copy-Item -LiteralPath $previous -Destination (Join-Path $assets 'togle-native-host.exe')
+    Copy-Item -LiteralPath $library -Destination (Join-Path $assets 'ghostty-vt.dll')
+    $tag = 'v0.1.0-beta.98'
+    $bundle = & (Join-Path $native 'pack-windows-host.ps1') -Tag $tag -Artifacts $assets -Output $out
+    node.exe $signer sign $key $bundle | Out-Null
+    if ($LASTEXITCODE) { throw 'Could not sign the Windows bootstrap bundle.' }
+    node.exe $signer manifest $key $tag $out $bundle | Out-Null
+    if ($LASTEXITCODE) { throw 'Could not sign the Windows bootstrap manifest.' }
+    $request = @{
+        SignedBundle = $bundle; ReleaseTag = $tag; Endpoint = $endpoint; PassThru = $true
+        Manifest = Join-Path $out 'togle-update.json'
+        Signature = Join-Path $out 'togle-update.json.sig'
+    }
+
+    Assert-UpdateRejected { Set-TogleNativeHost @request } 'requires an installed trusted Native host'
+    $request.Bootstrap = $true
+    $previousWork = Join-Path $root 'existing-workspace.txt'
+    [IO.File]::WriteAllText($previousWork, 'Keep this workspace')
+    try {
+        Assert-UpdateRejected { Set-TogleNativeHost @request } 'requires an empty workspace directory'
+        if ([IO.File]::ReadAllText($previousWork) -ne 'Keep this workspace') {
+            throw 'Bootstrap changed the populated workspace.'
+        }
+    } finally {
+        [IO.File]::Delete($previousWork)
+    }
+
+    $legacyCache = Join-Path $native ("target/dev-launch/hosts/" + (Get-TogleNativeEndpointKey $endpoint))
+    if (Test-Path -LiteralPath $legacyCache) { throw 'The disposable legacy cache path already exists.' }
+    [IO.Directory]::CreateDirectory($legacyCache) | Out-Null
+    $legacyArtifact = Join-Path $legacyCache 'leftover-host.txt'
+    [IO.File]::WriteAllText($legacyArtifact, 'Keep the earlier cache')
+    try {
+        Assert-UpdateRejected { Set-TogleNativeHost @request } 'artifacts in an earlier Native Dev host cache'
+        if ([IO.File]::ReadAllText($legacyArtifact) -ne 'Keep the earlier cache') {
+            throw 'Bootstrap changed the earlier host cache without a record.'
+        }
+    } finally {
+        [IO.File]::Delete($legacyArtifact)
+        [IO.Directory]::Delete($legacyCache)
+    }
+
+    $validSignature = [IO.File]::ReadAllBytes($request.Signature)
+    $changedSignature = [byte[]]$validSignature.Clone()
+    $changedSignature[0] = $changedSignature[0] -bxor 1
+    [IO.File]::WriteAllBytes($request.Signature, $changedSignature)
+    try {
+        Assert-UpdateRejected { Set-TogleNativeHost @request } 'Signature verification failed'
+    } finally {
+        [IO.File]::WriteAllBytes($request.Signature, $validSignature)
+    }
+
+    $wrongTag = 'v0.1.0-beta.97'
+    $renamed = Join-Path $out ([IO.Path]::GetFileName($bundle).Replace($tag.Substring(1), $wrongTag.Substring(1)))
+    Copy-Item -LiteralPath $bundle -Destination $renamed
+    $wrongRelease = $request.Clone()
+    $wrongRelease.SignedBundle = $renamed
+    $wrongRelease.ReleaseTag = $wrongTag
+    Assert-UpdateRejected { Set-TogleNativeHost @wrongRelease } 'does not describe this Native host bundle and tag'
+
+    $changed = Join-Path $out 'changed'
+    [IO.Directory]::CreateDirectory($changed) | Out-Null
+    $modified = Join-Path $changed ([IO.Path]::GetFileName($bundle))
+    Copy-Item -LiteralPath $bundle -Destination $modified
+    $stream = [IO.File]::Open($modified, 'Append', 'Write', 'None')
+    try { $stream.WriteByte(1) } finally { $stream.Dispose() }
+    $modifiedRelease = $request.Clone()
+    $modifiedRelease.SignedBundle = $modified
+    Assert-UpdateRejected { Set-TogleNativeHost @modifiedRelease } 'does not match the signed release manifest'
+
+    if ((Get-TogleNativeEndpointOwner $endpoint $root).Listening -or
+        (Test-Path -LiteralPath (Join-Path $root 'host.lock'))) {
+        throw 'An unauthenticated Windows bootstrap started a host.'
+    }
+    $installed = Set-TogleNativeHost @request
+    $status = (Test-Request @{ action = 'host_info' }).data
+    $owner = Get-TogleNativeEndpointOwner $endpoint $root
+    if ($installed.Pending -or $installed.Revision -ne $status.revision -or $status.staged -or !$owner.WorkspaceMatches) {
+        throw 'The signed first Windows host did not become active in the selected workspace.'
+    }
+    Assert-UpdateRejected { Set-TogleNativeHost @request } 'requires an unused endpoint'
+    if ((Get-TogleNativeEndpointOwner $endpoint $root).ProcessId -ne $owner.ProcessId) {
+        throw 'A repeated bootstrap replaced the running fixture host.'
+    }
+    Write-Host 'Windows first install passed pinned verification. Populated workspaces, earlier caches, altered signatures, wrong tags and changed archives were refused before a host started.'
+    @{ Installed = $installed; Request = $request }
 }
 
 function Test-SignedNativeUpgrade([string] $RecordPath, [string] $ExpectedRevision) {
@@ -143,7 +241,11 @@ function Test-SignedNativeUpgrade([string] $RecordPath, [string] $ExpectedRevisi
     } finally {
         & $previous $endpoint stop $shell.id
     }
-    $activated = Set-TogleNativeHost -Endpoint $endpoint -ResumeRevision $staged.Revision -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $activated = Set-TogleNativeHost -Endpoint $endpoint -ResumeRevision $staged.Revision -PassThru
+        if ($activated.Pending) { Start-Sleep -Milliseconds 200 }
+    } while ($activated.Pending -and [DateTime]::UtcNow -lt $deadline)
     $status = (Test-Request @{ action = 'host_info' }).data
     if ($activated.Pending -or $status.revision -ne $staged.Revision -or $status.staged) {
         throw 'The validated signed Windows host did not become active.'
@@ -156,7 +258,12 @@ function Test-SignedNativeUpgrade([string] $RecordPath, [string] $ExpectedRevisi
 }
 
 try {
-    $installed = Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
+    $installed = if ($RehearseBootstrap) {
+        $bootstrapped = Invoke-SignedNativeBootstrapFixture
+        $bootstrapped.Installed
+    } else {
+        Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
+    }
     $first = (Test-Request @{ action = 'host_info' }).data.revision
     $saved = (Test-Request @{ action = 'save_task'; title = 'Native upgrade fixture'; notes = 'Before upgrade'; done = $false }).data
     $profile = Test-Request @{ action = 'save_profile'; provider = 'codex'; name = 'Company upgrade fixture' }
@@ -286,6 +393,15 @@ try {
     } until ($stopped -or [DateTime]::UtcNow -ge $deadline)
     $ErrorActionPreference = 'Stop'
     if (!$stopped) { throw 'The original fixture is still shutting down.' }
+    if ($RehearseBootstrap) {
+        $bootstrapRequest = $bootstrapped.Request
+        $savedRecordHash = (Get-FileHash -LiteralPath $installed.RecordPath).Hash
+        Assert-UpdateRejected { Set-TogleNativeHost @bootstrapRequest } 'requires an unused endpoint'
+        if ((Get-FileHash -LiteralPath $installed.RecordPath).Hash -ne $savedRecordHash -or
+            (Get-TogleNativeEndpointOwner $endpoint $root).Listening) {
+            throw 'A repeated bootstrap changed the stopped fixture installation.'
+        }
+    }
     $copy = Join-Path $root 'workspace-copy.json'
     $exported = & $candidate $endpoint export-workspace $copy | ConvertFrom-Json
     if ($LASTEXITCODE -or $exported.tasks -ne 1 -or $exported.links -ne 1 -or $exported.schedules -ne 1) {

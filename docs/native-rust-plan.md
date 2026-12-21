@@ -18,6 +18,8 @@ The Windows updater binds revisions and interrupted validation to their workspac
 
 Windows signed host bundles use the installed Native host’s release verifier and the existing workspace-bound updater. The disposable pipe rehearsal used a fixture signing identity to reject altered bytes, a mismatched release tag and an archive with an extra path. A valid bundle staged while a shell was running, then activated and rolled back with the fixture task, profile and schedule intact.
 
+Windows PowerShell 5.1 now supports the first signed Native Dev host install from a trusted checkout. The fixture rejected altered signatures and archives, a mismatched tag, existing installations, and an unused endpoint targeting a populated workspace or legacy cache. It bootstrapped an empty workspace, then used the installed verifier for the next signed revision and preserved saved work through rollback. [Windows CNG signature verification](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptverifysignature)
+
 Settings lists sessions and other work holding up a staged host update. The desktop fixture reviewed two terminals, canceled once and then closed the selected terminal. The second shell continued accepting input. Host tests rejected a stale selection and attempts to close a terminal held by another window or a paired device. On headless hosts, the CLI can list the same active work.
 
 The macOS bundle launcher has an idle retry, a read-only validation step and a fallback to the previous bundle. Linux rehearsals of the same launcher kept a busy shell open, skipped a superseded revision, resumed interrupted validation and preserved a saved task through rollback. Running the signed bundle and verifying Keychain access still requires a Mac.

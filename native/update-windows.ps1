@@ -43,6 +43,23 @@ function Get-TogleNativeWorkspacePath([string] $Path) {
     $absolute
 }
 
+function Get-TogleNativeEndpointKey([string] $Endpoint) {
+    $digest = [Security.Cryptography.SHA256]::Create()
+    try {
+        $endpointBytes = $digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($Endpoint))
+        [BitConverter]::ToString($endpointBytes, 0, 12).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $digest.Dispose()
+    }
+}
+
+function Assert-TogleNativeBootstrapDirectory([string] $Path, [string] $Reason) {
+    if ((Test-Path -LiteralPath $Path) -and
+        (!(Test-Path -LiteralPath $Path -PathType Container) -or (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1))) {
+        throw $Reason
+    }
+}
+
 function Get-TogleNativeEndpointOwner([string] $Endpoint, [string] $Workspace) {
     # Older records have no workspace path. Match the live pipe server to the process
     # holding host.lock before trusting any workspace supplied by the launcher.
@@ -159,9 +176,113 @@ function Copy-TogleNativeUpdateStream([IO.Stream] $InputStream, [string] $Destin
     }
 }
 
+function Assert-TogleNativeBootstrapSignature([string] $Tag, [string] $Bundle, [string] $Manifest, [string] $Signature) {
+    # Bootstrap shares the existing release pin from a trusted local checkout.
+    # The bundle and manifest never supply the verifier or its key.
+    $pin = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/main/release-key.ts'
+    if (![IO.File]::Exists($pin)) { throw 'Run signed Native Dev bootstrap from a trusted Togle checkout.' }
+    $keys = [regex]::Matches([IO.File]::ReadAllText($pin),
+        '-----BEGIN PUBLIC KEY-----\s*([a-zA-Z0-9+/=\s]+?)-----END PUBLIC KEY-----')
+    if ($keys.Count -ne 1) { throw 'The trusted Togle checkout has no valid release key.' }
+    $key = [Convert]::FromBase64String($keys[0].Groups[1].Value)
+    if (!('Togle.NativeBootstrapVerifier' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+
+namespace Togle {
+    public static class NativeBootstrapVerifier {
+        private const uint X509AsnEncoding = 1;
+        private static readonly IntPtr X509PublicKeyInfo = new IntPtr(8);
+        private const uint DecodeAlloc = 0x8000;
+        private const uint PadPkcs1 = 2;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PaddingInfo {
+            [MarshalAs(UnmanagedType.LPWStr)] public string Algorithm;
+        }
+
+        [DllImport("crypt32.dll")]
+        private static extern bool CryptDecodeObjectEx(uint encoding, IntPtr type, byte[] raw,
+            uint length, uint flags, IntPtr decode, out IntPtr decoded, ref uint size);
+        [DllImport("crypt32.dll")]
+        private static extern bool CryptImportPublicKeyInfoEx2(uint encoding, IntPtr decoded,
+            uint flags, IntPtr aux, out IntPtr key);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+        [DllImport("bcrypt.dll")]
+        private static extern int BCryptVerifySignature(IntPtr key, ref PaddingInfo padding,
+            byte[] hash, uint hashLength, byte[] signature, uint signatureLength, uint flags);
+        [DllImport("bcrypt.dll")]
+        private static extern int BCryptDestroyKey(IntPtr key);
+
+        public static bool Verify(byte[] publicKey, byte[] data, byte[] signature) {
+            uint decodedSize = 0;
+            IntPtr decoded;
+            if (!CryptDecodeObjectEx(X509AsnEncoding, X509PublicKeyInfo, publicKey,
+                    (uint)publicKey.Length, DecodeAlloc, IntPtr.Zero, out decoded, ref decodedSize)) return false;
+            try {
+                IntPtr key;
+                if (!CryptImportPublicKeyInfoEx2(X509AsnEncoding, decoded, 0, IntPtr.Zero, out key)) return false;
+                try {
+                    using (var sha = SHA256.Create()) {
+                        byte[] hash = sha.ComputeHash(data);
+                        var padding = new PaddingInfo { Algorithm = "SHA256" };
+                        return BCryptVerifySignature(key, ref padding, hash, (uint)hash.Length,
+                            signature, (uint)signature.Length, PadPkcs1) == 0;
+                    }
+                } finally {
+                    BCryptDestroyKey(key);
+                }
+            } finally {
+                LocalFree(decoded);
+            }
+        }
+    }
+}
+'@
+    }
+    $signed = [IO.File]::ReadAllBytes($Manifest)
+    if (![Togle.NativeBootstrapVerifier]::Verify($key, $signed, [IO.File]::ReadAllBytes($Signature))) {
+        throw 'Signature verification failed. The Native host candidate was not staged.'
+    }
+    $details = [Text.UTF8Encoding]::new($false, $true).GetString($signed) | ConvertFrom-Json
+    $name = [IO.Path]::GetFileName($Bundle)
+    $entry = if ($details.assets) { $details.assets.PSObject.Properties[$name] }
+    $asset = $entry.Value
+    if (($details.schema -isnot [int] -and $details.schema -isnot [long]) -or
+        $details.schema -ne 1 -or $details.tag -cne $Tag -or
+        $entry.Name -cne $name -or $asset.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+        ($asset.size -isnot [int] -and $asset.size -isnot [long]) -or $asset.size -le 0) {
+        throw 'The signed release manifest does not describe this Native host bundle and tag.'
+    }
+    if ([IO.FileInfo]::new($Bundle).Length -ne $asset.size -or
+        (Get-FileHash -LiteralPath $Bundle -Algorithm SHA256).Hash -ine $asset.sha256) {
+        throw 'The Native host bundle does not match the signed release manifest.'
+    }
+}
+
+function Assert-TogleNativeInstalledSignature(
+    [string] $Verifier, [string] $Endpoint, [string] $Tag, [string] $Bundle,
+    [string] $Manifest, [string] $Signature
+) {
+    $oldPreference = $ErrorActionPreference
+    $oldExit = $global:LASTEXITCODE
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = -1
+        & $Verifier $Endpoint verify-update $Manifest $Signature $Tag $Bundle 2>$null | Out-Null
+        if ($global:LASTEXITCODE -ne 0) { throw 'Signature verification failed. The Native host candidate was not staged.' }
+    } finally {
+        $global:LASTEXITCODE = $oldExit
+        $ErrorActionPreference = $oldPreference
+    }
+}
+
 function Expand-TogleNativeSignedHost(
     [string] $Verifier, [string] $Endpoint, [string] $Tag, [string] $Bundle,
-    [string] $Manifest, [string] $Signature, [string] $StageDirectory
+    [string] $Manifest, [string] $Signature, [string] $StageDirectory, [bool] $Bootstrap
 ) {
     $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
     if ($architecture -notin 'x64', 'arm64') { throw 'Unsupported Windows host architecture.' }
@@ -188,13 +309,10 @@ function Expand-TogleNativeSignedHost(
         }
     }
     # Authenticate the same private copy that will be opened as an archive.
-    $oldPreference = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        & $Verifier $Endpoint verify-update $manifestCopy $signatureCopy $Tag $bundleCopy 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed. The Native host candidate was not staged.' }
-    } finally {
-        $ErrorActionPreference = $oldPreference
+    if ($Bootstrap) {
+        Assert-TogleNativeBootstrapSignature $Tag $bundleCopy $manifestCopy $signatureCopy
+    } else {
+        Assert-TogleNativeInstalledSignature $Verifier $Endpoint $Tag $bundleCopy $manifestCopy $signatureCopy
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($bundleCopy)
@@ -224,6 +342,11 @@ function Expand-TogleNativeSignedHost(
     } finally {
         $zip.Dispose()
     }
+    if ($Bootstrap) {
+        # The now-authenticated first host must be able to verify later updates.
+        $firstHost = Join-Path $StageDirectory 'togle-native-host.exe'
+        Assert-TogleNativeInstalledSignature $firstHost $Endpoint $Tag $bundleCopy $manifestCopy $signatureCopy
+    }
 }
 
 function Set-TogleNativeHost {
@@ -238,6 +361,7 @@ function Set-TogleNativeHost {
         [ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?\z')][string] $ReleaseTag,
         [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Manifest,
         [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Signature,
+        [Parameter(ParameterSetName = 'Signed')][switch] $Bootstrap,
         [Parameter(Mandatory)][string] $Endpoint,
         [Parameter(ParameterSetName = 'Install')][switch] $Rollback,
         [switch] $PassThru
@@ -248,13 +372,7 @@ function Set-TogleNativeHost {
     $workspace = Get-TogleNativeWorkspacePath $(if ($env:TOGLE_NATIVE_DEV_DATA) {
         $env:TOGLE_NATIVE_DEV_DATA
     } else { Join-Path $env:LOCALAPPDATA 'togle-native-dev' })
-    $digest = [Security.Cryptography.SHA256]::Create()
-    try {
-        $endpointBytes = $digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($Endpoint))
-    } finally {
-        $digest.Dispose()
-    }
-    $endpointKey = [BitConverter]::ToString($endpointBytes, 0, 12).Replace('-', '').ToLowerInvariant()
+    $endpointKey = Get-TogleNativeEndpointKey $Endpoint
     $legacyBase = Join-Path $PSScriptRoot "target/dev-launch/hosts/$endpointKey"
     $base = Join-Path $env:LOCALAPPDATA "togle-native-build/hosts/$endpointKey"
     [IO.Directory]::CreateDirectory($base) | Out-Null
@@ -279,10 +397,13 @@ function Set-TogleNativeHost {
             $parts = $Id -split '-', 2
             Join-Path $Root ($parts[0].Substring(0, 20) + '-' + $parts[1].Substring(0, 20))
         }
-        $record = if (Test-Path -LiteralPath $recordPath) {
+        $legacyRecordPath = Join-Path $legacyBase 'revision.json'
+        $recordExists = Test-Path -LiteralPath $recordPath
+        $legacyRecordExists = Test-Path -LiteralPath $legacyRecordPath
+        $record = if ($recordExists) {
             Get-Content -Raw -LiteralPath $recordPath | ConvertFrom-Json
-        } elseif (!$ResumeRevision -and (Test-Path -LiteralPath (Join-Path $legacyBase 'revision.json'))) {
-            Get-Content -Raw -LiteralPath (Join-Path $legacyBase 'revision.json') | ConvertFrom-Json
+        } elseif (!$ResumeRevision -and $legacyRecordExists) {
+            Get-Content -Raw -LiteralPath $legacyRecordPath | ConvertFrom-Json
         }
         function Save-NativeUpdateRecord([string] $Current, [string] $Previous, [string] $Pending, [string] $Reason) {
             $state = @{ current = $Current; previous = $Previous; pending = $Pending; reason = $Reason; workspace = $workspace }
@@ -334,10 +455,21 @@ function Set-TogleNativeHost {
         }
 
         $owner = Get-TogleNativeEndpointOwner $Endpoint $workspace
+        $gatePresent = Test-Path -LiteralPath $gate
+        if ($Bootstrap) {
+            function Assert-BootstrapDirectories {
+                Assert-TogleNativeBootstrapDirectory $workspace 'Signed Native Dev bootstrap requires an empty workspace directory.'
+                Assert-TogleNativeBootstrapDirectory $legacyBase 'The endpoint has artifacts in an earlier Native Dev host cache.'
+            }
+            $cached = Get-ChildItem -LiteralPath $base -Directory | Where-Object Name -match '^[a-f0-9]{20}-[a-f0-9]{20}$'
+            if ($recordExists -or $legacyRecordExists -or $owner.Listening -or $gatePresent -or $cached) {
+                throw 'Signed Native Dev bootstrap requires an unused endpoint with no installed or staged host.'
+            }
+            Assert-BootstrapDirectories
+        }
         if ($owner.Listening -and !$owner.WorkspaceMatches) {
             throw 'This endpoint belongs to a different Native Dev workspace, or its workspace could not be verified.'
         }
-        $gatePresent = Test-Path -LiteralPath $gate
         if ($gatePresent) {
             $gateWorkspace = [IO.File]::ReadAllText($gate)
             if (($gateWorkspace -and $gateWorkspace -ne $workspace) -or
@@ -365,11 +497,19 @@ function Set-TogleNativeHost {
             if (!$candidate) { throw 'No Native Dev rollback is recorded.' }
         } else {
             if ($SignedBundle) {
-                if (!$record.current) { throw 'A signed update requires an installed trusted Native host.' }
-                $verifier = Get-NativeFiles $record.current
+                $verifier = if (!$Bootstrap) {
+                    if (!$record.current) { throw 'A signed update requires an installed trusted Native host.' }
+                    (Get-NativeFiles $record.current).Program
+                }
                 $signedStage = Join-Path $base ('signed-' + [guid]::NewGuid().ToString('N'))
                 [IO.Directory]::CreateDirectory($signedStage) | Out-Null
-                Expand-TogleNativeSignedHost $verifier.Program $Endpoint $ReleaseTag $SignedBundle $Manifest $Signature $signedStage
+                Expand-TogleNativeSignedHost $verifier $Endpoint $ReleaseTag $SignedBundle $Manifest $Signature $signedStage $Bootstrap
+                if ($Bootstrap) {
+                    Assert-BootstrapDirectories
+                    if ((Get-TogleNativeEndpointOwner $Endpoint $workspace).Listening) {
+                        throw 'Another host is now serving the Native Dev endpoint. The existing host was not stopped.'
+                    }
+                }
                 $Executable = Join-Path $signedStage 'togle-native-host.exe'
                 $Library = Join-Path $signedStage 'ghostty-vt.dll'
             }
@@ -451,6 +591,9 @@ function Set-TogleNativeHost {
         if (!$live -and $record.current -and $record.current -ne $candidate) {
             $recorded = Get-NativeFiles $record.current
             $live = Get-NativeStatus $recorded.Program
+        }
+        if ($Bootstrap -and $live) {
+            throw 'Another host is now serving the Native Dev endpoint. The existing host was not stopped.'
         }
         if ($owner.Listening -and !$live) { throw 'The running Native Dev host did not answer its status check.' }
         if ($live) {
