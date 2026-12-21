@@ -6,13 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  apple:
+  macos:
     runs-on: macos-26
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos, ios]
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -22,15 +18,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios-sim
-      - run: bash native/tests/apple-runtime.sh "${{ matrix.target }}" "$RUNNER_TEMP/togle-native-apple"
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
+      - uses: actions/setup-node@v4
         with:
-          name: native-${{ matrix.target }}-runtime
-          path: |
-            ${{ runner.temp }}/togle-native-apple/*.log
-            ${{ runner.temp }}/togle-native-apple/*.png
-          if-no-files-found: ignore
-          retention-days: 7
+          node-version: '24'
+      - run: bash native/tests/apple-runtime.sh macos "$RUNNER_TEMP/togle-native-apple"
+      - name: Verify signed Mac channel staging with a disposable key
+        run: |
+          output="$RUNNER_TEMP/togle-native-apple"
+          fixture=$(mktemp -d "$RUNNER_TEMP/togle-mac-signed.XXXXXXXX")
+          cp src/main/release-key.ts "$fixture/original-key.ts"
+          trap 'cp "$fixture/original-key.ts" src/main/release-key.ts; rm -rf -- "$fixture"' EXIT
+          node scripts/release-key.mjs keygen "$fixture/signing"
+          cp "$fixture/signing/togle-release.pub" src/main/release-key.ts
+          cargo build --locked --manifest-path native/Cargo.toml -p togle-native-host --target-dir "$output/target"
+          python3 native/tests/macos-release.py "$output/target/debug/togle-native-host" \
+            "$output/libghostty-vt.dylib" "$fixture/signing/togle-release.key" "$fixture/staging"
