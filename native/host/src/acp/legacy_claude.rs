@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -145,6 +146,15 @@ pub(crate) fn stage(
 }
 
 impl Prepared {
+    pub(super) fn provider_folder(&self) -> Result<PathBuf> {
+        let folder = PathBuf::from(provider_path(&self.folder)?.as_ref());
+        ensure!(
+            folder.canonicalize()? == self.folder,
+            "Claude Code's project directory has changed"
+        );
+        Ok(folder)
+    }
+
     pub(super) fn read(root: &Path, session: &Session) -> Result<Option<Self>> {
         if !session
             .imported
@@ -339,19 +349,22 @@ fn first_public_id<'a>(values: impl IntoIterator<Item = &'a Value>) -> &'a str {
         .unwrap_or_default()
 }
 
-fn project_bucket(folder: &Path) -> Result<String> {
+fn provider_path(folder: &Path) -> Result<Cow<'_, str>> {
     let path = folder
         .to_str()
         .context("Choose a Unicode Claude project path")?;
     #[cfg(windows)]
-    let unc;
+    if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
+        return Ok(Cow::Owned(format!(r"\\{network}")));
+    }
     #[cfg(windows)]
-    let path = if let Some(network) = path.strip_prefix(r"\\?\UNC\") {
-        unc = format!(r"\\{network}");
-        &unc
-    } else {
-        path.strip_prefix(r"\\?\").unwrap_or(path)
-    };
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    Ok(Cow::Borrowed(path))
+}
+
+fn project_bucket(folder: &Path) -> Result<String> {
+    let path = provider_path(folder)?;
+    let path = path.as_ref();
     #[cfg(target_os = "macos")]
     let normalized: String = unicode_normalization::UnicodeNormalization::nfc(path).collect();
     #[cfg(target_os = "macos")]

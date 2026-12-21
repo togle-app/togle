@@ -41,7 +41,8 @@ lines.on('line', line => {
         update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture replay to ignore.'}}}})
       if (process.env.TOGLE_ACP_COPY_FIXTURE) {
         const home = process.env.CLAUDE_CONFIG_DIR
-        const project = fs.realpathSync(folder).replace(/[^a-zA-Z0-9]/g, '-')
+        assert.equal(folder, fs.realpathSync.native(folder), 'Expected the canonical Claude project path')
+        const project = folder.replace(/[^a-zA-Z0-9]/g, '-')
         const file = path.join(home, 'projects', project, sessionId + '.jsonl')
         const text = JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[0]).message.content
         const middle = Math.floor(text.length / 2)

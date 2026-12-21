@@ -243,7 +243,12 @@ impl Agent {
             background_job: archive.session.background_job,
         };
         check_home(&launch.home)?;
-        let (program, args) = launch.command(&archive.session.folder)?;
+        let copied_folder = copied
+            .as_ref()
+            .map(legacy_claude::Prepared::provider_folder)
+            .transpose()?;
+        let folder = copied_folder.as_deref().unwrap_or(&archive.session.folder);
+        let (program, args) = launch.command(folder)?;
         archive.session.ended = false;
         archive.session.can_resume = false;
         if copied.is_none() && archive.session.background_job.is_none() {
@@ -1094,7 +1099,7 @@ async fn initialize(
         .is_some();
     let saved = state.lock().unwrap().archive.resume.clone();
     let thread = if let Some(legacy) = legacy {
-        reopen_copied_claude(connection, folder, legacy, can_load, can_resume, state).await?
+        reopen_copied_claude(connection, legacy, can_load, can_resume, state).await?
     } else if let Some(saved) = saved {
         saved
             .check(folder)
@@ -1174,17 +1179,21 @@ async fn initialize(
 
 async fn reopen_copied_claude(
     connection: &ConnectionTo<acp::Agent>,
-    folder: &Path,
     legacy: &legacy_claude::Launch,
     can_load: bool,
     can_resume: bool,
     state: &Mutex<State>,
 ) -> std::result::Result<SessionId, Error> {
+    // Use the same canonical project directory that selected the transcript's profile bucket.
+    let folder = legacy
+        .copy
+        .provider_folder()
+        .map_err(|error| setup_error(state, error.to_string()))?;
     let thread = SessionId::new(legacy.copy.thread.clone());
     let loaded = state.lock().unwrap().archive.legacy_loaded;
     let result = if loaded && can_resume {
         connection
-            .send_request(ResumeSessionRequest::new(thread.clone(), folder))
+            .send_request(ResumeSessionRequest::new(thread.clone(), &folder))
             .block_task()
             .await
             .map(|_| ())
@@ -1196,7 +1205,7 @@ async fn reopen_copied_claude(
             matched: false,
         });
         connection
-            .send_request(LoadSessionRequest::new(thread.clone(), folder))
+            .send_request(LoadSessionRequest::new(thread.clone(), &folder))
             .block_task()
             .await
             .map(|_| ())
