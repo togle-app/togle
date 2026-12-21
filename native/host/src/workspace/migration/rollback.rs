@@ -40,17 +40,42 @@ impl Workspace {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let mut seen = BTreeSet::new();
-        for (&task, id) in &ids {
-            ensure!(
-                (1..IMPORTED).contains(&task)
-                    && id.len() == 32
-                    && id.bytes().all(lower_hex)
-                    && seen.insert(id),
-                "The workspace has invalid or duplicate task recovery IDs"
-            );
-        }
+        validate_checklist_ids(&ids)?;
         Ok(ids)
+    }
+
+    pub(super) fn prepare_restored_checklist_ids(&self, ids: &BTreeMap<u64, String>) -> Result<()> {
+        validate_checklist_ids(ids)?;
+        let path = self.path.with_file_name(CHECKLIST_IDS);
+        if path.try_exists()? {
+            ensure!(
+                self.checklist_ids()? == *ids,
+                "The task recovery IDs in this workspace belong to a different copy"
+            );
+        } else if !ids.is_empty() {
+            // If restore stops before publishing the workspace, only this same copy can retry.
+            self.write_checklist_ids(ids, false)?;
+        }
+        Ok(())
+    }
+
+    fn write_checklist_ids(&self, ids: &BTreeMap<u64, String>, replace: bool) -> Result<()> {
+        let workspace = self
+            .path
+            .parent()
+            .context("Missing Native Dev workspace directory")?;
+        let keys = tempfile::NamedTempFile::new_in(workspace)?;
+        serde_json::to_writer(keys.as_file(), ids)?;
+        keys.as_file().sync_all()?;
+        let path = workspace.join(CHECKLIST_IDS);
+        if replace {
+            keys.persist(path)?;
+        } else {
+            keys.persist_noclobber(path)?;
+        }
+        #[cfg(unix)]
+        File::open(workspace)?.sync_all()?;
+        Ok(())
     }
 
     pub fn prepare_task_rollback(
@@ -104,14 +129,7 @@ impl Workspace {
         file.as_file().sync_all()?;
         if ids.len() > existing_ids {
             // Assign the IDs before publishing. A failed publication can retry with the same IDs.
-            let workspace = self
-                .path
-                .parent()
-                .context("Missing Native Dev workspace directory")?;
-            let keys = tempfile::NamedTempFile::new_in(workspace)?;
-            serde_json::to_writer(keys.as_file(), &ids)?;
-            keys.as_file().sync_all()?;
-            keys.persist(workspace.join(CHECKLIST_IDS))?;
+            self.write_checklist_ids(&ids, true)?;
         }
         file.persist_noclobber(output)
             .context("Choose a new checklist file")?;
@@ -303,6 +321,20 @@ fn lower_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
 
+fn validate_checklist_ids(ids: &BTreeMap<u64, String>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for (&task, id) in ids {
+        ensure!(
+            (1..IMPORTED).contains(&task)
+                && id.len() == 32
+                && id.bytes().all(lower_hex)
+                && seen.insert(id),
+            "The workspace has invalid or duplicate task recovery IDs"
+        );
+    }
+    Ok(())
+}
+
 fn checklist_id(ids: &mut BTreeMap<u64, String>, task: u64) -> Result<String> {
     if let Some(id) = ids.get(&task) {
         return Ok(id.clone());
@@ -480,6 +512,13 @@ mod tests {
         reopened.export_copy(&archive)?;
         let destination = tempfile::tempdir()?;
         Workspace::load(destination.path())?.restore_copy(&archive)?;
+        let records = destination.path().join("workspace.json");
+        let mut older_workspace: serde_json::Value = serde_json::from_slice(&fs::read(&records)?)?;
+        older_workspace
+            .as_object_mut()
+            .unwrap()
+            .remove("checklist_ids");
+        fs::write(&records, serde_json::to_vec(&older_workspace)?)?;
         let mut restored = Workspace::load(destination.path())?;
         assert_eq!(restored.checklist_ids()?.get(&native.id), Some(&id));
         assert!(matches!(
@@ -491,6 +530,28 @@ mod tests {
             }
         ));
         assert_eq!(restored.tasks().len(), 2);
+
+        let interrupted = tempfile::tempdir()?;
+        let keys = interrupted.path().join(CHECKLIST_IDS);
+        let different = if id.starts_with('0') { '1' } else { '0' };
+        fs::write(
+            &keys,
+            format!("{{\"{}\":\"{different}{}\"}}", native.id, &id[1..]),
+        )?;
+        assert!(
+            Workspace::load(interrupted.path())?
+                .restore_copy(&archive)
+                .is_err()
+        );
+        assert!(!interrupted.path().join("workspace.json").exists());
+        fs::copy(destination.path().join(CHECKLIST_IDS), keys)?;
+        Workspace::load(interrupted.path())?.restore_copy(&archive)?;
+        assert_eq!(
+            Workspace::load(interrupted.path())?
+                .checklist_ids()?
+                .get(&native.id),
+            Some(&id)
+        );
 
         let conflict = root.path().join("conflict.md");
         fs::write(

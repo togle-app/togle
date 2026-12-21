@@ -190,11 +190,10 @@ impl Workspace {
             .parent()
             .context("Missing Native Dev workspace directory")?;
         ensure!(
-            !self.path.try_exists()?
-                && !folder.join("task-links.json").try_exists()?
-                && !folder.join(CHECKLIST_IDS).try_exists()?,
+            !self.path.try_exists()? && !folder.join("task-links.json").try_exists()?,
             "Restore the copy into an empty Native Dev workspace"
         );
+        self.prepare_restored_checklist_ids(&workspace.checklist_ids)?;
         for job in &mut workspace.jobs {
             job.enabled = false;
             job.enable_on_success = false;
