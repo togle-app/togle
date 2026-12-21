@@ -167,6 +167,18 @@ if [ "${1:-}" = --status ]; then
     fi
     exit 0
 fi
+case "${1:-}:${2:-}" in
+    --signed-key:*|--wait:--signed-key)
+        for directory in "$base" "$data"; do
+            case "$directory" in /*) ;; *) fail "Choose absolute Native Host data and state directories." ;; esac
+            [ ! -L "$directory" ] && { [ ! -e "$directory" ] || [ -d "$directory" ]; } ||
+                fail "Choose regular Native Host data and state directories."
+        done
+        for file in "$base/deploy.lock" "$base/current" "$current"; do
+            [ ! -L "$file" ] && { [ ! -e "$file" ] || [ -f "$file" ]; } ||
+                fail "Native Host installation records must be regular files."
+        done ;;
+esac
 mkdir -p "$base" "$control"
 exec 9>"$base/deploy.lock"
 flock -n 9 || fail "Another Native Dev deployment is running."
@@ -185,16 +197,20 @@ if [ "${1:-}" = --wait ]; then
     wait_for_idle=true
     shift
     case "${1:-}" in
-        --activate|--rollback|--signed) ;;
-        *) fail "Use --wait with --activate, --rollback or --signed." ;;
+        --activate|--rollback|--signed|--signed-key) ;;
+        *) fail "Use --wait with --activate, --rollback, --signed or --signed-key." ;;
     esac
 fi
-mode=${1:?Pass an artifact directory, --activate, --signed, --rollback or --recover}
+mode=${1:?Pass an artifact directory, --activate, --signed, --signed-key, --rollback or --recover}
 current_revision=$(read_revision current) || exit 1
 
 signed_stage=false
-if [ "$mode" = --signed ]; then
-    [ "$#" -eq 5 ] || fail "Use --signed <tag> <manifest> <signature> <bundle>."
+if [ "$mode" = --signed ] || [ "$mode" = --signed-key ]; then
+    if [ "$mode" = --signed-key ]; then
+        [ "$#" -eq 7 ] || fail "Use --signed-key <tag> <manifest> <signature> <bundle> <pinned-key> <bundle-signature>."
+    else
+        [ "$#" -eq 5 ] || fail "Use --signed <tag> <manifest> <signature> <bundle>."
+    fi
     tag="$2"
     signature_manifest="$3"
     signature="$4"
@@ -203,28 +219,40 @@ if [ "$mode" = --signed ]; then
     printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' ||
         fail "Invalid release tag."
     case "$(uname -m)" in
-        x86_64) architecture=x64 ;;
-        aarch64) architecture=arm64 ;;
+        x86_64) architecture=x64; elf_machine=62 ;;
+        aarch64) architecture=arm64; elf_machine=183 ;;
         *) fail "Unsupported Linux host architecture." ;;
     esac
     bundle_name="Togle-Native-${tag#v}-linux-$architecture-host.tar.gz"
     [ "${bundle##*/}" = "$bundle_name" ] || fail "Choose the Native Linux host bundle for $tag and $architecture."
-    [ -n "$current_revision" ] || fail "The signed update requires an installed, trusted Native host."
-    installed="$base/versions/$current_revision"
-    read -r installed_host_hash installed_library_hash <"$installed/checksums"
-    hash_ok "$installed_host_hash" && hash_ok "$installed_library_hash" &&
-        [ "$(file_revision "$installed_host_hash" "$installed_library_hash")" = "$current_revision" ] ||
-        fail "The installed Native host revision record could not be verified."
-    (
-        cd "$installed"
-        printf '%s  %s\n' "$installed_host_hash" togle-native-host | sha256sum --check --strict --status
-    ) || fail "The installed Native host verifier has changed."
-    verifier="$installed/togle-native-host"
+    verifier=
+    if [ -n "$current_revision" ]; then
+        installed="$base/versions/$current_revision"
+        read -r installed_host_hash installed_library_hash <"$installed/checksums"
+        hash_ok "$installed_host_hash" && hash_ok "$installed_library_hash" &&
+            [ "$(file_revision "$installed_host_hash" "$installed_library_hash")" = "$current_revision" ] ||
+            fail "The installed Native host revision record could not be verified."
+        (
+            cd "$installed"
+            printf '%s  %s\n' "$installed_host_hash" togle-native-host | sha256sum --check --strict --status
+        ) || fail "The installed Native host verifier has changed."
+        verifier="$installed/togle-native-host"
+    elif [ "$mode" = --signed-key ]; then
+        [ ! -e "$current" ] && ! systemctl --user is-active --quiet "$unit" ||
+            fail "A service already occupies this Native Host instance."
+        if [ -d "$data" ]; then
+            contents=$(find "$data" -mindepth 1 -print -quit)
+            [ -z "$contents" ] || fail "Choose an empty workspace for the first signed Native Host install."
+        fi
+    else
+        fail "The signed update requires an installed, trusted Native host."
+    fi
     incoming=$(mktemp -d "$base/signed.XXXXXXXX")
     signed_stage=true
     cleanup_signed_bundle() {
         rm -f -- "$incoming/$bundle_name" "$incoming/entries" \
-            "$incoming/togle-native-host" "$incoming/libghostty-vt.so"
+            "$incoming/togle-native-host" "$incoming/libghostty-vt.so" \
+            "$incoming/update.json" "$incoming/update.json.sig" "$incoming/release.pub" "$incoming/$bundle_name.sig"
         rmdir -- "$incoming"
     }
     trap cleanup_signed_bundle EXIT
@@ -234,8 +262,31 @@ if [ "$mode" = --signed ]; then
     # Verify the same private copy used to extract the two fixed files.
     cp -- "$bundle" "$incoming/$bundle_name"
     [ "$(stat -c %s -- "$incoming/$bundle_name")" -le 402653184 ] || fail "The Native Linux host bundle is too large."
-    "$verifier" "$socket" verify-update "$signature_manifest" "$signature" "$tag" "$incoming/$bundle_name" >/dev/null ||
-        fail "Signature verification failed. The candidate was not staged."
+    if [ "$mode" = --signed-key ]; then
+        stage_input() (
+            [ -f "$1" ] && [ -s "$1" ] && [ "$(stat -Lc %s -- "$1")" -le "$3" ] ||
+                fail "A Native Host verification file is missing or too large."
+            cp -- "$1" "$2"
+            [ -s "$2" ] && [ "$(stat -c %s -- "$2")" -le "$3" ] ||
+                fail "A Native Host verification file is empty or too large."
+        )
+        stage_input "$signature_manifest" "$incoming/update.json" 131072
+        stage_input "$signature" "$incoming/update.json.sig" 1024
+        stage_input "$6" "$incoming/release.pub" 16384
+        stage_input "$7" "$incoming/$bundle_name.sig" 1024
+        signature_manifest="$incoming/update.json"
+        signature="$incoming/update.json.sig"
+        # Authenticate the archive before extracting or running its verifier.
+        openssl dgst -sha256 -verify "$incoming/release.pub" -signature "$signature" "$signature_manifest" >/dev/null 2>&1 &&
+            openssl dgst -sha256 -verify "$incoming/release.pub" -signature "$incoming/$bundle_name.sig" "$incoming/$bundle_name" >/dev/null 2>&1 ||
+            fail "Signature verification failed. The candidate was not staged."
+    fi
+    verify_bundle() {
+        "$1" "$socket" verify-update "$signature_manifest" "$signature" "$tag" "$incoming/$bundle_name" >/dev/null
+    }
+    if [ -n "$verifier" ]; then
+        verify_bundle "$verifier" || fail "Signature verification failed in the installed Native Host. The candidate was not staged."
+    fi
     LC_ALL=C tar -tvzf "$incoming/$bundle_name" --numeric-owner >"$incoming/entries"
     awk '
         NF != 6 || $1 !~ /^-/ || $3 !~ /^[0-9]+$/ || $3 <= 0 { bad = 1 }
@@ -244,9 +295,23 @@ if [ "$mode" = --signed ]; then
         { bad = 1 }
         END { exit (bad || host != 1 || library != 1) }
     ' "$incoming/entries" || fail "The signed bundle must contain only the Native host and Ghostty library."
+    check_elf() (
+        header=$(od -An -v -N 20 -tu1 -- "$1") || exit 1
+        set -- $header
+        [ "$#" -eq 20 ] && [ "$1 $2 $3 $4 $5 $6 $7" = "127 69 76 70 2 1 1" ] &&
+            [ "${19} ${20}" = "$elf_machine 0" ]
+    )
     for file in togle-native-host libghostty-vt.so; do
         tar -xOzf "$incoming/$bundle_name" -- "$file" >"$incoming/$file"
+        if [ "$mode" = --signed-key ]; then
+            check_elf "$incoming/$file" || fail "Incompatible ELF architecture in $file."
+        fi
     done
+    if [ "$mode" = --signed-key ]; then
+        chmod 700 -- "$incoming/togle-native-host"
+        verify_bundle "$incoming/togle-native-host" ||
+            fail "The signed candidate could not verify its own Native Host release."
+    fi
     mode=--activate
     set -- "$mode" "$incoming" "$(sha256sum "$incoming/togle-native-host" | cut -d ' ' -f 1)" \
         "$(sha256sum "$incoming/libghostty-vt.so" | cut -d ' ' -f 1)"

@@ -8,7 +8,7 @@ permissions:
 jobs:
   linux-signed-desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -47,3 +47,23 @@ jobs:
             "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
             "$fixtures/signing/togle-release.key" \
             --candidate "$fixtures/candidate/target/debug/togle-native-host" "$fixtures/candidate/target/debug/togle-native-terminal"
+      - name: Start a systemd user manager for the disposable runner
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          runtime="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR="$runtime"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+          for attempt in $(seq 1 20); do
+            if systemctl --user list-units --no-pager >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          systemctl --user list-units --no-pager >/dev/null
+          printf 'XDG_RUNTIME_DIR=%s\nDBUS_SESSION_BUS_ADDRESS=%s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+      - name: Rehearse signed headless installation with systemd
+        run: |
+          fixtures="$RUNNER_TEMP/togle-linux-desktop"
+          python3 native/tests/linux-headless-release.py \
+            "$fixtures/previous/target/debug/togle-native-host" \
+            "$fixtures/candidate/target/debug/togle-native-host" \
+            "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
+            "$fixtures/signing/togle-release.key"

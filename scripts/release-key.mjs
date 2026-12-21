@@ -8,6 +8,7 @@
 //   node scripts/release-key.mjs manifest <key> <tag> <folder> <file>...  signs the version and checksums for in-app updates
 //   node scripts/release-key.mjs installers <pub> <folder> [tag]  install.ps1 and install.sh for a tag or the latest stable release
 //   node scripts/release-key.mjs native-linux-installer <pub> <folder> [tag]  opt-in install-native-linux.sh
+//   node scripts/release-key.mjs native-windows-installer <pub> <folder> [tag]  opt-in install-native-windows.ps1
 // Put the public key in src/main/release-key.ts before packaging so the app can check its updates.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -74,7 +75,7 @@ export function rsaParameters(pub) {
 }
 
 /** With a tag, the scripts fetch exactly that release, including a public prerelease. */
-export function installers(pub, tag, { nativeLinux = false } = {}) {
+export function installers(pub, tag, { nativeLinux = false, nativeLinuxHost = false, nativeWindows = false } = {}) {
   if (/-----BEGIN [^-\r\n]*PRIVATE KEY-----/.test(pub)) {
     throw new Error('Use the public release key (togle-release.pub) to generate the install scripts.')
   }
@@ -86,16 +87,22 @@ export function installers(pub, tag, { nativeLinux = false } = {}) {
   // The first four beta builds used the regular Togle installation identity.
   const beta = /^v?\d+\.\d+\.\d+-beta\.\d+$/.test(tag ?? '') && !/^v?0\.1\.0-beta\.[1-4]$/.test(tag)
   const channel = beta ? 'beta' : 'default'
+  const nativeWorker = nativeLinuxHost ? 'deploy-linux.sh' : nativeLinux ? 'install-linux-desktop.sh' : ''
   const ps1 = fs.readFileSync(path.join(here, '..', 'install', 'install.ps1'), 'utf8')
     .replace('__TOGLE_RELEASE_MODULUS__', modulus).replace('__TOGLE_RELEASE_EXPONENT__', exponent)
     .replace('__TOGLE_RELEASE_TARGET__', target).replace('__TOGLE_RELEASE_INSTALL_CHANNEL__', channel)
+    .replace('__TOGLE_RELEASE_WINDOWS_MODE__', nativeWindows ? 'native-desktop' : 'legacy')
+    .replace('__TOGLE_RELEASE_WINDOWS_PUBLIC_KEY__', nativeWindows ? publicPem.trim() : '')
+    .replace('__TOGLE_RELEASE_WINDOWS_WORKER__', nativeWindows
+      ? fs.readFileSync(path.join(here, '..', 'native', 'update-windows.ps1')).toString('base64')
+      : '')
   // A shell script must end its lines with LF alone, even when this runs on a Windows checkout.
   const sh = fs.readFileSync(path.join(here, '..', 'install', 'install.sh'), 'utf8').replace(/\r\n/g, '\n')
     .replace('__TOGLE_RELEASE_PUBLIC_KEY__', publicPem.trim())
     .replace('__TOGLE_RELEASE_TARGET__', target).replace('__TOGLE_RELEASE_INSTALL_CHANNEL__', channel)
-    .replace('__TOGLE_RELEASE_INSTALL_MODE__', nativeLinux ? 'native-desktop' : 'auto')
-    .replace('__TOGLE_RELEASE_NATIVE_WORKER__', () => nativeLinux
-      ? fs.readFileSync(path.join(here, '..', 'native', 'install-linux-desktop.sh'), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+    .replace('__TOGLE_RELEASE_INSTALL_MODE__', nativeLinuxHost ? 'native-host' : nativeLinux ? 'native-desktop' : 'auto')
+    .replace('__TOGLE_RELEASE_NATIVE_WORKER__', () => nativeWorker
+      ? fs.readFileSync(path.join(here, '..', 'native', nativeWorker), 'utf8').replace(/\r\n/g, '\n').trimEnd()
       : '')
   return { ps1, sh }
 }
@@ -123,21 +130,29 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     const [key, tag, folder, ...files] = rest
     writeUpdateManifest(fs.readFileSync(key, 'utf8'), tag, folder, files)
     console.log(`Signed update manifest for ${tag}.`)
-  } else if (command === 'installers' || command === 'native-linux-installer') {
+  } else if (['installers', 'native-linux-installer', 'native-linux-host-installer', 'native-windows-installer'].includes(command)) {
     if (rest.length < 2 || rest.length > 3) throw new Error(`Usage: node scripts/release-key.mjs ${command} <pub> <folder> [tag]`)
     const nativeLinux = command === 'native-linux-installer'
-    const { ps1, sh } = installers(fs.readFileSync(rest[0], 'utf8'), rest[2], { nativeLinux })
+    const nativeLinuxHost = command === 'native-linux-host-installer'
+    const nativeWindows = command === 'native-windows-installer'
+    const { ps1, sh } = installers(fs.readFileSync(rest[0], 'utf8'), rest[2], { nativeLinux, nativeLinuxHost, nativeWindows })
     fs.mkdirSync(rest[1], { recursive: true })
     if (nativeLinux) {
       fs.writeFileSync(path.join(rest[1], 'install-native-linux.sh'), sh, { mode: 0o755 })
       console.log('Wrote install-native-linux.sh in', rest[1])
+    } else if (nativeLinuxHost) {
+      fs.writeFileSync(path.join(rest[1], 'install-native-linux-host.sh'), sh, { mode: 0o755 })
+      console.log('Wrote install-native-linux-host.sh in', rest[1])
+    } else if (nativeWindows) {
+      fs.writeFileSync(path.join(rest[1], 'install-native-windows.ps1'), ps1)
+      console.log('Wrote install-native-windows.ps1 in', rest[1])
     } else {
       fs.writeFileSync(path.join(rest[1], 'install.ps1'), ps1)
       fs.writeFileSync(path.join(rest[1], 'install.sh'), sh, { mode: 0o755 })
       console.log('Wrote install.ps1 and install.sh in', rest[1])
     }
   } else {
-    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|manifest|installers|native-linux-installer …')
+    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|manifest|installers|native-linux-installer|native-linux-host-installer|native-windows-installer …')
     process.exitCode = 2
   }
 }

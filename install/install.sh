@@ -24,22 +24,32 @@ die() {
 }
 
 mode='__TOGLE_RELEASE_INSTALL_MODE__'
-if [ "$mode" = native-desktop ] && [ "$#" -ne 0 ]; then
-  die 'The Native Linux desktop installer takes no options.'
-fi
 managed_update=0
-for arg in "$@"; do
-  case "$arg" in
-    --headless|--connector) mode=host ;;
-    --managed-update) mode=host; managed_update=1 ;;
-    --desktop) mode=desktop ;;
-    *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
-  esac
-done
+native_host_action=
+case "$mode" in
+  native-desktop)
+    [ "$#" -eq 0 ] || die 'The Native Linux desktop installer takes no options.' ;;
+  native-host)
+    [ "$#" -le 1 ] || die 'Use --wait, --status, --rollback or --recover.'
+    native_host_action=${1:-}
+    case "$native_host_action" in ''|--wait|--status|--rollback|--recover) ;; *) die 'Use --wait, --status, --rollback or --recover.' ;; esac ;;
+  *)
+    for arg in "$@"; do
+      case "$arg" in
+        --headless|--connector) mode=host ;;
+        --managed-update) mode=host; managed_update=1 ;;
+        --desktop) mode=desktop ;;
+        *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+      esac
+    done ;;
+esac
 case "$PUBLIC_KEY" in
   __*) die "This install script has no release key written in. Get it from https://togle.app/beta/install.sh." ;;
 esac
 release_target=${RELEASE_SOURCE##*/}
+if [ "$mode" = native-host ]; then
+  case "$release_target" in *-beta.*) native_host_instance=preview-beta ;; *) native_host_instance=preview-stable ;; esac
+fi
 if [ "$managed_update" = 1 ]; then
   # A bundled installer is pinned to its own release for manual use. The running host selects the managed target.
   release_target=${RELEASES##*/}
@@ -65,12 +75,13 @@ if [ "$mode" = auto ]; then
   esac
 fi
 prefix=Togle
-if [ "$mode" = native-desktop ]; then
+if [ "$mode" = native-desktop ] || [ "$mode" = native-host ]; then
   prefix=Togle-Native
+  native_kind=${mode#native-}
   case "$platform" in
-    Linux-x86_64|linux-x64) suffixes='-linux-x64-desktop.tar.gz' ;;
-    Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes='-linux-arm64-desktop.tar.gz' ;;
-    *) die "Togle Native Desktop has no build for $platform." ;;
+    Linux-x86_64|linux-x64) suffixes="-linux-x64-$native_kind.tar.gz" ;;
+    Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes="-linux-arm64-$native_kind.tar.gz" ;;
+    *) die "Togle Native has no $native_kind build for $platform." ;;
   esac
 elif [ "$mode" = host ]; then
   case "$platform" in
@@ -141,6 +152,20 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+if [ "$mode" = native-desktop ] || [ "$mode" = native-host ]; then
+  cat >"$work/native-worker.sh" <<'TOGLE_NATIVE_LINUX_WORKER'
+__TOGLE_RELEASE_NATIVE_WORKER__
+TOGLE_NATIVE_LINUX_WORKER
+fi
+
+if [ "$mode" = native-host ]; then
+  case "$native_host_action" in
+    --status|--rollback|--recover)
+      TOGLE_NATIVE_DEPLOY_INSTANCE="$native_host_instance" sh "$work/native-worker.sh" "$native_host_action"
+      exit ;;
+  esac
+fi
+
 status=$(fetch --write-out '%{http_code}' --output "$work/release.json" "$RELEASES") || die "Couldn't reach GitHub Releases. Try again in a moment."
 no_stable='No stable release of Togle Free is available yet. The beta command is at https://togle.app/beta/install.sh.'
 if [ "$release_target" = latest ]; then
@@ -172,6 +197,7 @@ done
 if [ -z "$url" ]; then
   if [ "$mode" = host ]; then die "$app_name $tag has no signed terminal build for $platform."; fi
   if [ "$mode" = native-desktop ]; then die "Togle Native Desktop $tag has no signed build for $platform."; fi
+  if [ "$mode" = native-host ]; then die "Togle Native Host $tag has no signed build for $platform."; fi
   die "Togle Free $tag has no build for $platform with a release signature."
 fi
 name=${url##*/}
@@ -203,6 +229,10 @@ entry=$(awk -F '"' -v name="$name" '
   }
 ' "$work/togle-update.json") || die 'The signed release details do not describe this installer.'
 
+if [ "$mode" = native-host ]; then
+  [ "${entry#* }" -le 402653184 ] || die 'The signed Native Host bundle is too large.'
+fi
+
 echo "Downloading $name..."
 download_build "$url" "$work/$name" || die "Couldn't download $name. Try again in a moment."
 size=$(wc -c < "$work/$name" | tr -d '[:space:]')
@@ -210,12 +240,12 @@ checksum=$(openssl dgst -sha256 -r "$work/$name") || die 'Could not read the ins
 if [ "$size" != "${entry#* }" ] || [ "${checksum%% *}" != "${entry%% *}" ]; then
   die 'The installer does not match the signed release.'
 fi
-if [ "$mode" = native-desktop ]; then
+if [ "$mode" = native-desktop ] || [ "$mode" = native-host ]; then
   archive_signature=$(asset_url "$name.sig")
-  [ -n "$archive_signature" ] || die 'The Native Desktop bundle has no release signature.'
-  fetch --fail --output "$work/$name.sig" "$archive_signature" || die 'Could not download the Native Desktop bundle signature.'
+  [ -n "$archive_signature" ] || die "The Native $native_kind bundle has no release signature."
+  fetch --fail --output "$work/$name.sig" "$archive_signature" || die "Could not download the Native $native_kind bundle signature."
   openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/$name.sig" "$work/$name" >/dev/null 2>&1 ||
-    die 'The Native Desktop bundle signature did not verify.'
+    die "The Native $native_kind bundle signature did not verify."
 fi
 echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
@@ -227,10 +257,7 @@ desktop_entry() (
 )
 
 if [ "$mode" = native-desktop ]; then
-  cat >"$work/install-linux-desktop.sh" <<'TOGLE_NATIVE_LINUX_WORKER'
-__TOGLE_RELEASE_NATIVE_WORKER__
-TOGLE_NATIVE_LINUX_WORKER
-  launcher=$(sh "$work/install-linux-desktop.sh" --signed-key "$tag" "$work/togle-update.json" \
+  launcher=$(sh "$work/native-worker.sh" --signed-key "$tag" "$work/togle-update.json" \
     "$work/togle-update.json.sig" "$work/$name" "$work/release.pub" "$work/$name.sig")
   data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
   case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac
@@ -240,6 +267,14 @@ TOGLE_NATIVE_LINUX_WORKER
   desktop_entry "$launcher" 'Togle Native Dev' > "$stage/app.togle.native.dev.desktop"
   mv -f "$stage/app.togle.native.dev.desktop" "$applications/app.togle.native.dev.desktop"
   printf 'Togle Native Desktop is installed. Open it with "%s" or from your applications menu.\n' "$launcher"
+  exit 0
+fi
+
+if [ "$mode" = native-host ]; then
+  set --
+  if [ "$native_host_action" = --wait ]; then set -- --wait; fi
+  TOGLE_NATIVE_DEPLOY_INSTANCE="$native_host_instance" sh "$work/native-worker.sh" "$@" --signed-key \
+    "$tag" "$work/togle-update.json" "$work/togle-update.json.sig" "$work/$name" "$work/release.pub" "$work/$name.sig"
   exit 0
 fi
 
