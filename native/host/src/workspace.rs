@@ -20,6 +20,9 @@ struct Records {
     format: u16,
     next_task: u64,
     tasks: Vec<Task>,
+    // Workspace copies carry the recovery IDs even when the live store uses a separate file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checklist_ids: BTreeMap<u64, String>,
     #[serde(default)]
     next_job: u64,
     #[serde(default)]
@@ -68,6 +71,7 @@ impl Workspace {
                 format: FORMAT,
                 next_task: 0,
                 tasks: Vec::new(),
+                checklist_ids: BTreeMap::new(),
                 next_job: 0,
                 next_run: 0,
                 jobs: Vec::new(),

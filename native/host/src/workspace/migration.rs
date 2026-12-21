@@ -2,7 +2,12 @@ use super::{FORMAT, MAX_TASKS, Records, Workspace};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    path::Path,
+};
 use togle_session::{ImportedConversation, Provider, Reply, Schedule, ScheduledJob, Task};
 
 mod rollback;
@@ -12,6 +17,7 @@ const LIMIT: u64 = 512 * 1024;
 const IMPORTED: u64 = 1 << 48;
 const IMPORTED_JOB: u64 = 1 << 51;
 const COPY_LIMIT: u64 = 128 * 1024 * 1024;
+const CHECKLIST_IDS: &str = "task-checklist-ids.json";
 const ORIGINAL_AGENT_SESSION: &str = "Original agent session · ";
 
 #[derive(Deserialize, Serialize)]
@@ -152,6 +158,7 @@ impl Workspace {
             .context("Choose a new file for the workspace copy")?;
         let mut workspace = self.records.clone();
         workspace.tasks = self.tasks();
+        workspace.checklist_ids = self.checklist_ids()?;
         let preview = CopyPreview::from_records(&workspace);
         let mut file = tempfile::NamedTempFile::new_in(folder)?;
         serde_json::to_writer(
@@ -183,7 +190,9 @@ impl Workspace {
             .parent()
             .context("Missing Native Dev workspace directory")?;
         ensure!(
-            !self.path.try_exists()? && !folder.join("task-links.json").try_exists()?,
+            !self.path.try_exists()?
+                && !folder.join("task-links.json").try_exists()?
+                && !folder.join(CHECKLIST_IDS).try_exists()?,
             "Restore the copy into an empty Native Dev workspace"
         );
         for job in &mut workspace.jobs {
@@ -240,10 +249,20 @@ impl Workspace {
             "The copied task list is too large"
         );
         let mut next = self.records.clone();
+        let ids = self.checklist_ids()?;
+        let existing_work: BTreeSet<_> = next
+            .tasks
+            .iter()
+            .filter_map(|task| ids.get(&task.id).map(String::as_str))
+            .collect();
         let mut occurrences = BTreeMap::<_, u32>::new();
         let mut existing = 0;
         let mut added = 0;
         for item in data.trim_start_matches('\u{feff}').lines().filter_map(item) {
+            if item.work.is_some_and(|id| existing_work.contains(id)) {
+                existing += 1;
+                continue;
+            }
             let key = if let Some(work) = item.work {
                 format!("id:{work}")
             } else {
