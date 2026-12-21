@@ -1,0 +1,49 @@
+name: Native Linux signed desktop rehearsal
+on:
+  push:
+    branches:
+      - codex/native-linux-rehearsal-80b93a2a
+permissions:
+  contents: read
+jobs:
+  linux-signed-desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          # Keep a known readable workspace revision until the migration baseline changes.
+          ref: e5971da1fdeef8decab929639333a59c763ab3c0
+          path: linux-desktop-baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install X11 fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl openssl xz-utils xauth xdotool xvfb \
+            libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+      - name: Check generated installers
+        run: node --test test/install-scripts.test.mjs
+      - name: Build pinned Ghostty library
+        run: bash native/tests/build-linux-ghostty.sh "$RUNNER_TEMP/togle-ghostty"
+      - name: Build disposable signed desktop fixtures
+        run: bash native/tests/build-linux-desktop-fixtures.sh linux-desktop-baseline "$RUNNER_TEMP/togle-linux-desktop"
+      - name: Rehearse signed installation, upgrade and rollback
+        run: |
+          fixtures="$RUNNER_TEMP/togle-linux-desktop"
+          xvfb-run -a -s '-screen 0 1280x900x24' python3 native/tests/linux-desktop-release.py \
+            "$fixtures/previous/target/debug/togle-native-host" \
+            "$fixtures/previous/target/debug/togle-native-terminal" \
+            "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
+            "$fixtures/signing/togle-release.key" \
+            --candidate "$fixtures/candidate/target/debug/togle-native-host" "$fixtures/candidate/target/debug/togle-native-terminal"

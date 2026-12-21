@@ -1,4 +1,6 @@
-use super::{CHECKLIST_IDS, IMPORTED, Item, LIMIT, Workspace, imported_task_id, item, read_copy};
+use super::{
+    CHECKLIST_IDS, IMPORTED, Item, LIMIT, Workspace, imported_task_id, item, read_copy, suffix,
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -18,7 +20,74 @@ pub struct TaskRollback {
     meeting_data_changed: bool,
 }
 
+#[derive(Serialize)]
+pub struct PreparedChecklist {
+    assigned_ids: usize,
+    existing_ids: usize,
+}
+
 impl Workspace {
+    pub fn prepare_checklist_copy(source: &Path, output: &Path) -> Result<PreparedChecklist> {
+        ensure!(
+            output.is_absolute(),
+            "Use an absolute path for the new checklist"
+        );
+        ensure!(!output.try_exists()?, "Choose a new checklist file");
+        let original = read_checklist(source)?;
+        let mut copy = String::with_capacity(original.len());
+        let mut ids = BTreeSet::new();
+        let mut assigned_ids = 0;
+        for (index, line) in original.split_inclusive('\n').enumerate() {
+            let text = line.trim_start_matches('\u{feff}');
+            let Some(row) = item(text) else {
+                copy.push_str(line);
+                continue;
+            };
+            if let Some(id) = row.work {
+                ensure!(
+                    id.bytes().all(lower_hex),
+                    "Invalid checklist ID on line {}",
+                    index + 1
+                );
+                ensure!(
+                    ids.insert(id.to_owned()),
+                    "A checklist task ID is duplicated"
+                );
+                copy.push_str(line);
+                continue;
+            }
+            ensure!(
+                suffix(text.trim_end(), "togle:id=").1.is_none(),
+                "Invalid checklist ID on line {}",
+                index + 1
+            );
+            let id = new_checklist_id()?;
+            ensure!(
+                ids.insert(id.clone()),
+                "Could not assign a unique recovery ID"
+            );
+            let body = line.trim_end();
+            copy.push_str(body);
+            copy.push_str(&format!(" <!-- togle:id={id} -->"));
+            copy.push_str(&line[body.len()..]);
+            assigned_ids += 1;
+        }
+        ensure!(
+            copy.len() as u64 <= LIMIT,
+            "The prepared checklist is too large"
+        );
+        let folder = output.parent().context("Choose a new checklist file")?;
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        file.write_all(copy.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(output)
+            .context("Choose a new checklist file")?;
+        Ok(PreparedChecklist {
+            assigned_ids,
+            existing_ids: ids.len() - assigned_ids,
+        })
+    }
+
     pub(super) fn checklist_ids(&self) -> Result<BTreeMap<u64, String>> {
         let path = self.path.with_file_name(CHECKLIST_IDS);
         let mut ids = self.records.checklist_ids.clone();
@@ -380,17 +449,21 @@ fn checklist_id(ids: &mut BTreeMap<u64, String>, task: u64) -> Result<String> {
     if let Some(id) = ids.get(&task) {
         return Ok(id.clone());
     }
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(|error| {
-        anyhow::anyhow!("Could not assign an ID to the recovered task: {error}")
-    })?;
-    let id = format!("{:032x}", u128::from_be_bytes(random));
+    let id = new_checklist_id()?;
     ensure!(
         !ids.values().any(|existing| *existing == id),
         "Could not assign a unique recovery ID"
     );
     ids.insert(task, id.clone());
     Ok(id)
+}
+
+fn new_checklist_id() -> Result<String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|error| {
+        anyhow::anyhow!("Could not assign an ID to the recovered task: {error}")
+    })?;
+    Ok(format!("{:032x}", u128::from_be_bytes(random)))
 }
 
 fn validate_title(task: &Task) -> Result<()> {
@@ -421,6 +494,68 @@ fn merge<'a>(baseline: &str, native: &'a str, legacy: &'a str) -> Option<&'a str
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_prepared_legacy_checklist_can_roll_back_renamed_tasks() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let original = root.path().join("legacy.md");
+        let prepared = root.path().join("prepared.md");
+        let baseline = root.path().join("baseline.json");
+        let candidate = root.path().join("candidate.md");
+        let existing = "- [ ] Existing task <!-- togle:id=0123456789abcdef0123456789abcdef -->";
+        let original_text = format!(
+            "\u{feff}# Tasks\r\n- [ ] Review notes <!-- togle:task=codex-personal:thread -->  \r\n- [x] Review notes\r\n{existing}\r\nKeep this note."
+        );
+        fs::write(&original, &original_text)?;
+        let summary = Workspace::prepare_checklist_copy(&original, &prepared)?;
+        assert_eq!(summary.assigned_ids, 2);
+        assert_eq!(summary.existing_ids, 1);
+        let prepared_text = fs::read_to_string(&prepared)?;
+        assert_eq!(fs::read_to_string(&original)?, original_text);
+        assert!(prepared_text.starts_with("\u{feff}# Tasks\r\n"));
+        assert!(prepared_text.contains(" -->  \r\n"));
+        assert!(prepared_text.ends_with(&format!("{existing}\r\nKeep this note.")));
+        let rows = tagged_rows(&prepared_text)?;
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.values()
+                .any(|(_, row)| row.reference == Some("codex-personal:thread"))
+        );
+        assert!(Workspace::prepare_checklist_copy(&original, &prepared).is_err());
+
+        let mut workspace = Workspace::load(root.path())?;
+        workspace.import_markdown_tasks(&prepared, true)?;
+        workspace.export_copy(&baseline)?;
+        let target = workspace
+            .tasks()
+            .into_iter()
+            .find(|task| task.title == "Review notes" && !task.done)
+            .context("Missing unchecked task")?;
+        workspace.save_task(
+            Some(target.id),
+            Some(target.version),
+            "Review finished".into(),
+            target.notes,
+            true,
+        )?;
+        let report =
+            workspace.prepare_task_rollback(&baseline, &prepared, &prepared, &candidate)?;
+        assert_eq!(report.updated, 1);
+        let rolled_back = fs::read_to_string(&candidate)?;
+        assert_eq!(
+            rolled_back,
+            prepared_text.replacen("[ ] Review notes", "[x] Review finished", 1)
+        );
+        assert!(matches!(
+            workspace.import_markdown_tasks(&candidate, true)?,
+            togle_session::Reply::TaskImport {
+                new: 0,
+                existing: 3,
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[test]
     fn rollback_writes_only_a_new_checklist_and_preserves_moved_rows_and_links() -> Result<()> {

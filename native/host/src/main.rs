@@ -77,6 +77,22 @@ fn main() -> Result<()> {
         println!("{}", togle_native_host::copy_workspace(&path, restore)?);
         return Ok(());
     }
+    if action == "prepare-checklist-copy" {
+        let source = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the original checklist")?;
+        let output = args
+            .next()
+            .map(PathBuf::from)
+            .context("Pass the path for the new checklist copy")?;
+        anyhow::ensure!(args.next().is_none(), "Unexpected checklist copy arguments");
+        println!(
+            "{}",
+            togle_native_host::prepare_checklist_copy(&source, &output)?
+        );
+        return Ok(());
+    }
     if action == "prepare-task-rollback" {
         let baseline = args
             .next()

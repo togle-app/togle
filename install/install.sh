@@ -23,7 +23,10 @@ die() {
   exit 1
 }
 
-mode=auto
+mode='__TOGLE_RELEASE_INSTALL_MODE__'
+if [ "$mode" = native-desktop ] && [ "$#" -ne 0 ]; then
+  die 'The Native Linux desktop installer takes no options.'
+fi
 managed_update=0
 for arg in "$@"; do
   case "$arg" in
@@ -61,7 +64,15 @@ if [ "$mode" = auto ]; then
       ;;
   esac
 fi
-if [ "$mode" = host ]; then
+prefix=Togle
+if [ "$mode" = native-desktop ]; then
+  prefix=Togle-Native
+  case "$platform" in
+    Linux-x86_64|linux-x64) suffixes='-linux-x64-desktop.tar.gz' ;;
+    Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes='-linux-arm64-desktop.tar.gz' ;;
+    *) die "Togle Native Desktop has no build for $platform." ;;
+  esac
+elif [ "$mode" = host ]; then
   case "$platform" in
     Linux-x86_64|linux-x64) suffixes='-linux-x64-host.tar.gz' ;;
     Linux-aarch64|Linux-arm64|linux-aarch64|linux-arm64) suffixes='-linux-arm64-host.tar.gz' ;;
@@ -154,12 +165,13 @@ assets=$(grep -Eo '"browser_download_url"[[:space:]]*:[[:space:]]*"https?://[^"]
 asset_url() { printf '%s\n' "$assets" | awk -F / -v name="$1" '$NF == name { print; exit }'; }
 url=''
 for suffix in $suffixes; do
-  name="Togle-$version$suffix"
+  name="$prefix-$version$suffix"
   url=$(asset_url "$name")
   if [ -n "$url" ]; then break; fi
 done
 if [ -z "$url" ]; then
   if [ "$mode" = host ]; then die "$app_name $tag has no signed terminal build for $platform."; fi
+  if [ "$mode" = native-desktop ]; then die "Togle Native Desktop $tag has no signed build for $platform."; fi
   die "Togle Free $tag has no build for $platform with a release signature."
 fi
 name=${url##*/}
@@ -198,8 +210,38 @@ checksum=$(openssl dgst -sha256 -r "$work/$name") || die 'Could not read the ins
 if [ "$size" != "${entry#* }" ] || [ "${checksum%% *}" != "${entry%% *}" ]; then
   die 'The installer does not match the signed release.'
 fi
+if [ "$mode" = native-desktop ]; then
+  archive_signature=$(asset_url "$name.sig")
+  [ -n "$archive_signature" ] || die 'The Native Desktop bundle has no release signature.'
+  fetch --fail --output "$work/$name.sig" "$archive_signature" || die 'Could not download the Native Desktop bundle signature.'
+  openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/$name.sig" "$work/$name" >/dev/null 2>&1 ||
+    die 'The Native Desktop bundle signature did not verify.'
+fi
 echo "Signature checked."
 if [ "${TOGLE_INSTALL_DRY_RUN:-0}" = 1 ]; then echo "Checked, not installed: $name"; exit 0; fi
+
+desktop_entry() (
+  # Desktop Entry quoting escapes special characters twice inside a quoted Exec argument.
+  executable=$(printf '%s' "$1" | sed 's/\\/\\\\\\\\/g; s/["$`]/\\\\&/g; s/%/%%/g')
+  printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nTerminal=false\nCategories=Office;\n' "$2" "$executable"
+)
+
+if [ "$mode" = native-desktop ]; then
+  cat >"$work/install-linux-desktop.sh" <<'TOGLE_NATIVE_LINUX_WORKER'
+__TOGLE_RELEASE_NATIVE_WORKER__
+TOGLE_NATIVE_LINUX_WORKER
+  launcher=$(sh "$work/install-linux-desktop.sh" --signed-key "$tag" "$work/togle-update.json" \
+    "$work/togle-update.json.sig" "$work/$name" "$work/release.pub" "$work/$name.sig")
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac
+  applications="$data_home/applications"
+  mkdir -p "$applications"
+  stage=$(mktemp -d "$applications/.togle-native-dev.XXXXXX")
+  desktop_entry "$launcher" 'Togle Native Dev' > "$stage/app.togle.native.dev.desktop"
+  mv -f "$stage/app.togle.native.dev.desktop" "$applications/app.togle.native.dev.desktop"
+  printf 'Togle Native Desktop is installed. Open it with "%s" or from your applications menu.\n' "$launcher"
+  exit 0
+fi
 
 find_host_process() {
   profile="${TOGLE_DATA:-${XDG_CONFIG_HOME:-$HOME/.config}/$app_profile/host}"
@@ -376,9 +418,7 @@ fi
 exec "$(dirname "$0")/Togle.AppImage" "$@"
 LAUNCHER
     chmod 755 "$stage/Togle.AppImage" "$stage/$app_directory"
-    # Desktop Entry quoting escapes special characters twice inside a quoted Exec argument.
-    executable=$(printf '%s' "$dir/$app_directory" | sed 's/\\/\\\\\\\\/g; s/["$`]/\\\\&/g; s/%/%%/g')
-    printf '[Desktop Entry]\nType=Application\nName=%s\nExec="%s"\nTerminal=false\nCategories=Office;\n' "$app_name" "$executable" > "$stage/$app_directory.desktop"
+    desktop_entry "$dir/$app_directory" "$app_name" > "$stage/$app_directory.desktop"
     mv -f "$stage/Togle.AppImage" "$stage/$app_directory" "$dir/"
     mv -f "$stage/$app_directory.desktop" "$data_home/applications/$app_directory.desktop"
     echo "$install_name is installed. Open $app_name from your applications menu."

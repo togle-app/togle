@@ -63,6 +63,11 @@ pub fn prepare_task_rollback(
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+pub fn prepare_checklist_copy(source: &Path, output: &Path) -> anyhow::Result<String> {
+    let report = workspace::Workspace::prepare_checklist_copy(source, output)?;
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
 pub fn copy_agent_profiles(path: &Path, apply: bool) -> anyhow::Result<String> {
     let _owner = if apply {
         Some(local::claim_data()?)

@@ -2,6 +2,9 @@
 
 import argparse
 from contextlib import suppress
+import filecmp
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,6 +14,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+from threading import Thread
 import time
 
 
@@ -33,11 +37,15 @@ def main():
     parser.add_argument("client", type=Path, help="Linux Native desktop executable")
     parser.add_argument("ghostty", type=Path, help="Ghostty shared library")
     parser.add_argument("key", type=Path, help="Disposable release key paired with the fixture host")
+    parser.add_argument("--candidate", nargs=2, type=Path, metavar=("HOST", "CLIENT"),
+                        help="Linux binaries from the next revision, built with the same fixture key")
     args = parser.parse_args()
     native = Path(__file__).resolve().parents[1]
     signer = native.parent / "scripts/release-key.mjs"
     assert os.environ.get("DISPLAY"), "Run the rehearsal on a disposable X11 display."
     host = args.host.resolve()
+    if args.candidate and filecmp.cmp(host, args.candidate[0], shallow=False):
+        parser.error("the candidate host must be built from a different revision")
 
     with tempfile.TemporaryDirectory(prefix="togle-linux-desktop-") as directory:
         root = Path(directory)
@@ -54,8 +62,8 @@ def main():
         }
         env.pop("WAYLAND_DISPLAY", None)
 
-        def run(*command, check=True):
-            result = subprocess.run(command, env=env, text=True, capture_output=True)
+        def run(*command, check=True, extra_env=None):
+            result = subprocess.run(command, env=env | (extra_env or {}), text=True, capture_output=True)
             if check and result.returncode:
                 raise RuntimeError(f"{command[0]} failed: {result.stderr.strip() or result.stdout.strip()}")
             return result
@@ -70,21 +78,31 @@ def main():
                     length = struct.unpack("<I", stream.read(4))[0]
                     return json.loads(stream.read(length))
 
+        def expect(action, result, **fields):
+            reply = call(action, **fields)
+            assert reply["result"] == result, reply
+            return reply.get("data")
+
         def sign(bundle, tag):
             run("node", signer, "sign", args.key, bundle)
             run("node", signer, "manifest", args.key, tag, bundle.parent, bundle)
 
-        def pack(label, tag, changed=False, wrong_architecture=False):
+        def pack(label, tag, update=False, wrong_architecture=False, unrunnable_host=False):
             artifacts = root / f"{label}-files"
             artifacts.mkdir()
+            source_host, source_client = args.candidate if update and args.candidate else (host, args.client)
             candidate = artifacts / "togle-native-host"
-            shutil.copyfile(host, candidate)
-            if changed:
-                # The fixture needs a different host revision with the same workspace format.
+            shutil.copyfile(source_host, candidate)
+            if update and args.candidate is None:
+                # A same-build run still needs a distinct revision to exercise activation.
                 with candidate.open("ab") as stream:
                     stream.write(b"Togle signed desktop revision B\n")
+            if unrunnable_host:
+                # Keep the ELF header while removing the loader and program segments.
+                with candidate.open("r+b") as stream:
+                    stream.truncate(64)
             client = artifacts / "togle-native-terminal"
-            shutil.copyfile(args.client, client)
+            shutil.copyfile(source_client, client)
             if wrong_architecture:
                 with client.open("r+b") as stream:
                     stream.seek(18)
@@ -101,6 +119,37 @@ def main():
             manifest = bundle.parent / "togle-update.json"
             return run("sh", native / "install-linux-desktop.sh", "--signed", tag,
                        manifest, manifest.with_suffix(".json.sig"), bundle, *extra, check=check)
+
+        def bootstrap(bundle, tag):
+            public_key = root / "release.pub"
+            run("openssl", "pkey", "-in", args.key, "-pubout", "-out", public_key)
+            scripts = root / "installers"
+            run("node", signer, "native-linux-installer", public_key, scripts, tag)
+
+            class ReleaseFiles(SimpleHTTPRequestHandler):
+                def log_message(self, *_):
+                    pass
+
+            with ThreadingHTTPServer(("127.0.0.1", 0), partial(ReleaseFiles, directory=bundle.parent)) as server:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                (bundle.parent / "release.json").write_text(json.dumps({
+                    "tag_name": tag, "draft": False, "prerelease": True,
+                    "assets": [{"browser_download_url": f"{origin}/{name}"} for name in (
+                        bundle.name, bundle.name + ".sig", "togle-update.json", "togle-update.json.sig",
+                    )],
+                }), encoding="utf-8")
+                worker = Thread(target=server.serve_forever)
+                worker.start()
+                try:
+                    data_home = root / "desktop-data"
+                    run("sh", scripts / "install-native-linux.sh",
+                        extra_env={"TOGLE_INSTALL_RELEASES": f"{origin}/release.json", "TOGLE_INSTALL_DRY_RUN": "0",
+                                   "XDG_DATA_HOME": str(data_home)})
+                    shortcut = data_home / "applications/app.togle.native.dev.desktop"
+                    assert f'Exec="{base / "togle-native-dev"}"' in shortcut.read_text(encoding="utf-8").splitlines()
+                finally:
+                    server.shutdown()
+                    worker.join()
 
         def status():
             result = call("host_info")["data"]
@@ -133,7 +182,8 @@ def main():
         first_tag = "v0.1.0-beta.98"
         next_tag = "v0.1.0-beta.99"
         first = pack("first", first_tag)
-        second = pack("second", next_tag, changed=True)
+        second = pack("second", next_tag, update=True)
+        broken = pack("unrunnable-host", next_tag, unrunnable_host=True)
         headless = Path(run("sh", native / "pack-linux-host.sh", first_tag, root / "first-files",
                             root / "headless").stdout.strip())
         with tarfile.open(headless) as archive:
@@ -141,7 +191,11 @@ def main():
 
         refused = install(first, first_tag, check=False)
         assert refused.returncode and "trusted Native host" in refused.stderr, refused
-        launcher = Path(install(first, first_tag, host).stdout.strip())
+        refused = install(broken, next_tag, host, check=False)
+        assert refused.returncode and "could not start" in refused.stderr, refused
+        assert not (base / "selected").exists() and not (base / "togle-native-dev").exists()
+        bootstrap(first, first_tag)
+        launcher = base / "togle-native-dev"
         assert launcher == base / "togle-native-dev" and os.access(launcher, os.X_OK)
         record = base / "selected"
         selected = record.read_bytes()
@@ -173,14 +227,70 @@ def main():
 
         windows = []
         session = None
+        active_agent = None
         try:
             first_window = window(launcher, "fresh install")
             original = wait_for(status, "installed host")["revision"]
-            task = call("save_task", title="Keep the native task", notes="Original note", done=False)["data"]
+            profile = expect("save_profile", "profile", provider="codex", name="Fixture account")
+            first_day = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 7 * 86400))
+            job = expect("save_scheduled_job", "scheduled_job", schedule=dict(
+                title="Check the fixture workspace", instructions="Inspect only the disposable workspace.",
+                profile=profile["id"], folder=str(root), first_day=first_day, time="09:00",
+                timezone="UTC", repeat="daily",
+            ))
+            assert job["enabled"] and job["next_at"] > time.time() and job["latest"] is None
+
+            node = shutil.which("node")
+            assert node is not None, "Install Node.js to run the local ACP fixture."
+            agent = expect("start_acp", "started", program=node,
+                           args=[str(native / "tests/acp-fixture.cjs")], folder=str(root))["id"]
+            active_agent = agent
+
+            def read_chat():
+                return expect("codex_chat", "chat", session=agent)
+
+            wait_for(lambda: read_chat()["ready"], "the ACP fixture")
+            prompt = "Review the fixture workspace"
+            expect("codex_send", "queued", session=agent, text=prompt)
+            pending = wait_for(lambda: read_chat()["pending"], "the fixture command review")
+            expect("codex_decide", "queued", session=agent, request=pending[0]["id"], allow=False)
+            wait_for(lambda: not read_chat()["working"], "the fixture conversation to finish")
+            chat = read_chat()
+            messages = chat["messages"]
+            assert [message["text"] for message in messages] == [prompt, "Fixture received the prompt. Denied."]
+            draft = expect("codex_draft", "draft", session=agent,
+                           text="Leave this follow-up unsent", version=chat["draft"]["version"])
+            task = expect("save_task", "task", title="Keep the native task", notes="Original note", done=False)
+            task = expect("link_task_session", "task", task=task["id"], version=task["version"],
+                          session=agent, linked=True)
+            assert task["sessions"] == [agent]
+            meeting = expect("save_meeting", "meeting", title="Fixture review", starts_at=job["next_at"])
+            meeting_source = {"kind": "agent", "id": agent}
+            meeting = expect("set_meeting_sources", "meeting", id=meeting["id"], version=meeting["version"],
+                             sources=[meeting_source])
+            assert [source["id"] for source in meeting["sources"]] == [meeting_source]
+            expect("stop_acp", "ok", session=agent)
+            wait_for(lambda: read_chat()["disconnected"], "the ACP fixture to archive its conversation")
+            active_agent = None
+
+            def assert_workspace():
+                assert expect("tasks", "tasks") == [task]
+                assert expect("local_setup", "local_setup")["profiles"] == [profile]
+                assert expect("scheduled_jobs", "scheduled_jobs")["jobs"] == [job]
+                assert expect("meeting", "meeting", id=meeting["id"]) == meeting
+                chat = read_chat()
+                assert chat["disconnected"] and not chat["pending"] and not chat["queued"]
+                assert chat["messages"] == messages and chat["draft"] == draft
+
+            assert_workspace()
             started = call("start", folder=str(root), program="/bin/sh", args=[])["data"]
             session = started["id"]
             close(first_window)
 
+            refused = install(broken, next_tag, check=False)
+            assert refused.returncode and "could not start" in refused.stderr, refused
+            assert record.read_bytes() == selected and status()["revision"] == original
+            assert_workspace()
             assert Path(install(second, next_tag).stdout.strip()) == launcher
             upgraded = window(launcher, "busy signed upgrade")
             update_record = Path(str(endpoint) + ".update.json")
@@ -197,14 +307,25 @@ def main():
             run(host, endpoint, "stop", str(session))
             session = None
             wait_for(lambda: ready(waiting), "idle activation of the signed candidate")
-            changed = call("save_task", id=task["id"], version=task["version"],
-                           title=task["title"], notes="Preserved from the new host", done=True)["data"]
+            assert_workspace()
+            task = expect("save_task", "task", id=task["id"], version=task["version"],
+                          title=task["title"], notes="Preserved from the new host", done=True)
+            profile = expect("save_profile", "profile", provider="codex", id=profile["id"],
+                             name="Renamed fixture account")
+            previous_run_time = job["next_at"]
+            job = expect("save_scheduled_job", "scheduled_job", id=job["id"], version=job["version"],
+                         schedule=dict(job["schedule"], time="10:00"))
+            assert job["enabled"] and job["next_at"] == previous_run_time + 3600 and job["latest"] is None
+            meeting = expect("save_meeting", "meeting", id=meeting["id"], version=meeting["version"],
+                             title="Updated fixture review", starts_at=job["next_at"])
+            assert task["sessions"] == [agent] and job["schedule"]["profile"] == profile["id"]
+            assert [source["id"] for source in meeting["sources"]] == [meeting_source]
             close(upgraded)
 
             assert Path(run(launcher, "--rollback").stdout.strip()) == launcher
             rolled_back = window(launcher, "signed rollback")
             wait_for(lambda: ready(original), "rollback to the original signed host")
-            assert call("tasks")["data"] == [changed]
+            assert_workspace()
             close(rolled_back)
             assert call("shutdown")["result"] == "ok"
         finally:
@@ -213,11 +334,15 @@ def main():
             if session is not None:
                 with suppress(OSError):
                     run(host, endpoint, "stop", str(session), check=False)
+            if active_agent is not None:
+                with suppress(OSError):
+                    call("stop_acp", session=active_agent)
             with suppress(OSError):
                 call("shutdown")
 
         print("Signed Linux desktop installed and opened without Cargo, deferred for a busy shell,"
-              " activated while idle, and rolled back without losing the edited task.")
+              " activated while idle, and rolled back with task and meeting links, a saved conversation"
+              " draft, and the edited schedule and profile intact.")
 
 
 if __name__ == "__main__":

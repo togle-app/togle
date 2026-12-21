@@ -7,6 +7,7 @@
 //   node scripts/release-key.mjs verify <pub> <file>        checks <file>.sig
 //   node scripts/release-key.mjs manifest <key> <tag> <folder> <file>...  signs the version and checksums for in-app updates
 //   node scripts/release-key.mjs installers <pub> <folder> [tag]  install.ps1 and install.sh for a tag or the latest stable release
+//   node scripts/release-key.mjs native-linux-installer <pub> <folder> [tag]  opt-in install-native-linux.sh
 // Put the public key in src/main/release-key.ts before packaging so the app can check its updates.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -73,7 +74,7 @@ export function rsaParameters(pub) {
 }
 
 /** With a tag, the scripts fetch exactly that release, including a public prerelease. */
-export function installers(pub, tag) {
+export function installers(pub, tag, { nativeLinux = false } = {}) {
   if (/-----BEGIN [^-\r\n]*PRIVATE KEY-----/.test(pub)) {
     throw new Error('Use the public release key (togle-release.pub) to generate the install scripts.')
   }
@@ -92,6 +93,10 @@ export function installers(pub, tag) {
   const sh = fs.readFileSync(path.join(here, '..', 'install', 'install.sh'), 'utf8').replace(/\r\n/g, '\n')
     .replace('__TOGLE_RELEASE_PUBLIC_KEY__', publicPem.trim())
     .replace('__TOGLE_RELEASE_TARGET__', target).replace('__TOGLE_RELEASE_INSTALL_CHANNEL__', channel)
+    .replace('__TOGLE_RELEASE_INSTALL_MODE__', nativeLinux ? 'native-desktop' : 'auto')
+    .replace('__TOGLE_RELEASE_NATIVE_WORKER__', () => nativeLinux
+      ? fs.readFileSync(path.join(here, '..', 'native', 'install-linux-desktop.sh'), 'utf8').replace(/\r\n/g, '\n').trimEnd()
+      : '')
   return { ps1, sh }
 }
 
@@ -118,15 +123,21 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     const [key, tag, folder, ...files] = rest
     writeUpdateManifest(fs.readFileSync(key, 'utf8'), tag, folder, files)
     console.log(`Signed update manifest for ${tag}.`)
-  } else if (command === 'installers') {
-    if (rest.length < 2 || rest.length > 3) throw new Error('Usage: node scripts/release-key.mjs installers <pub> <folder> [tag]')
-    const { ps1, sh } = installers(fs.readFileSync(rest[0], 'utf8'), rest[2])
+  } else if (command === 'installers' || command === 'native-linux-installer') {
+    if (rest.length < 2 || rest.length > 3) throw new Error(`Usage: node scripts/release-key.mjs ${command} <pub> <folder> [tag]`)
+    const nativeLinux = command === 'native-linux-installer'
+    const { ps1, sh } = installers(fs.readFileSync(rest[0], 'utf8'), rest[2], { nativeLinux })
     fs.mkdirSync(rest[1], { recursive: true })
-    fs.writeFileSync(path.join(rest[1], 'install.ps1'), ps1)
-    fs.writeFileSync(path.join(rest[1], 'install.sh'), sh, { mode: 0o755 })
-    console.log('Wrote install.ps1 and install.sh in', rest[1])
+    if (nativeLinux) {
+      fs.writeFileSync(path.join(rest[1], 'install-native-linux.sh'), sh, { mode: 0o755 })
+      console.log('Wrote install-native-linux.sh in', rest[1])
+    } else {
+      fs.writeFileSync(path.join(rest[1], 'install.ps1'), ps1)
+      fs.writeFileSync(path.join(rest[1], 'install.sh'), sh, { mode: 0o755 })
+      console.log('Wrote install.ps1 and install.sh in', rest[1])
+    }
   } else {
-    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|manifest|installers …')
+    console.error('Usage: node scripts/release-key.mjs keygen|sign|verify|manifest|installers|native-linux-installer …')
     process.exitCode = 2
   }
 }
