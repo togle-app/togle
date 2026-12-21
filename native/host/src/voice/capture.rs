@@ -1,5 +1,8 @@
 use super::store::{self, Key, Scope};
-use super::{MAX_BYTES, STOP, realtime::Feed};
+use super::{
+    MAX_BYTES,
+    realtime::{Feed, capture_epoch, capture_stopped},
+};
 use anyhow::{Context, Result, bail, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -150,7 +153,7 @@ pub fn record(
         Ok(Some(input))
     };
     let mut input_epoch = control.load(Ordering::Acquire);
-    if input_epoch == STOP {
+    if capture_stopped(input_epoch) {
         return Ok(());
     }
     let mut input = open_input(input_epoch)?;
@@ -162,47 +165,55 @@ pub fn record(
     let limit = MAX_BYTES.min(u64::from(rate) * 2 * seconds);
     let mut reached_limit = false;
     let result = loop {
-        let epoch = control.load(Ordering::Acquire);
-        if epoch == STOP {
-            break Ok(());
-        }
-        if epoch != input_epoch {
-            // Release the microphone while paused, including on backends without hardware pause.
+        let state = control.load(Ordering::Acquire);
+        let epoch = capture_epoch(state);
+        let (frame_epoch, frames) = if capture_stopped(state) {
             drop(input.take());
-            while error_rx.try_recv().is_ok() {}
-            input = match open_input(epoch) {
-                Ok(input) => input,
-                Err(error) => break Err(error),
-            };
-            input_epoch = epoch;
-        }
-        if let Ok((failed_epoch, error)) = error_rx.try_recv()
-            && failed_epoch == control.load(Ordering::Acquire)
-        {
-            break Err(anyhow::anyhow!(error));
-        }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok((epoch, frames)) if epoch == control.load(Ordering::Acquire) => {
-                let remaining = (limit - clip.total).min(frames.len() as u64) as usize;
-                let caption_bytes = if files.clips.is_empty() {
-                    remaining
-                } else {
-                    frames.len()
-                };
-                if let Some(sender) = &feed
-                    && sender
-                        .try_send((epoch, rate, frames[..caption_bytes].to_vec()))
-                        .is_err()
-                {
-                    feed = None;
-                }
-                if !append_recording(&mut clip, &mut files, &key, limit, &frames)? {
-                    reached_limit = true;
-                    break Ok(());
-                }
+            match rx.try_recv() {
+                Ok(frame) => frame,
+                Err(_) => break Ok(()),
             }
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break Ok(()),
+        } else {
+            if epoch != input_epoch {
+                // Release the microphone on backends without hardware pause.
+                drop(input.take());
+                while error_rx.try_recv().is_ok() {}
+                input = match open_input(epoch) {
+                    Ok(input) => input,
+                    Err(error) => break Err(error),
+                };
+                input_epoch = epoch;
+            }
+            if let Ok((failed_epoch, error)) = error_rx.try_recv()
+                && failed_epoch == control.load(Ordering::Acquire)
+            {
+                break Err(anyhow::anyhow!(error));
+            }
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(frame) => frame,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break Ok(()),
+            }
+        };
+        if frame_epoch != capture_epoch(control.load(Ordering::Acquire)) {
+            continue;
+        }
+        let remaining = (limit - clip.total).min(frames.len() as u64) as usize;
+        let caption_bytes = if files.clips.is_empty() {
+            remaining
+        } else {
+            frames.len()
+        };
+        if let Some(sender) = &feed
+            && sender
+                .try_send((frame_epoch, rate, frames[..caption_bytes].to_vec()))
+                .is_err()
+        {
+            feed = None;
+        }
+        if !append_recording(&mut clip, &mut files, &key, limit, &frames)? {
+            reached_limit = true;
+            break Ok(());
         }
     };
     drop(input);
@@ -252,10 +263,12 @@ where
                 let pcm = (average.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
                 mono.extend_from_slice(&pcm.to_le_bytes());
             }
-            if matches!(
-                frames.try_send((epoch, mono)),
-                Err(mpsc::TrySendError::Full(_))
-            ) {
+            if control.load(Ordering::Acquire) == epoch
+                && matches!(
+                    frames.try_send((epoch, mono)),
+                    Err(mpsc::TrySendError::Full(_))
+                )
+            {
                 let _ =
                     errors.try_send((epoch, "The recorder could not keep up with the microphone"));
             }

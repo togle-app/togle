@@ -144,6 +144,16 @@ impl Microphone {
             Err(TryRecvError::Disconnected) => Err(anyhow!("The microphone stopped")),
         }
     }
+
+    pub fn finish(mut self, buffer: &mut Vec<i16>) -> Result<()> {
+        ensure_foreground()?;
+        self.stopped.store(true, Ordering::Release);
+        drop(self.stream.take());
+        for frame in self.frames.try_iter() {
+            buffer.extend(frame);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Microphone {

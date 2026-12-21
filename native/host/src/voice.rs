@@ -2,7 +2,7 @@ mod capture;
 mod playback;
 mod store;
 
-use crate::realtime_captions::{self as realtime, STOP};
+use crate::realtime_captions::{self as realtime, capture_stopped, stop_capture};
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -94,7 +94,7 @@ impl Voice {
             self.playback = None;
         }
         if let Some(recording) = &self.dictation
-            && recording.control.load(Ordering::Acquire) == STOP
+            && capture_stopped(recording.control.load(Ordering::Acquire))
             && !recording.upload.load(Ordering::Acquire)
             && finished(&recording.result).is_some()
         {
@@ -179,7 +179,7 @@ impl Voice {
         if let Some(recording) = &self.recording
             && recording.owner == client
         {
-            recording.control.store(STOP, Ordering::Release);
+            stop_capture(&recording.control);
         }
         if self
             .dictation
@@ -188,7 +188,7 @@ impl Voice {
         {
             let recording = self.dictation.take().expect("checked dictation owner");
             recording.upload.store(false, Ordering::Release);
-            recording.control.store(STOP, Ordering::Release);
+            stop_capture(&recording.control);
         }
     }
 
@@ -265,7 +265,7 @@ impl Voice {
             .name("togle-meeting-capture".into())
             .spawn(move || {
                 let result = capture::record(files, key, worker_control, 120, feed);
-                stop_after_capture.store(STOP, Ordering::Release);
+                stop_capture(&stop_after_capture);
                 let _ = tx.send(result);
             })?;
         self.notice = None;
@@ -340,7 +340,7 @@ impl Voice {
             .filter(|recording| recording.owner == client && recording.session == session)
             .context("This window has no matching dictation")?;
         recording.upload.store(upload, Ordering::Release);
-        recording.control.store(STOP, Ordering::Release);
+        stop_capture(&recording.control);
         Ok(())
     }
 
@@ -363,7 +363,7 @@ impl Voice {
     pub fn pause(&self, client: u64, meeting: u64, paused: bool) -> Result<()> {
         let recording = self.controlled(client, meeting)?;
         let epoch = recording.control.load(Ordering::Acquire);
-        ensure!(epoch != STOP, "The recording has stopped");
+        ensure!(!capture_stopped(epoch), "The recording has stopped");
         if (epoch & 1 != 0) != paused {
             recording
                 .control
@@ -374,9 +374,7 @@ impl Voice {
     }
 
     pub fn stop(&self, client: u64, meeting: u64) -> Result<()> {
-        self.controlled(client, meeting)?
-            .control
-            .store(STOP, Ordering::Release);
+        stop_capture(&self.controlled(client, meeting)?.control);
         Ok(())
     }
 
@@ -432,7 +430,7 @@ impl Voice {
             .filter(|recording| {
                 recording.owner == client
                     && recording.meeting == meeting
-                    && recording.control.load(Ordering::Acquire) != STOP
+                    && !capture_stopped(recording.control.load(Ordering::Acquire))
             })
             .context("This window does not control that microphone")
     }
@@ -669,7 +667,8 @@ mod tests {
         voice.disconnect(3);
         assert_eq!(state.load(Ordering::Acquire), 1);
         voice.disconnect(2);
-        assert_eq!(state.load(Ordering::Acquire), STOP);
+        assert!(capture_stopped(state.load(Ordering::Acquire)));
+        assert_eq!(realtime::capture_epoch(state.load(Ordering::Acquire)), 1);
         assert!(voice.pause(2, 1, false).is_err());
         let reopened = Voice::new(directory.path().into());
         assert!(reopened.recording.is_none());

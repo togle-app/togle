@@ -84,6 +84,14 @@ impl Microphone {
             Err(TryRecvError::Disconnected) => Err(anyhow!("The microphone stopped")),
         }
     }
+
+    pub fn finish(self, buffer: &mut Vec<i16>) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        for frame in self.frames.try_iter() {
+            buffer.extend(frame?);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Microphone {
@@ -184,6 +192,9 @@ fn read_audio(
             count >= 0 && count as usize <= SAMPLES,
             "The microphone disconnected"
         );
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         if count == 0 {
             thread::sleep(std::time::Duration::from_millis(25));
             continue;

@@ -1,4 +1,4 @@
-use crate::realtime_captions::{self as realtime, CANCEL, STOP};
+use crate::realtime_captions::{self as realtime, CANCEL, stop_capture};
 use anyhow::{Context, Result, anyhow, ensure};
 use std::{
     path::Path,
@@ -16,7 +16,7 @@ const LIMIT: Duration = Duration::from_secs(60 * 60);
 
 pub struct PairedCaptions {
     control: Arc<AtomicU64>,
-    send: realtime::Feed,
+    send: Option<realtime::Feed>,
     result: Receiver<Result<()>>,
     text: Arc<Mutex<realtime::Caption>>,
     started: Instant,
@@ -59,7 +59,7 @@ impl PairedCaptions {
         let started = Instant::now();
         Ok(Self {
             control,
-            send,
+            send: Some(send),
             result,
             text,
             started,
@@ -91,6 +91,8 @@ impl PairedCaptions {
             .collect();
         if self
             .send
+            .as_ref()
+            .context("Live captions have ended")?
             .try_send((self.control.load(Ordering::Acquire), CAPTION_RATE, bytes))
             .is_err()
         {
@@ -105,7 +107,8 @@ impl PairedCaptions {
 
     pub fn stop(&mut self) {
         if self.stopped.is_none() {
-            self.control.store(STOP, Ordering::Release);
+            stop_capture(&self.control);
+            self.send = None;
             self.stopped = Some(Instant::now());
         }
     }
@@ -119,6 +122,7 @@ impl PairedCaptions {
     fn cancel(&mut self) {
         if self.stopped.is_none() {
             self.control.store(CANCEL, Ordering::Release);
+            self.send = None;
             self.stopped = Some(Instant::now());
         }
     }

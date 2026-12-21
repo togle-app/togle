@@ -22,9 +22,22 @@ const RATE: u32 = 24_000;
 const MODEL: &str = "gpt-live-transcribe";
 const MAX_TEXT: usize = 64 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
-pub const STOP: u64 = u64::MAX;
-pub const CANCEL: u64 = u64::MAX - 1;
+// Keep the capture epoch through Stop so the consumer can drain its queued frames.
+const STOP: u64 = 1 << 63;
+pub const CANCEL: u64 = u64::MAX;
 pub type Feed = SyncSender<(u64, u32, Vec<u8>)>;
+
+pub fn stop_capture(control: &AtomicU64) {
+    control.fetch_or(STOP, Ordering::AcqRel);
+}
+
+pub fn capture_stopped(state: u64) -> bool {
+    state & STOP != 0
+}
+
+pub fn capture_epoch(state: u64) -> u64 {
+    state & !STOP
+}
 
 #[derive(Default)]
 pub struct Caption {
@@ -152,7 +165,7 @@ pub fn transcribe(
     control: Arc<AtomicU64>,
     captions: Arc<Mutex<Caption>>,
 ) -> Result<()> {
-    if control.load(Ordering::Acquire) >= CANCEL {
+    if control.load(Ordering::Acquire) == CANCEL {
         return Ok(());
     }
     stream_transcript(connect(credential)?, samples, control, captions)
@@ -164,7 +177,7 @@ fn stream_transcript(
     control: Arc<AtomicU64>,
     captions: Arc<Mutex<Caption>>,
 ) -> Result<()> {
-    if control.load(Ordering::Acquire) >= CANCEL {
+    if control.load(Ordering::Acquire) == CANCEL {
         return Ok(());
     }
     send(
@@ -180,7 +193,7 @@ fn stream_transcript(
     )?;
     let setup_deadline = Instant::now() + RESPONSE_TIMEOUT;
     loop {
-        if control.load(Ordering::Acquire) >= CANCEL {
+        if control.load(Ordering::Acquire) == CANCEL {
             let _ = socket.close(None);
             return Ok(());
         }
@@ -212,20 +225,21 @@ fn stream_transcript(
     let mut finish = None;
     let mut clearing = None;
     let mut commits = 0usize;
-    let mut generation = control.load(Ordering::Acquire);
+    let mut generation = capture_epoch(control.load(Ordering::Acquire));
     loop {
         let current = control.load(Ordering::Acquire);
         if current == CANCEL {
             let _ = socket.close(None);
             return Ok(());
         }
-        if current != generation && current != STOP {
+        let epoch = capture_epoch(current);
+        if epoch != generation {
             captions.lock().unwrap().show_drafts = false;
             if pending_samples > 0 {
                 send(&mut socket, json!({"type": "input_audio_buffer.clear"}))?;
                 clearing = Some(Instant::now() + RESPONSE_TIMEOUT);
             }
-            generation = current;
+            generation = epoch;
             pending_samples = 0;
             silence = 0;
             audio = Resample::default();
@@ -234,13 +248,13 @@ fn stream_transcript(
             clearing.is_none_or(|deadline| Instant::now() < deadline),
             "OpenAI did not confirm the live audio buffer was cleared"
         );
-        let mut drained = current == STOP;
+        let mut drained = false;
         for _ in 0..8 {
-            if clearing.is_some() || finish.is_some() || drained {
+            if clearing.is_some() || finish.is_some() {
                 break;
             }
             match samples.try_recv() {
-                Ok((epoch, rate, pcm)) if epoch == current && current & 1 == 0 => {
+                Ok((frame_epoch, rate, pcm)) if frame_epoch == epoch && epoch & 1 == 0 => {
                     let encoded = audio.pcm(rate, &pcm);
                     let count = encoded.len() / 2;
                     if count == 0 {
@@ -253,7 +267,7 @@ fn stream_transcript(
                     } else {
                         silence += count;
                     }
-                    if control.load(Ordering::Acquire) == current {
+                    if capture_epoch(control.load(Ordering::Acquire)) == epoch {
                         send(
                             &mut socket,
                             json!({"type": "input_audio_buffer.append", "audio": STANDARD.encode(encoded)}),
@@ -262,7 +276,7 @@ fn stream_transcript(
                     }
                     if pending_samples >= RATE as usize / 3
                         && (silence >= RATE as usize / 2 || pending_samples >= RATE as usize * 9)
-                        && control.load(Ordering::Acquire) == current
+                        && capture_epoch(control.load(Ordering::Acquire)) == epoch
                     {
                         send(&mut socket, json!({"type": "input_audio_buffer.commit"}))?;
                         commits += 1;
@@ -280,7 +294,7 @@ fn stream_transcript(
         if drained && finish.is_none() {
             if generation & 1 == 0
                 && pending_samples >= RATE as usize / 10
-                && control.load(Ordering::Acquire) == current
+                && capture_epoch(control.load(Ordering::Acquire)) == epoch
             {
                 send(&mut socket, json!({"type": "input_audio_buffer.commit"}))?;
                 commits += 1;
@@ -313,7 +327,8 @@ fn stream_transcript(
             _ => {
                 captions.show_drafts = clearing.is_none()
                     && (pending_samples > 0 || commits > 0)
-                    && current & 1 == 0
+                    && epoch & 1 == 0
+                    && !capture_stopped(current)
                     && current == control.load(Ordering::Acquire);
                 let accept_preview = commits > 0 || captions.show_drafts;
                 captions.receive(&event, accept_preview)?;
@@ -441,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn websocket_waits_for_setup_clears_paused_audio_and_finishes_committed_captions() -> Result<()>
+    fn websocket_waits_for_setup_clears_paused_audio_and_drains_the_stopped_capture() -> Result<()>
     {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let address = listener.local_addr()?;
@@ -495,7 +510,9 @@ mod tests {
         feed.send((0, RATE, audio(800)))?;
         control.store(2, Ordering::Release);
         feed.send((2, RATE, audio(700)))?;
-        feed.send((2, RATE, audio(0)))?;
+        feed.send((2, RATE, audio(600)))?;
+        stop_capture(&control);
+        drop(feed);
         send(
             &mut server,
             json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"paused","transcript":"Discarded"}),
@@ -506,8 +523,8 @@ mod tests {
             STANDARD.encode(audio(700))
         );
         assert_eq!(
-            read_event(&mut server)?.context("Missing silence")?["type"],
-            "input_audio_buffer.append"
+            read_event(&mut server)?.context("Missing final audio")?["audio"],
+            STANDARD.encode(audio(600))
         );
         assert_eq!(
             read_event(&mut server)?.context("Missing commit")?["type"],
@@ -517,7 +534,6 @@ mod tests {
             &mut server,
             json!({"type":"input_audio_buffer.committed","item_id":"resumed","previous_item_id":null}),
         )?;
-        control.store(STOP, Ordering::Release);
         send(
             &mut server,
             json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"resumed","transcript":"Resumed."}),

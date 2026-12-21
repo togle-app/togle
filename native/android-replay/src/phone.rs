@@ -240,6 +240,50 @@ struct PhoneCaptions {
 }
 
 impl PhoneCaptions {
+    fn stop(&mut self) -> Result<()> {
+        self.stopped = true;
+        if let Some(mic) = self.mic.take() {
+            mic.finish(&mut self.buffer)?;
+        }
+        Ok(())
+    }
+
+    fn leave_meeting(&mut self) {
+        self.mic = None;
+        self.stopped = true;
+        self.buffer.clear();
+    }
+
+    fn next_request(&mut self, capture: u64) -> DeviceCaptionRequest {
+        let meeting = self.meeting;
+        if !self.stopped
+            && let Some(paused) = self.pause_request.take()
+        {
+            self.paused = paused;
+            DeviceCaptionRequest::Pause {
+                meeting,
+                capture,
+                paused,
+            }
+        } else if !self.buffer.is_empty() {
+            let count = self.buffer.len().min(CAPTION_SAMPLES);
+            let samples = self.buffer.drain(..count).collect();
+            let sequence = self.sequence;
+            self.sequence += 1;
+            DeviceCaptionRequest::Audio {
+                meeting,
+                capture,
+                sequence,
+                samples,
+            }
+        } else if self.stopped && !self.sent_stop {
+            self.sent_stop = true;
+            DeviceCaptionRequest::Stop { meeting, capture }
+        } else {
+            DeviceCaptionRequest::Status { meeting, capture }
+        }
+    }
+
     fn start_microphone(
         &mut self,
         open: impl FnOnce() -> Result<microphone::Microphone>,
@@ -249,6 +293,57 @@ impl PhoneCaptions {
             .inspect_err(|_| {
                 self.stopped = true;
             })
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn stopping_sends_every_buffered_packet_before_stop() -> Result<()> {
+        let mut capture = PhoneCaptions {
+            host: "fixture".into(),
+            meeting: 1,
+            id: Some(2),
+            mic: None,
+            buffer: vec![100; CAPTION_SAMPLES + 2],
+            sequence: 3,
+            stopped: false,
+            sent_stop: false,
+            paused: false,
+            pause_request: None,
+            checked: Instant::now(),
+        };
+        capture.stop()?;
+        assert!(matches!(
+            capture.next_request(2),
+            DeviceCaptionRequest::Audio { meeting: 1, capture: 2, sequence: 3, samples }
+                if samples.len() == CAPTION_SAMPLES
+        ));
+        assert!(matches!(
+            capture.next_request(2),
+            DeviceCaptionRequest::Audio { meeting: 1, capture: 2, sequence: 4, samples }
+                if samples == [100, 100]
+        ));
+        assert!(matches!(
+            capture.next_request(2),
+            DeviceCaptionRequest::Stop { .. }
+        ));
+        assert!(matches!(
+            capture.next_request(2),
+            DeviceCaptionRequest::Status { .. }
+        ));
+
+        capture.stopped = false;
+        capture.sent_stop = false;
+        capture.buffer.extend([200, 200]);
+        capture.leave_meeting();
+        assert!(matches!(
+            capture.next_request(2),
+            DeviceCaptionRequest::Stop { .. }
+        ));
+        Ok(())
     }
 }
 
@@ -995,8 +1090,7 @@ impl Phone {
                         .add_enabled(!capture.stopped, egui::Button::new("Stop live captions"))
                         .clicked()
                     {
-                        capture.mic = None;
-                        capture.stopped = true;
+                        self.error = capture.stop().err().map(|error| error.to_string());
                     }
                 });
             } else {
@@ -1167,8 +1261,7 @@ impl Phone {
             .as_ref()
             .is_some_and(|chat| chat.id == capture.meeting)
         {
-            capture.stopped = true;
-            capture.mic = None;
+            capture.leave_meeting();
         }
         match result {
             DeviceCaptionResult::Started(id) => {
@@ -1226,8 +1319,7 @@ impl Phone {
             .as_ref()
             .is_some_and(|chat| chat.id == capture.meeting)
         {
-            capture.mic = None;
-            capture.stopped = true;
+            capture.leave_meeting();
         }
         let Some(id) = capture.id else { return };
         if self.pending.is_some() || capture.checked.elapsed() < Duration::from_millis(220) {
@@ -1240,48 +1332,14 @@ impl Phone {
                     Ok(None) => break,
                     Err(error) => {
                         self.error = Some(error.to_string());
-                        capture.mic = None;
-                        capture.stopped = true;
+                        capture.leave_meeting();
                         break;
                     }
                 }
             }
         }
-        let meeting = capture.meeting;
         let host = capture.host.clone();
-        let operation = if capture.stopped && !capture.sent_stop {
-            capture.sent_stop = true;
-            capture.buffer.clear();
-            DeviceCaptionRequest::Stop {
-                meeting,
-                capture: id,
-            }
-        } else if !capture.stopped
-            && let Some(pause) = capture.pause_request.take()
-        {
-            capture.paused = pause;
-            DeviceCaptionRequest::Pause {
-                meeting,
-                capture: id,
-                paused: pause,
-            }
-        } else if !capture.stopped && !capture.buffer.is_empty() {
-            let limit = capture.buffer.len().min(CAPTION_SAMPLES);
-            let samples = capture.buffer.drain(..limit).collect();
-            let sequence = capture.sequence;
-            capture.sequence += 1;
-            DeviceCaptionRequest::Audio {
-                meeting,
-                capture: id,
-                sequence,
-                samples,
-            }
-        } else {
-            DeviceCaptionRequest::Status {
-                meeting,
-                capture: id,
-            }
-        };
+        let operation = capture.next_request(id);
         capture.checked = Instant::now();
         self.run(Operation::Caption(host, operation));
         self.refresh_in_background = self.pending.is_some();
