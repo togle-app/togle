@@ -30,7 +30,7 @@ The Native Windows host signed in and paired through the Dev services. The phone
 
 The Linux desktop test accepted keyboard input under X11 and under Weston running Wayland. The shell remained running after the window closed on both. X11 displayed six panes and delivered keyboard input to each.
 
-The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace. A narrated Windows walkthrough is pending.
+The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace.
 
 On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
 
@@ -88,7 +88,7 @@ The LDPlayer clipboard fixture copied a row from a paired Terminal through Andro
 
 The Windows workspace showed **Update required** for a host with a different local protocol and sent only read-only probes. The same window reopened the workspace after compatibility returned. LDPlayer showed the notice for an incompatible paired host and then opened a compatible host. The host rejected incompatible terminal input before dispatch and preserved the sequence number for the next compatible input. The paired version check accepts the original version 1 message format without a version marker.
 
-The version checks also passed in the Linux release build. TSOL activated revision `a6c42744cc4a` after its isolated idle activation and rollback rehearsal. Windows staged the candidate while its existing sessions were active. The signed LDPlayer build kept its saved device group after installation.
+The version checks also passed in the Linux release build. The TSOL Dev service activated revision `1e984eb20fec` with the updated deployer and captured output from a disposable shell. Windows staged its candidate while existing sessions were active. The signed LDPlayer build kept its saved device group after installation.
 
 Remaining Dev work includes provider sign-in checks and resuming legacy Hermes copies. Hermes exports retain the messages, while its documented import restores them as archived history. A legacy export has no verified billing-account binding. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates. [Hermes session storage and backup](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/sessions.md)
 
