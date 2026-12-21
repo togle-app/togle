@@ -836,6 +836,78 @@ mod tests {
     use super::*;
     use tungstenite::protocol::Role;
 
+    #[cfg(windows)]
+    #[test]
+    fn app_server_stops_after_a_forced_host_exit() -> Result<()> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        };
+
+        let fixture = "TOGLE_TEST_CODEX_JOB_FIXTURE";
+        let executable = std::env::current_exe()?;
+        let mut child = Command::new(executable);
+        child.args([
+            "--exact",
+            "codex::tests::app_server_stops_after_a_forced_host_exit",
+        ]);
+        if let Some(ready) = std::env::var_os(fixture) {
+            if ready == "server" {
+                // Bound the lifetime of the fixture if the host fails to contain it.
+                thread::sleep(Duration::from_secs(20));
+            } else {
+                let server = Server::spawn(child.env(fixture, "server"))?;
+                std::fs::write(ready, server.child.id().to_string())?;
+                thread::sleep(Duration::from_secs(20));
+            }
+            return Ok(());
+        }
+
+        let directory = tempfile::tempdir()?;
+        let ready = directory.path().join("server.pid");
+        let mut host = child
+            .env(fixture, &ready)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let observe = || -> Result<OwnedHandle> {
+            let until = Instant::now() + Duration::from_secs(5);
+            let pid = loop {
+                if let Ok(value) = std::fs::read_to_string(&ready)
+                    && let Ok(pid) = value.parse::<u32>()
+                {
+                    break pid;
+                }
+                ensure!(
+                    Instant::now() < until,
+                    "The fixture app-server did not start"
+                );
+                thread::sleep(Duration::from_millis(20));
+            };
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            ensure!(
+                !handle.is_null(),
+                "Could not observe the fixture app-server"
+            );
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            ensure!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_TIMEOUT,
+                "The app-server exited before its host"
+            );
+            Ok(handle)
+        };
+        let server = observe();
+        let stopped = host.kill();
+        host.wait()?;
+        stopped?;
+        ensure!(
+            unsafe { WaitForSingleObject(server?.as_raw_handle(), 5000) } == WAIT_OBJECT_0,
+            "The app-server survived a forced host exit"
+        );
+        Ok(())
+    }
+
     #[test]
     fn legacy_resume_waits_for_the_original_user_and_workspace() {
         let thread_id = "a6eb7b3d-445a-4e2b-9b3e-4a6b3816925f";
