@@ -143,6 +143,89 @@ namespace Togle {
     }
 }
 
+function Copy-TogleNativeUpdateStream([IO.Stream] $InputStream, [string] $Destination, [long] $Size) {
+    $output = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
+    try {
+        $buffer = [byte[]]::new(65536)
+        $written = [long]0
+        while (($read = $InputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $written += $read
+            if ($written -gt $Size) { throw 'A Native host bundle file exceeded its verified size.' }
+            $output.Write($buffer, 0, $read)
+        }
+        if ($written -ne $Size) { throw 'A Native host bundle file was incomplete.' }
+    } finally {
+        $output.Dispose()
+    }
+}
+
+function Expand-TogleNativeSignedHost(
+    [string] $Verifier, [string] $Endpoint, [string] $Tag, [string] $Bundle,
+    [string] $Manifest, [string] $Signature, [string] $StageDirectory
+) {
+    $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+    if ($architecture -notin 'x64', 'arm64') { throw 'Unsupported Windows host architecture.' }
+    $bundleName = "Togle-Native-$($Tag.Substring(1))-windows-$architecture-host.zip"
+    if ([IO.Path]::GetFileName($Bundle) -cne $bundleName) {
+        throw "Choose the Native Windows host bundle for $Tag and $architecture."
+    }
+    $bundleCopy = Join-Path $StageDirectory $bundleName
+    $manifestCopy = Join-Path $StageDirectory 'togle-update.json'
+    $signatureCopy = Join-Path $StageDirectory 'togle-update.json.sig'
+    foreach ($file in @(
+        @{ source = $Bundle; target = $bundleCopy; limit = 384MB },
+        @{ source = $Manifest; target = $manifestCopy; limit = 128KB },
+        @{ source = $Signature; target = $signatureCopy; limit = 1KB }
+    )) {
+        $resolved = (Resolve-Path -LiteralPath $file.source).ProviderPath
+        $inputFile = [IO.File]::Open($resolved, 'Open', 'Read', 'Read')
+        try {
+            $size = $inputFile.Length
+            if ($size -lt 1 -or $size -gt $file.limit) { throw 'A Native signed update file has an invalid size.' }
+            Copy-TogleNativeUpdateStream $inputFile $file.target $size
+        } finally {
+            $inputFile.Dispose()
+        }
+    }
+    # Authenticate the same private copy that will be opened as an archive.
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Verifier $Endpoint verify-update $manifestCopy $signatureCopy $Tag $bundleCopy 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed. The Native host candidate was not staged.' }
+    } finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($bundleCopy)
+    try {
+        $files = @(
+            @{ name = 'togle-native-host.exe'; limit = 256MB },
+            @{ name = 'ghostty-vt.dll'; limit = 128MB }
+        )
+        if ($zip.Entries.Count -ne $files.Count) {
+            throw 'The signed bundle must contain only the Native host and Ghostty library.'
+        }
+        foreach ($file in $files) {
+            $entry = $zip.GetEntry($file.name)
+            if (!$entry -or $entry.FullName -cne $file.name -or $entry.Length -lt 1 -or $entry.Length -gt $file.limit) {
+                throw 'The signed bundle must contain only the Native host and Ghostty library.'
+            }
+        }
+        foreach ($file in $files) {
+            $entry = $zip.GetEntry($file.name)
+            $stream = $entry.Open()
+            try {
+                Copy-TogleNativeUpdateStream $stream (Join-Path $StageDirectory $file.name) $entry.Length
+            } finally {
+                $stream.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 function Set-TogleNativeHost {
     [CmdletBinding(DefaultParameterSetName = 'Install')]
     param(
@@ -150,6 +233,11 @@ function Set-TogleNativeHost {
         [Parameter(Mandatory, ParameterSetName = 'Install')][string] $Library,
         [Parameter(Mandatory, ParameterSetName = 'Resume')]
         [ValidatePattern('^[a-f0-9]{64}-[a-f0-9]{64}$')][string] $ResumeRevision,
+        [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $SignedBundle,
+        [Parameter(Mandatory, ParameterSetName = 'Signed')]
+        [ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?\z')][string] $ReleaseTag,
+        [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Manifest,
+        [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Signature,
         [Parameter(Mandatory)][string] $Endpoint,
         [Parameter(ParameterSetName = 'Install')][switch] $Rollback,
         [switch] $PassThru
@@ -175,6 +263,7 @@ function Set-TogleNativeHost {
     $limit = [DateTime]::UtcNow.AddSeconds(20)
     $lock = $null
     $record = $null
+    $signedStage = $null
     $canRecordFailure = $false
     while (!$lock) {
         try {
@@ -208,6 +297,23 @@ function Set-TogleNativeHost {
             } finally {
                 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
             }
+        }
+        function Get-NativeFiles([string] $Id) {
+            $directory = Get-VersionDirectory $Id $base
+            $legacy = Get-VersionDirectory $Id $legacyBase
+            if ((!(Test-Path -LiteralPath (Join-Path $directory 'togle-native-host.exe')) -or
+                !(Test-Path -LiteralPath (Join-Path $directory 'ghostty-vt.dll'))) -and
+                (Test-Path -LiteralPath (Join-Path $legacy 'togle-native-host.exe'))) {
+                $directory = $legacy
+            }
+            $parts = $Id -split '-', 2
+            $program = Join-Path $directory 'togle-native-host.exe'
+            $ghostty = Join-Path $directory 'ghostty-vt.dll'
+            if ((Get-FileHash -LiteralPath $program).Hash.ToLowerInvariant() -ne $parts[0] -or
+                (Get-FileHash -LiteralPath $ghostty).Hash.ToLowerInvariant() -ne $parts[1]) {
+                throw 'Native Dev artifact verification failed.'
+            }
+            @{ Program = $program; Ghostty = $ghostty; Revision = $Id }
         }
         if ($ResumeRevision) {
             if ($ResumeRevision -ne $record.pending) {
@@ -258,6 +364,15 @@ function Set-TogleNativeHost {
             $candidate = $record.previous
             if (!$candidate) { throw 'No Native Dev rollback is recorded.' }
         } else {
+            if ($SignedBundle) {
+                if (!$record.current) { throw 'A signed update requires an installed trusted Native host.' }
+                $verifier = Get-NativeFiles $record.current
+                $signedStage = Join-Path $base ('signed-' + [guid]::NewGuid().ToString('N'))
+                [IO.Directory]::CreateDirectory($signedStage) | Out-Null
+                Expand-TogleNativeSignedHost $verifier.Program $Endpoint $ReleaseTag $SignedBundle $Manifest $Signature $signedStage
+                $Executable = Join-Path $signedStage 'togle-native-host.exe'
+                $Library = Join-Path $signedStage 'ghostty-vt.dll'
+            }
             $hostHash = (Get-FileHash -LiteralPath $Executable).Hash.ToLowerInvariant()
             $libraryHash = (Get-FileHash -LiteralPath $Library).Hash.ToLowerInvariant()
             $candidate = "$hostHash-$libraryHash"
@@ -283,23 +398,6 @@ function Set-TogleNativeHost {
             }
         }
 
-        function Get-NativeFiles([string] $Id) {
-            $directory = Get-VersionDirectory $Id $base
-            $legacy = Get-VersionDirectory $Id $legacyBase
-            if ((!(Test-Path -LiteralPath (Join-Path $directory 'togle-native-host.exe')) -or
-                !(Test-Path -LiteralPath (Join-Path $directory 'ghostty-vt.dll'))) -and
-                (Test-Path -LiteralPath (Join-Path $legacy 'togle-native-host.exe'))) {
-                $directory = $legacy
-            }
-            $parts = $Id -split '-', 2
-            $program = Join-Path $directory 'togle-native-host.exe'
-            $ghostty = Join-Path $directory 'ghostty-vt.dll'
-            if ((Get-FileHash -LiteralPath $program).Hash.ToLowerInvariant() -ne $parts[0] -or
-                (Get-FileHash -LiteralPath $ghostty).Hash.ToLowerInvariant() -ne $parts[1]) {
-                throw 'Native Dev artifact verification failed.'
-            }
-            @{ Program = $program; Ghostty = $ghostty; Revision = $Id }
-        }
         function Get-NativeStatus([string] $Client) {
             $ErrorActionPreference = 'Continue'
             $status = & $Client $Endpoint status 2>$null
@@ -456,7 +554,16 @@ function Set-TogleNativeHost {
         }
         throw
     } finally {
-        $lock.Dispose()
+        try {
+            if ($signedStage -and (Test-Path -LiteralPath $signedStage)) {
+                foreach ($file in (Get-ChildItem -LiteralPath $signedStage -File -Force)) {
+                    [IO.File]::Delete($file.FullName)
+                }
+                [IO.Directory]::Delete($signedStage)
+            }
+        } finally {
+            $lock.Dispose()
+        }
     }
 }
 

@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string] $Previous,
     [Parameter(Mandatory)][string] $Candidate,
-    [Parameter(Mandatory)][string] $Ghostty
+    [Parameter(Mandatory)][string] $Ghostty,
+    [string] $FixtureSigningKey
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,6 +51,110 @@ function Assert-UpdateRejected([scriptblock] $Operation, [string] $Expected) {
     throw 'The fixture update accepted the wrong workspace.'
 }
 
+function Test-SignedNativeUpgrade([string] $RecordPath, [string] $ExpectedRevision) {
+    $signer = Join-Path (Split-Path -Parent $native) 'scripts/release-key.mjs'
+    $key = (Resolve-Path -LiteralPath $FixtureSigningKey).ProviderPath
+    $assets = Join-Path $root 'signed-input'
+    $out = Join-Path $root 'signed-output'
+    [IO.Directory]::CreateDirectory($assets) | Out-Null
+    [IO.Directory]::CreateDirectory($out) | Out-Null
+    Copy-Item -LiteralPath $candidate -Destination (Join-Path $assets 'togle-native-host.exe')
+    Copy-Item -LiteralPath $library -Destination (Join-Path $assets 'ghostty-vt.dll')
+    $tag = 'v0.1.0-beta.99'
+    $bundle = & (Join-Path $native 'pack-windows-host.ps1') -Tag $tag -Artifacts $assets -Output $out
+    $name = [IO.Path]::GetFileName($bundle)
+    $manifest = Join-Path $out 'togle-update.json'
+    $signature = Join-Path $out 'togle-update.json.sig'
+    $cache = Split-Path -Parent $RecordPath
+    $initialHash = (Get-FileHash -LiteralPath $RecordPath).Hash
+    $initialFolders = @(Get-ChildItem -LiteralPath $cache -Directory).Count
+
+    function Sign-FixtureBundle([string] $Asset) {
+        node.exe $signer sign $key $Asset | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not sign the Windows fixture bundle.' }
+        node.exe $signer manifest $key $tag $out $Asset | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not sign the Windows fixture manifest.' }
+    }
+
+    function Invoke-FixtureBundle([string] $Asset, [string] $ExpectedTag = $tag) {
+        $update = @{
+            SignedBundle = $Asset; ReleaseTag = $ExpectedTag; Manifest = $manifest
+            Signature = $signature; Endpoint = $endpoint; PassThru = $true
+        }
+        Set-TogleNativeHost @update
+    }
+
+    function Assert-BundleRejected([string] $Asset, [string] $Expected, [string] $ExpectedTag = $tag) {
+        Assert-UpdateRejected { Invoke-FixtureBundle $Asset $ExpectedTag } $Expected
+        if ((Get-FileHash -LiteralPath $RecordPath).Hash -ne $initialHash -or
+            @(Get-ChildItem -LiteralPath $cache -Directory).Count -ne $initialFolders -or
+            (Test-Path -LiteralPath (Join-Path $cache 'validating')) -or
+            (Test-Request @{ action = 'host_info' }).data.revision -ne $ExpectedRevision) {
+            throw 'Rejecting a Windows bundle changed the active host or its staged update.'
+        }
+    }
+
+    Sign-FixtureBundle $bundle
+    $changed = Join-Path $out 'changed'
+    [IO.Directory]::CreateDirectory($changed) | Out-Null
+    $tampered = Join-Path $changed $name
+    Copy-Item -LiteralPath $bundle -Destination $tampered
+    $stream = [IO.File]::Open($tampered, 'Open', 'ReadWrite', 'None')
+    try {
+        $stream.Position = 12
+        $byte = $stream.ReadByte()
+        $stream.Position = 12
+        $stream.WriteByte([byte]($byte -bxor 1))
+    } finally {
+        $stream.Dispose()
+    }
+    Assert-BundleRejected $tampered 'Signature verification failed'
+
+    $wrongTag = 'v0.1.0-beta.98'
+    $mislabeled = Join-Path $changed ($name.Replace($tag.Substring(1), $wrongTag.Substring(1)))
+    Copy-Item -LiteralPath $bundle -Destination $mislabeled
+    Assert-BundleRejected $mislabeled 'Signature verification failed' $wrongTag
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $extra = Join-Path $out 'extra-file'
+    [IO.Directory]::CreateDirectory($extra) | Out-Null
+    $invalid = Join-Path $extra $name
+    $archive = [IO.Compression.ZipFile]::Open($invalid, 'Create')
+    try {
+        foreach ($entry in 'togle-native-host.exe', 'ghostty-vt.dll', '../unexpected.txt') {
+            $stream = $archive.CreateEntry($entry).Open()
+            try { $stream.WriteByte(1) } finally { $stream.Dispose() }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    Sign-FixtureBundle $invalid
+    Assert-BundleRejected $invalid 'must contain only the Native host and Ghostty library'
+    if (Test-Path -LiteralPath (Join-Path $cache 'unexpected.txt')) { throw 'The ZIP wrote outside its staging folder.' }
+
+    Sign-FixtureBundle $bundle
+    $shell = (Test-Request @{ action = 'start'; program = $env:ComSpec; args = @('/D'); folder = $root }).data
+    if (!$shell.id) { throw 'The signed update fixture shell did not start.' }
+    try {
+        $staged = Invoke-FixtureBundle $bundle
+        if (!$staged.Pending -or (Test-Request @{ action = 'host_info' }).data.revision -ne $ExpectedRevision) {
+            throw 'A signed upgrade did not wait for the active shell.'
+        }
+    } finally {
+        & $previous $endpoint stop $shell.id
+    }
+    $activated = Set-TogleNativeHost -Endpoint $endpoint -ResumeRevision $staged.Revision -PassThru
+    $status = (Test-Request @{ action = 'host_info' }).data
+    if ($activated.Pending -or $status.revision -ne $staged.Revision -or $status.staged) {
+        throw 'The validated signed Windows host did not become active.'
+    }
+    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -Rollback
+    if ((Test-Request @{ action = 'host_info' }).data.revision -ne $ExpectedRevision) {
+        throw 'Rollback after the signed Windows upgrade did not restore the previous revision.'
+    }
+    Write-Host 'The signed Windows bundle waited for an active shell, upgraded and rolled back. Altered, mistagged and extra-file bundles were rejected.'
+}
+
 try {
     $installed = Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
     $first = (Test-Request @{ action = 'host_info' }).data.revision
@@ -71,6 +176,13 @@ try {
         if (!$savedJob -or $savedJob.schedule.profile -ne $profile.data.id -or $savedJob.schedule.service -ne 'email' -or
             $savedJob.next_at -ne $job.data.next_at -or $savedJob.enabled -or $savedJob.latest) {
             throw 'The switch changed the scheduled job or its profile.'
+        }
+    }
+    if ($FixtureSigningKey) {
+        Test-SignedNativeUpgrade $installed.RecordPath $first
+        Assert-ProfileAndSchedule 'Company upgrade fixture'
+        if ((Test-Request @{ action = 'tasks' }).data[0].id -ne $saved.id) {
+            throw 'The signed switch did not preserve the fixture task.'
         }
     }
     $running = (Test-Request @{ action = 'start'; program = $env:ComSpec; args = @('/D'); folder = $root }).data
