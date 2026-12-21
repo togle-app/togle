@@ -13,6 +13,7 @@ use togle_session::Task;
 pub struct TaskRollback {
     updated: usize,
     added: usize,
+    removed: usize,
     schedule_data_changed: bool,
     meeting_data_changed: bool,
 }
@@ -100,7 +101,7 @@ impl Workspace {
             );
         }
         let existing_ids = ids.len();
-        let (candidate, updated, added) = reconcile(
+        let (candidate, updated, added, removed) = reconcile(
             &previous.tasks,
             &self.tasks(),
             &mut ids,
@@ -136,6 +137,7 @@ impl Workspace {
         Ok(TaskRollback {
             updated,
             added,
+            removed,
             schedule_data_changed,
             meeting_data_changed,
         })
@@ -185,7 +187,7 @@ fn reconcile(
     ids: &mut BTreeMap<u64, String>,
     original: &str,
     current: &str,
-) -> Result<(String, usize, usize)> {
+) -> Result<(String, usize, usize, usize)> {
     let mut baseline = BTreeMap::new();
     for task in base {
         ensure!(
@@ -238,8 +240,9 @@ fn reconcile(
         if old.title == task.title && old.done == task.done {
             continue;
         }
+        let key = checklist_task_key(ids, task.id);
         let (_, before) = original
-            .get(&task.id)
+            .get(&key)
             .context("A changed task has no original checklist ID")?;
         ensure!(
             before.title == old.title && before.done == old.done,
@@ -247,7 +250,7 @@ fn reconcile(
             task.id
         );
         let (line, row) = current_rows
-            .get(&task.id)
+            .get(&key)
             .context("A changed task was removed from the checklist")?;
         ensure!(
             row.work == before.work && row.reference == before.reference,
@@ -273,13 +276,45 @@ fn reconcile(
             changes.insert(*line, (row, title, done));
         }
     }
-    ensure!(
-        baseline.is_empty(),
-        "Tasks removed from Native Dev need manual recovery"
-    );
+    let mut removals = BTreeSet::new();
+    for (&id, old) in &baseline {
+        let key = checklist_task_key(ids, id);
+        let (_, before) = original
+            .get(&key)
+            .with_context(|| format!("Removed task {id} has no original checklist ID"))?;
+        ensure!(
+            before.title == old.title && before.done == old.done,
+            "The original checklist and workspace copy disagree on removed task {id}"
+        );
+        if let Some((line, row)) = current_rows.get(&key) {
+            ensure!(
+                row.work == before.work
+                    && row.reference == before.reference
+                    && row.title == before.title
+                    && row.done == before.done,
+                "The copied checklist changed removed task {id}"
+            );
+            removals.insert(*line);
+        }
+    }
+    // A later export can include a newly recovered task. Use a baseline containing
+    // that task before attempting to remove its row from a subsequent copy.
+    for (&id, work) in ids
+        .iter()
+        .filter(|(id, _)| !seen.contains(id) && !baseline.contains_key(id))
+    {
+        ensure!(
+            !current_rows.contains_key(&imported_task_id(&format!("id:{work}"))),
+            "Removed task {id} was missing from the baseline. Review its recovered checklist row"
+        );
+    }
     let mut result = String::new();
     for (line, text) in current.split_inclusive('\n').enumerate() {
-        if let Some((row, replacement, done)) = changes.get(&line) {
+        if removals.contains(&line) {
+            if line == 0 && text.starts_with('\u{feff}') {
+                result.push('\u{feff}');
+            }
+        } else if let Some((row, replacement, done)) = changes.get(&line) {
             let state = text
                 .find('[')
                 .context("Could not locate the checklist checkbox")?
@@ -314,7 +349,13 @@ fn reconcile(
             task.title
         ));
     }
-    Ok((result, changes.len(), added))
+    Ok((result, changes.len(), added, removals.len()))
+}
+
+fn checklist_task_key(ids: &BTreeMap<u64, String>, task: u64) -> u64 {
+    ids.get(&task)
+        .map(|work| imported_task_id(&format!("id:{work}")))
+        .unwrap_or(task)
 }
 
 fn lower_hex(byte: u8) -> bool {
@@ -434,6 +475,67 @@ mod tests {
         );
         assert!(!untouched.exists());
         assert_eq!(fs::read_to_string(&legacy)?, conflict);
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_removes_only_unchanged_rows_and_can_retry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let baseline = root.path().join("baseline.json");
+        let original = root.path().join("original.md");
+        let current = root.path().join("current.md");
+        let output = root.path().join("candidate.md");
+        let row = "- [ ] Recheck the deployment <!-- togle:task=codex-personal:thread --> \
+                   <!-- togle:id=0123456789abcdef0123456789abcdef -->";
+        fs::write(&original, format!("# Tasks\r\n{row}\r\n"))?;
+        let copied = format!("\u{feff}{row}\r\n# Tasks\r\n- [ ] Unrelated edit\r\nKeep the note.");
+        fs::write(&current, &copied)?;
+
+        let mut workspace = Workspace::load(root.path())?;
+        workspace.import_markdown_tasks(&original, true)?;
+        let task = workspace.tasks().remove(0);
+        let linked = workspace.link_session(task.id, task.version, None, 47, true)?;
+        workspace.export_copy(&baseline)?;
+        assert!(
+            workspace
+                .remove_task(task.id, task.version, task.links_version)
+                .is_err()
+        );
+        let original_links = fs::read(root.path().join("task-links.json"))?;
+        workspace.remove_task(linked.id, linked.version, linked.links_version)?;
+        assert!(workspace.tasks().is_empty());
+        // Reproduce interruption between the task commit and its link cleanup.
+        fs::write(root.path().join("task-links.json"), original_links)?;
+        let workspace = Workspace::open(root.path())?;
+        assert!(workspace.links.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.path().join("task-links.json"))?,
+            "{}"
+        );
+
+        for edited in [
+            copied.replace("Recheck the deployment", "New instructions"),
+            copied.replace("<!-- togle:task=codex-personal:thread -->", ""),
+            copied.replacen("[ ]", "[x]", 1),
+        ] {
+            fs::write(&current, &edited)?;
+            assert!(
+                workspace
+                    .prepare_task_rollback(&baseline, &original, &current, &output)
+                    .is_err()
+            );
+            assert!(!output.exists());
+        }
+        fs::write(&current, &copied)?;
+        let report = workspace.prepare_task_rollback(&baseline, &original, &current, &output)?;
+        assert_eq!((report.updated, report.added, report.removed), (0, 0, 1));
+        let expected = "\u{feff}# Tasks\r\n- [ ] Unrelated edit\r\nKeep the note.";
+        assert_eq!(fs::read_to_string(&output)?, expected);
+        assert_eq!(fs::read_to_string(&current)?, copied);
+        let retry = root.path().join("retry.md");
+        let report = workspace.prepare_task_rollback(&baseline, &original, &output, &retry)?;
+        assert_eq!(report.removed, 0);
+        assert_eq!(fs::read_to_string(retry)?, expected);
         Ok(())
     }
 

@@ -161,6 +161,7 @@ impl Host {
                 store: crate::workspace::FORMAT,
                 staged,
                 update_review: true,
+                task_removal: true,
             }),
             Action::ReviewHostUpdate => {
                 let (_, blockers) = self.update_blockers(client);
@@ -373,6 +374,14 @@ impl Host {
             } => Ok(Reply::Task(
                 self.workspace.save_task(id, version, title, notes, done)?,
             )),
+            Action::RemoveTask {
+                id,
+                version,
+                links_version,
+            } => {
+                self.workspace.remove_task(id, version, links_version)?;
+                Ok(Reply::Ok)
+            }
             Action::LinkTaskSession {
                 task,
                 version,

@@ -105,6 +105,11 @@ pub enum Action {
         notes: String,
         done: bool,
     },
+    RemoveTask {
+        id: u64,
+        version: u64,
+        links_version: Option<u64>,
+    },
     LinkTaskSession {
         task: u64,
         version: u64,
@@ -1176,6 +1181,8 @@ pub enum Reply {
         staged: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         update_review: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        task_removal: bool,
     },
     HostUpdateReview {
         host: [u8; 16],

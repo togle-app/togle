@@ -210,6 +210,34 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
 
     let mut client = Client::connect(&endpoint)?;
     assert!(matches!(client.call(Action::Tasks)?, Reply::Tasks(tasks) if tasks.is_empty()));
+    assert!(client.supports_task_removal());
+    let Reply::Task(task) = client.call(Action::SaveTask {
+        id: None,
+        version: None,
+        title: "Temporary task".into(),
+        notes: String::new(),
+        done: false,
+    })?
+    else {
+        anyhow::bail!("Could not save the disposable task");
+    };
+    assert!(matches!(
+        client.call(Action::RemoveTask {
+            id: task.id,
+            version: task.version + 1,
+            links_version: None,
+        })?,
+        Reply::Error(error) if error == "This task changed in another window"
+    ));
+    assert!(matches!(
+        client.call(Action::RemoveTask {
+            id: task.id,
+            version: task.version,
+            links_version: task.links_version,
+        })?,
+        Reply::Ok
+    ));
+    assert!(matches!(client.call(Action::Tasks)?, Reply::Tasks(tasks) if tasks.is_empty()));
     assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
     assert!(host.0.wait()?.success());
     Ok(())
@@ -244,6 +272,7 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 store: 1,
                 staged: false,
                 update_review: false,
+                task_removal: false,
             },
         )
         .unwrap();

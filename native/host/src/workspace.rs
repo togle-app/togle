@@ -45,7 +45,7 @@ pub struct Workspace {
     path: PathBuf,
     records: Records,
     links: BTreeMap<u64, TaskLinks>,
-    imported_links: bool,
+    links_need_save: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -87,9 +87,10 @@ impl Workspace {
             records.format == FORMAT,
             "Update Native Dev to open this workspace"
         );
-        let (links, imported_links) = match File::open(root.join("task-links.json")) {
+        let (mut links, imported_links) = match File::open(root.join("task-links.json")) {
             Ok(file) => (
-                serde_json::from_reader(file).context("Could not read task links")?,
+                serde_json::from_reader::<_, BTreeMap<u64, TaskLinks>>(file)
+                    .context("Could not read task links")?,
                 false,
             ),
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -112,6 +113,8 @@ impl Workspace {
             }
             Err(error) => return Err(error.into()),
         };
+        let original_link_count = links.len();
+        links.retain(|id, _| records.tasks.iter().any(|task| task.id == *id));
         for task in &mut records.tasks {
             task.sessions.clear();
             task.links_version = None;
@@ -119,13 +122,13 @@ impl Workspace {
         Ok(Self {
             path,
             records,
+            links_need_save: imported_links || links.len() != original_link_count,
             links,
-            imported_links,
         })
     }
 
     pub fn recover(&mut self) -> Result<()> {
-        self.persist_imported_links()?;
+        self.persist_pending_links()?;
         if self.records.jobs.iter().any(|job| {
             job.enable_on_success
                 || job
@@ -235,6 +238,33 @@ impl Workspace {
         Ok(self.with_links(task))
     }
 
+    pub fn remove_task(&mut self, id: u64, version: u64, links_version: Option<u64>) -> Result<()> {
+        let mut records = self.records.clone();
+        let index = records
+            .tasks
+            .iter()
+            .position(|task| task.id == id)
+            .context("This task is no longer available")?;
+        ensure!(
+            records.tasks[index].version == version,
+            "This task changed in another window"
+        );
+        ensure!(
+            self.links.get(&id).map(|links| links.version) == links_version,
+            "The task links changed in another window"
+        );
+        records.tasks.remove(index);
+        // Commit the removal first. A failed or interrupted link cleanup leaves only
+        // an orphan that the next host can discard without changing any existing task.
+        self.replace(records)?;
+        if self.links.remove(&id).is_some() {
+            self.links_need_save = true;
+            self.persist_pending_links()
+                .context("The task was removed. Its link cleanup will be retried.")?;
+        }
+        Ok(())
+    }
+
     pub fn link_session(
         &mut self,
         id: u64,
@@ -278,7 +308,7 @@ impl Workspace {
             .context("Task version overflow")?;
         self.persist_links(&links)?;
         self.links = links;
-        self.imported_links = false;
+        self.links_need_save = false;
         Ok(self.with_links(task))
     }
 
@@ -295,16 +325,16 @@ impl Workspace {
     }
 
     fn replace(&mut self, records: Records) -> Result<()> {
-        self.persist_imported_links()?;
+        self.persist_pending_links()?;
         self.persist(&records)?;
         self.records = records;
         Ok(())
     }
 
-    fn persist_imported_links(&mut self) -> Result<()> {
-        if self.imported_links {
+    fn persist_pending_links(&mut self) -> Result<()> {
+        if self.links_need_save {
             self.persist_links(&self.links)?;
-            self.imported_links = false;
+            self.links_need_save = false;
         }
         Ok(())
     }

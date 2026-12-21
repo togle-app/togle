@@ -8,6 +8,7 @@ pub struct TaskPanel {
     tasks: Vec<Task>,
     refreshed: Option<Instant>,
     draft: Option<Task>,
+    confirm_remove: bool,
     show_done: bool,
     scheduled: bool,
     jobs: crate::jobs::JobPanel,
@@ -64,7 +65,11 @@ impl TaskPanel {
 
         let mut save = None;
         let mut link = None;
+        let mut remove = None;
         let mut open = None;
+        if !client.supports_task_removal() {
+            self.confirm_remove = false;
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if self.draft.is_none() && ui.button("New task").clicked() {
@@ -83,6 +88,18 @@ impl TaskPanel {
             let mut cancel = false;
             if let Some(task) = &mut self.draft {
                 ui.group(|ui| {
+                    if self.confirm_remove {
+                        ui.label(format!("Remove “{}”?", task.title));
+                        ui.horizontal(|ui| {
+                            if ui.button("Remove task").clicked() {
+                                remove = Some((task.id, task.version, task.links_version));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_remove = false;
+                            }
+                        });
+                        return;
+                    }
                     ui.add(egui::TextEdit::singleline(&mut task.title).hint_text("Task title"));
                     ui.add(
                         egui::TextEdit::multiline(&mut task.notes)
@@ -97,6 +114,13 @@ impl TaskPanel {
                             save = Some((task.clone(), true));
                         }
                         cancel = ui.button("Cancel").clicked();
+                        if task.id != 0
+                            && client.supports_task_removal()
+                            && ui.button("Remove…").clicked()
+                        {
+                            self.confirm_remove = true;
+                            self.error = None;
+                        }
                     });
                     if task.id != 0 {
                         egui::ComboBox::from_id_salt(("link-agent-session", task.id))
@@ -133,6 +157,7 @@ impl TaskPanel {
             }
             if cancel {
                 self.draft = None;
+                self.confirm_remove = false;
                 self.error = None;
             }
             ui.separator();
@@ -171,6 +196,7 @@ impl TaskPanel {
                                 .clicked()
                             {
                                 self.draft = Some(task.clone());
+                                self.confirm_remove = false;
                                 self.error = None;
                             }
                         });
@@ -224,6 +250,23 @@ impl TaskPanel {
                 Ok(Reply::Error(error)) => self.error = Some(error),
                 _ => self.error = Some("Could not save the task.".into()),
             }
+        }
+        if let Some((id, version, links_version)) = remove {
+            self.confirm_remove = false;
+            self.refreshed = None;
+            match client.call(Action::RemoveTask {
+                id,
+                version,
+                links_version,
+            }) {
+                Ok(Reply::Ok) => {
+                    self.draft = None;
+                    self.error = None;
+                }
+                Ok(Reply::Error(error)) => self.error = Some(error),
+                _ => self.error = Some("Could not confirm the task removal.".into()),
+            }
+            ctx.request_repaint();
         }
         if let Some((task, version, links_version, session, linked)) = link {
             match client.call(Action::LinkTaskSession {

@@ -369,7 +369,7 @@ impl Workspace {
         if changed {
             self.persist_links(&links)?;
             self.links = links;
-            self.imported_links = false;
+            self.links_need_save = false;
         }
         Ok(())
     }

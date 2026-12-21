@@ -242,6 +242,7 @@ pub struct Client {
     generation: u64,
     compatible: bool,
     update_required: bool,
+    task_removal: bool,
 }
 
 impl Client {
@@ -252,6 +253,7 @@ impl Client {
             generation: 0,
             compatible: false,
             update_required: false,
+            task_removal: false,
         })
     }
 
@@ -279,14 +281,23 @@ impl Client {
         self.update_required
     }
 
+    pub fn supports_task_removal(&self) -> bool {
+        self.compatible && self.task_removal
+    }
+
     fn host_info(&mut self) -> io::Result<Reply> {
         self.compatible = false;
         let reply = self.exchange(Action::HostInfo)?;
         let reply = self.check_version_error(reply)?;
         match &reply {
-            Reply::HostInfo { protocol, .. } => {
+            Reply::HostInfo {
+                protocol,
+                task_removal,
+                ..
+            } => {
                 self.compatible = *protocol == VERSION;
                 self.update_required = !self.compatible;
+                self.task_removal = *task_removal;
             }
             Reply::Error(_) => {}
             _ => {
