@@ -64,7 +64,7 @@ impl eframe::App for Replay {
         egui::CentralPanel::default().show(ctx, |ui| {
             #[cfg(target_os = "android")]
             {
-                // The NativeActivity surface reaches behind the system status bar.
+                // Reserve room for the status bar on the portrait replay surface.
                 let top = self.android.content_rect().top as f32 / ctx.pixels_per_point();
                 ui.add_space(top.max(24.0));
             }

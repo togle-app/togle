@@ -1,6 +1,7 @@
 [workspace]
 members = ["session", "ghostty", "host", "reach", "terminal", "android-replay"]
 default-members = ["host"]
+exclude = ["android-replay/vendor/accesskit-android"]
 resolver = "3"
 
 [workspace.package]
@@ -11,3 +12,6 @@ license = "MIT"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[patch.crates-io]
+accesskit_android = { path = "android-replay/vendor/accesskit-android" }

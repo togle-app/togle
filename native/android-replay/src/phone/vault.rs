@@ -63,7 +63,7 @@ impl Vault {
     }
 
     fn cipher(&self, record: Record, input: &[u8], nonce: Option<&[u8]>) -> Result<Vec<u8>> {
-        // NativeActivity initializes this VM handle before opening the app window.
+        // Android initializes this VM handle before opening the app window.
         let vm = unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }?;
         let mut env = vm.attach_current_thread()?;
         let create = nonce.is_none()

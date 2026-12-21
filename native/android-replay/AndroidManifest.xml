@@ -1,11 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.togle.native.dev.replay" android:versionCode="1" android:versionName="0.1.0">
-    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
-    <application android:label="Togle Native Dev" android:hasCode="false"
-        android:extractNativeLibs="true" android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name="android.app.NativeActivity" android:exported="true"
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Togle Native Dev" android:allowBackup="false"
+        android:theme="@style/Theme.AppCompat.NoActionBar">
+        <activity android:name="com.google.androidgamesdk.GameActivity" android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="togle_native_android_replay" />

@@ -596,7 +596,10 @@ impl State {
     }
 
     fn push(&mut self, message: ChatMessage) {
-        let preserved = self.archive.copied_messages.min(self.archive.messages.len());
+        let preserved = self
+            .archive
+            .copied_messages
+            .min(self.archive.messages.len());
         if self.archive.messages.len() >= preserved + 64 {
             self.archive.messages.remove(preserved);
         }

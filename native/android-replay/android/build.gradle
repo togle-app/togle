@@ -1,0 +1,34 @@
+plugins {
+    id 'com.android.application' version '9.2.1'
+}
+
+layout.buildDirectory.set(file(providers.gradleProperty('togleBuildDir').get()))
+
+android {
+    namespace 'app.togle.devhost'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId providers.gradleProperty('togleApplicationId').get()
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    sourceSets.main {
+        manifest.srcFile providers.gradleProperty('togleManifest').get()
+        jniLibs.srcDirs = [providers.gradleProperty('togleLibraries').get()]
+        java.srcDirs += file('../vendor/accesskit-android/java')
+    }
+
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols.add('**/*.so')
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.games:games-activity:4.4.0'
+}

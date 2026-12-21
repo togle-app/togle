@@ -54,7 +54,9 @@ Copied transcripts from Codex, Claude Code and Hermes can retain earlier embedde
 
 The Windows and TSOL Claude Code copy rehearsals reopened the same thread after restart and recovered its draft, picture and unconfirmed send. Both rollback checks reopened the original archive. The fixture refused a different organization, an email-only identity and an ACP response without replay from the same thread. The installed Claude Code and its ACP adapter replayed a disposable transcript without a model call. A full sign-in rehearsal with the original verified account is pending. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)
 
-LDPlayer's Android accessibility tree currently exposes the window without labeled controls. The phone client needs a platform accessibility adapter and an interactive screen-reader check.
+Native Android exposes labeled controls through AccessKit. On LDPlayer, Android accessibility actions selected Refuse and restored Allow in the terminal replay. Touch input still worked after the accessibility service disconnected. The Dev workspace APKs build for x86‑64 and ARM64 with the existing Dev signing configuration. A narrated screen-reader check and a physical ARM64 run remain open. [AccessKit](https://github.com/AccessKit/accesskit)
+
+The LDPlayer workspace kept its saved device group through a signed upgrade, rollback and reapply. Returning from the Android home screen resumed the same process. The saved group pointed to a stopped fixture host when checking the remote agent list.
 
 Remaining Dev work includes provider sign-in checks and resuming legacy Hermes copies. Hermes exports retain the messages, while its documented import restores them as archived history. A legacy export has no verified billing-account binding. Receipts and image files that disappeared before export remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates. [Hermes session storage and backup](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/user-guide/sessions.md)
 

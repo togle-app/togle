@@ -169,13 +169,15 @@ On headless Linux, a new enrollment keeps its encryption key in a private file u
 
 ## Replay on Android and iOS
 
-Build the Android replay on Windows with the SDK, NDK, JDK and Ghostty 1.1.0 shared library for the selected ABI. Use x86‑64 for LDPlayer and ARM64 for a compatible physical phone. The replay uses its own Android package, `app.togle.native.dev.replay`.
+Build the Android replay on Windows with Android SDK Platform 36, Build Tools 36.0.0, the NDK, JDK 17 and the Ghostty 1.1.0 library for the selected ABI. Use x86‑64 for LDPlayer and ARM64 for a compatible physical phone. The replay uses its own Android package, `app.togle.native.dev.replay`. The script finds Gradle 9.4.1 in the local wrapper cache or downloads the verified release to the Native Dev build cache. Pass `-Gradle` to use an existing installation.
 
 ```powershell
 ./android-replay/build.ps1 -Sdk $sdk -Ndk $ndk -Jdk $jdk -Ghostty $androidGhostty -Abi x86_64
 ```
 
 Add `-Workspace` for the paired Android app. It uses `app.togle.native.dev`. With the local Dev account service and relay, use ADB reverse for ports 55431 and 18787 in LDPlayer. The loopback fixture in `native/tests/reach-live.mjs` checks folder scope and grant revocation with disposable accounts.
+
+The Android app uses GameActivity for the Rust window and Android text input. AccessKit exposes the UI to Android accessibility services. The Dev APK retains its package ID and signing key during this activity change. [GameActivity integration](https://developer.android.com/games/agdk/game-activity) · [AccessKit](https://github.com/AccessKit/accesskit)
 
 Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model. Set `TOGLE_NATIVE_TEST_MIC_PERMISSION=1` to check that denying the Android microphone prompt keeps capture off.
 
