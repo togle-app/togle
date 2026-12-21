@@ -22,6 +22,8 @@ pub(crate) use import::save_copied_image;
 pub(crate) use legacy_claude::stage as stage_legacy_claude;
 pub(crate) use profile::replace_generation;
 
+const HERMES_ARCHIVE_NOTICE: &str = "Hermes Chat archive. Continuing the original thread requires a verified account. Start a new Hermes task in this project and review any unsent messages here.";
+
 pub struct Agent {
     pub session: Session,
     pub profile_home: Option<PathBuf>,
@@ -104,9 +106,11 @@ struct Archive {
 
 impl Archive {
     fn can_resume(&self) -> bool {
-        self.resume
-            .as_ref()
-            .is_some_and(|resume| resume.check(&self.session.folder).is_ok())
+        !is_hermes_archive(&self.session)
+            && self
+                .resume
+                .as_ref()
+                .is_some_and(|resume| resume.check(&self.session.folder).is_ok())
     }
 }
 
@@ -218,6 +222,7 @@ impl Agent {
         check_home: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
         let mut archive = archive(root, id)?;
+        ensure!(!is_hermes_archive(&archive.session), HERMES_ARCHIVE_NOTICE);
         let copied = legacy_claude::Prepared::read(root, &archive.session)?;
         let (provider, id) = if let Some(copied) = &copied {
             (Provider::Claude, copied.profile.as_str())
@@ -863,7 +868,9 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         earlier: recent.earlier,
         pending: Vec::new(),
         notice: Some(
-            if saved.session.imported.is_some() {
+            if is_hermes_archive(&saved.session) {
+                HERMES_ARCHIVE_NOTICE
+            } else if saved.session.imported.is_some() {
                 "Imported conversation. Unconfirmed messages are retained for review."
             } else {
                 "This ACP conversation is saved."
@@ -880,6 +887,13 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         yolo: Default::default(),
         can_interrupt: false,
     })
+}
+
+fn is_hermes_archive(session: &Session) -> bool {
+    session
+        .imported
+        .as_ref()
+        .is_some_and(|source| source.provider == Provider::Hermes)
 }
 
 pub fn earlier_saved_chat(root: &Path, id: u64, before: &str) -> Result<togle_session::ChatPage> {
@@ -1085,7 +1099,9 @@ async fn initialize(
         saved
             .check(folder)
             .map_err(|error| setup_error(state, error.to_string()))?;
-        let result = if can_resume {
+        // Hermes session/resume can create a new thread when its lookup misses.
+        let hermes = saved.binding.provider == Provider::Hermes;
+        let result = if can_resume && !hermes {
             connection
                 .send_request(ResumeSessionRequest::new(saved.thread.clone(), folder))
                 .block_task()
@@ -1096,7 +1112,20 @@ async fn initialize(
                 .send_request(LoadSessionRequest::new(saved.thread.clone(), folder))
                 .block_task()
                 .await
-                .map(|_| ())
+                .and_then(|reply| {
+                    // The ACP decoder accepts an empty response. Hermes must identify the
+                    // loaded thread before it is safe to route a prompt to it.
+                    let confirmed = reply
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("hermes"))
+                        .and_then(|hermes| hermes.pointer("/sessionProvenance/acpSessionId"))
+                        .and_then(serde_json::Value::as_str);
+                    if hermes && confirmed != Some(saved.thread.0.as_ref()) {
+                        return Err(Error::internal_error().into());
+                    }
+                    Ok(())
+                })
         } else {
             return Err(setup_error(
                 state,
@@ -1119,10 +1148,10 @@ async fn initialize(
             .block_task()
             .await?
             .session_id;
-        if (can_resume || can_load)
-            && (1..=256).contains(&thread.0.len())
+        if (1..=256).contains(&thread.0.len())
             && !thread.0.chars().any(char::is_control)
             && let Some(profile) = profile
+            && (can_load || can_resume && profile.provider != Provider::Hermes)
             && profile.background_job.is_none()
             && let Ok(binding) =
                 profile::Binding::record(profile.provider, &profile.id, &profile.home)

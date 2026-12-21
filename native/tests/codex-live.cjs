@@ -831,6 +831,20 @@ async function run() {
         return view.disconnected && view
       })
       assert(archived.can_resume)
+      if (profile === 'hermes') {
+        const missing = path.join(project, 'hermes-original-missing')
+        fs.writeFileSync(missing, '')
+        assert.equal((await second.request('resume_acp', {session})).result, 'started')
+        const unavailable = await until('Hermes keeps saved Chat when the original thread is missing', async () => {
+          const view = await readAcp(session)
+          assert.equal(view.ready, false)
+          return view.disconnected && view
+        })
+        assert.match(unavailable.notice, /could not reopen the original conversation/i)
+        assert.deepEqual(unavailable.messages, archived.messages)
+        assert.deepEqual(unavailable.draft, archived.draft)
+        fs.unlinkSync(missing)
+      }
       const settings = profile === 'claude' ? 'settings.json' : 'config.yaml'
       fs.writeFileSync(path.join(root, profile, personal.id, settings), 'fixture changed settings')
       const refused = await second.request('resume_acp', {session})
@@ -841,9 +855,10 @@ async function run() {
       assert.deepEqual(retained.messages, archived.messages)
     }
     assert.deepEqual(fs.readFileSync(restores, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
-      restoreCases.map(({profile, thread}) => ({
-        profile, method: profile === 'hermes' ? 'session/resume' : 'session/load', sessionId: thread,
-      })))
+      restoreCases.flatMap(({profile, thread}) => {
+        const load = {profile, method: 'session/load', sessionId: thread}
+        return profile === 'hermes' ? [load, load] : [load]
+      }))
     console.log(
       'Two named profiles started independently in the same project. Codex received the attached image, restored the waiting question, draft and terminal after reconnect, and accepted one answer.',
     )

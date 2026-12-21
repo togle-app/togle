@@ -647,6 +647,42 @@ mod tests {
     }
 
     #[test]
+    fn copied_hermes_chat_remains_available_without_an_account_binding() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("hermes.json");
+        let input = serde_json::json!({
+            "format": "togle-legacy-conversation-1",
+            "source": {"provider": "hermes", "profile": "hermes", "thread": "terminal-origin"},
+            "folder": root.path(), "title": "Hermes terminal archive", "draft": "Save this draft",
+            "messages": [{"id": "earlier", "user": true, "text": "Keep this message"}],
+            "unsent": [{"id": 1, "state": "sending", "text": "Check delivery"}],
+        });
+        fs::write(&path, serde_json::to_vec(&input)?)?;
+        let imported = import_conversation(root.path(), &path, true)?;
+        let chat = super::super::saved_chat(root.path(), imported.session)?;
+        assert!(!chat.can_resume && !chat.ready);
+        assert_eq!(
+            chat.notice.as_deref(),
+            Some(super::super::HERMES_ARCHIVE_NOTICE)
+        );
+        let result = super::super::Agent::resume(root.path(), imported.session, |_| {
+            panic!("A Hermes archive must not open an agent profile")
+        });
+        assert_eq!(
+            result
+                .err()
+                .context("The Hermes archive was resumed")?
+                .to_string(),
+            super::super::HERMES_ARCHIVE_NOTICE
+        );
+        let saved = super::super::saved_chat(root.path(), imported.session)?;
+        assert_eq!(saved.messages[0].id, "earlier");
+        assert_eq!(saved.draft.text, "Save this draft");
+        assert_eq!(saved.queued[0].state, Delivery::Unconfirmed);
+        Ok(())
+    }
+
+    #[test]
     fn a_window_copy_can_fill_an_archive_once_without_replacing_saved_work() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("chat.json");

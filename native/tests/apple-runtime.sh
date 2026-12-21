@@ -99,10 +99,17 @@ case "$platform" in
             launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
             pid=${launch##*: }
             [[ "$pid" =~ ^[0-9]+$ ]]
-            sleep 5
-            kill -0 "$pid"
             if [[ $mode == replay ]]; then
+                for _ in {1..25}; do
+                    kill -0 "$pid"
+                    if [[ -f "$log" ]] && grep -Fq 'Rendered Agent · 40 columns (allow)' "$log"; then
+                        break
+                    fi
+                    sleep 1
+                done
                 grep -Fq 'Rendered Agent · 40 columns (allow)' "$log"
+            else
+                sleep 5
             fi
             xcrun simctl io "$device" screenshot "$output/ios-$mode.png"
             kill -0 "$pid"

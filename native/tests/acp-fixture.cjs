@@ -5,7 +5,6 @@ const assert = require('node:assert/strict')
 const {randomUUID} = require('node:crypto')
 const lines = readline.createInterface({input: process.stdin})
 const profile = process.env.TOGLE_ACP_FIXTURE_PROFILE
-const restore = profile === 'hermes' ? 'session/resume' : profile === 'claude' ? 'session/load' : undefined
 let folder
 let turn
 let sessionId
@@ -26,13 +25,18 @@ lines.on('line', line => {
       break
     case 'session/load':
     case 'session/resume':
-      assert.equal(request.method, restore)
+      assert(profile === 'hermes' || profile === 'claude')
+      assert.equal(request.method, 'session/load')
       assert.deepEqual(request.params.mcpServers ?? [], [])
       folder = request.params.cwd
       sessionId = request.params.sessionId
       fs.appendFileSync(path.join(folder, 'acp-restores.jsonl'), JSON.stringify({
         profile, method: request.method, sessionId,
       }) + '\n')
+      if (profile === 'hermes' && fs.existsSync(path.join(folder, 'hermes-original-missing'))) {
+        rpc({id: request.id, result: null})
+        break
+      }
       rpc({method: 'session/update', params: {sessionId,
         update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture replay to ignore.'}}}})
       if (process.env.TOGLE_ACP_COPY_FIXTURE) {
@@ -48,7 +52,9 @@ lines.on('line', line => {
             update: {sessionUpdate: 'user_message_chunk', content: {type: 'text', text: chunk}}}})
         }
       }
-      rpc({id: request.id, result: {}})
+      rpc({id: request.id, result: profile === 'hermes'
+        ? {_meta: {hermes: {sessionProvenance: {acpSessionId: sessionId}}}}
+        : {}})
       break
     case 'session/prompt':
       assert.equal(request.params.sessionId, sessionId)
