@@ -29,17 +29,8 @@ case "$destination" in
         exit 2
         ;;
 esac
-case "$mode" in
-    replay)
-        bundle=app.togle.native.dev.ios-replay
-        display='Togle Native Replay'
-        features=ios-simulator
-        ;;
-    workspace)
-        bundle=app.togle.native.dev.ios
-        display='Togle Native Dev'
-        features=ios-simulator,workspace-client
-        config=$(ruby - "$(dirname -- "$native")" <<'RUBY'
+read_dev_config() {
+    ruby - "$1" <<'RUBY'
 require 'base64'
 require 'json'
 
@@ -78,7 +69,19 @@ unless key.match?(/\Asb_publishable_[A-Za-z0-9_-]+\z/)
 end
 puts settings
 RUBY
-)
+}
+
+case "$mode" in
+    replay)
+        bundle=app.togle.native.dev.ios-replay
+        display='Togle Native Replay'
+        features=ios-simulator
+        ;;
+    workspace)
+        bundle=app.togle.native.dev.ios
+        display='Togle Native Dev'
+        features=ios-simulator,workspace-client
+        config=$(read_dev_config "$(dirname -- "$native")")
         {
             IFS= read -r TOGLE_NATIVE_ACCOUNT_URL
             IFS= read -r TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY
