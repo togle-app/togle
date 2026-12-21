@@ -1945,6 +1945,22 @@ impl eframe::App for Phone {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        let theme = {
+            use winit::platform::android::activity::ndk::configuration::UiModeNight;
+            match self.android.config().ui_mode_night() {
+                UiModeNight::Yes => Some(egui::Theme::Dark),
+                UiModeNight::No => Some(egui::Theme::Light),
+                _ => None,
+            }
+        };
+        #[cfg(target_os = "ios")]
+        let theme = ios_appearance(frame);
+        if let Some(theme) = theme
+            && theme != ctx.theme()
+        {
+            ctx.set_theme(theme);
+        }
         let active = self.observe_foreground(ctx);
         if active {
             self.poll_picker(ctx);
@@ -2313,6 +2329,27 @@ impl eframe::App for Phone {
                 self.run(Operation::Picture(request));
             }
         }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn ios_appearance(frame: &eframe::Frame) -> Option<egui::Theme> {
+    use objc2::MainThreadMarker;
+    use objc2_ui_kit::{UITraitEnvironment, UIUserInterfaceStyle, UIView};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let _main = MainThreadMarker::new()?;
+    let handle = frame.window_handle().ok()?;
+    let RawWindowHandle::UiKit(view) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: The frame's handle borrows Winit's live UIView on the UIKit main thread.
+    let view = unsafe { view.ui_view.cast::<UIView>().as_ref() };
+    // SAFETY: We read the appearance from that view's traits on the main thread.
+    match unsafe { view.traitCollection().userInterfaceStyle() } {
+        UIUserInterfaceStyle::Dark => Some(egui::Theme::Dark),
+        UIUserInterfaceStyle::Light => Some(egui::Theme::Light),
+        _ => None,
     }
 }
 

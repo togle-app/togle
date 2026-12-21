@@ -49,7 +49,26 @@ jobs:
           kill -0 "$pid"
           captures="$RUNNER_TEMP/native-ios-rehearsal"
           mkdir "$captures"
+          xcrun simctl ui booted appearance light
+          sleep 1
           xcrun simctl io booted screenshot "$captures/sign-in.png"
+          xcrun simctl ui booted appearance dark
+          sleep 2
+          kill -0 "$pid"
+          xcrun simctl io booted screenshot "$captures/sign-in-dark.png"
+          xcrun simctl ui booted appearance light
+          swift - "$captures/sign-in.png" "$captures/sign-in-dark.png" <<'SWIFT'
+          import AppKit
+          let brightness = try CommandLine.arguments.dropFirst().map { path -> CGFloat in
+              guard let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: path))),
+                    let color = image.colorAt(x: image.pixelsWide * 2 / 3, y: image.pixelsHigh * 4 / 5)?
+                        .usingColorSpace(.deviceRGB) else { fatalError("Could not sample the sign-in background") }
+              return max(max(color.redComponent, color.greenComponent), color.blueComponent)
+          }
+          guard brightness.count == 2, brightness[0] > 0.65, brightness[1] < 0.35 else {
+              fatalError("The running sign-in screen did not follow the simulator appearance: \(brightness)")
+          }
+          SWIFT
           for screen in pairing personal other-account reopened; do
             xcrun simctl terminate booted "$bundle"
             xcrun simctl launch --stderr="$captures/$screen.log" booted "$bundle" "--rehearsal-$screen" | tee "$captures/$screen.launch"
