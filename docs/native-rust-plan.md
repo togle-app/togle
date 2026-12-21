@@ -14,6 +14,8 @@ A disposable headless instance on TSOL enrolled through the Dev relay using the 
 
 The Windows upgrade rehearsal kept the active revision while a shell was open and switched automatically after the shell exited. It verified that an older retry could not activate after a newer launch superseded it. The same Settings window displayed the waiting reason and then the new active revision.
 
+Settings lists sessions and other work holding up a staged host update. The desktop fixture reviewed two terminals, canceled once and then closed the selected terminal. The second shell continued accepting input. Host tests rejected a stale selection and attempts to close a terminal held by another window or a paired device. On headless hosts, the CLI can list the same active work.
+
 The TSOL upgrade rehearsal kept the old revision available during a busy wait and switched after the fixture shell exited. A separate candidate crashed during validation. The deployer cleared that service's systemd start limit and restored the prior revision with the fixture task, profile and schedule intact. [systemctl reset-failed](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#reset-failed%20%5BPATTERN%E2%80%A6%5D)
 
 The Windows fixture checked a background inbox result and prepared a meeting using both an agent conversation and an inbox report. After restart the host returned the saved preparation and the unsent Codex draft. The native Geni panel bundles setup skills and opens the corresponding service forms. The voice feature has microphone controls and encrypted clip storage. Synthetic recovery checks passed. Physical microphone capture and live provider transcription still need interactive checks.

@@ -43,12 +43,6 @@ struct Pending {
     navigate: bool,
 }
 
-#[derive(serde::Deserialize)]
-struct HostUpdate {
-    pending: String,
-    reason: String,
-}
-
 #[derive(Default)]
 pub struct Geni {
     pub open: bool,
@@ -67,9 +61,7 @@ pub struct Geni {
     settings_profile: Option<String>,
     settings_subscription: bool,
     settings_status: Option<String>,
-    host_revision: Option<(String, u16)>,
-    host_update: Option<HostUpdate>,
-    checked_host_update: Option<Instant>,
+    host_update: crate::host_update::HostUpdate,
 }
 
 impl Geni {
@@ -136,9 +128,7 @@ impl Geni {
 
     pub fn host_reconnected(&mut self) {
         self.checked_connection = false;
-        self.host_revision = None;
-        self.host_update = None;
-        self.checked_host_update = None;
+        self.host_update = crate::host_update::HostUpdate::default();
         self.offered_screen = None;
         if let Some(pending) = self.pending.take() {
             self.add_message(
@@ -154,43 +144,10 @@ impl Geni {
         client: &mut Client,
         profiles: &[AgentProfile],
     ) {
-        if self.host_revision.is_none()
-            && let Ok(Reply::HostInfo {
-                revision, protocol, ..
-            }) = client.call(Action::HostInfo)
-        {
-            self.host_revision = Some((revision, protocol));
-        }
-        if let Some(path) = std::env::var_os("TOGLE_NATIVE_HOST_UPDATE_RECORD") {
-            let interval = Duration::from_secs(2);
-            ctx.request_repaint_after(interval);
-            if self
-                .checked_host_update
-                .is_none_or(|last| last.elapsed() >= interval)
-            {
-                self.checked_host_update = Some(Instant::now());
-                self.host_update = std::fs::read(path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<HostUpdate>(&bytes).ok())
-                    .filter(|update| !update.reason.is_empty());
-            }
-        }
         self.connect_info(client);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Geni AI connection");
-            if let Some((revision, protocol)) = &self.host_revision {
-                let short = &revision[..revision.floor_char_boundary(12)];
-                ui.small(format!("Host {short} · Protocol {protocol}"));
-            }
-            if let Some(update) = &self.host_update {
-                if update.pending.is_empty() {
-                    ui.label("Host update needs attention");
-                } else {
-                    let short = &update.pending[..update.pending.floor_char_boundary(12)];
-                    ui.label(format!("Host update {short} staged"));
-                }
-                ui.small(&update.reason[..update.reason.floor_char_boundary(200)]);
-            }
+            self.host_update.show(ui, client);
             if self
                 .connection
                 .as_ref()

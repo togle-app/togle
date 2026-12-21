@@ -687,6 +687,7 @@ mod desktop_linux;
 mod desktop_macos;
 mod devices;
 mod geni;
+mod host_update;
 mod jobs;
 mod launcher;
 #[cfg(target_os = "macos")]

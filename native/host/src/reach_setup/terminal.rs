@@ -58,6 +58,12 @@ impl Drop for Lease {
 }
 
 impl Terminals {
+    pub(crate) fn has_live_lease(&self, session: u64, now: u64) -> bool {
+        self.leases.values().any(|lease| {
+            lease.until > now && (lease.session == session || lease.primary == session)
+        })
+    }
+
     pub fn clear(&mut self, device: &str) {
         self.leases.retain(|_, lease| lease.peer != device);
     }

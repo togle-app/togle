@@ -4,7 +4,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_session::{Action, Reply, Session};
+use togle_session::{Action, Reply, Session, UpdateTerminal};
 
 struct Running(Child);
 
@@ -147,6 +147,7 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
                 protocol: VERSION + 1,
                 store: 1,
                 staged: false,
+                update_review: false,
             },
         )
         .unwrap();
@@ -166,6 +167,125 @@ fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> 
     assert!(client.update_required());
     drop(client);
     mock.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn update_review_closes_only_the_confirmed_terminal_and_respects_input_ownership()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let endpoint = endpoint(dir.path());
+    let mut host = Running(
+        Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
+            .arg(&endpoint)
+            .arg("serve")
+            .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
+            .env("TOGLE_NATIVE_TEST_FIXTURE", "1")
+            .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+            .spawn()?,
+    );
+    let mut review = until(|| Client::connect(&endpoint).ok());
+    let mut writer = Client::connect(&endpoint)?;
+    let mut start = |name| -> anyhow::Result<Session> {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder)?;
+        let Reply::Started(session) = review.call(Action::Start {
+            program: std::env::current_exe()?,
+            args: vec!["--exact".into(), "pty_fixture".into(), "--nocapture".into()],
+            folder,
+        })?
+        else {
+            anyhow::bail!("Could not start the fixture terminal");
+        };
+        Ok(session)
+    };
+    let closed = start("Close this terminal")?;
+    let kept = start("Keep this terminal")?;
+    let target = UpdateTerminal {
+        session: closed.id,
+        pid: closed.pid,
+    };
+    let other = UpdateTerminal {
+        session: kept.id,
+        pid: kept.pid,
+    };
+    let Reply::HostUpdateReview {
+        host: instance,
+        blockers,
+    } = review.call(Action::ReviewHostUpdate)?
+    else {
+        anyhow::bail!("Expected an update review");
+    };
+    assert_eq!(blockers.len(), 2);
+    assert_eq!(blockers[0].terminal, Some(target));
+    assert_eq!(blockers[0].folder.as_ref(), Some(&closed.folder));
+    assert_eq!(blockers[1].terminal, Some(other));
+    assert_eq!(blockers[1].folder.as_ref(), Some(&kept.folder));
+    assert!(matches!(
+        writer.call(Action::Acquire { session: kept.id })?,
+        Reply::Acquired { .. }
+    ));
+    assert!(matches!(
+        review.call(Action::ReviewHostUpdate)?,
+        Reply::HostUpdateReview { blockers, .. }
+            if blockers.iter().any(|item| item.folder.as_ref() == Some(&kept.folder) && item.terminal.is_none())
+    ));
+    let mut stale = instance;
+    stale[0] ^= 1;
+    assert!(matches!(
+        review.call(Action::StopUpdateTerminal { host: stale, target })?,
+        Reply::Error(reason) if reason.contains("host changed")
+    ));
+    assert!(matches!(
+        review.call(Action::StopUpdateTerminal { host: instance, target: UpdateTerminal { pid: 0, ..target } })?,
+        Reply::Error(reason) if reason.contains("no longer open")
+    ));
+    assert!(matches!(
+        review.call(Action::StopUpdateTerminal { host: instance, target: other })?,
+        Reply::Error(reason) if reason.contains("Another window")
+    ));
+    assert!(matches!(
+        review.call(Action::StopUpdateTerminal {
+            host: instance,
+            target
+        })?,
+        Reply::Ok
+    ));
+    until(|| {
+        list(&mut review)
+            .iter()
+            .any(|item| item.id == closed.id && item.ended)
+            .then_some(())
+    });
+    assert!(matches!(
+        review.call(Action::Shutdown)?,
+        Reply::Error(reason) if reason == "Host has active sessions"
+    ));
+    assert!(matches!(
+        writer.call(Action::Input {
+            session: kept.id,
+            sequence: 0,
+            bytes: b"still-open\r".to_vec()
+        })?,
+        Reply::Queued
+    ));
+    until(|| {
+        std::fs::read_to_string(kept.folder.join("deliveries.txt"))
+            .ok()
+            .filter(|log| log.lines().any(|line| line == "still-open"))
+    });
+    assert!(matches!(
+        writer.call(Action::Stop { session: kept.id })?,
+        Reply::Ok
+    ));
+    until(|| {
+        list(&mut review)
+            .iter()
+            .all(|item| item.ended)
+            .then_some(())
+    });
+    assert!(matches!(review.call(Action::Shutdown)?, Reply::Ok));
+    assert!(host.0.wait()?.success());
     Ok(())
 }
 

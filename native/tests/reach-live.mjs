@@ -714,6 +714,17 @@ try {
   await phone.terminalWatch.ask(guest, type)
   await assert.rejects(phone.terminalWatch.ask(guest, type), /Stale terminal input/)
   if (verifyHostProtocol) {
+    const review = await client.call('review_host_update')
+    assert.equal(review.result, 'host_update_review')
+    const blocker = review.data.blockers.find(item => item.title === `Terminal ${sharedSession}`)
+    assert(blocker && blocker.terminal === null, 'An open paired terminal offered a close action')
+    const session = (await client.call('list')).data.find(item => item.id === sharedSession)
+    const closed = await client.call('stop_update_terminal', {
+      host: review.data.host, target: {session: session.id, pid: session.pid},
+    })
+    assert.equal(closed.result, 'error')
+    assert.match(closed.data, /paired device is using/)
+    console.log('The update review preserved the terminal held by the paired device.')
     const send = phone.send
     assert.equal(typeof send, 'function')
     phone.send = function (device, note, ...args) {

@@ -18,6 +18,11 @@ pub struct Request<T = Action> {
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum Action {
     HostInfo,
+    ReviewHostUpdate,
+    StopUpdateTerminal {
+        host: [u8; 16],
+        target: UpdateTerminal,
+    },
     DeviceSetup,
     SetDeviceProjectTasks {
         device: String,
@@ -375,6 +380,19 @@ pub enum Action {
         session: u64,
     },
     Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTerminal {
+    pub session: u64,
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateBlocker {
+    pub title: String,
+    pub folder: Option<PathBuf>,
+    pub terminal: Option<UpdateTerminal>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1093,6 +1111,12 @@ pub enum Reply {
         protocol: u16,
         store: u16,
         staged: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        update_review: bool,
+    },
+    HostUpdateReview {
+        host: [u8; 16],
+        blockers: Vec<UpdateBlocker>,
     },
     MeetingAudio(MeetingAudio),
     Dictation {

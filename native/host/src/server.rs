@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use togle_session::{
     Action, Attention, AttentionId, INPUT_BYTES, JobRun, JobState, MeetingSource, MeetingSourceId,
-    Provider, Reply, Request, VERSION, read_frame, write_frame,
+    Provider, Reply, Request, UpdateBlocker, UpdateTerminal, VERSION, read_frame, write_frame,
 };
 
 const MAX_SESSIONS: usize = 24;
@@ -51,6 +51,7 @@ struct MeetingQuestion {
 
 struct Host {
     workspace: Workspace,
+    instance: [u8; 16],
     update_gate: Option<PathBuf>,
     recovery_pending: bool,
     geni: crate::geni::Geni,
@@ -104,8 +105,12 @@ impl Host {
         } else {
             workspace.recover()?;
         }
+        let mut instance = [0; 16];
+        getrandom::fill(&mut instance)
+            .map_err(|_| anyhow::anyhow!("Could not identify this Native Dev host"))?;
         Ok(Self {
             workspace,
+            instance,
             #[cfg(feature = "reach-setup")]
             reach_setup: crate::reach_setup::Setup::new(root.clone()),
             #[cfg(feature = "reach-setup")]
@@ -155,7 +160,31 @@ impl Host {
                 protocol: VERSION,
                 store: crate::workspace::FORMAT,
                 staged,
+                update_review: true,
             }),
+            Action::ReviewHostUpdate => {
+                let (_, blockers) = self.update_blockers(client);
+                Ok(Reply::HostUpdateReview {
+                    host: self.instance,
+                    blockers,
+                })
+            }
+            Action::StopUpdateTerminal { host, target } => {
+                anyhow::ensure!(
+                    host == self.instance,
+                    "The host changed. Review the update again."
+                );
+                let state = self
+                    .sessions
+                    .get(&target.session)
+                    .context("Unknown terminal")?;
+                anyhow::ensure!(
+                    !state.process.ended() && state.process.session.pid == target.pid,
+                    "This terminal is no longer open"
+                );
+                self.check_update_terminal(state, client)?;
+                self.stop_terminal(target.session)
+            }
             Action::DeviceSetup => self.device_setup(),
             Action::DeviceRecoveryKey => {
                 #[cfg(feature = "reach-setup")]
@@ -823,39 +852,13 @@ impl Host {
                 Ok(Reply::Ok)
             }
             Action::Stop { session } => {
-                let state = self.writer(session, client)?;
-                state.process.stop()?;
-                state.owner = None;
-                #[cfg(feature = "reach-setup")]
-                self.device_terminals.release_yolo(session);
-                Ok(Reply::Ok)
+                self.writer(session, client)?;
+                self.stop_terminal(session)
             }
             Action::Shutdown => {
-                #[cfg(feature = "reach-setup")]
-                anyhow::ensure!(
-                    !self.reach_setup.busy() && !self.reach_setup.inviting(),
-                    "Device pairing is still in progress"
-                );
-                #[cfg(feature = "reach-setup")]
-                anyhow::ensure!(
-                    !self
-                        .remote_signins
-                        .values_mut()
-                        .any(crate::codex::device_login::Login::active),
-                    "Codex sign-in is still in progress"
-                );
-                #[cfg(feature = "agent-install")]
-                anyhow::ensure!(!self.installer.busy(), "An agent installation is running");
-                #[cfg(feature = "voice")]
-                anyhow::ensure!(!self.voice.busy(), "Meeting audio is still in progress");
-                anyhow::ensure!(!self.geni.busy(), "Geni is still answering");
-                anyhow::ensure!(
-                    self.sessions.values().all(|s| s.process.ended())
-                        && self.codex.values().all(|c| !c.busy())
-                        && self.acp.values().all(|agent| !agent.busy())
-                        && self.jobs.is_empty(),
-                    "Host has active sessions"
-                );
+                if let (Some(reason), _) = self.update_blockers(client) {
+                    anyhow::bail!("{reason}");
+                }
                 self.shutting_down = true;
                 self.codex.clear();
                 self.acp.clear();
@@ -863,6 +866,132 @@ impl Host {
                 Ok(Reply::Ok)
             }
         }
+    }
+
+    fn stop_terminal(&mut self, session: u64) -> Result<Reply> {
+        let state = self.session(session)?;
+        state.process.stop()?;
+        state.owner = None;
+        #[cfg(feature = "reach-setup")]
+        self.device_terminals.release_yolo(session);
+        Ok(Reply::Ok)
+    }
+
+    fn check_update_terminal(&self, state: &SessionState, client: u64) -> Result<()> {
+        let session = state.process.session.id;
+        self.ensure_job_idle(session)?;
+        anyhow::ensure!(
+            self.codex.get(&session).is_none_or(|agent| !agent.busy())
+                && self.acp.get(&session).is_none_or(|agent| !agent.busy()),
+            "The agent attached to this terminal is still working"
+        );
+        anyhow::ensure!(
+            state.owner.is_none() || state.owner == Some(client),
+            "Another window holds terminal input"
+        );
+        #[cfg(feature = "reach-setup")]
+        anyhow::ensure!(
+            !self
+                .device_terminals
+                .has_live_lease(session, crate::reach_setup::now()?),
+            "A paired device is using this terminal"
+        );
+        Ok(())
+    }
+
+    fn update_blockers(&mut self, client: u64) -> (Option<&'static str>, Vec<UpdateBlocker>) {
+        let mut reason = None;
+        let mut blockers = Vec::new();
+        let mut add = |message, title, folder, terminal| {
+            reason.get_or_insert(message);
+            blockers.push(UpdateBlocker {
+                title,
+                folder,
+                terminal,
+            });
+        };
+        #[cfg(feature = "reach-setup")]
+        if self.reach_setup.busy() || self.reach_setup.inviting() {
+            let message = "Device pairing is still in progress";
+            add(message, "Device pairing".into(), None, None);
+        }
+        #[cfg(feature = "reach-setup")]
+        if self
+            .remote_signins
+            .values_mut()
+            .any(crate::codex::device_login::Login::active)
+        {
+            let message = "Codex sign-in is still in progress";
+            add(message, "Codex sign-in".into(), None, None);
+        }
+        #[cfg(feature = "agent-install")]
+        if self.installer.busy() {
+            let message = "An agent installation is running";
+            add(message, "Agent installation".into(), None, None);
+        }
+        #[cfg(feature = "voice")]
+        if self.voice.busy() {
+            let message = "Meeting audio is still in progress";
+            add(message, "Meeting audio".into(), None, None);
+        }
+        if self.geni.busy() {
+            let message = "Geni is still answering";
+            add(message, "Geni reply".into(), None, None);
+        }
+
+        let active_sessions = "Host has active sessions";
+        for state in self
+            .sessions
+            .values()
+            .filter(|state| !state.process.ended())
+        {
+            let session = &state.process.session;
+            let terminal =
+                self.check_update_terminal(state, client)
+                    .is_ok()
+                    .then_some(UpdateTerminal {
+                        session: session.id,
+                        pid: session.pid,
+                    });
+            let mut title = format!("Terminal {}", session.id);
+            if let Some(label) = &session.label {
+                title.push_str(" · ");
+                title.push_str(label);
+            }
+            add(
+                active_sessions,
+                title,
+                Some(session.folder.clone()),
+                terminal,
+            );
+        }
+        for codex in self.codex.values().filter(|codex| codex.busy()) {
+            let session = &codex.session;
+            let title = session
+                .label
+                .clone()
+                .unwrap_or_else(|| "Codex conversation".into());
+            add(active_sessions, title, Some(session.folder.clone()), None);
+        }
+        for agent in self.acp.values().filter(|agent| agent.busy()) {
+            let session = agent.live();
+            let title = session.label.unwrap_or_else(|| "Agent conversation".into());
+            add(active_sessions, title, Some(session.folder), None);
+        }
+        if !self.jobs.is_empty() {
+            let schedules = self.workspace.scheduled_jobs(crate::workspace::now());
+            for job in self.jobs.values() {
+                let scheduled = schedules
+                    .jobs
+                    .iter()
+                    .find(|schedule| schedule.id == job.job);
+                let title = scheduled
+                    .map_or_else(|| "Scheduled run".into(), |job| job.schedule.title.clone());
+                let folder = scheduled.map(|job| job.schedule.folder.clone());
+                add(active_sessions, title, folder, None);
+            }
+        }
+        (reason, blockers)
     }
 
     fn include_transcript(

@@ -7,7 +7,7 @@ use togle_session::{Action, Reply, SecretText};
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let endpoint = args.next().map(PathBuf::from).context(
-        "Usage: togle-native-host <endpoint> <serve|list|start|shell|read|screen|input|stop|codex-start|codex-login|chat|shutdown>",
+        "Usage: togle-native-host <endpoint> <serve|list|start|shell|read|screen|input|stop|codex-start|codex-login|chat|update-work|shutdown>",
     )?;
     let action = args.next().context("Missing action")?;
     if endpoint == std::path::Path::new("profile-adapter") && action == "serve" {
@@ -143,6 +143,19 @@ fn main() -> Result<()> {
     let mut client = Client::connect(&endpoint)?;
     let reply = match action.to_str() {
         Some("status") => client.call(Action::HostInfo)?,
+        Some("update-work") => {
+            anyhow::ensure!(
+                matches!(
+                    client.call(Action::HostInfo)?,
+                    Reply::HostInfo {
+                        update_review: true,
+                        ..
+                    }
+                ),
+                "This host does not provide update work details"
+            );
+            client.call(Action::ReviewHostUpdate)?
+        }
         Some("geni-ai-status") => client.call(Action::GeniConnection)?,
         Some("geni-ai-connect") => {
             let model = argument(args.next(), "OpenAI model ID")?;
@@ -368,7 +381,9 @@ fn print_reply(reply: Reply, out: &mut impl Write) -> Result<()> {
         imported @ Reply::TaskImport { .. } => {
             writeln!(out, "{}", serde_json::to_string(&imported)?)?
         }
-        info @ Reply::HostInfo { .. } => writeln!(out, "{}", serde_json::to_string(&info)?)?,
+        info @ (Reply::HostInfo { .. } | Reply::HostUpdateReview { .. }) => {
+            writeln!(out, "{}", serde_json::to_string(&info)?)?;
+        }
         Reply::Ok | Reply::Queued => {}
         _ => anyhow::bail!("Invalid host response"),
     }
