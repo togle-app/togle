@@ -18,6 +18,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) $endpoint
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $original = $env:TOGLE_NATIVE_DEV_DATA
 $env:TOGLE_NATIVE_DEV_DATA = $root
+$waiter = $null
 
 function Test-Request($Action) {
     $socket = [IO.Pipes.NamedPipeClientStream]::new('.', $endpoint, 'InOut')
@@ -62,15 +63,47 @@ try {
     }
     $running = (Test-Request @{ action = 'start'; program = $env:ComSpec; args = @('/D'); folder = $root }).data
     if (!$running.id -or !$saved.id) { throw 'Could not create the upgrade fixture.' }
+    if (!(Test-TogleNativeSessionsActive $endpoint)) { throw 'The idle check missed the active shell.' }
     $linkPath = Join-Path $root 'task-links.json'
     $links = '{"1":{"version":1,"sessions":[17]}}'
     [IO.File]::WriteAllText($linkPath, $links)
     $pending = Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -PassThru
     if (!$pending.Pending -or $pending.Reason -notmatch 'active sessions') { throw 'The staged update did not report the busy host.' }
+    $record = Get-Content -LiteralPath $pending.RecordPath -Raw | ConvertFrom-Json
+    if ($record.pending -ne $pending.Revision -or $record.current -ne $first -or $record.reason -ne $pending.Reason) {
+        throw 'The waiting revision and reason were not saved with the active host revision.'
+    }
+    $closed = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'exit') -WindowStyle Hidden -PassThru
+    try {
+        $closed.WaitForExit()
+        if (Wait-TogleNativeHost -Endpoint $endpoint -Revision $pending.Revision -Window $closed) {
+            throw 'A closed window continued polling the staged update.'
+        }
+    } finally {
+        $closed.Dispose()
+    }
+    Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint
+    $superseded = Set-TogleNativeHost -Endpoint $endpoint -ResumeRevision $pending.Revision -PassThru
+    if (!$superseded.Superseded -or $superseded.Pending) { throw 'A superseded update could still replace the live host.' }
+    $pending = Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -PassThru
+    $waiter = Start-Job -ScriptBlock {
+        param($Updater, $Endpoint, $Revision)
+        $ErrorActionPreference = 'Stop'
+        . $Updater
+        Wait-TogleNativeHost -Endpoint $Endpoint -Revision $Revision -PollSeconds 1
+    } -ArgumentList (Join-Path $native 'update-windows.ps1'), $endpoint, $pending.Revision
+    if (Wait-Job -Job $waiter -Timeout 3) { throw 'The update completed while the fixture shell still owned its session.' }
     if ((Test-Request @{ action = 'host_info' }).data.revision -ne $first) { throw 'Upgrade replaced a busy host.' }
     & $previous $endpoint stop $running.id
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop fixture shell.' }
-    Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    if (!(Wait-Job -Job $waiter -Timeout 30) -or $waiter.State -ne 'Completed') {
+        Receive-Job -Job $waiter
+        throw 'The waiting update did not activate after the host became idle.'
+    }
+    $completed = Receive-Job -Job $waiter
+    if ($completed.Pending -or $completed.Superseded -or $completed.Revision -ne $pending.Revision) {
+        throw 'The waiting update did not keep the staged revision.'
+    }
     $active = (Test-Request @{ action = 'host_info' }).data
     if ($active.revision -eq $first -or $active.staged) { throw 'The new host did not activate.' }
     $upgraded = (Test-Request @{ action = 'tasks' }).data | Select-Object -First 1
@@ -234,11 +267,12 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $root 'workspace.json')).Hash -ne $originalHash) {
         throw 'Restoring the copy changed the source workspace.'
     }
-    Write-Host 'Windows Native Dev waited for the busy shell and preserved the task link, profile and paused schedule through upgrade and rollback.'
+    Write-Host 'Windows Native Dev activated the staged update when the shell closed and preserved the task link, profile and paused schedule through rollback.'
     Write-Host 'The workspace copy preserved task IDs and links. Legacy account names, the paused schedule and an archived conversation survived the switch.'
     Write-Host 'All 301 archived Chat messages loaded in order, and the copied task opened the matching conversation.'
 } finally {
     $ErrorActionPreference = 'Continue'
+    if ($waiter) { Remove-Job -Job $waiter -Force }
     & $candidate $endpoint shutdown 2>$null | Out-Null
     $env:TOGLE_NATIVE_DEV_DATA = $original
 }

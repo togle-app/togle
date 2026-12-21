@@ -1,9 +1,46 @@
+function Test-TogleNativeSessionsActive([string] $Endpoint) {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $Endpoint, 'InOut', 'Asynchronous')
+    $until = [DateTime]::UtcNow.AddSeconds(2)
+    try {
+        function Read-UpdateBytes([int] $Count) {
+            $bytes = [byte[]]::new($Count)
+            $offset = 0
+            while ($offset -lt $Count) {
+                $read = $pipe.ReadAsync($bytes, $offset, $Count - $offset)
+                $remaining = [int]($until - [DateTime]::UtcNow).TotalMilliseconds
+                if ($remaining -le 0 -or !$read.Wait($remaining) -or !$read.Result) {
+                    throw 'The host did not reply to the session check.'
+                }
+                $offset += $read.Result
+            }
+            ,$bytes
+        }
+        $pipe.Connect(250)
+        $request = [Text.Encoding]::UTF8.GetBytes('{"version":1,"action":{"action":"list"}}')
+        $header = [BitConverter]::GetBytes([uint32]$request.Length)
+        $pipe.Write($header, 0, $header.Length)
+        $pipe.Write($request, 0, $request.Length)
+        $pipe.Flush()
+        $size = [BitConverter]::ToUInt32((Read-UpdateBytes 4), 0)
+        if ($size -eq 0 -or $size -gt 512KB) { return $false }
+        $reply = [Text.Encoding]::UTF8.GetString((Read-UpdateBytes $size)) | ConvertFrom-Json
+        return ($reply.result -eq 'sessions' -and @($reply.data | Where-Object { !$_.ended }).Count -gt 0)
+    } catch {
+        return $false
+    } finally {
+        $pipe.Dispose()
+    }
+}
+
 function Set-TogleNativeHost {
+    [CmdletBinding(DefaultParameterSetName = 'Install')]
     param(
-        [Parameter(Mandatory)][string] $Executable,
-        [Parameter(Mandatory)][string] $Library,
+        [Parameter(Mandatory, ParameterSetName = 'Install')][string] $Executable,
+        [Parameter(Mandatory, ParameterSetName = 'Install')][string] $Library,
+        [Parameter(Mandatory, ParameterSetName = 'Resume')]
+        [ValidatePattern('^[a-f0-9]{64}-[a-f0-9]{64}$')][string] $ResumeRevision,
         [Parameter(Mandatory)][string] $Endpoint,
-        [switch] $Rollback,
+        [Parameter(ParameterSetName = 'Install')][switch] $Rollback,
         [switch] $PassThru
     )
 
@@ -16,12 +53,22 @@ function Set-TogleNativeHost {
         $digest.Dispose()
     }
     $endpointKey = [BitConverter]::ToString($endpointBytes, 0, 12).Replace('-', '').ToLowerInvariant()
-    $base = Join-Path $PSScriptRoot "target/dev-launch/hosts/$endpointKey"
-    $artifactBase = Join-Path $env:LOCALAPPDATA "togle-native-build/hosts/$endpointKey"
+    $legacyBase = Join-Path $PSScriptRoot "target/dev-launch/hosts/$endpointKey"
+    $base = Join-Path $env:LOCALAPPDATA "togle-native-build/hosts/$endpointKey"
     [IO.Directory]::CreateDirectory($base) | Out-Null
     $recordPath = Join-Path $base 'revision.json'
     $gate = Join-Path $base 'validating'
-    $lock = [IO.File]::Open((Join-Path $base 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $limit = [DateTime]::UtcNow.AddSeconds(20)
+    $lock = $null
+    $record = $null
+    while (!$lock) {
+        try {
+            $lock = [IO.File]::Open((Join-Path $base 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch [IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -notin 32, 33 -or [DateTime]::UtcNow -ge $limit) { throw }
+            Start-Sleep -Milliseconds 125
+        }
+    }
     try {
         function Get-VersionDirectory([string] $Id, [string] $Root) {
             if ($Id -notmatch '^[a-f0-9]{64}-[a-f0-9]{64}$') { throw 'Invalid Native Dev revision.' }
@@ -30,15 +77,44 @@ function Set-TogleNativeHost {
         }
         $record = if (Test-Path -LiteralPath $recordPath) {
             Get-Content -Raw -LiteralPath $recordPath | ConvertFrom-Json
+        } elseif (!$ResumeRevision -and (Test-Path -LiteralPath (Join-Path $legacyBase 'revision.json'))) {
+            Get-Content -Raw -LiteralPath (Join-Path $legacyBase 'revision.json') | ConvertFrom-Json
         }
-        if ($Rollback) {
+        function Save-NativeUpdateRecord([string] $Current, [string] $Previous, [string] $Pending, [string] $Reason) {
+            $state = @{ current = $Current; previous = $Previous; pending = $Pending; reason = $Reason }
+            $stage = Join-Path $base ([IO.Path]::GetRandomFileName())
+            try {
+                [IO.File]::WriteAllText($stage, ($state | ConvertTo-Json -Compress))
+                if (Test-Path -LiteralPath $recordPath) {
+                    [IO.File]::Replace($stage, $recordPath, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($stage, $recordPath)
+                }
+            } finally {
+                if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
+            }
+        }
+        if ($ResumeRevision) {
+            if ($ResumeRevision -ne $record.pending) {
+                if ($PassThru) { return @{ Superseded = $true; Pending = $false; RecordPath = $recordPath } }
+                return
+            }
+            $candidate = $ResumeRevision
+            # A read-only check avoids hashing both large Dev builds on every busy poll.
+            if ($record.reason -eq 'Host has active sessions' -and (Test-TogleNativeSessionsActive $Endpoint)) {
+                if ($PassThru) {
+                    return @{ Revision = $candidate; Pending = $true; Reason = $record.reason; RecordPath = $recordPath }
+                }
+                return
+            }
+        } elseif ($Rollback) {
             $candidate = $record.previous
             if (!$candidate) { throw 'No Native Dev rollback is recorded.' }
         } else {
             $hostHash = (Get-FileHash -LiteralPath $Executable).Hash.ToLowerInvariant()
             $libraryHash = (Get-FileHash -LiteralPath $Library).Hash.ToLowerInvariant()
             $candidate = "$hostHash-$libraryHash"
-            $version = Get-VersionDirectory $candidate $artifactBase
+            $version = Get-VersionDirectory $candidate $base
             [IO.Directory]::CreateDirectory($version) | Out-Null
             foreach ($file in @(
                 @{ source = $Executable; name = 'togle-native-host.exe'; hash = $hostHash },
@@ -61,8 +137,8 @@ function Set-TogleNativeHost {
         }
 
         function Get-NativeFiles([string] $Id) {
-            $directory = Get-VersionDirectory $Id $artifactBase
-            $legacy = Get-VersionDirectory $Id $base
+            $directory = Get-VersionDirectory $Id $base
+            $legacy = Get-VersionDirectory $Id $legacyBase
             if ((!(Test-Path -LiteralPath (Join-Path $directory 'togle-native-host.exe')) -or
                 !(Test-Path -LiteralPath (Join-Path $directory 'ghostty-vt.dll'))) -and
                 (Test-Path -LiteralPath (Join-Path $legacy 'togle-native-host.exe'))) {
@@ -123,7 +199,10 @@ function Set-TogleNativeHost {
         $files = Get-NativeFiles $candidate
         $live = Get-NativeStatus $files.Program
         if ($live.revision -eq $candidate -and !$live.staged) {
-            if ($PassThru) { return @{ Revision = $candidate; Pending = $false } }
+            if (!(Test-Path -LiteralPath $recordPath) -or $record.pending -or $record.reason) {
+                Save-NativeUpdateRecord $candidate $record.previous '' ''
+            }
+            if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
             return
         }
         $previous = $null
@@ -144,8 +223,24 @@ function Set-TogleNativeHost {
             $stopped = $LASTEXITCODE -eq 0
             $ErrorActionPreference = 'Stop'
             if (!$stopped) {
-                Write-Host "Native Dev update staged. $reason"
-                if ($PassThru) { return @{ Revision = $candidate; Pending = $true; Reason = "$reason" } }
+                $reason = "$reason".Trim() -replace '^Error:\s*', ''
+                $waiting = $reason -in @(
+                    'Host has active sessions',
+                    'Device pairing is still in progress',
+                    'Codex sign-in is still in progress',
+                    'An agent installation is running',
+                    'Meeting audio is still in progress',
+                    'Paired meeting audio is still in progress',
+                    'Geni is still answering'
+                )
+                if (!$waiting) { throw "Could not stop Native Dev safely. $reason" }
+                if ($record.pending -ne $candidate -or $record.reason -ne $reason) {
+                    Save-NativeUpdateRecord $live.revision $record.previous $candidate $reason
+                    Write-Host "Native Dev update staged. $reason"
+                }
+                if ($PassThru) {
+                    return @{ Revision = $candidate; Pending = $true; Reason = $reason; RecordPath = $recordPath }
+                }
                 return
             }
             $limit = [DateTime]::UtcNow.AddSeconds(10)
@@ -158,18 +253,8 @@ function Set-TogleNativeHost {
         [IO.File]::WriteAllText($gate, '')
         try {
             Start-NativeHost $files $true
-            $state = @{ current = $candidate; previous = $(if ($previous) { $previous.Revision } else { $record.previous }) }
-            $stage = Join-Path $base ([IO.Path]::GetRandomFileName())
-            try {
-                [IO.File]::WriteAllText($stage, ($state | ConvertTo-Json -Compress))
-                if (Test-Path -LiteralPath $recordPath) {
-                    [IO.File]::Replace($stage, $recordPath, [NullString]::Value)
-                } else {
-                    [IO.File]::Move($stage, $recordPath)
-                }
-            } finally {
-                if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
-            }
+            $rollbackRevision = if ($previous) { $previous.Revision } else { $record.previous }
+            Save-NativeUpdateRecord $candidate $rollbackRevision '' ''
         } catch {
             $failure = $_
             $ErrorActionPreference = 'Continue'
@@ -184,8 +269,32 @@ function Set-TogleNativeHost {
             if (Test-Path -LiteralPath $gate) { Remove-Item -LiteralPath $gate }
         }
         Write-Host "Native Dev host revision $($candidate.Substring(0, 12)) is active."
-        if ($PassThru) { return @{ Revision = $candidate; Pending = $false } }
+        if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
+    } catch {
+        if ($ResumeRevision -and $ResumeRevision -eq $record.pending) {
+            Save-NativeUpdateRecord $record.current $record.previous '' $_.Exception.Message
+        }
+        throw
     } finally {
         $lock.Dispose()
     }
+}
+
+function Wait-TogleNativeHost {
+    param(
+        [Parameter(Mandatory)][string] $Endpoint,
+        [Parameter(Mandatory)][string] $Revision,
+        [ValidateRange(1, 60)][int] $PollSeconds = 5,
+        [Diagnostics.Process] $Window
+    )
+
+    do {
+        if ($Window) {
+            if ($Window.WaitForExit($PollSeconds * 1000)) { return }
+        } else {
+            Start-Sleep -Seconds $PollSeconds
+        }
+        $status = Set-TogleNativeHost -Endpoint $Endpoint -ResumeRevision $Revision -PassThru
+    } while ($status.Pending)
+    $status
 }

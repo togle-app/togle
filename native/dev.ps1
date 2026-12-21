@@ -49,15 +49,22 @@ function Get-DevExecutable([string] $Name) {
 
 $devHost = Get-DevExecutable "togle-native-host"
 $devClient = Get-DevExecutable "togle-native-terminal"
-. (Join-Path $PSScriptRoot "update-windows.ps1")
+$updater = Join-Path $PSScriptRoot "update-windows.ps1"
+. $updater
 $hostUpdate = Set-TogleNativeHost -Executable $devHost -Library $library -Endpoint $Endpoint -Rollback:$RollbackHost -PassThru
-if ($hostUpdate.Pending) {
-    $env:TOGLE_NATIVE_PENDING_HOST_REVISION = $hostUpdate.Revision
-    $env:TOGLE_NATIVE_PENDING_HOST_REASON = $hostUpdate.Reason -replace '^Error:\s*', ''
-} else {
-    [Environment]::SetEnvironmentVariable('TOGLE_NATIVE_PENDING_HOST_REVISION', $null, 'Process')
-    [Environment]::SetEnvironmentVariable('TOGLE_NATIVE_PENDING_HOST_REASON', $null, 'Process')
-}
+$env:TOGLE_NATIVE_HOST_UPDATE_RECORD = $hostUpdate.RecordPath
 
-& $devClient $library workspace $Endpoint
-if ($LASTEXITCODE -ne 0) { throw "The Native Dev window exited with code $LASTEXITCODE." }
+$window = Start-Process -FilePath $devClient -ArgumentList @(('"' + $library + '"'), 'workspace', $Endpoint) -PassThru -NoNewWindow
+try {
+    if ($hostUpdate.Pending) {
+        try {
+            Wait-TogleNativeHost -Endpoint $Endpoint -Revision $hostUpdate.Revision -Window $window | Out-Null
+        } catch {
+            Write-Warning "Native Dev could not activate the staged update. $($_.Exception.Message)"
+        }
+    }
+    $window.WaitForExit()
+    if ($window.ExitCode -ne 0) { throw "The Native Dev window exited with code $($window.ExitCode)." }
+} finally {
+    $window.Dispose()
+}

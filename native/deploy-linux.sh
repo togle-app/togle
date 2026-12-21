@@ -13,6 +13,26 @@ socket="$runtime/$name/host.sock"
 umask 077
 base="${XDG_DATA_HOME:-$HOME/.local/share}/$name"
 data="${XDG_STATE_HOME:-$HOME/.local/state}/$name"
+pending="$base/pending"
+if [ "${1:-}" = --status ]; then
+    active=
+    if [ -f "$base/current" ]; then
+        read -r active <"$base/current"
+    fi
+    if [ -n "$active" ] && systemctl --user is-active --quiet "$unit"; then
+        printf 'Active Native Dev revision %s\n' "$active"
+    else
+        printf '%s\n' 'Native Dev is stopped.'
+    fi
+    if [ -f "$pending" ]; then
+        {
+            if read -r waiting && read -r reason && [ "$waiting" != "$active" ]; then
+                printf 'Staged Native Dev revision %s\n%s\n' "$waiting" "$reason"
+            fi
+        } 2>/dev/null <"$pending" || :
+    fi
+    exit 0
+fi
 mkdir -p "$base" "$control"
 exec 9>"$base/deploy.lock"
 flock -n 9 || { printf '%s\n' "Another Native Dev deployment is running." >&2; exit 1; }
@@ -25,7 +45,20 @@ hash_ok() {
 file_revision() {
     printf '%s\n%s\n' "$1" "$2" | sha256sum | cut -d ' ' -f 1
 }
+save_pending() {
+    printf '%s\n%s\n' "$revision" "$1" >"$base/pending.tmp" &&
+        mv -f -- "$base/pending.tmp" "$pending"
+}
 
+wait_for_idle=false
+if [ "${1:-}" = --wait ]; then
+    wait_for_idle=true
+    shift
+    case "${1:-}" in
+        --activate|--rollback) ;;
+        *) fail "Use --wait with --activate or --rollback." ;;
+    esac
+fi
 mode=${1:?Pass an artifact directory, --activate or --rollback}
 current_revision=
 if [ -f "$base/current" ]; then
@@ -61,19 +94,22 @@ else
     printf '%s %s\n' "$host_hash" "$ghostty_hash" >"$artifact/checksums"
 fi
 
-hash_ok "$host_hash" && hash_ok "$ghostty_hash" || fail "Invalid stored checksums."
-[ "$(file_revision "$host_hash" "$ghostty_hash")" = "$revision" ] || fail "The stored revision does not match its checksums."
-(
+verify_artifact() (
     cd "$artifact"
     printf '%s  %s\n' "$host_hash" togle-native-host "$ghostty_hash" libghostty-vt.so |
         sha256sum --check --strict
 )
+hash_ok "$host_hash" && hash_ok "$ghostty_hash" || fail "Invalid stored checksums."
+[ "$(file_revision "$host_hash" "$ghostty_hash")" = "$revision" ] || fail "The stored revision does not match its checksums."
+verify_artifact
 if systemctl --user is-active --quiet "$unit"; then
     if [ "$current_revision" = "$revision" ]; then
+        rm -f -- "$pending"
         printf '%s\n' "Native Dev revision $revision is already active."
         exit 0
     fi
     if [ "$mode" != --activate ] && [ "$mode" != --rollback ]; then
+        save_pending "Use --activate to switch when the host is idle."
         printf '%s\n' "Native Dev is running. Staged revision $revision at $artifact."
         exit 0
     fi
@@ -100,8 +136,25 @@ if [ -f "$current" ]; then
     cp -p "$current" "$backup"
 fi
 if systemctl --user is-active --quiet "$unit"; then
-    "$artifact/togle-native-host" "$socket" shutdown ||
-        fail "The update is staged. Wait for active Native Dev work to finish."
+    announced=
+    while ! reason=$("$artifact/togle-native-host" "$socket" shutdown 2>&1); do
+        reason=${reason#Error: }
+        case "$reason" in
+            'Host has active sessions'|'Device pairing is still in progress'|\
+            'Codex sign-in is still in progress'|'An agent installation is running'|\
+            'Meeting audio is still in progress'|'Paired meeting audio is still in progress'|\
+            'Geni is still answering') ;;
+            *) fail "Could not stop Native Dev safely. $reason" ;;
+        esac
+        if [ "$announced" != "$reason" ]; then
+            save_pending "$reason"
+            printf 'Native Dev update staged. %s\n' "$reason" >&2
+            announced="$reason"
+        fi
+        "$wait_for_idle" || fail "Wait for active Native Dev work to finish."
+        sleep 3
+        verify_artifact >/dev/null
+    done
     tries=0
     while systemctl --user is-active --quiet "$unit"; do
         tries=$((tries + 1))
@@ -151,18 +204,22 @@ restore_previous() {
     systemctl --user daemon-reload || return 1
     rm -f -- "$gate" || return 1
     if [ -s "$backup" ]; then
+        # A crash loop in the candidate can exhaust this unit's start limit.
+        systemctl --user reset-failed "$unit" 2>/dev/null || :
         systemctl --user start "$unit" || return 1
     fi
 }
 if ! systemctl --user daemon-reload || ! systemctl --user start "$unit"; then
     restore_previous || fail "Activation failed. Native Dev needs review before it can restart."
+    save_pending "Activation failed. Review the Native Dev service logs." || :
     fail "Activation failed. Restored the previous Native Dev service configuration."
 fi
 tries=0
 until healthy; do
     tries=$((tries + 1))
-    if [ "$tries" -ge 30 ]; then
+    if [ "$tries" -ge 30 ] || systemctl --user is-failed --quiet "$unit"; then
         restore_previous || fail "The update failed its health check. Native Dev needs review before it can restart."
+        save_pending "The candidate failed its health check. Review the Native Dev service logs." || :
         fail "The update failed its health check. Restored the previous Native Dev service configuration."
     fi
     sleep 0.2
@@ -174,4 +231,5 @@ fi
 printf '%s\n' "$revision" >"$base/current.tmp"
 mv -f -- "$base/current.tmp" "$base/current"
 rm -f -- "$gate"
+rm -f -- "$pending" || :
 printf '%s\n' "Running Native Dev revision $revision on $socket"

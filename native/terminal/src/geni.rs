@@ -43,6 +43,12 @@ struct Pending {
     navigate: bool,
 }
 
+#[derive(serde::Deserialize)]
+struct HostUpdate {
+    pending: String,
+    reason: String,
+}
+
 #[derive(Default)]
 pub struct Geni {
     pub open: bool,
@@ -61,8 +67,9 @@ pub struct Geni {
     settings_profile: Option<String>,
     settings_subscription: bool,
     settings_status: Option<String>,
-    host_revision: Option<String>,
-    pending_host_update: bool,
+    host_revision: Option<(String, u16)>,
+    host_update: Option<HostUpdate>,
+    checked_host_update: Option<Instant>,
 }
 
 impl Geni {
@@ -130,7 +137,8 @@ impl Geni {
     pub fn host_reconnected(&mut self) {
         self.checked_connection = false;
         self.host_revision = None;
-        self.pending_host_update = false;
+        self.host_update = None;
+        self.checked_host_update = None;
         self.offered_screen = None;
         if let Some(pending) = self.pending.take() {
             self.add_message(
@@ -151,22 +159,37 @@ impl Geni {
                 revision, protocol, ..
             }) = client.call(Action::HostInfo)
         {
-            let short = &revision[..revision.floor_char_boundary(12)];
-            self.host_revision = Some(format!("Host {short} · Protocol {protocol}"));
-            self.pending_host_update = std::env::var("TOGLE_NATIVE_PENDING_HOST_REVISION")
-                .is_ok_and(|target| target != revision);
+            self.host_revision = Some((revision, protocol));
+        }
+        if let Some(path) = std::env::var_os("TOGLE_NATIVE_HOST_UPDATE_RECORD") {
+            let interval = Duration::from_secs(2);
+            ctx.request_repaint_after(interval);
+            if self
+                .checked_host_update
+                .is_none_or(|last| last.elapsed() >= interval)
+            {
+                self.checked_host_update = Some(Instant::now());
+                self.host_update = std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<HostUpdate>(&bytes).ok())
+                    .filter(|update| !update.reason.is_empty());
+            }
         }
         self.connect_info(client);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Geni AI connection");
-            if let Some(revision) = &self.host_revision {
-                ui.small(revision);
+            if let Some((revision, protocol)) = &self.host_revision {
+                let short = &revision[..revision.floor_char_boundary(12)];
+                ui.small(format!("Host {short} · Protocol {protocol}"));
             }
-            if self.pending_host_update {
-                ui.label("Host update staged");
-                if let Ok(reason) = std::env::var("TOGLE_NATIVE_PENDING_HOST_REASON") {
-                    ui.small(&reason[..reason.floor_char_boundary(200)]);
+            if let Some(update) = &self.host_update {
+                if update.pending.is_empty() {
+                    ui.label("Host update needs attention");
+                } else {
+                    let short = &update.pending[..update.pending.floor_char_boundary(12)];
+                    ui.label(format!("Host update {short} staged"));
                 }
+                ui.small(&update.reason[..update.reason.floor_char_boundary(200)]);
             }
             if self
                 .connection
