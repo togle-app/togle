@@ -63,6 +63,7 @@ import { canStoreSecrets, readSecret, writeSecretSync } from './storage'
 import { registerRunners } from './runners/register'
 import { registerReach } from './reach/register'
 import { betaBuild, devBuild, productName } from './release-channel'
+import { nativeChatSource, validateNativeChatWindowCopy } from '@shared/native-chat-copy'
 import { registerTogleAccount } from './register-togle-account'
 import type { Reach } from './reach/reach'
 import { RemoteStartUnconfirmed } from './reach/start-receipts'
@@ -1588,6 +1589,30 @@ async function setHotkey(id: HotkeyId, keys: string): Promise<HotkeyInfo[]> {
 }
 
 function registerIpc(): void {
+  if (devBuild) ipcMain.handle('dev:export-native-chat-window', async (event, key: unknown, input: unknown) => {
+    const parent = win
+    if (!parent || event.sender !== parent.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw new Error('Open the local conversation to export its draft and receipts.')
+    if (!runners || typeof key !== 'string' || key.length > 256) throw new Error('Choose a local conversation.')
+    const { task } = await runners.detail(key)
+    const source = nativeChatSource(task)
+    if (!source) throw new Error('This conversation cannot be copied to Native Dev.')
+    const copy = validateNativeChatWindowCopy(input, source)
+    const chosen = await dialog.showSaveDialog(parent, {
+      title: 'Export draft and delivery receipts',
+      defaultPath: path.join(app.getPath('documents'), `togle-window-${source.thread}-${Date.now()}.json`),
+      filters: [{ name: 'Native Dev window copy', extensions: ['json'] }],
+      properties: ['showOverwriteConfirmation']
+    })
+    if (chosen.canceled || !chosen.filePath) return false
+    try {
+      await fs.writeFile(chosen.filePath, JSON.stringify(copy), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Choose a new filename for the window copy.')
+      throw error
+    }
+    return true
+  })
   ipcMain.on('reach:network-online', event => {
     if (!quitting && event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame)
       reach?.resumeConnection('network')

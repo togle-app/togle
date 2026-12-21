@@ -1018,8 +1018,20 @@ pub struct QueuedMessage {
     pub id: u64,
     pub text: String,
     pub state: Delivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_receipt: Option<LegacyReceipt>,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyReceipt {
+    TogleQueue,
+    AgentQueue,
+    Sending,
+    HandedToAgent,
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

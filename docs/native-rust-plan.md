@@ -46,7 +46,9 @@ Windows and TSOL fixtures reopened named Claude Code and Hermes conversations th
 
 On TSOL, Codex 0.179 initially rejected its shared local socket directory because it was mode `0755`. After tightening the current user's directory to `0700`, the isolated lifecycle fixture passed with Codex, Claude Code and Hermes. [Codex socket directory validation](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/uds/src/daemon_directory.rs)
 
-Remaining Dev work includes provider sign-in checks, resuming legacy Claude Code and Hermes copies, and historical receipts. The importer preserves supplied drafts and uncertain delivery. Legacy receipts held only in a window still require a handoff from that window. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
+The original Dev session menu can copy a draft and pending delivery receipts while the window still has them. The Windows rehearsal merged a window copy into an existing archive. It retained the draft and four prior delivery states across a host rollback and return to the new build, with every send held for review. The exporter requires the transcript and window copy to match by provider, profile and thread. The importer preserves edits already saved in Native Dev.
+
+Remaining Dev work includes provider sign-in checks, resuming legacy Claude Code and Hermes copies, and migrating attachment data. Receipts that disappeared before the original window was exported remain unavailable. Apple runs, physical ARM64 input, interactive accessibility, live provider audio and signed delivery remain release gates.
 
 **First demo** — Start a Codex session on Windows, open a PowerShell split, then close and reopen the entire Togle window while both are busy. The same two processes should still be running. Switch between Chat and Terminal, answer a queued question once, and type `exit` in the split. The split should disappear and the original agent should keep its screen, draft and working directory.
 

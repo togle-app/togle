@@ -234,17 +234,32 @@ impl ChatPanel {
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
                             ui.strong("You");
-                            togle_native_terminal::canvas::draw_receipt(ui, false);
+                            if message.legacy_receipt.is_none() {
+                                togle_native_terminal::canvas::draw_receipt(ui, false);
+                            }
                             ui.strong(match message.state {
                                 Delivery::Queued => "Queued",
                                 Delivery::Sending => "Sending",
                                 Delivery::Unconfirmed => "Delivery unconfirmed",
                             });
                         });
-                        ui.label(&message.text);
+                        if !message.text.is_empty() {
+                            ui.label(&message.text);
+                        }
+                        if let Some(receipt) = message.legacy_receipt {
+                            use togle_session::LegacyReceipt;
+                            ui.small(match receipt {
+                                LegacyReceipt::TogleQueue => "Previously waiting in Togle",
+                                LegacyReceipt::AgentQueue => "Previously in the agent’s queue",
+                                LegacyReceipt::Sending => "Previously sending",
+                                LegacyReceipt::HandedToAgent => "Previously handed to the agent",
+                                LegacyReceipt::Failed => "Previous send failed",
+                            });
+                        }
                         let button = match message.state {
                             Delivery::Queued => Some("Remove"),
-                            Delivery::Unconfirmed => Some("Dismiss"),
+                            Delivery::Unconfirmed if view.ready => Some("Dismiss"),
+                            Delivery::Unconfirmed => None,
                             Delivery::Sending => None,
                         };
                         if button.is_some_and(|label| ui.button(label).clicked()) {

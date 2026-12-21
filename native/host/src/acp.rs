@@ -385,6 +385,7 @@ impl Agent {
             id: next.next,
             text,
             state: Delivery::Queued,
+            legacy_receipt: None,
             images: Vec::new(),
         });
         state.replace(next)?;

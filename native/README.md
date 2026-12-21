@@ -99,6 +99,8 @@ Use the companion `export-legacy-schedules.cjs` with a copy of `geni.bin` for jo
 
 For saved Chat, run `node native/tools/export-legacy-conversation.cjs <codex|claude|hermes> <profile-id> <absolute-transcript-copy> <absolute-export-file> [absolute-project-directory]`. Use a copied Codex rollout or Claude Code JSONL file, or a copied Hermes session JSON export. Run `togle-native-host <endpoint> import-legacy-conversation <absolute-export-file> --preview` to check the thread, then use `--apply` while the Native host is stopped. The local archive uses the original thread and message IDs and opens a project shell in the saved folder.
 
+While the original Dev conversation is open, choose **Manage session → Export draft and receipts**. Add `--window-copy <absolute-window-copy-file>` to the export command above. The exporter checks that both files belong to the same agent, profile and thread. The Native copy retains the draft text and shows the last known state of pending sends for review. It never queues them for delivery. An existing archive can receive its missing draft and receipts before it is promoted into an active Native conversation. Attachments and any receipts lost before export stay outside this handoff.
+
 To continue an imported Codex conversation, stop the original session and keep a private copy of its rollout under its original filename. Import the matching profile name and ID. With the original installation's copied `agent-profiles.bin` and `Local State` together, export its saved account binding, then stage the copied rollout while the Native host is stopped.
 
 ```text

@@ -7,7 +7,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AGENT_INSTALLS, agentQueueWords, changedFiles, CLAUDE_FOLDER_TRUST_REQUIRED, hasActiveTurn, KNOWN_AGENTS, isFresh, needsYou, slashList, type AgentSetupIssue, type LogEntry, type RunnerStatus, type TaskDetail, type TaskOffers, type TaskView, type ViewRequest } from '@shared/runner'
 import { approvalConfirmation, approvalTitle, canReviewApproval, connectorTitle, type ApprovalChoice } from '@shared/remote-approval'
 import { canReopenChat, desktopHandoff, deviceUpdateInstructions, remoteTaskKey, type DeviceTasks, type QueuedRemoteReply, type RemoteAct, type RemoteGroupChange, type RemoteReplyConfirmation, type RemoteReplyResult, type RemoteTask, type RemoteTaskGroup, type ReplyOutboxSnapshot } from '@shared/reach'
-import { desktopProduct } from '@shared/product'
+import { desktopProduct, releaseChannel } from '@shared/product'
+import { nativeChatSource, nativeChatWindowCopy } from '@shared/native-chat-copy'
 import type { PhoneDelivery } from '@shared/phone-report'
 import { CHAT_PREVIEW_WAIT_MS } from '@shared/reach-time'
 import { matchesSessionFilter, RECENT_SESSION_HINT, SESSION_FILTERS, sessionFilterCounts, type SessionFilter } from '@shared/session-filters'
@@ -832,7 +833,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; 
       setError(errorText(caught))
     }
   }
-  const manage = (key: string, title: string): ReactNode => <SessionMenu key={key} hidden={!!visibility[key]}
+  const manage = (key: string, title: string, onExport?: () => void): ReactNode => <SessionMenu key={key} hidden={!!visibility[key]} onExport={onExport}
     onVisibility={() => void changeVisibility(key, visibility[key] ? 'active' : 'archived')}
     onRemove={visibility[key] === 'removed' ? undefined : () => setRemoving({ key, title })} />
   // In the list: what waits for you or works, what finished within a day, and what finished that you have not opened (that
@@ -1178,7 +1179,7 @@ export function Tasks({ focus, resultKeys, closeResults }: { focus?: TaskFocus; 
             detail={detail}
             installed={installed}
             now={now}
-            sessionMenu={manage(detail.task.key, detail.task.title)}
+            sessionMenu={onExport => manage(detail.task.key, detail.task.title, onExport)}
             onBack={() => setSelected(undefined)}
             onAnswer={(requestId, decision) => act(() => api.answerRunnerTask(detail.task.key, requestId, decision))}
             onYolo={(enabled, version) => act(() => api.setRunnerYolo(detail.task.key, enabled, version))}
@@ -1487,17 +1488,19 @@ function TaskSetupNotice({ issue, agent, device, request, onTerminal }: {
   )
 }
 
-function SessionMenu({ hidden, onVisibility, onRemove }: { hidden: boolean; onVisibility: () => void; onRemove?: () => void }) {
+function SessionMenu({ hidden, onVisibility, onRemove, onExport }: { hidden: boolean; onVisibility: () => void; onRemove?: () => void; onExport?: () => void }) {
   const [at, setAt] = useState<Point>()
   const close = useCallback(() => setAt(undefined), [])
   const items = [{ label: hidden ? 'Restore to Agents' : 'Archive session', onSelect: onVisibility }]
+  if (onExport) items.push({ label: 'Export draft and receipts', onSelect: onExport })
+  if (onRemove) items.push({ label: 'Remove from Togle', onSelect: onRemove })
   return <>
     <button type="button" className="ghost small" aria-label="Manage session" aria-haspopup="menu" aria-expanded={!!at} onClick={event => {
       if (at) { close(); return }
       const rect = event.currentTarget.getBoundingClientRect()
       setAt({ x: rect.right - 140, y: rect.bottom + 4 })
     }}>⋯</button>
-    {at && <PointMenu at={at} label="Manage session" items={onRemove ? [...items, { label: 'Remove from Togle', onSelect: onRemove }] : items} onClose={close} />}
+    {at && <PointMenu at={at} label="Manage session" items={items} onClose={close} />}
   </>
 }
 
@@ -1506,7 +1509,7 @@ interface PanelProps {
   detail: TaskDetail
   now: number
   onBack: () => void
-  sessionMenu: ReactNode
+  sessionMenu: (onExport?: () => void) => ReactNode
   onAnswer: (requestId: string, decision: 'allow-once' | 'allow-always' | 'refuse') => void
   onReply: (requestId: string, text: string) => void
   /** Sends words to the agent: null when they went in, else why they did not. */
@@ -1648,6 +1651,25 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
     })
   }, [webShown, shown, queuedByAgent, held, running, sentClock, setSent])
   const tailMessages = placed.filter((one) => one.place === 'tail').map((one) => one.message)
+  const [copyStatus, setCopyStatus] = useState('')
+  const [copyBusy, setCopyBusy] = useState(false)
+  const copySource = releaseChannel === 'dev' && !secretAsked && nativeChatSource(task)
+  const saveWindowCopy = copySource && !copyBusy ? async () => {
+    setCopyBusy(true)
+    setCopyStatus('')
+    try {
+      // A pending send may have reached the provider while this window was in Terminal.
+      const latest = await api.runnerHistory(task.key).catch(() => null)
+      const queue = latest ? agentQueueWords(latest) ?? NO_WORDS : queuedByAgent
+      const recent = latest?.entries ?? shown
+      const unplaced = placeSent(sent, recent, queue, held)
+        .filter(({ place }) => place === 'tail')
+        .map(({ message }) => message)
+      const copy = nativeChatWindowCopy(copySource, typed, held, queue, recent, unplaced)
+      if (await api.exportNativeChatWindow(task.key, copy)) setCopyStatus('Draft and receipts exported.')
+    } catch (caught) { setCopyStatus(errorText(caught)) }
+    finally { setCopyBusy(false) }
+  } : undefined
   const sending = new Map<number, Sending>()
   const tailEntries: LogEntry[] = tailMessages.map((message) => {
     sending.set(-message.id, { delivery: tailDelivery(message), error: message.error,
@@ -2074,7 +2096,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
           <h2 title={task.title}>{task.title}</h2>
         </div>
         <div className="task-actions">
-          {sessionMenu}
+          {sessionMenu(saveWindowCopy)}
           {/* No Stop in the header, in either view. In Chat it is the reply box's round button (it is Send while words are typed). In Terminal
               the agent's own screen is shown, and it is stopped there, with Esc (Ctrl+C in Hermes), as in any terminal. */}
           {task.mine && task.commandsRunning && task.state === 'stopped' && (
@@ -2089,6 +2111,7 @@ function TaskPanel({ detail, installed, onBack, sessionMenu, onAnswer, onReply, 
           )}
         </div>
       </header>
+      {copyStatus && <p className="hint" role="status">{copyStatus}</p>}
       <div className="task-status">
         <TaskStateChip task={task} />
         <span className="task-agent-name"><AgentMark runner={task.runner} name={agentOf(task)} /></span>

@@ -585,6 +585,7 @@ impl Conversation {
             id: self.next_message,
             text: message.to_owned(),
             state: Delivery::Queued,
+            legacy_receipt: None,
             images: if use_draft {
                 self.draft.images.clone()
             } else {

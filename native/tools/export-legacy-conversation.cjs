@@ -2,9 +2,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const assert = require('node:assert/strict')
 
-const [provider, profile, from, to, project, ...extra] = process.argv.slice(2)
+const [provider, profile, from, to, ...options] = process.argv.slice(2)
+const project = options[0] && !options[0].startsWith('--') ? options.shift() : undefined
+const windowCopy = options.length === 2 && options[0] === '--window-copy' ? options[1] : undefined
 assert(['codex', 'claude', 'hermes'].includes(provider) && /^[a-z0-9_-]{1,128}$/i.test(profile) &&
-  from && to && extra.length === 0, 'Pass an agent, profile ID, copied transcript, new export file, and optional project folder.')
+  from && to && (options.length === 0 || windowCopy),
+  'Pass an agent, profile ID, copied transcript, new export file, optional project folder and optional --window-copy path.')
 assert(path.isAbsolute(from) && path.isAbsolute(to), 'Use absolute paths for the transcript copy and export.')
 assert(!project || path.isAbsolute(project), 'Use an absolute project directory.')
 const info = fs.statSync(from)
@@ -73,10 +76,32 @@ const messages = rows.filter(row => {
 })
 const subject = String(title || messages.find(row => row.user)?.text || 'Imported conversation')
   .split(/\r?\n/, 1)[0].replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+let windowState
+if (windowCopy) {
+  assert(path.isAbsolute(windowCopy), 'Use an absolute path for the window copy.')
+  const info = fs.statSync(windowCopy)
+  assert(info.isFile() && info.size <= 2 * 1024 * 1024, 'Choose a window copy up to 2 MB.')
+  const value = JSON.parse(fs.readFileSync(windowCopy, 'utf8'))
+  assert(value?.format === 'togle-legacy-chat-window-1' && value.source?.provider === provider &&
+    value.source.profile === profile && value.source.thread === source,
+  'Choose a window copy for the same agent, profile and conversation as the transcript.')
+  const fits = text => typeof text === 'string' && Buffer.byteLength(text) <= 12_000
+  const receipts = new Set(['togle_queue', 'agent_queue', 'sending', 'handed_to_agent', 'failed'])
+  assert(fits(value.draft) && Array.isArray(value.unsent) && value.unsent.length <= 16 &&
+    value.unsent.every(row => row && fits(row.text) && receipts.has(row.receipt)),
+  'The draft or pending messages exceed the Native Dev import limits.')
+  windowState = {
+    window_copy: true,
+    draft: value.draft,
+    unsent: value.unsent.map(({text, receipt}, index) => ({
+      id: index + 1, text, state: 'unconfirmed', legacy_receipt: receipt,
+    })),
+  }
+}
 const copy = JSON.stringify({
   format: 'togle-legacy-conversation-1', source: {provider, profile, thread: source},
   title: Array.from(subject || 'Imported conversation').slice(0, 90).join(''),
-  folder: destinationFolder, messages,
+  folder: destinationFolder, messages, ...windowState,
 })
 assert(messages.length <= 500 && Buffer.byteLength(copy) <= 700 * 1024, 'The copied Chat exceeds the supported import window.')
 fs.writeFileSync(to, copy, { flag: 'wx', mode: 0o600 })
