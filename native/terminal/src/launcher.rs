@@ -597,17 +597,20 @@ impl eframe::App for Launcher {
                     self.page = Page::Tasks;
                     self.tasks.open_scheduled();
                 }
-                crate::geni::Destination::Review(id) => {
+                crate::geni::Destination::Review(review) => {
                     self.page = Page::Agents;
+                    self.geni.suppress_navigation();
                     self.error = self
                         .refresh()
-                        .and_then(|()| self.open(id))
+                        .and_then(|()| self.open(review.session))
                         .err()
                         .map(|error| error.to_string());
                     if let Some((active, window)) = &mut self.active
-                        && *active == id
+                        && *active == review.session
                         && let Some(workspace) = &mut window.workspace
+                        && let Some(chat) = &mut workspace.codex
                     {
+                        chat.review(review.request);
                         workspace.show_chat = true;
                     }
                 }

@@ -2,8 +2,8 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
 use togle_session::{
-    Action, AgentProfile, Attention, GeniChatMessage, GeniConnection, GeniScreen, Provider, Reply,
-    SecretText, Service,
+    Action, AgentProfile, Attention, AttentionId, GeniChatMessage, GeniConnection, GeniScreen,
+    Provider, Reply, SecretText, Service,
 };
 
 #[derive(Clone, Copy)]
@@ -13,7 +13,7 @@ pub enum Destination {
     Scheduled,
     Inbox,
     Meetings,
-    Review(u64),
+    Review(AttentionId),
     AiConnection,
     Profiles,
     Service(Service),
@@ -131,6 +131,8 @@ impl Geni {
     }
 
     pub fn host_reconnected(&mut self) {
+        self.attention.clear();
+        self.refreshed = None;
         self.checked_connection = false;
         self.host_update.reset();
         self.offered_screen = None;
@@ -358,18 +360,20 @@ impl Geni {
                         .max_height(165.0)
                         .show(ui, |ui| {
                             for alert in &self.attention {
-                                let row = ui.horizontal(|ui| {
-                                    ui.label(&alert.label);
-                                    if ui
-                                        .small_button(if alert.question {
-                                            "Answer"
-                                        } else {
-                                            "Review"
-                                        })
-                                        .clicked()
-                                    {
-                                        destination = Some(Destination::Review(alert.id.session));
-                                    }
+                                let row = ui.push_id((alert.id.session, alert.id.request), |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(&alert.label);
+                                        if ui
+                                            .small_button(if alert.question {
+                                                "Answer"
+                                            } else {
+                                                "Review"
+                                            })
+                                            .clicked()
+                                        {
+                                            destination = Some(Destination::Review(alert.id));
+                                        }
+                                    })
                                 });
                                 if alert.unread && row.response.rect.intersects(ui.clip_rect()) {
                                     read.push(alert.id);

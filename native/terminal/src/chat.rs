@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use togle_native_host::Client;
-use togle_session::{Action, Chat, ChatPage, Delivery, ImageAttachment, Prompt, Reply};
+use togle_session::{
+    Action, Chat, ChatPage, ChatRequest, Delivery, ImageAttachment, Prompt, Reply,
+};
 
 #[derive(Default)]
 pub struct ChatPanel {
@@ -13,12 +15,32 @@ pub struct ChatPanel {
     draft_version: u64,
     draft_conflict: bool,
     answers: BTreeMap<(u64, String), String>,
+    review: Option<RequestReview>,
     updated: Option<Instant>,
     error: Option<String>,
     text_only: bool,
     screenshot: crate::screenshot::Screenshot,
     #[cfg(feature = "voice")]
     dictation: Option<Dictation>,
+}
+
+struct RequestReview {
+    id: u64,
+    reveal: bool,
+}
+
+impl RequestReview {
+    fn for_frame(review: &mut Option<Self>, pending: &[ChatRequest]) -> (Option<u64>, bool) {
+        let Some(selected) = review else {
+            return (None, false);
+        };
+        let reveal = std::mem::take(&mut selected.reveal);
+        if !pending.iter().any(|request| request.id == selected.id) {
+            *review = None;
+            return (None, reveal);
+        }
+        (reveal.then_some(selected.id), false)
+    }
 }
 
 #[cfg(feature = "voice")]
@@ -37,6 +59,14 @@ impl ChatPanel {
 
     pub fn pending(&self) -> usize {
         self.view.as_ref().map_or(0, |view| view.pending.len())
+    }
+
+    pub fn review(&mut self, request: u64) {
+        self.review = Some(RequestReview {
+            id: request,
+            reveal: true,
+        });
+        self.updated = None;
     }
 
     pub fn yolo_control(
@@ -145,6 +175,10 @@ impl ChatPanel {
             ui.label(self.error.as_deref().unwrap_or("Connecting to agent…"));
             return;
         };
+        let (reveal, expired) = RequestReview::for_frame(&mut self.review, &view.pending);
+        if expired && !view.disconnected {
+            self.error = Some("That request is no longer pending.".into());
+        }
         let status = if view.disconnected {
             "Disconnected"
         } else if !view.pending.is_empty() {
@@ -290,70 +324,95 @@ impl ChatPanel {
                     });
                 }
                 for request in &view.pending {
-                    ui.group(|ui| match &request.prompt {
-                        Prompt::Questions { questions } => {
-                            ui.strong("Question for you");
-                            let mut values = Vec::new();
-                            for question in questions {
-                                ui.label(&question.text);
-                                let value = self
-                                    .answers
-                                    .entry((request.id, question.id.clone()))
-                                    .or_default();
-                                ui.push_id((request.id, &question.id), |ui| {
-                                    for option in &question.options {
-                                        ui.radio_value(value, option.clone(), option);
-                                    }
-                                    if question.free {
-                                        ui.add(
-                                            egui::TextEdit::singleline(value)
-                                                .password(question.secret)
-                                                .hint_text("Answer"),
-                                        );
-                                    }
-                                });
-                                values.push((question.id.clone(), value.clone()));
+                    let selected = self
+                        .review
+                        .as_ref()
+                        .is_some_and(|review| review.id == request.id);
+                    let mut card = egui::Frame::group(ui.style());
+                    if selected {
+                        card.stroke = ui.visuals().selection.stroke;
+                    }
+                    ui.push_id(("pending-request", request.id), |ui| {
+                        card.show(ui, |ui| {
+                            let title = match request.prompt {
+                                Prompt::Questions { .. } => "Question for you",
+                                Prompt::Command { .. } => "Command approval",
+                            };
+                            let mut heading = egui::Label::new(egui::RichText::new(title).strong());
+                            if selected {
+                                heading = heading.sense(egui::Sense::focusable_noninteractive());
                             }
-                            let ready = values.iter().all(|(_, text)| !text.trim().is_empty());
-                            if ui
-                                .add_enabled(ready, egui::Button::new("Send answers"))
-                                .clicked()
-                            {
-                                action = Some(Action::CodexAnswer {
-                                    session,
-                                    request: request.id,
-                                    answers: values,
-                                });
+                            let heading = ui.add(heading);
+                            if reveal == Some(request.id) {
+                                heading.scroll_to_me(Some(egui::Align::Center));
+                                heading.request_focus();
                             }
-                        }
-                        Prompt::Command {
-                            command,
-                            folder,
-                            approve,
-                            deny,
-                        } => {
-                            ui.strong("Codex needs approval");
-                            ui.label(folder);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(command).monospace()).wrap(),
-                            );
-                            ui.horizontal(|ui| {
-                                if *approve && ui.button("Approve once").clicked() {
-                                    action = Some(Action::CodexDecide {
-                                        session,
-                                        request: request.id,
-                                        allow: true,
+                            match &request.prompt {
+                                Prompt::Questions { questions } => {
+                                    let mut values = Vec::new();
+                                    for question in questions {
+                                        ui.label(&question.text);
+                                        let value = self
+                                            .answers
+                                            .entry((request.id, question.id.clone()))
+                                            .or_default();
+                                        ui.push_id((request.id, &question.id), |ui| {
+                                            for option in &question.options {
+                                                ui.radio_value(value, option.clone(), option);
+                                            }
+                                            if question.free {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(value)
+                                                        .password(question.secret)
+                                                        .hint_text("Answer"),
+                                                );
+                                            }
+                                        });
+                                        values.push((question.id.clone(), value.clone()));
+                                    }
+                                    let ready =
+                                        values.iter().all(|(_, text)| !text.trim().is_empty());
+                                    if ui
+                                        .add_enabled(ready, egui::Button::new("Send answers"))
+                                        .clicked()
+                                    {
+                                        action = Some(Action::CodexAnswer {
+                                            session,
+                                            request: request.id,
+                                            answers: values,
+                                        });
+                                    }
+                                }
+                                Prompt::Command {
+                                    command,
+                                    folder,
+                                    approve,
+                                    deny,
+                                } => {
+                                    ui.label(folder);
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(command).monospace())
+                                            .wrap(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if *approve && ui.button("Approve once").clicked() {
+                                            action = Some(Action::CodexDecide {
+                                                session,
+                                                request: request.id,
+                                                allow: true,
+                                            });
+                                        }
+                                        if *deny && ui.button("Deny").clicked() {
+                                            action = Some(Action::CodexDecide {
+                                                session,
+                                                request: request.id,
+                                                allow: false,
+                                            });
+                                        }
                                     });
                                 }
-                                if *deny && ui.button("Deny").clicked() {
-                                    action = Some(Action::CodexDecide {
-                                        session,
-                                        request: request.id,
-                                        allow: false,
-                                    });
-                                }
-                            });
-                        }
+                            }
+                        })
                     });
                 }
                 sections
@@ -700,5 +759,46 @@ fn save_image(
             image: image.id,
             destination,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_geni_review_does_not_select_a_different_pending_request() {
+        let request = |id| ChatRequest {
+            id,
+            prompt: Prompt::Command {
+                command: format!("echo {id}"),
+                folder: "fixture".into(),
+                approve: true,
+                deny: true,
+            },
+        };
+        let mut chat = ChatPanel::default();
+        chat.review(2);
+        let pending = [request(1), request(2)];
+        assert_eq!(
+            RequestReview::for_frame(&mut chat.review, &pending),
+            (Some(2), false)
+        );
+        assert_eq!(
+            RequestReview::for_frame(&mut chat.review, &pending),
+            (None, false)
+        );
+        assert_eq!(
+            RequestReview::for_frame(&mut chat.review, &pending[..1]),
+            (None, false)
+        );
+        assert!(chat.review.is_none());
+
+        chat.review(2);
+        assert_eq!(
+            RequestReview::for_frame(&mut chat.review, &pending[..1]),
+            (None, true)
+        );
+        assert!(chat.review.is_none());
     }
 }

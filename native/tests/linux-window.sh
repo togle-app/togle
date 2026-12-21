@@ -260,6 +260,11 @@ wait "$host_pid"
 host_pid=
 printf '%s\n' "$backend rendered the Ghostty replay, accepted keyboard input and kept the shell running after the window closed."
 
+if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_GENI_REVIEW:-0}" = 1 ]; then
+    tests=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+    /usr/bin/python3 "$tests/linux-geni-review.py" "$host" "$client" "$ghostty" "$work"
+fi
+
 if [ "$backend" = X11 ] && [ "${TOGLE_NATIVE_TEST_DESKTOP_UPGRADE:-0}" = 1 ]; then
     native=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
     cache="$work/cache/unix-dev-hosts"

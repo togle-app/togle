@@ -46,6 +46,8 @@ The long-Chat X11 fixture opened an earlier page and displayed agent delivery ma
 
 Paired desktop Chat refreshes in place and clears its cached messages if a host stops confirming access. The Windows test covers a delayed response, a fresh response and the host withdrawing access.
 
+The X11 Geni fixture opened each alert at its Chat approval card and moved keyboard focus to the card's heading. It approved one request, denied the other and verified that each notice cleared when its request resolved. The desktop regression also checks that a stale alert cannot select a different request in the same session.
+
 On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
 
 Desktop terminal panes expose their visible Ghostty rows as named, read-only text. The Windows accessibility test checked clipped rows and columns, keyboard focus and Unicode. The X11 window exposed the same terminal text through AT-SPI and accepted keyboard input in all six panes. A narrated Windows session remains pending. [Windows UI Automation document control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supportdocumentcontroltype)
