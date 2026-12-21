@@ -22,7 +22,9 @@ The Native Windows host signed in and paired through the Dev services. The phone
 
 The Linux desktop test accepted keyboard input under X11 and under Weston running Wayland. The shell remained running after the window closed on both. X11 displayed six panes and delivered keyboard input to each.
 
-The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace. A narrated walkthrough is pending.
+The long-Chat X11 fixture opened an earlier page and displayed agent delivery marks. A paired client could open earlier pages only while its Chat grant was active. Windows UI Automation found ten named, keyboard-focusable controls in the open Native Dev workspace. A narrated Windows walkthrough is pending.
+
+On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
 
 Paired meeting Chat has optional phone live captions. The host requires a Calendar grant, a shared conversation and a separate meeting setting. Phone permission precedes microphone capture. Synthetic checks cover frame ordering, pause and expiry. LDPlayer displayed the permission prompt, kept the microphone off after Deny and cleared the meeting Chat after Calendar access was revoked. The iOS microphone implementation compiled for the simulator and iPhone targets. A Linux fixture reopened a sealed AI credential after restarting the headless host. Live audio with a configured provider and Apple device packaging still need interactive verification.
 
