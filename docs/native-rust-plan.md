@@ -84,7 +84,7 @@ The Windows and TSOL Claude Code copy rehearsals reopened the same thread after 
 
 Native Android exposes labeled controls through AccessKit. On LDPlayer, Android accessibility actions selected Refuse and restored Allow in the terminal replay. Touch input still worked after the accessibility service disconnected. The Dev workspace APKs build for x86‑64 and ARM64 with the existing Dev signing configuration. A narrated screen-reader check and a physical ARM64 run remain open. [AccessKit](https://github.com/AccessKit/accesskit)
 
-The LDPlayer workspace rendered after Home but lost its accessibility tree when eframe recreated the window. The pinned iOS build has no platform AccessKit backend. Android needs to restore its adapter on window recreation, and iOS needs a UIKit accessibility adapter before VoiceOver verification. [AccessKit platform support](https://github.com/AccessKit/accesskit)
+Android reinstalls its AccessKit adapter when eframe recreates the window. The LDPlayer fixture stayed in the same process across three Home returns. Android exposed the restored Calendar event, the Agents controls after Calendar revocation, and read-only Chat after Chat revocation. A touch on the accessible Chat navigation returned to Agents. The pinned iOS build still needs a UIKit accessibility adapter before VoiceOver verification. [AccessKit platform support](https://github.com/AccessKit/accesskit)
 
 The LDPlayer workspace kept its saved device group through a signed upgrade, rollback and reapply. Returning from the Android home screen resumed the same process. The saved group pointed to a stopped fixture host when checking the remote agent list.
 

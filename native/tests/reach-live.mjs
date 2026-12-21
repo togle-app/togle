@@ -429,10 +429,14 @@ async function androidTerminal(session, manager, ids, local) {
   }
   await background()
   await foreground('Meetings')
+  await until(() => seeLabel('Fixture planning'), 'the resumed Android accessibility tree with the Calendar event', 15)
   capture('android-native-calendar-after-resume.png')
   await background()
   assert.equal((await grantCalendar(false)).result, 'device_setup')
   await foreground('Agents')
+  await until(() => seeLabel('Refresh agents'), 'accessible Android navigation after Calendar revocation', 15)
+  assert(!seeLabel('Fixture planning') && !seeLabel('Prepare meeting'),
+    'Android must clear revoked Calendar content and controls on resume')
   capture('android-native-calendar-revoked-after-resume.png')
   const thread = await local.call('start_acp', {
     program: process.execPath, args: [path.resolve('native/tests/acp-fixture.cjs')], folder: share,
@@ -447,19 +451,22 @@ async function androidTerminal(session, manager, ids, local) {
   await until(async () => (await local.call('codex_chat', {session: chatId})).data.pending.length === 1,
     'the Android resume approval fixture')
   const beforeChat = sessionReports()
-  // Eframe recreates the Android surface on resume. The pinned AccessKit
-  // integration no longer supplies a semantic tree for the recreated surface.
-  // Use the stable portrait fixture controls and capture the rendered results.
-  tap(390, 112)
+  await tapLabel('Refresh agents')
   await until(() => sessionReports() > beforeChat, 'the Android session list with the ACP fixture', 15)
-  tap(60, verifyPreparation ? 186 : 149)
+  await tapLabel(thread.data.label ?? 'Project terminal')
   await until(() => logHas('Paired Chat loaded'), 'the Android Chat before leaving', 15)
+  await until(() => seeLabel('Approve once'), 'the accessible Android command approval before leaving', 15)
   capture('android-native-chat-approval-before-resume.png')
   await background()
   assert.equal((await grantChat(false)).result, 'device_setup')
   await foreground('read-only Chat')
+  await until(() => seeLabel('Back to Agents'), 'accessible Android Chat after resuming', 15)
+  assert(!seeLabel('Approve once') && !seeLabel('Deny') && !seeLabel('Send'),
+    'Android must clear the revoked command decision and composer on resume')
   capture('android-native-chat-read-only-after-resume.png')
   assert.equal((await local.call('codex_chat', {session: chatId})).data.pending.length, 1)
+  await tapLabel('Back to Agents')
+  await until(() => seeLabel('Refresh agents'), 'touch navigation after Android recreated the window', 15)
   assert.equal((await local.call('stop_acp', {session: chatId})).result, 'ok')
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
@@ -467,6 +474,7 @@ async function androidTerminal(session, manager, ids, local) {
   console.log('Native Android opened agent setup for the selected Windows host after its own grant was enabled.')
   console.log('Native Android refreshed Calendar access on resume and showed the event only while Calendar access was granted.')
   console.log('Native Android reopened Chat as read-only and cleared a command decision revoked while the app was away.')
+  console.log('Native Android restored accessibility labels and accepted touch after recreating its window.')
 }
 
 function ipc(endpointPath = socketPath) {
