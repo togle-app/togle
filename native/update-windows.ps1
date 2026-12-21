@@ -32,6 +32,117 @@ function Test-TogleNativeSessionsActive([string] $Endpoint) {
     }
 }
 
+function Get-TogleNativeWorkspacePath([string] $Path) {
+    if ($Path -notmatch '^(?:[a-zA-Z]:[/\\]|[/\\]{2}[^/\\]+[/\\][^/\\]+)') {
+        throw 'TOGLE_NATIVE_DEV_DATA needs an absolute path.'
+    }
+    $absolute = [IO.Path]::GetFullPath($Path)
+    if ($absolute.Length -gt [IO.Path]::GetPathRoot($absolute).Length) {
+        return $absolute.TrimEnd([char[]]@('/', '\'))
+    }
+    $absolute
+}
+
+function Get-TogleNativeEndpointOwner([string] $Endpoint, [string] $Workspace) {
+    # Older records have no workspace path. Match the live pipe server to the process
+    # holding host.lock before trusting any workspace supplied by the launcher.
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $Endpoint, 'InOut', 'Asynchronous')
+    try {
+        try {
+            $pipe.Connect(250)
+        } catch [TimeoutException] {
+            return @{ Listening = $false; WorkspaceMatches = $false }
+        }
+        if (!('Togle.NativeWorkspaceOwner' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Togle {
+    public static class NativeWorkspaceOwner {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessIdentity {
+            public uint Id;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Started;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessInfo {
+            public ProcessIdentity Process;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string App;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+            public uint Type, Status, Session;
+            [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RmStartSession(out uint session, uint flags, StringBuilder key);
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RmRegisterResources(uint session, uint files, string[] paths,
+            uint applications, IntPtr processes, uint services, IntPtr names);
+        [DllImport("rstrtmgr.dll")]
+        private static extern uint RmGetList(uint session, out uint needed, ref uint count,
+            [Out] ProcessInfo[] processes, ref uint reasons);
+        [DllImport("rstrtmgr.dll")]
+        private static extern uint RmEndSession(uint session);
+
+        public static uint ServerProcess(SafePipeHandle pipe) {
+            uint pid;
+            return GetNamedPipeServerProcessId(pipe, out pid) ? pid : 0;
+        }
+
+        public static bool HoldsWorkspace(uint pid, string lockPath) {
+            if (pid == 0) return false;
+            uint session;
+            if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return false;
+            try {
+                if (RmRegisterResources(session, 1, new[] { lockPath }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0) {
+                    return false;
+                }
+                uint needed, count = 0, reasons = 0;
+                // ERROR_MORE_DATA returns the size of the current process list.
+                if (RmGetList(session, out needed, ref count, null, ref reasons) != 234) return false;
+                if (needed == 0 || needed > 256) return false;
+                count = needed;
+                var processes = new ProcessInfo[count];
+                if (RmGetList(session, out needed, ref count, processes, ref reasons) != 0) return false;
+                using (var process = Process.GetProcessById((int)pid)) {
+                    long started = process.StartTime.ToFileTimeUtc();
+                    for (int i = 0; i < count; i++) {
+                        var owner = processes[i].Process;
+                        long ownerStarted = ((long)owner.Started.dwHighDateTime << 32) | (uint)owner.Started.dwLowDateTime;
+                        if (owner.Id == pid && ownerStarted == started) return !process.HasExited;
+                    }
+                }
+                return false;
+            } catch (ArgumentException) {
+                return false;
+            } finally {
+                RmEndSession(session);
+            }
+        }
+    }
+}
+'@
+        }
+        $lockPath = Join-Path $Workspace 'host.lock'
+        $serverProcess = [Togle.NativeWorkspaceOwner]::ServerProcess($pipe.SafePipeHandle)
+        @{
+            Listening = $true
+            ProcessId = $serverProcess
+            WorkspaceMatches = (Test-Path -LiteralPath $lockPath -PathType Leaf) -and
+                [Togle.NativeWorkspaceOwner]::HoldsWorkspace($serverProcess, $lockPath)
+        }
+    } finally {
+        $pipe.Dispose()
+    }
+}
+
 function Set-TogleNativeHost {
     [CmdletBinding(DefaultParameterSetName = 'Install')]
     param(
@@ -46,6 +157,9 @@ function Set-TogleNativeHost {
 
     $ErrorActionPreference = 'Stop'
     if ($Endpoint -notmatch '^[a-zA-Z0-9-]{1,180}$') { throw 'Invalid Native Dev endpoint.' }
+    $workspace = Get-TogleNativeWorkspacePath $(if ($env:TOGLE_NATIVE_DEV_DATA) {
+        $env:TOGLE_NATIVE_DEV_DATA
+    } else { Join-Path $env:LOCALAPPDATA 'togle-native-dev' })
     $digest = [Security.Cryptography.SHA256]::Create()
     try {
         $endpointBytes = $digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($Endpoint))
@@ -61,6 +175,7 @@ function Set-TogleNativeHost {
     $limit = [DateTime]::UtcNow.AddSeconds(20)
     $lock = $null
     $record = $null
+    $canRecordFailure = $false
     while (!$lock) {
         try {
             $lock = [IO.File]::Open((Join-Path $base 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -81,7 +196,7 @@ function Set-TogleNativeHost {
             Get-Content -Raw -LiteralPath (Join-Path $legacyBase 'revision.json') | ConvertFrom-Json
         }
         function Save-NativeUpdateRecord([string] $Current, [string] $Previous, [string] $Pending, [string] $Reason) {
-            $state = @{ current = $Current; previous = $Previous; pending = $Pending; reason = $Reason }
+            $state = @{ current = $Current; previous = $Previous; pending = $Pending; reason = $Reason; workspace = $workspace }
             $stage = Join-Path $base ([IO.Path]::GetRandomFileName())
             try {
                 [IO.File]::WriteAllText($stage, ($state | ConvertTo-Json -Compress))
@@ -99,12 +214,44 @@ function Set-TogleNativeHost {
                 if ($PassThru) { return @{ Superseded = $true; Pending = $false; RecordPath = $recordPath } }
                 return
             }
+            if ($record.workspace -and $record.workspace -ne $workspace) {
+                throw 'This staged update belongs to a different Native Dev workspace.'
+            }
             $candidate = $ResumeRevision
             # A read-only check avoids hashing both large Dev builds on every busy poll.
             if ($record.reason -eq 'Host has active sessions' -and (Test-TogleNativeSessionsActive $Endpoint)) {
                 if ($PassThru) {
                     return @{ Revision = $candidate; Pending = $true; Reason = $record.reason; RecordPath = $recordPath }
                 }
+                return
+            }
+        }
+
+        $owner = Get-TogleNativeEndpointOwner $Endpoint $workspace
+        if ($owner.Listening -and !$owner.WorkspaceMatches) {
+            throw 'This endpoint belongs to a different Native Dev workspace, or its workspace could not be verified.'
+        }
+        $gatePresent = Test-Path -LiteralPath $gate
+        if ($gatePresent) {
+            $gateWorkspace = [IO.File]::ReadAllText($gate)
+            if (($gateWorkspace -and $gateWorkspace -ne $workspace) -or
+                (!$gateWorkspace -and !$owner.WorkspaceMatches -and $record.workspace -ne $workspace)) {
+                throw 'This validation is waiting for its original Native Dev workspace.'
+            }
+        }
+        if ($record -and $record.workspace -ne $workspace) {
+            if ($record.workspace -and ($owner.Listening -or $gatePresent -or $Rollback)) {
+                throw 'This endpoint is already assigned to a different Native Dev workspace.'
+            }
+            if (!$owner.WorkspaceMatches -and !$gatePresent) {
+                if ($Rollback -and $record.previous) { throw 'The workspace for this earlier rollback could not be verified.' }
+                $record = $null
+            }
+        }
+
+        if ($ResumeRevision) {
+            if ($record.pending -ne $candidate) {
+                if ($PassThru) { return @{ Superseded = $true; Pending = $false; RecordPath = $recordPath } }
                 return
             }
         } elseif ($Rollback) {
@@ -163,11 +310,13 @@ function Set-TogleNativeHost {
                 TOGLE_GHOSTTY_VT = $env:TOGLE_GHOSTTY_VT
                 TOGLE_NATIVE_UPDATE_GATE = $env:TOGLE_NATIVE_UPDATE_GATE
                 TOGLE_NATIVE_HOST_REVISION = $env:TOGLE_NATIVE_HOST_REVISION
+                TOGLE_NATIVE_DEV_DATA = $env:TOGLE_NATIVE_DEV_DATA
             }
             try {
                 $env:TOGLE_GHOSTTY_VT = $Files.Ghostty
                 $env:TOGLE_NATIVE_UPDATE_GATE = $gate
                 $env:TOGLE_NATIVE_HOST_REVISION = $Files.Revision
+                $env:TOGLE_NATIVE_DEV_DATA = $workspace
                 $errorLog = Join-Path (Split-Path -Parent $Files.Program) 'host.stderr'
                 $options = @{
                     FilePath = $Files.Program
@@ -180,9 +329,12 @@ function Set-TogleNativeHost {
                 $limit = [DateTime]::UtcNow.AddSeconds(10)
                 do {
                     Start-Sleep -Milliseconds 120
-                    $status = Get-NativeStatus $Files.Program
-                    if ($status.revision -eq $Files.Revision -and [bool]$status.staged -eq $Staged) { return }
                     if ($process.HasExited) { break }
+                    $status = Get-NativeStatus $Files.Program
+                    if ($status.revision -eq $Files.Revision -and [bool]$status.staged -eq $Staged) {
+                        $owner = Get-TogleNativeEndpointOwner $Endpoint $workspace
+                        if ($owner.ProcessId -eq $process.Id -and $owner.WorkspaceMatches) { return }
+                    }
                 } while ([DateTime]::UtcNow -lt $limit)
                 if (!$process.HasExited) {
                     $process.Kill()
@@ -202,15 +354,25 @@ function Set-TogleNativeHost {
             $recorded = Get-NativeFiles $record.current
             $live = Get-NativeStatus $recorded.Program
         }
+        if ($owner.Listening -and !$live) { throw 'The running Native Dev host did not answer its status check.' }
+        if ($live) {
+            $verified = Get-TogleNativeEndpointOwner $Endpoint $workspace
+            if (!$verified.WorkspaceMatches -or ($owner.Listening -and $verified.ProcessId -ne $owner.ProcessId)) {
+                throw 'The live Native Dev workspace could not be verified.'
+            }
+        }
+        $canRecordFailure = $true
         if ($live.revision -eq $candidate -and !$live.staged) {
-            if (!(Test-Path -LiteralPath $recordPath) -or $record.pending -or $record.reason) {
+            if ($record.workspace -ne $workspace -or $record.pending -or $record.reason) {
                 Save-NativeUpdateRecord $candidate $record.previous '' ''
             }
             if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
             return
         }
         $previous = $null
-        $previousId = if ($live.revision -match '^[a-f0-9]{64}-[a-f0-9]{64}$') { $live.revision } else { $record.current }
+        $previousId = if (!$live.staged -and $live.revision -match '^[a-f0-9]{64}-[a-f0-9]{64}$') {
+            $live.revision
+        } else { $record.current }
         if ($previousId -and $previousId -ne $candidate) { $previous = Get-NativeFiles $previousId }
         $format = & $files.Program $Endpoint store-format
         if ($LASTEXITCODE -ne 0 -or $format -notmatch '^\d+$') { throw 'Unknown Native Dev store format.' }
@@ -220,6 +382,13 @@ function Set-TogleNativeHost {
             if ($LASTEXITCODE -ne 0 -or $previousFormat -ne $format) {
                 throw 'This Native Dev artifact needs a store migration.'
             }
+        }
+        if ($live -and $live.staged -and $live.revision -eq $candidate -and $gatePresent) {
+            $rollbackRevision = if ($previous) { $previous.Revision } else { $record.previous }
+            Save-NativeUpdateRecord $candidate $rollbackRevision '' ''
+            Remove-Item -LiteralPath $gate
+            if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
+            return
         }
         if ($live) {
             # Use the running revision's own client for its final request.
@@ -240,7 +409,7 @@ function Set-TogleNativeHost {
                     'Geni is still answering'
                 )
                 if (!$waiting) { throw "Could not stop Native Dev safely. $reason" }
-                if ($record.pending -ne $candidate -or $record.reason -ne $reason) {
+                if ($record.workspace -ne $workspace -or $record.pending -ne $candidate -or $record.reason -ne $reason) {
                     Save-NativeUpdateRecord $live.revision $record.previous $candidate $reason
                     Write-Host "Native Dev update staged. $reason"
                 }
@@ -256,7 +425,8 @@ function Set-TogleNativeHost {
             }
         }
 
-        [IO.File]::WriteAllText($gate, '')
+        Save-NativeUpdateRecord $previousId $record.previous $candidate 'Checking the staged host.'
+        [IO.File]::WriteAllText($gate, $workspace)
         try {
             Start-NativeHost $files $true
             $rollbackRevision = if ($previous) { $previous.Revision } else { $record.previous }
@@ -264,7 +434,11 @@ function Set-TogleNativeHost {
         } catch {
             $failure = $_
             $ErrorActionPreference = 'Continue'
-            & $files.Program $Endpoint shutdown 2>$null | Out-Null
+            $staged = Get-NativeStatus $files.Program
+            if ($staged.revision -eq $candidate -and $staged.staged -and
+                (Get-TogleNativeEndpointOwner $Endpoint $workspace).WorkspaceMatches) {
+                & $files.Program $Endpoint shutdown 2>$null | Out-Null
+            }
             $ErrorActionPreference = 'Stop'
             if ($previous) {
                 if (Test-Path -LiteralPath $gate) { Remove-Item -LiteralPath $gate }
@@ -277,7 +451,7 @@ function Set-TogleNativeHost {
         Write-Host "Native Dev host revision $($candidate.Substring(0, 12)) is active."
         if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
     } catch {
-        if ($ResumeRevision -and $ResumeRevision -eq $record.pending) {
+        if ($canRecordFailure -and $ResumeRevision -and $ResumeRevision -eq $record.pending) {
             Save-NativeUpdateRecord $record.current $record.previous '' $_.Exception.Message
         }
         throw

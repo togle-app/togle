@@ -19,6 +19,8 @@ $root = Join-Path ([IO.Path]::GetTempPath()) $endpoint
 $original = $env:TOGLE_NATIVE_DEV_DATA
 $env:TOGLE_NATIVE_DEV_DATA = $root
 $waiter = $null
+$running = $null
+$stagingProcess = $null
 
 function Test-Request($Action) {
     $socket = [IO.Pipes.NamedPipeClientStream]::new('.', $endpoint, 'InOut')
@@ -38,8 +40,18 @@ function Test-Request($Action) {
     }
 }
 
+function Assert-UpdateRejected([scriptblock] $Operation, [string] $Expected) {
+    try {
+        & $Operation
+    } catch {
+        if ($_.Exception.Message -match $Expected) { return }
+        throw
+    }
+    throw 'The fixture update accepted the wrong workspace.'
+}
+
 try {
-    Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint
+    $installed = Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
     $first = (Test-Request @{ action = 'host_info' }).data.revision
     $saved = (Test-Request @{ action = 'save_task'; title = 'Native upgrade fixture'; notes = 'Before upgrade'; done = $false }).data
     $profile = Test-Request @{ action = 'save_profile'; provider = 'codex'; name = 'Company upgrade fixture' }
@@ -64,15 +76,38 @@ try {
     $running = (Test-Request @{ action = 'start'; program = $env:ComSpec; args = @('/D'); folder = $root }).data
     if (!$running.id -or !$saved.id) { throw 'Could not create the upgrade fixture.' }
     if (!(Test-TogleNativeSessionsActive $endpoint)) { throw 'The idle check missed the active shell.' }
+    $legacyRecord = Get-Content -Raw -LiteralPath $installed.RecordPath | ConvertFrom-Json
+    $legacyRecord.PSObject.Properties.Remove('workspace')
+    [IO.File]::WriteAllText($installed.RecordPath, ($legacyRecord | ConvertTo-Json -Compress))
+    $legacyRecordHash = (Get-FileHash -LiteralPath $installed.RecordPath).Hash
+    $env:TOGLE_NATIVE_DEV_DATA = Join-Path $root 'other-workspace'
+    Assert-UpdateRejected {
+        Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    } 'different Native Dev workspace'
+    if ((Get-FileHash -LiteralPath $installed.RecordPath).Hash -ne $legacyRecordHash -or
+        (Test-Request @{ action = 'host_info' }).data.revision -ne $first -or !(Test-TogleNativeSessionsActive $endpoint)) {
+        throw 'Rejecting a different workspace changed the legacy record or live shell.'
+    }
+    $env:TOGLE_NATIVE_DEV_DATA = Join-Path $root '.'
     $linkPath = Join-Path $root 'task-links.json'
     $links = '{"1":{"version":1,"sessions":[17]}}'
     [IO.File]::WriteAllText($linkPath, $links)
     $pending = Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint -PassThru
     if (!$pending.Pending -or $pending.Reason -notmatch 'active sessions') { throw 'The staged update did not report the busy host.' }
     $record = Get-Content -LiteralPath $pending.RecordPath -Raw | ConvertFrom-Json
-    if ($record.pending -ne $pending.Revision -or $record.current -ne $first -or $record.reason -ne $pending.Reason) {
-        throw 'The waiting revision and reason were not saved with the active host revision.'
+    if ($record.pending -ne $pending.Revision -or $record.current -ne $first -or
+        $record.reason -ne $pending.Reason -or $record.workspace -ne $root) {
+        throw 'The pending revision was not bound to the verified legacy workspace.'
     }
+    $boundRecordHash = (Get-FileHash -LiteralPath $pending.RecordPath).Hash
+    $env:TOGLE_NATIVE_DEV_DATA = Join-Path $root 'other-workspace'
+    Assert-UpdateRejected {
+        Set-TogleNativeHost -Endpoint $endpoint -ResumeRevision $pending.Revision
+    } 'different Native Dev workspace'
+    if ((Get-FileHash -LiteralPath $pending.RecordPath).Hash -ne $boundRecordHash) {
+        throw 'A resume from another workspace changed the bound pending update.'
+    }
+    $env:TOGLE_NATIVE_DEV_DATA = $root
     $closed = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'exit') -WindowStyle Hidden -PassThru
     try {
         $closed.WaitForExit()
@@ -147,6 +182,49 @@ try {
     $originalHash = (Get-FileHash -LiteralPath (Join-Path $root 'workspace.json')).Hash
     $clone = Join-Path $root 'copy-rehearsal'
     [IO.Directory]::CreateDirectory($clone) | Out-Null
+    $gate = Join-Path (Split-Path -Parent $installed.RecordPath) 'validating'
+    [IO.File]::WriteAllText($gate, $root)
+    $env:TOGLE_NATIVE_DEV_DATA = $clone
+    Assert-UpdateRejected {
+        Set-TogleNativeHost -Executable $candidate -Library $library -Endpoint $endpoint
+    } 'original Native Dev workspace'
+    if ([IO.File]::ReadAllText($gate) -ne $root) { throw 'The wrong workspace changed the validation gate.' }
+
+    $savedEnvironment = @{
+        TOGLE_GHOSTTY_VT = $env:TOGLE_GHOSTTY_VT
+        TOGLE_NATIVE_HOST_REVISION = $env:TOGLE_NATIVE_HOST_REVISION
+        TOGLE_NATIVE_UPDATE_GATE = $env:TOGLE_NATIVE_UPDATE_GATE
+    }
+    $env:TOGLE_NATIVE_DEV_DATA = $root
+    try {
+        $env:TOGLE_GHOSTTY_VT = $library
+        $env:TOGLE_NATIVE_HOST_REVISION = $first
+        $env:TOGLE_NATIVE_UPDATE_GATE = $gate
+        $stagingProcess = Start-Process -FilePath $previous -ArgumentList $endpoint,'serve' -WindowStyle Hidden -PassThru
+    } finally {
+        foreach ($entry in $savedEnvironment.GetEnumerator()) {
+            [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+        }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $owner = Get-TogleNativeEndpointOwner $endpoint $root
+        if ($stagingProcess.HasExited -or [DateTime]::UtcNow -ge $deadline) {
+            throw 'The interrupted candidate fixture did not start.'
+        }
+    } until ($owner.ProcessId -eq $stagingProcess.Id -and $owner.WorkspaceMatches)
+    if (!(Test-Request @{ action = 'host_info' }).data.staged) { throw 'The interrupted candidate opened the gate.' }
+    $adopted = Set-TogleNativeHost -Executable $previous -Library $library -Endpoint $endpoint -PassThru
+    $adoptedRecord = Get-Content -Raw -LiteralPath $adopted.RecordPath | ConvertFrom-Json
+    if ($adopted.Pending -or $adoptedRecord.current -ne $first -or $adoptedRecord.previous -ne $active.revision -or
+        $adoptedRecord.workspace -ne $root -or (Test-Path -LiteralPath $gate) -or $stagingProcess.HasExited) {
+        throw 'The original workspace could not adopt its validated candidate and keep its rollback.'
+    }
+    & $previous $endpoint shutdown
+    if ($LASTEXITCODE -or !$stagingProcess.WaitForExit(5000)) { throw 'The adopted fixture did not stop.' }
+    $stagingProcess.Dispose()
+    $stagingProcess = $null
+
     $profileDirectory = "codex/$($profile.data.id)"
     [IO.Directory]::CreateDirectory((Join-Path $clone $profileDirectory)) | Out-Null
     Copy-Item -LiteralPath (Join-Path $root "$profileDirectory/togle-profile.json") -Destination (Join-Path $clone "$profileDirectory/togle-profile.json")
@@ -268,11 +346,14 @@ try {
         throw 'Restoring the copy changed the source workspace.'
     }
     Write-Host 'Windows Native Dev activated the staged update when the shell closed and preserved the task link, profile and paused schedule through rollback.'
+    Write-Host 'An older record adopted its verified workspace. Other workspaces could not take over the live host or clear its validation gate. The original workspace recovered the gated process and its rollback.'
     Write-Host 'The workspace copy preserved task IDs and links. Legacy account names, the paused schedule and an archived conversation survived the switch.'
     Write-Host 'All 301 archived Chat messages loaded in order, and the copied task opened the matching conversation.'
 } finally {
     $ErrorActionPreference = 'Continue'
     if ($waiter) { Remove-Job -Job $waiter -Force }
+    if ($running.id) { & $candidate $endpoint stop $running.id 2>$null | Out-Null }
     & $candidate $endpoint shutdown 2>$null | Out-Null
+    if ($stagingProcess) { $stagingProcess.Dispose() }
     $env:TOGLE_NATIVE_DEV_DATA = $original
 }
