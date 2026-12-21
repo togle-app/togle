@@ -34,6 +34,8 @@ The long-Chat X11 fixture opened an earlier page and displayed agent delivery ma
 
 On X11, Orca announced the workspace navigation as focus moved by Tab. Pressing Enter on Tasks opened that page, and Orca announced Scheduled and New task. The fixture captured the generated speech through a virtual speaker. [Orca debugging output](https://orca.gnome.org/debugging)
 
+Desktop terminal panes expose their visible Ghostty rows as named, read-only text. The Windows accessibility test checked clipped rows and columns, keyboard focus and Unicode. The X11 window exposed the same terminal text through AT-SPI and accepted keyboard input in all six panes. A narrated Windows session remains pending. [Windows UI Automation document control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supportdocumentcontroltype)
+
 Live meeting support runs on desktop. The meeting’s Geni conversation, recordings and captions are available on the desktop host. Mobile Meetings shows calendar events, preparation and excerpts explicitly shared by the host. Live audio with a configured provider and Apple device packaging still need interactive verification.
 
 The ACP fixture ran in the selected project and accepted one command decision in Chat. Task links recovered after a host restart. F8 screenshot review and F9 dictation are available in desktop Chat. Live meeting captions use an explicit capture option, and the transcript can be included in that meeting's Geni conversation. Recorded clips can be played locally.

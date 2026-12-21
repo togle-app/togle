@@ -205,7 +205,14 @@ impl Pane {
         self.live.as_ref().is_some_and(|live| live.ended)
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, title: &str) {
+    fn show(&mut self, ui: &mut egui::Ui, index: usize) {
+        let title = if index == 0 {
+            "Terminal"
+        } else {
+            "Project shell"
+        };
+        let split_title = (index != 0).then(|| format!("{title} {index}"));
+        let accessible_title = split_title.as_deref().unwrap_or(title);
         let mut focus = false;
         if let Some(live) = &mut self.live {
             ui.horizontal(|ui| {
@@ -244,11 +251,17 @@ impl Pane {
                     self.message = Some(error.to_string());
                 }
             }
-            draw_selectable_terminal(ui, &self.frame, true, &mut self.selection)
+            draw_selectable_terminal(ui, &self.frame, true, &mut self.selection, accessible_title)
         } else {
             egui::ScrollArea::both()
                 .show(ui, |ui| {
-                    draw_selectable_terminal(ui, &self.frame, false, &mut self.selection)
+                    draw_selectable_terminal(
+                        ui,
+                        &self.frame,
+                        false,
+                        &mut self.selection,
+                        accessible_title,
+                    )
                 })
                 .inner
         };
@@ -399,7 +412,7 @@ impl Window {
 
     fn show_panes(&mut self, ui: &mut egui::Ui) {
         if self.shells.is_empty() {
-            ui.push_id("primary", |ui| self.primary.show(ui, "Terminal"));
+            ui.push_id("primary", |ui| self.primary.show(ui, 0));
             return;
         }
         let total = self.shells.len() + 1;
@@ -431,14 +444,7 @@ impl Window {
             let id = pane.live.as_ref().map(|live| live.session);
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
             child.set_clip_rect(rect.intersect(ui.clip_rect()));
-            pane.show(
-                &mut child,
-                if index == 0 {
-                    "Terminal"
-                } else {
-                    "Project shell"
-                },
-            );
+            pane.show(&mut child, index);
         }
     }
 }

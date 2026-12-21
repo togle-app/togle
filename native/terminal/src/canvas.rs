@@ -76,7 +76,7 @@ fn color(Rgb(r, g, b): Rgb) -> Color32 {
 }
 
 pub fn draw_terminal(ui: &mut egui::Ui, frame: &Frame, fit_width: bool) -> egui::Response {
-    draw(ui, frame, fit_width, None)
+    draw(ui, frame, fit_width, None, "Terminal")
 }
 
 #[derive(Default)]
@@ -109,24 +109,7 @@ impl Selection {
             if !(a.min(b) / cols..=last_row).contains(&y) {
                 continue;
             }
-            let mut line = String::new();
-            for (x, cell) in row
-                .iter()
-                .enumerate()
-                .filter(|(x, _)| self.selected(y * cols + x))
-            {
-                if cell.text.is_empty()
-                    && !row[..x].last().is_some_and(|previous| {
-                        previous.text.chars().next().is_some_and(|glyph| {
-                            unicode_width::UnicodeWidthChar::width(glyph) == Some(2)
-                        })
-                    })
-                {
-                    line.push(' ');
-                } else {
-                    line.push_str(&cell.text);
-                }
-            }
+            let line = row_text(row, |x| self.selected(y * cols + x));
             if continues(y) && y < last_row {
                 output.push_str(&line);
             } else {
@@ -140,17 +123,38 @@ impl Selection {
     }
 }
 
+fn row_text(row: &[crate::Cell], include: impl Fn(usize) -> bool) -> String {
+    let mut text = String::new();
+    for (x, cell) in row.iter().enumerate().filter(|(x, _)| include(*x)) {
+        if cell.text.is_empty()
+            && !row[..x].last().is_some_and(|previous| {
+                previous
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(|glyph| unicode_width::UnicodeWidthChar::width(glyph) == Some(2))
+            })
+        {
+            text.push(' ');
+        } else {
+            text.push_str(&cell.text);
+        }
+    }
+    text
+}
+
 pub fn draw_selectable_terminal(
     ui: &mut egui::Ui,
     frame: &Frame,
     fit_width: bool,
     selection: &mut Selection,
+    title: &str,
 ) -> egui::Response {
-    draw(ui, frame, fit_width, Some((selection, false)))
+    draw(ui, frame, fit_width, Some((selection, false)), title)
 }
 
 pub fn draw_touch_selection(ui: &mut egui::Ui, frame: &Frame, selection: &mut Selection) {
-    draw(ui, frame, true, Some((selection, true)));
+    draw(ui, frame, true, Some((selection, true)), "Terminal");
 }
 
 fn draw(
@@ -158,6 +162,7 @@ fn draw(
     frame: &Frame,
     fit_width: bool,
     selection: Option<(&mut Selection, bool)>,
+    title: &str,
 ) -> egui::Response {
     let cols = frame.rows.first().map_or(0, Vec::len);
     let mut font = FontId::monospace(15.0);
@@ -182,7 +187,11 @@ fn draw(
         egui::Sense::click()
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, title));
+    #[cfg(feature = "window")]
+    if selection.as_ref().is_some_and(|(_, touch)| !touch) {
+        describe_terminal(ui, &response, frame, &font, cell);
+    }
     let mut copied = false;
     if let Some((selection, false)) = selection.as_ref()
         && response.has_focus()
@@ -306,18 +315,76 @@ fn draw(
     response
 }
 
+#[cfg(feature = "window")]
+fn describe_terminal(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    frame: &Frame,
+    font: &FontId,
+    cell: Vec2,
+) {
+    let ctx = ui.ctx();
+    let enabled = ctx.accesskit_node_builder(response.id, |node| node.set_read_only());
+    let visible = response.rect.intersect(ui.clip_rect());
+    let cols = frame.rows.first().map_or(0, Vec::len);
+    if enabled.is_none() || !visible.is_positive() || cols == 0 {
+        return;
+    }
+
+    let start = visible.min - response.rect.min;
+    let end = visible.max - response.rect.min;
+    let start_row = (start.y / cell.y).floor() as usize;
+    let end_row = ((end.y / cell.y).ceil() as usize).min(frame.rows.len());
+    let start_col = (start.x / cell.x).floor() as usize;
+    let end_col = ((end.x / cell.x).ceil() as usize).min(cols);
+    if start_row >= end_row || start_col >= end_col {
+        return;
+    }
+    let columns = start_col..end_col;
+    let text = frame.rows[start_row..end_row]
+        .iter()
+        .map(|row| {
+            let mut line = row_text(row, |col| columns.contains(&col));
+            line.truncate(line.trim_end_matches(' ').len());
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut layout =
+        egui::text::LayoutJob::simple(text, font.clone(), Color32::TRANSPARENT, f32::INFINITY);
+    layout.sections[0].format.line_height = Some(cell.y);
+    let galley = ctx.fonts_mut(|fonts| fonts.layout_job(layout));
+    let origin =
+        response.rect.min + egui::vec2(start_col as f32 * cell.x, start_row as f32 * cell.y);
+    let transform = ctx
+        .layer_transform_to_global(ui.layer_id())
+        .unwrap_or_default()
+        * egui::emath::TSTransform::from_translation(origin.to_vec2());
+    egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
+        ctx,
+        response.id,
+        None,
+        egui::accesskit::Role::Terminal,
+        transform,
+        &galley,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn copies_wrapped_rows_and_wide_cells_without_adding_line_breaks() {
-        let cell = |text: &str| crate::Cell {
+    fn cell(text: &str) -> crate::Cell {
+        crate::Cell {
             text: text.into(),
             foreground: Rgb(255, 255, 255),
             background: Rgb(0, 0, 0),
             selected: false,
-        };
+        }
+    }
+
+    #[test]
+    fn copies_wrapped_rows_and_wide_cells_without_adding_line_breaks() {
         let row = |glyphs: &[&str]| glyphs.iter().map(|text| cell(text)).collect();
         let frame = Frame {
             rows: vec![
@@ -334,5 +401,59 @@ mod tests {
         };
         assert_eq!(selection.text(&frame, |y| y % 2 == 0), "中 e\u{301}\nnext");
         assert_eq!(selection.text(&frame, |_| false), "中\ne\u{301}\nnex\nt");
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn desktop_terminal_exposes_visible_text_and_can_be_focused() {
+        use egui::accesskit::{Action, Role};
+
+        let frame = Frame {
+            rows: vec![
+                vec![cell("中"), cell(""), cell("a")],
+                vec![cell("e\u{301}"), cell("t"), cell(" ")],
+                vec![cell("h"), cell("i"), cell("d")],
+            ],
+            cursor: None,
+            background: Rgb(0, 0, 0),
+        };
+        for (left, right, expected) in [(0.0, 1.75, "中\ne\u{301}t"), (1.25, 2.75, "a\nt")] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let cell_width =
+                        ui.fonts_mut(|fonts| fonts.glyph_width(&FontId::monospace(15.0), 'M'));
+                    ui.set_clip_rect(Rect::from_min_size(
+                        ui.cursor().min + egui::vec2(left * cell_width, 0.0),
+                        egui::vec2((right - left) * cell_width, 38.0),
+                    ));
+                    draw_selectable_terminal(
+                        ui,
+                        &frame,
+                        false,
+                        &mut Selection::default(),
+                        "Project shell 1",
+                    );
+                });
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let terminal = nodes.iter().find(|(_, node)| node.role() == Role::Terminal);
+            let (_, terminal) = terminal.expect("Terminal accessibility node");
+            assert_eq!(terminal.label(), Some("Project shell 1"));
+            assert!(terminal.is_read_only());
+            assert!(terminal.supports_action(Action::Focus));
+            assert!(!terminal.supports_action(Action::SetValue));
+            let text: String = terminal
+                .children()
+                .iter()
+                .map(|id| &nodes.iter().find(|(child, _)| child == id).unwrap().1)
+                .map(|node| {
+                    assert_eq!(node.role(), Role::TextRun);
+                    node.value().unwrap()
+                })
+                .collect();
+            assert_eq!(text, expected);
+        }
     }
 }
