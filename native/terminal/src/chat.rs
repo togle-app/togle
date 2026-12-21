@@ -142,7 +142,7 @@ impl ChatPanel {
         }
         let mut action = None;
         let Some(view) = &self.view else {
-            ui.label(self.error.as_deref().unwrap_or("Connecting to Codex…"));
+            ui.label(self.error.as_deref().unwrap_or("Connecting to agent…"));
             return;
         };
         let status = if view.disconnected {
@@ -163,10 +163,28 @@ impl ChatPanel {
         if view.usage.session_tokens.is_some()
             || view.usage.primary.is_some()
             || view.usage.secondary.is_some()
+            || view.usage.context.is_some()
         {
             ui.horizontal_wrapped(|ui| {
                 if let Some(tokens) = view.usage.session_tokens {
                     ui.small(format!("This session · {tokens} tokens"));
+                }
+                if let Some(context) = &view.usage.context {
+                    if context.capacity > 0 {
+                        ui.small(format!(
+                            "Context · {} / {} tokens",
+                            context.used, context.capacity
+                        ));
+                    } else if context.used > 0 {
+                        ui.small(format!("Context · {} tokens", context.used));
+                    }
+                    if let Some(cost) = &context.cost {
+                        let amount = format_session_cost(cost.amount);
+                        ui.small(format!(
+                            "Reported session cost · {amount} {}",
+                            cost.currency
+                        ));
+                    }
                 }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -638,6 +656,14 @@ impl ChatPanel {
             });
         }
     }
+}
+
+fn format_session_cost(amount: f64) -> String {
+    if amount > 0.0 && amount < 0.0001 {
+        return "<0.0001".into();
+    }
+    let precision = if amount > 0.0 && amount < 0.01 { 4 } else { 2 };
+    format!("{amount:.precision$}")
 }
 
 fn copied_images(

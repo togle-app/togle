@@ -255,6 +255,7 @@ fn new_archive(id: u64, title: &str, copy: &Copy) -> Archive {
         },
         messages: copy.messages.clone(),
         queue: copy.unsent.clone(),
+        context_usage: None,
         next,
         resume: None,
         next_review: 0,

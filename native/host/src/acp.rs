@@ -9,8 +9,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use togle_session::{
-    Chat, ChatMessage, ChatRequest, Delivery, Draft, JobState, Prompt, Provider, QueuedMessage,
-    Session,
+    Chat, ChatMessage, ChatRequest, ContextUsage, Delivery, Draft, JobState, Prompt, Provider,
+    QueuedMessage, Session, SessionCost, Usage,
 };
 
 mod import;
@@ -85,6 +85,8 @@ struct Archive {
     draft: Draft,
     messages: Vec<ChatMessage>,
     queue: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_usage: Option<ContextUsage>,
     next: u64,
     #[serde(default)]
     next_review: u64,
@@ -196,6 +198,7 @@ impl Agent {
             draft: Draft::default(),
             messages: Vec::new(),
             queue: Vec::new(),
+            context_usage: None,
             next: 0,
             next_review: 0,
             resume: None,
@@ -555,7 +558,10 @@ impl State {
             draft: self.archive.draft.clone(),
             queued: self.archive.queue.clone(),
             notice: self.notice.clone(),
-            usage: Default::default(),
+            usage: Usage {
+                context: self.archive.context_usage.clone(),
+                ..Usage::default()
+            },
             yolo: Default::default(),
             can_interrupt: false,
         }
@@ -636,6 +642,31 @@ impl State {
             });
         }
         self.persist()
+    }
+
+    fn update_usage(&mut self, update: UsageUpdate) -> Result<()> {
+        let cost = update
+            .cost
+            .filter(|cost| {
+                cost.amount.is_finite()
+                    && cost.amount >= 0.0
+                    && (1..=16).contains(&cost.currency.len())
+                    && cost.currency.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+            .map(|cost| SessionCost {
+                amount: cost.amount,
+                currency: cost.currency,
+            });
+        let reading = ContextUsage {
+            used: update.used,
+            capacity: update.size,
+            cost,
+        };
+        if self.archive.context_usage.as_ref() != Some(&reading) {
+            self.archive.context_usage = Some(reading);
+            self.persist()?;
+        }
+        Ok(())
     }
 
     fn complete(&mut self, reason: &StopReason) -> Result<()> {
@@ -783,7 +814,10 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         ),
         draft: saved.draft,
         queued: saved.queue,
-        usage: Default::default(),
+        usage: Usage {
+            context: saved.context_usage,
+            ..Usage::default()
+        },
         yolo: Default::default(),
         can_interrupt: false,
     })
@@ -861,13 +895,22 @@ async fn run(
                 if let Some(replay) = &mut state.replay {
                     replay.observe(&note);
                 }
-                if state.thread.as_ref() == Some(&note.session_id)
-                    && let SessionUpdate::AgentMessageChunk(chunk) = note.update
-                    && let ContentBlock::Text(text) = chunk.content
-                {
-                    state
-                        .append(&text.text)
-                        .map_err(|_| Error::internal_error())?;
+                if state.thread.as_ref() == Some(&note.session_id) {
+                    match note.update {
+                        SessionUpdate::AgentMessageChunk(chunk) => {
+                            if let ContentBlock::Text(text) = chunk.content {
+                                state
+                                    .append(&text.text)
+                                    .map_err(|_| Error::internal_error())?;
+                            }
+                        }
+                        SessionUpdate::UsageUpdate(update) => {
+                            state
+                                .update_usage(update)
+                                .map_err(|_| Error::internal_error())?;
+                        }
+                        _ => {}
+                    }
                 }
                 Ok(())
             },

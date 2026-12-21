@@ -954,6 +954,22 @@ pub struct Usage {
     pub session_tokens: Option<u64>,
     pub primary: Option<LimitWindow>,
     pub secondary: Option<LimitWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub capacity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<SessionCost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionCost {
+    pub amount: f64,
+    pub currency: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -36,6 +36,8 @@ Live meeting support runs on desktop. The meeting’s Geni conversation, recordi
 
 The ACP fixture ran in the selected project and accepted one command decision in Chat. Task links recovered after a host restart. F8 screenshot review and F9 dictation are available in desktop Chat. Live meeting captions use an explicit capture option, and the transcript can be included in that meeting's Geni conversation. Recorded clips can be played locally.
 
+ACP Chat shows agent-reported context use and session cost. The Windows fixture kept the reading scoped to its original conversation, ignored an update for a different thread and recovered the saved reading after a host restart. [ACP usage update schema](https://agentclientprotocol.com/protocol/v1/schema#usageupdate)
+
 The Linux virtual audio fixture verified capture, pause, resume, and playback through the desktop audio backend. Pause closed the microphone stream, and closing the controlling window ended capture. After restarting the host, playback contained the tones recorded before and after pause. The tone played during pause was absent, and the recording stayed scoped to its original meeting. [ALSA PCM pause support](https://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html)
 
 The Windows and Linux WebSocket fixtures verified that live captions wait for the provider to confirm its transcription configuration before sending audio. Pausing clears uncommitted audio and hides its preview. Finished captions follow the order of committed audio segments, including when the provider finishes later segments first. The host waits for outstanding final captions when capture stops. [OpenAI Realtime transcription](https://developers.openai.com/api/docs/guides/realtime-transcription)

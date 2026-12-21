@@ -52,6 +52,102 @@ fn list(client: &mut Client) -> Vec<Session> {
     }
 }
 
+#[test]
+#[ignore = "requires Node.js for the disposable ACP fixture"]
+fn acp_usage_is_scoped_to_its_session_and_survives_host_restart() -> anyhow::Result<()> {
+    use togle_session::{ContextUsage, SessionCost};
+
+    let dir = tempfile::tempdir()?;
+    let endpoint = endpoint(dir.path());
+    let node = std::env::var_os("TOGLE_NATIVE_TEST_NODE")
+        .map(PathBuf::from)
+        .expect("Set TOGLE_NATIVE_TEST_NODE to the absolute Node.js executable");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/acp-fixture.cjs");
+    let start_host = || {
+        Ok::<_, io::Error>(Running(
+            Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
+                .arg(&endpoint)
+                .arg("serve")
+                .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
+                .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+                .env_remove("TOGLE_ACP_FIXTURE_PROFILE")
+                .spawn()?,
+        ))
+    };
+    let mut host = start_host()?;
+    let mut client = until(|| Client::connect(&endpoint).ok());
+    let start_agent = |client: &mut Client| -> anyhow::Result<u64> {
+        let Reply::Started(session) = client.call(Action::StartAcp {
+            program: node.clone(),
+            args: vec![fixture.display().to_string()],
+            folder: dir.path().into(),
+        })?
+        else {
+            anyhow::bail!("Could not start the ACP fixture");
+        };
+        until(|| {
+            match client
+                .call(Action::CodexChat {
+                    session: session.id,
+                })
+                .unwrap()
+            {
+                Reply::Chat(chat) if chat.ready => Some(()),
+                _ => None,
+            }
+        });
+        Ok(session.id)
+    };
+    let first = start_agent(&mut client)?;
+    let second = start_agent(&mut client)?;
+    assert!(matches!(
+        client.call(Action::CodexSend {
+            session: first,
+            text: "Report session usage".into(),
+            draft_version: None,
+        })?,
+        Reply::Queued
+    ));
+    let first_chat = until(
+        || match client.call(Action::CodexChat { session: first }).unwrap() {
+            Reply::Chat(chat) if !chat.pending.is_empty() => Some(chat),
+            _ => None,
+        },
+    );
+    let expected = Some(ContextUsage {
+        used: 1240,
+        capacity: 128000,
+        cost: Some(SessionCost {
+            amount: 0.0025,
+            currency: "USD".into(),
+        }),
+    });
+    assert_eq!(first_chat.usage.context, expected);
+    assert!(first_chat.usage.primary.is_none() && first_chat.usage.secondary.is_none());
+    assert!(matches!(
+        client.call(Action::CodexChat { session: second })?,
+        Reply::Chat(chat) if chat.usage.context.is_none()
+    ));
+    for session in [first, second] {
+        assert!(matches!(
+            client.call(Action::StopAcp { session })?,
+            Reply::Ok
+        ));
+    }
+    until(|| matches!(client.call(Action::Shutdown), Ok(Reply::Ok)).then_some(()));
+    assert!(host.0.wait()?.success());
+
+    let mut host = start_host()?;
+    let mut client = until(|| Client::connect(&endpoint).ok());
+    let Reply::Chat(archived) = client.call(Action::CodexChat { session: first })? else {
+        anyhow::bail!("Could not reopen the ACP conversation");
+    };
+    assert_eq!(archived.usage.context, expected);
+    assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
+    assert!(host.0.wait()?.success());
+    Ok(())
+}
+
 fn local_name(path: &Path) -> io::Result<interprocess::local_socket::Name<'_>> {
     use interprocess::local_socket::prelude::*;
     #[cfg(unix)]

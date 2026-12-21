@@ -88,6 +88,11 @@ lines.on('line', line => {
       }
       turn = request.id
       rpc({method: 'session/update', params: {sessionId,
+        update: {sessionUpdate: 'usage_update', used: 1240, size: 128000,
+          cost: {amount: 0.0025, currency: 'USD'}}}})
+      rpc({method: 'session/update', params: {sessionId: randomUUID(),
+        update: {sessionUpdate: 'usage_update', used: 999, size: 1000}}})
+      rpc({method: 'session/update', params: {sessionId,
         update: {sessionUpdate: 'agent_message_chunk', content: {type: 'text', text: 'Fixture received the prompt.'}}}})
       rpc({id: 'fixture-permission', method: 'session/request_permission', params: {
         sessionId,
