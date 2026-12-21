@@ -21,6 +21,7 @@ const thread = randomUUID()
 const user = randomUUID()
 const original = 'Keep the original company question exactly once.'
 const adapter = path.join(root, windows ? 'adapter.cmd' : 'adapter')
+const adapterErrors = path.join(root, 'adapter.stderr')
 const harness = path.resolve(__dirname, 'acp-fixture.cjs')
 const encodeCmd = file => '"' + file + '"'
 const encodeSh = file => "'" + file.replaceAll("'", "'\\''") + "'"
@@ -58,9 +59,10 @@ async function stop(program = host) {
 async function check() {
   fs.mkdirSync(home, {recursive:true, mode:0o700})
   fs.mkdirSync(project)
-  fs.writeFileSync(adapter, windows
-    ? '@echo off\r\n' + encodeCmd(process.execPath) + ' ' + encodeCmd(harness) + '\r\n'
-    : '#!/bin/sh\nexec ' + encodeSh(process.execPath) + ' ' + encodeSh(harness) + '\n', {mode:0o700})
+  const quote = windows ? encodeCmd : encodeSh
+  const launch = `${quote(process.execPath)} ${quote(harness)} 2>>${quote(adapterErrors)}`
+  const script = windows ? `@echo off\r\n${launch}\r\n` : `#!/bin/sh\nexec ${launch}\n`
+  fs.writeFileSync(adapter, script, {mode:0o700})
   write(path.join(home, 'togle-profile.json'), {provider:'claude', id:profile, name:'Company'})
   const status = path.join(home, 'fixture-status.json')
   fs.writeFileSync(path.join(home, 'auth'), [
@@ -155,6 +157,10 @@ async function check() {
 
 check().catch(error => {
   console.error(error.stderr?.toString() || error)
+  if (fs.existsSync(adapterErrors)) {
+    const stderr = fs.readFileSync(adapterErrors, 'utf8').trim()
+    if (stderr) console.error('Claude fixture adapter stderr:\n' + stderr)
+  }
   process.exitCode = 1
 }).finally(async () => {
   if (processHost?.exitCode === null) {
