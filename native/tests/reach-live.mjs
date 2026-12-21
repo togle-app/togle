@@ -21,6 +21,7 @@ const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
 const verifyClipboard = process.env.TOGLE_NATIVE_TEST_CLIPBOARD === '1'
 const verifyPairedProtocol = process.env.TOGLE_NATIVE_TEST_PAIRED_PROTOCOL === '1'
 const verifyHostProtocol = process.env.TOGLE_NATIVE_TEST_HOST_PROTOCOL === '1'
+const verifyChatReceipts = process.env.TOGLE_NATIVE_TEST_CHAT_RECEIPTS === '1'
 assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
 const preparationText = 'Fixture agenda from the approved meeting preparation.'
 const ssh = process.env.TOGLE_NATIVE_TEST_SSH
@@ -173,18 +174,23 @@ async function androidDevice() {
   const named = (attributes, label) => attributes.includes(`text="${label}"`) ||
     attributes.includes(`content-desc="${label}"`)
   const seeLabel = (label) => labels().some(attributes => named(attributes, label))
-  const tapLabel = async (label) => {
+  const seeTerminalText = marker => labels().some(attributes =>
+    attributes.includes('content-desc=""') && attributes.includes('class="android.widget.TextView"')
+    && attributes.match(/(?:^|\s)text="([^"]*)"/)?.[1].includes(marker))
+  const tapControl = async (description, matches) => {
     const bounds = await until(() => {
       for (const attributes of labels()) {
         if (!attributes.includes('clickable="true"') || !attributes.includes('enabled="true"') ||
-            !named(attributes, label)) continue
+            !matches(attributes)) continue
         const match = attributes.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
         if (match) return match.slice(1).map(Number)
       }
-    }, `Android control "${label}"`, 18)
+    }, `Android control "${description}"`, 18)
     const [left, top, right, bottom] = bounds
     tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
   }
+  const tapLabel = label => tapControl(label, attributes => named(attributes, label))
+  const tapReply = () => tapControl('Reply', attributes => attributes.includes('class="android.widget.EditText"'))
   const captures = path.resolve('test', '.work', 'rust-migration', 'android-' + run)
   const remoteCapture = '/data/local/tmp/togle-native-' + run + '.png'
   await mkdir(captures, {recursive: true})
@@ -231,7 +237,7 @@ async function androidDevice() {
     } catch { throw new Error('Android did not accept the fixture invitation') }
     tap(94, replacing ? 262 : 188)
   }
-  return {adb, pid, tap, tapLabel, seeLabel, type, capture, logHas, enterInvitation}
+  return {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas, enterInvitation}
 }
 
 async function androidTerminal(session, manager, ids, local) {
@@ -254,7 +260,27 @@ async function androidTerminal(session, manager, ids, local) {
     timezone: 'UTC', time: '09:00', repeat: 'daily',
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
-  const {adb, pid, tap, tapLabel, seeLabel, type, capture, logHas, enterInvitation} = await androidDevice()
+  const {adb, pid, tap, tapLabel, tapReply, seeLabel, seeTerminalText, type, capture, logHas, enterInvitation} = await androidDevice()
+  const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
+    .split('Paired view checked after returning: ' + view).length
+  const background = async () => {
+    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+    await until(() => {
+      const activity = adb('shell', 'dumpsys', 'activity', 'activities').toString().split('\n')
+      return activity.some(line => line.includes('mLastPausedActivity') && line.includes(androidFixture))
+        && !activity.some(line => line.includes('mResumedActivity') && line.includes(androidFixture))
+    }, 'Android pauses the fixture in the background', 12)
+  }
+  const foreground = async view => {
+    const beforeResume = view && resumeChecks(view)
+    adb('shell', 'am', 'start', '-W', '-n', androidFixture + '/app.togle.devhost.TogleActivity')
+    assert.equal(adb('shell', 'pidof', androidFixture).toString().trim(), pid,
+      'The fixture must resume the same Native Android process')
+    if (view) {
+      await until(() => resumeChecks(view) > beforeResume, 'the refreshed ' + view + ' grants after Android resumes', 20)
+    }
+    await delay(300)
+  }
   await manager.openInvite()
   await enterInvitation(manager.state().invite.code)
   const guest = await until(() => manager.state().adding?.device, 'Native Android invite review')
@@ -328,6 +354,25 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   const keyboardLog = adb('logcat', '-d', '--pid=' + pid, '-s', 'gti.InputConnection:D').toString()
   assert(!keyboardLog.includes('ANDROID_NATIVE_FIXTURE'), 'The Android keyboard logged typed terminal input')
+  const visibleOutput = 'ANDROID_VISIBLE_OUTPUT'
+  tap(115, 255)
+  type('echo%s' + visibleOutput)
+  adb('shell', 'input', 'keyevent', 'KEYCODE_ENTER')
+  await until(async () => {
+    const screen = await local.call('screen', {session})
+    return screen.data?.frame?.rows.some(row => row.map(cell => cell.text).join('').trim() === visibleOutput)
+  }, 'the Android terminal accessibility fixture output', 12)
+  await until(() => seeTerminalText(visibleOutput), 'Android accessibility reads the terminal document', 15)
+  await background()
+  // Let the background terminal lease end so this check exercises reconnect.
+  await delay(6500)
+  await foreground()
+  await tapLabel('Reconnect Terminal')
+  await until(() => seeTerminalText(visibleOutput), 'Android accessibility reads the same terminal after HOME', 15)
+  assert(!seeLabel(split.data.label ?? 'Terminal 2'), 'Android still hides the exited split after reconnect')
+  assert(seeLabel('Select') && seeLabel('Paste'), 'Terminal controls are still available after HOME')
+  capture('android-native-terminal-accessible-after-resume.png')
+  console.log('Native Android restored accessible output from the same shell after reconnecting. The exited split stayed closed.')
   if (verifyClipboard) {
     // Fill the visible CMD fixture with selectable text at the fixed portrait test dimensions.
     const clipboardMarker = 'TOGLE_CLIPBOARD_FIXTURE'
@@ -360,14 +405,13 @@ async function androidTerminal(session, manager, ids, local) {
   const canSetUp = reply => reply.data.phones.find(phone => phone.device === guest)?.can_start_here
   assert.equal(canSetUp(await local.call('device_setup')), false)
   assert.equal(canSetUp(await grantSetup(true)), true)
-  tap(24, 72)
-  await delay(350)
+  await tapLabel('‹')
   const sessionReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
     .split('Paired session list loaded').length
   const before = sessionReports()
-  tap(385, 112)
+  await tapLabel('Refresh agents')
   await until(() => sessionReports() > before, 'the refreshed Android agent permissions', 15)
-  tap(568, 112)
+  await tapLabel('New session')
   await until(() => logHas('Paired agent setup loaded'), 'the permitted Android agent inventory', 15)
   capture('android-native-agent-setup.png')
   assert.equal(canSetUp(await grantSetup(false)), false)
@@ -375,9 +419,9 @@ async function androidTerminal(session, manager, ids, local) {
   const grantCalendar = enabled => local.call('set_device_workspace', { device: guest, view: 'calendar', enabled })
   assert.equal((await grantCalendar(true)).result, 'device_setup')
   const beforeCalendar = sessionReports()
-  tap(385, 112)
+  await tapLabel('Refresh agents')
   await until(() => sessionReports() > beforeCalendar, 'the refreshed Android calendar permission', 15)
-  tap(560, 112)
+  await tapLabel('Meetings')
   await until(() => logHas('Paired project Meetings loaded'), 'the shared Android calendar', 15)
   await until(() => seeLabel('Fixture planning'), 'the Android calendar event', 15)
   capture('android-native-shared-calendar.png')
@@ -409,24 +453,6 @@ async function androidTerminal(session, manager, ids, local) {
     await tapLabel('Preparation')
     await until(() => seeLabel(preparationText), 'the shared prepared agenda on Android', 15)
   }
-  const resumeChecks = view => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
-    .split('Paired view checked after returning: ' + view).length
-  const background = async () => {
-    adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
-    await until(() => {
-      const activity = adb('shell', 'dumpsys', 'activity', 'activities').toString().split('\n')
-      return activity.some(line => line.includes('mLastPausedActivity') && line.includes(androidFixture))
-        && !activity.some(line => line.includes('mResumedActivity') && line.includes(androidFixture))
-    }, 'Android pauses the fixture in the background', 12)
-  }
-  const foreground = async view => {
-    const beforeResume = resumeChecks(view)
-    adb('shell', 'am', 'start', '-W', '-n', androidFixture + '/app.togle.devhost.TogleActivity')
-    assert.equal(adb('shell', 'pidof', androidFixture).toString().trim(), pid,
-      'The fixture must resume the same Native Android process')
-    await until(() => resumeChecks(view) > beforeResume, 'the refreshed ' + view + ' grants after Android resumes', 20)
-    await delay(300)
-  }
   await background()
   await foreground('Meetings')
   await until(() => seeLabel('Fixture planning'), 'the resumed Android accessibility tree with the Calendar event', 15)
@@ -456,6 +482,14 @@ async function androidTerminal(session, manager, ids, local) {
   await tapLabel(thread.data.label ?? 'Project terminal')
   await until(() => logHas('Paired Chat loaded'), 'the Android Chat before leaving', 15)
   await until(() => seeLabel('Approve once'), 'the accessible Android command approval before leaving', 15)
+  const phoneReply = 'NativePhoneReplyFixture'
+  if (verifyChatReceipts) {
+    await tapReply()
+    type(phoneReply)
+    await tapLabel('Send')
+    await until(() => seeLabel('Queued') && seeLabel(phoneReply), 'the Android host receipt and queued reply', 15)
+    capture('android-native-phone-reply-queued.png')
+  }
   capture('android-native-chat-approval-before-resume.png')
   await background()
   assert.equal((await grantChat(false)).result, 'device_setup')
@@ -467,6 +501,21 @@ async function androidTerminal(session, manager, ids, local) {
   assert.equal((await local.call('codex_chat', {session: chatId})).data.pending.length, 1)
   await tapLabel('Back to Agents')
   await until(() => seeLabel('Refresh agents'), 'touch navigation after Android recreated the window', 15)
+  if (verifyChatReceipts) {
+    const blocked = (await local.call('codex_chat', {session: chatId})).data.pending[0]
+    assert.equal((await grantChat(true)).result, 'device_setup')
+    const beforeDelivery = sessionReports()
+    await tapLabel('Refresh agents')
+    await until(() => sessionReports() > beforeDelivery, 'the Android grants before checking delivery', 15)
+    await tapLabel(thread.data.label ?? 'Project terminal')
+    await until(() => seeLabel('Queued'), 'the queued reply after the grant returns', 15)
+    assert.equal((await local.call('codex_decide', {session: chatId, request: blocked.id, allow: true})).result, 'queued')
+    await until(() => seeLabel(phoneReply) && !seeLabel('Queued'), 'Android replaces the queued reply with its delivered row', 15)
+    capture('android-native-phone-reply-delivered.png')
+    console.log('Native Android displayed the host receipt, then replaced the queued reply when the agent received it.')
+    await tapLabel('Back to Agents')
+    assert.equal((await grantChat(false)).result, 'device_setup')
+  }
   assert.equal((await local.call('stop_acp', {session: chatId})).result, 'ok')
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
@@ -842,14 +891,28 @@ try {
     await until(async () => (await client.call('codex_chat', {session})).data.ready, 'the shared ACP fixture')
     const reply = {what: 'send-message', task, id: randomUUID().replaceAll('-', '').slice(0, 24),
       createdAt: Date.now(), text: 'Review the project fixture'}
+    const repeated = {...reply, id: randomUUID().replaceAll('-', '').slice(0, 24)}
+    const receiptQuery = {kind: 'session', task, view: 'chat', native_history: true, native_receipts: true}
     await assert.rejects(phone.act(guest, reply), /only view/)
+    await phone.wantTasks(guest, {})
+    await until(() => phone.remoteTasks().find(device => device.device === guest)?.tasks
+      .some(row => row.key === task && row.canRead), 'the view-only ACP conversation')
+    assert.equal((await phone.readPhoneReport(guest, receiptQuery)).receipts, undefined)
     assert.equal((await client.call('set_device_chat', {device: phoneId, enabled: true})).result, 'device_setup')
     await phone.wantTasks(guest, {})
     await until(() => phone.remoteTasks().find(device => device.device === guest)?.tasks
-      .some(row => row.key === task && row.canRead), 'the scoped ACP conversation')
+      .some(row => row.key === task && row.canSend), 'the scoped ACP conversation with Chat control')
     assert.equal(await phone.act(guest, reply), 'queued')
     const pending = await until(async () => (await client.call('codex_chat', {session})).data.pending[0], 'the ACP command review')
-    const report = await phone.readPhoneReport(guest, {kind: 'session', task, view: 'chat'})
+    assert.equal(await phone.act(guest, repeated), 'queued')
+    await assert.rejects(phone.act(guest, repeated), /already received/)
+    const report = await phone.readPhoneReport(guest, receiptQuery)
+    const first = report.receipts.find(receipt => receipt.id === reply.id)
+    assert.equal(first.state, 'delivered')
+    assert(report.activity.some(row => row.cursor === first.cursor && row.text === reply.text))
+    assert.deepEqual(report.receipts.find(receipt => receipt.id === repeated.id), {
+      id: repeated.id, state: 'queued', text: repeated.text,
+    })
     const review = report.pending.find(item => item.id === String(pending.id))
     assert.equal(review.command, 'echo ACP fixture')
     const decision = {what: 'allow-once', task, request: review.id, token: review.approval}
@@ -857,11 +920,15 @@ try {
     await assert.rejects(phone.act(guest, decision), /already resolved|review the current/i)
     await until(async () => {
       const state = (await client.call('codex_chat', {session})).data
-      return !state.pending.length && state.messages
+      return state.pending.some(request => request.id !== pending.id) && state.messages
         .some(message => message.text.includes('Approved once.'))
-    }, 'one ACP approval result')
-    const latest = await phone.readPhoneReport(guest, {kind: 'session', task, view: 'chat', native_history: true})
+    }, 'the first ACP approval and the next queued prompt')
+    const latest = await phone.readPhoneReport(guest, receiptQuery)
     assert.equal(latest.history_allowed, true)
+    const second = latest.receipts.find(receipt => receipt.id === repeated.id)
+    assert.equal(second.state, 'delivered')
+    assert.notEqual(second.cursor, first.cursor)
+    assert(latest.activity.some(row => row.cursor === second.cursor && row.text === repeated.text))
     const cursor = latest.activity.at(-1).cursor
     assert.match(cursor, /^[a-zA-Z0-9_-]+$/)
     const earlierQuery = {kind: 'session', task, view: 'chat', native_history: true, before: cursor}
@@ -874,7 +941,8 @@ try {
     const revokedHistory = await phone.readPhoneReport(guest, earlierQuery)
     assert.equal(revokedHistory.history_allowed, false)
     assert.equal(revokedHistory.activity.length, 0)
-    console.log('The paired phone read the scoped ACP conversation, queued one prompt and applied one approval.')
+    assert.equal((await phone.readPhoneReport(guest, receiptQuery)).receipts, undefined)
+    console.log('The paired phone distinguished two identical prompts by host and agent receipts, rejected a duplicate send, and applied one approval.')
     console.log('The paired phone could page through Chat with its grant and lost history access on revocation.')
   }
   for (const session of [sharedSession, privateSession]) {

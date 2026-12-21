@@ -451,6 +451,14 @@ impl Codex {
         self.state.lock().unwrap().send(text, draft_version)
     }
 
+    #[cfg(feature = "reach-setup")]
+    pub fn send_paired(&self, text: &str, reply: togle_session::PairedReply) -> Result<()> {
+        self.state
+            .lock()
+            .unwrap()
+            .send_from(text, None, Some(reply))
+    }
+
     pub fn add_image(&self, source: &Path, version: u64) -> Result<Draft> {
         self.state.lock().unwrap().add_image(source, version)
     }

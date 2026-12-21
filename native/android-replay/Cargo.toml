@@ -24,7 +24,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
 togle-native-reach = { path = "../reach", features = ["local-dev"], optional = true }
-togle-native-terminal = { path = "../terminal", features = ["canvas"] }
+togle-native-terminal = { path = "../terminal", features = ["terminal-accessibility"] }
 togle-session = { path = "../session", optional = true }
 zeroize = { version = "1", optional = true }
 
@@ -44,5 +44,4 @@ getrandom = { version = "0.4", optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"], optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"], optional = true }
-togle-native-terminal = { path = "../terminal", features = ["terminal-accessibility"] }
 wgpu = { version = "27.0.1", default-features = false, features = ["metal"] }

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "reach-setup")]
 use std::time::{Duration, Instant};
 use togle_session::{
-    Chat, ChatMessage, ChatPage, ChatRequest, Delivery, Draft, ImageAttachment, JobState,
-    LimitWindow, Prompt, Question, QueuedMessage, Usage, Yolo,
+    Chat, ChatMessage, ChatPage, ChatRequest, DeliveredReply, Delivery, Draft, ImageAttachment,
+    JobState, LimitWindow, PairedReply, Prompt, Question, QueuedMessage, Usage, Yolo,
 };
 
 const MAX_MESSAGES: usize = 768;
@@ -68,6 +68,7 @@ pub struct Conversation {
     draft: Draft,
     queued: VecDeque<QueuedMessage>,
     inflight: Option<QueuedMessage>,
+    delivered_replies: Vec<DeliveredReply>,
     next_message: u64,
     next_image: u64,
     image_assets: BTreeMap<u64, PathBuf>,
@@ -97,6 +98,7 @@ impl Conversation {
             .collect();
         let mut state = Self::default();
         state.draft = checkpoint.draft.clone();
+        state.delivered_replies = checkpoint.delivered_replies.clone();
         state.queued = queued;
         state.next_message = checkpoint.next_message;
         state.next_image = checkpoint.next_image;
@@ -143,6 +145,9 @@ impl Conversation {
                 .chain(self.queued.iter())
                 .cloned()
                 .collect();
+            checkpoint
+                .delivered_replies
+                .clone_from(&self.delivered_replies);
             checkpoint.assets.clone_from(&self.image_assets);
             checkpoint.next_message = self.next_message;
             checkpoint.next_image = self.next_image;
@@ -354,6 +359,7 @@ impl Conversation {
                 .chain(self.queued.iter())
                 .cloned()
                 .collect(),
+            delivered_replies: self.delivered_replies.clone(),
             usage: self.usage.clone(),
             yolo: self.yolo,
             can_interrupt: self.active_turn.is_some()
@@ -561,11 +567,20 @@ impl Conversation {
     }
 
     pub fn send(&mut self, message: &str, draft_version: Option<u64>) -> Result<()> {
+        self.send_from(message, draft_version, None)
+    }
+
+    pub fn send_from(
+        &mut self,
+        message: &str,
+        draft_version: Option<u64>,
+        paired_reply: Option<PairedReply>,
+    ) -> Result<()> {
         if let Some(version) = draft_version {
             self.check_draft(version)?;
         }
         let previous = self.draft.clone();
-        self.enqueue(message, draft_version.is_some())?;
+        self.enqueue(message, draft_version.is_some(), paired_reply)?;
         if draft_version.is_some() {
             self.clear_draft();
         }
@@ -577,7 +592,12 @@ impl Conversation {
         Ok(())
     }
 
-    fn enqueue(&mut self, message: &str, use_draft: bool) -> Result<()> {
+    fn enqueue(
+        &mut self,
+        message: &str,
+        use_draft: bool,
+        paired_reply: Option<PairedReply>,
+    ) -> Result<()> {
         self.thread()?;
         self.account_ready()?;
         ensure!(
@@ -598,6 +618,7 @@ impl Conversation {
             text: message.to_owned(),
             state: Delivery::Queued,
             legacy_receipt: None,
+            paired_reply,
             images: if use_draft {
                 self.draft.images.clone()
             } else {
@@ -904,6 +925,16 @@ impl Conversation {
                                 let client_id = format!("togle-{thread}-{}", message.id);
                                 if item["clientId"] == client_id {
                                     confirmed = self.inflight.take();
+                                    if let Some(origin) = confirmed
+                                        .as_ref()
+                                        .and_then(|entry| entry.paired_reply.clone())
+                                    {
+                                        DeliveredReply::record(
+                                            &mut self.delivered_replies,
+                                            origin,
+                                            id.into(),
+                                        );
+                                    }
                                     if self.persist().is_err() {
                                         self.notice = Some("Delivery was confirmed. The local recovery record could not be updated.".into());
                                     }
@@ -1248,8 +1279,14 @@ mod tests {
     fn queue_waits_for_a_turn_and_exact_delivery_receipt() {
         let mut chat = Conversation::default();
         chat.set_thread(THREAD).unwrap();
-        chat.enqueue("Same text", false).unwrap();
-        chat.enqueue("Next", false).unwrap();
+        let origin = PairedReply {
+            device: "phone".into(),
+            membership: 7,
+            request: "000000000000000000000001".into(),
+        };
+        chat.enqueue("Same text", false, Some(origin.clone()))
+            .unwrap();
+        chat.enqueue("Next", false, None).unwrap();
         let send = chat.next_send().unwrap();
         assert!(chat.next_send().is_none());
         let client = send["params"]["clientUserMessageId"].clone();
@@ -1257,9 +1294,14 @@ mod tests {
         chat.update(&json!({"method":"item/completed","params":{"threadId":THREAD,
             "item":{"id":"old","type":"userMessage","content":[{"type":"text","text":"Same text"}]}}}));
         assert_eq!(chat.snapshot().queued[0].state, Delivery::Sending);
+        assert!(chat.snapshot().delivered_replies.is_empty());
         chat.update(&json!({"method":"item/completed","params":{"threadId":THREAD,
             "item":{"id":"new","clientId":client,"type":"userMessage","content":[{"type":"text","text":"Same text"}]}}}));
         assert_eq!(chat.snapshot().queued.len(), 1);
+        let delivered = chat.snapshot().delivered_replies;
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].origin.request, origin.request);
+        assert_eq!(delivered[0].message, "new");
         assert!(chat.next_send().is_none());
         chat.update(&json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"turn-a","status":"completed"}}}));
         assert_eq!(

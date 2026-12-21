@@ -9,8 +9,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 use togle_session::{
-    Chat, ChatMessage, ChatRequest, ContextUsage, Delivery, Draft, JobState, Prompt, Provider,
-    QueuedMessage, Session, SessionCost, Usage,
+    Chat, ChatMessage, ChatRequest, ContextUsage, DeliveredReply, Delivery, Draft, JobState,
+    PairedReply, Prompt, Provider, QueuedMessage, Session, SessionCost, Usage,
 };
 
 mod import;
@@ -85,6 +85,8 @@ struct Archive {
     draft: Draft,
     messages: Vec<ChatMessage>,
     queue: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    delivered_replies: Vec<DeliveredReply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_usage: Option<ContextUsage>,
     next: u64,
@@ -198,6 +200,7 @@ impl Agent {
             draft: Draft::default(),
             messages: Vec::new(),
             queue: Vec::new(),
+            delivered_replies: Vec::new(),
             context_usage: None,
             next: 0,
             next_review: 0,
@@ -445,6 +448,20 @@ impl Agent {
     }
 
     pub fn send(&self, text: String, version: Option<u64>) -> Result<()> {
+        self.send_from(text, version, None)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub fn send_paired(&self, text: String, reply: PairedReply) -> Result<()> {
+        self.send_from(text, None, Some(reply))
+    }
+
+    fn send_from(
+        &self,
+        text: String,
+        version: Option<u64>,
+        paired_reply: Option<PairedReply>,
+    ) -> Result<()> {
         let limit = if self.session.background_job.is_some() {
             16_000
         } else {
@@ -485,6 +502,7 @@ impl Agent {
             text,
             state: Delivery::Queued,
             legacy_receipt: None,
+            paired_reply,
             images: Vec::new(),
         });
         state.replace(next)?;
@@ -557,6 +575,7 @@ impl State {
                 .collect(),
             draft: self.archive.draft.clone(),
             queued: self.archive.queue.clone(),
+            delivered_replies: self.archive.delivered_replies.clone(),
             notice: self.notice.clone(),
             usage: Usage {
                 context: self.archive.context_usage.clone(),
@@ -592,9 +611,13 @@ impl State {
             return;
         };
         let reply = self.archive.queue.remove(index);
+        let message = format!("acp-{id}");
+        if let Some(origin) = reply.paired_reply {
+            DeliveredReply::record(&mut self.archive.delivered_replies, origin, message.clone());
+        }
         self.answer = Some(format!("acp-{id}-answer"));
         self.push(ChatMessage {
-            id: format!("acp-{id}"),
+            id: message,
             user: true,
             text: reply.text,
             images: Vec::new(),
@@ -814,6 +837,7 @@ pub fn saved_chat(root: &Path, id: u64) -> Result<Chat> {
         ),
         draft: saved.draft,
         queued: saved.queue,
+        delivered_replies: saved.delivered_replies,
         usage: Usage {
             context: saved.context_usage,
             ..Usage::default()

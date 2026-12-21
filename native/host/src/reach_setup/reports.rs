@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 use togle_native_reach::{Pass, Roster};
 use togle_session::{
-    Chat, ChatMessage, ChatPage, ChatRequest, Prompt, Question, Service, ServiceRows, Session,
-    WorkspaceView,
+    Chat, ChatMessage, ChatPage, ChatRequest, Delivery, PairedReply, Prompt, Question, Service,
+    ServiceRows, Session, WorkspaceView,
 };
 
 const REQUEST_WINDOW: u64 = 60_000;
@@ -55,6 +55,8 @@ enum ReadQuery {
         task: String,
         #[serde(default)]
         native_history: bool,
+        #[serde(default)]
+        native_receipts: bool,
         before: Option<String>,
     },
 }
@@ -94,10 +96,10 @@ impl Agent<'_> {
         }
     }
 
-    fn send(&self, text: String) -> Result<()> {
+    fn send(&self, text: String, origin: PairedReply) -> Result<()> {
         match self {
-            Self::Codex(agent) => agent.send(&text, None),
-            Self::Acp(agent) => agent.send(text, None),
+            Self::Codex(agent) => agent.send_paired(&text, origin),
+            Self::Acp(agent) => agent.send_paired(text, origin),
         }
     }
 
@@ -240,6 +242,7 @@ pub fn response(
                 ReadQuery::Session {
                     task,
                     native_history,
+                    native_receipts,
                     before,
                 },
             ..
@@ -291,6 +294,9 @@ pub fn response(
                 codex::saved_chat(id)?
             };
             let mut report = conversation(&task, &chat, runner, history_allowed);
+            if can_act && native_receipts {
+                report["receipts"] = json!(reply_receipts(&chat, peer.pass));
+            }
             report["canSend"] = json!(can_act && chat.ready && !chat.disconnected);
             report["pending"] = json!(if can_act {
                 control.pending(id, &peer, shared.folder, chat.pending)
@@ -588,7 +594,14 @@ impl Control {
                     access.reserve_reply(peer.pass, &id, created_at, peer.now)?,
                     "This message was already received. Check Chat for delivery."
                 );
-                agent.send(text)?;
+                agent.send(
+                    text,
+                    PairedReply {
+                        device: peer.pass.keys.device.clone(),
+                        membership: peer.pass.membership(),
+                        request: id,
+                    },
+                )?;
                 return Ok(Some("queued"));
             }
             RemoteAct::ReplyChoice { request, .. }
@@ -728,6 +741,31 @@ fn cursor(messages: &[ChatMessage]) -> Option<String> {
     messages
         .first()
         .map(|message| URL_SAFE_NO_PAD.encode(&message.id))
+}
+
+fn reply_receipts(chat: &Chat, pass: &Pass) -> Vec<Value> {
+    let owns = |reply: &PairedReply| {
+        reply.device == pass.keys.device && reply.membership == pass.membership()
+    };
+    let mut receipts = Vec::new();
+    for sent in &chat.delivered_replies {
+        if owns(&sent.origin) {
+            receipts.push(json!({"id": sent.origin.request, "state": "delivered",
+                "cursor": URL_SAFE_NO_PAD.encode(&sent.message)}));
+        }
+    }
+    for queued in &chat.queued {
+        if let Some(reply) = queued.paired_reply.as_ref().filter(|reply| owns(reply)) {
+            let state = if queued.state == Delivery::Unconfirmed {
+                "unconfirmed"
+            } else {
+                "queued"
+            };
+            receipts.push(json!({"id": reply.request, "state": state,
+                "text": redacted(&queued.text, 2400)}));
+        }
+    }
+    receipts
 }
 
 fn activity(messages: &[ChatMessage], include_id: bool) -> Vec<Value> {

@@ -935,6 +935,8 @@ pub struct Chat {
     pub notice: Option<String>,
     pub draft: Draft,
     pub queued: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_replies: Vec<DeliveredReply>,
     #[serde(default)]
     pub usage: Usage,
     #[serde(default)]
@@ -988,6 +990,29 @@ pub struct QueuedMessage {
     pub legacy_receipt: Option<LegacyReceipt>,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_reply: Option<PairedReply>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PairedReply {
+    pub device: String,
+    pub membership: u64,
+    pub request: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeliveredReply {
+    pub origin: PairedReply,
+    pub message: String,
+}
+
+impl DeliveredReply {
+    pub fn record(window: &mut Vec<Self>, origin: PairedReply, message: String) {
+        window.push(Self { origin, message });
+        let overflow = window.len().saturating_sub(48);
+        window.drain(..overflow);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

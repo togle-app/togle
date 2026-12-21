@@ -146,7 +146,7 @@ impl NodeWrapper<'_> {
             Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio => {
                 "android.view.MenuItem"
             }
-            Role::Label => "android.widget.TextView",
+            Role::Label | Role::Terminal => "android.widget.TextView",
             _ => "android.view.View",
         }
     }
@@ -290,7 +290,11 @@ impl NodeWrapper<'_> {
         // TBD: When, if ever, should the visible-to-user property be false?
         env.call_method(node_info, "setVisibleToUser", "(Z)V", &[true.into()])
             .unwrap();
-        if let Some(desc) = self.content_description() {
+        let text = self.text();
+        // A populated terminal's TextView announces its text directly.
+        let terminal_has_text = self.0.role() == Role::Terminal
+            && text.as_deref().is_some_and(|text| !text.trim().is_empty());
+        if let Some(desc) = self.content_description().filter(|_| !terminal_has_text) {
             let desc = env.new_string(desc).unwrap();
             env.call_method(
                 node_info,
@@ -301,7 +305,7 @@ impl NodeWrapper<'_> {
             .unwrap();
         }
 
-        if let Some(text) = self.text() {
+        if let Some(text) = text {
             let text = env.new_string(text).unwrap();
             env.call_method(
                 node_info,

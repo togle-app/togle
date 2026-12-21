@@ -114,6 +114,24 @@ pub struct DeviceChat {
     pub earlier: Option<String>,
     #[serde(default)]
     pub history_notice: Option<String>,
+    #[serde(default)]
+    pub receipts: Option<Vec<DeviceReplyReceipt>>,
+}
+
+#[derive(Deserialize)]
+pub struct DeviceReplyReceipt {
+    pub id: String,
+    pub state: DeviceReplyState,
+    pub text: Option<String>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceReplyState {
+    Queued,
+    Unconfirmed,
+    Delivered,
 }
 
 #[derive(Clone, Deserialize)]
@@ -144,7 +162,10 @@ pub enum DevicePrompt {
 }
 
 pub enum DeviceAction {
-    Send(String),
+    Send {
+        id: String,
+        text: String,
+    },
     Choice {
         request: String,
         index: usize,
@@ -154,6 +175,16 @@ pub enum DeviceAction {
         approval: String,
         allow: bool,
     },
+}
+
+impl DeviceAction {
+    pub fn reply(text: String) -> Result<Self> {
+        let id = random_id::<12>()?
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Ok(Self::Send { id, text })
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -328,6 +359,8 @@ impl DeviceReader {
             json!({"kind": "session", "task": task, "view": "chat", "native_history": true});
         if let Some(before) = before {
             query["before"] = json!(before);
+        } else {
+            query["native_receipts"] = json!(true);
         }
         let request = json!({"kind": "phone-read", "n": id, "at": now()?, "query": query});
         let reply = self.query(&request, |note| {
@@ -351,15 +384,11 @@ impl DeviceReader {
         let at = now()?;
         let n = URL_SAFE_NO_PAD.encode(random_id::<16>()?);
         let act = match action {
-            DeviceAction::Send(text) => {
+            DeviceAction::Send { id, text } => {
                 ensure!(
                     !text.trim().is_empty() && text.len() <= 4000,
                     "Enter a message up to 4 KB"
                 );
-                let id: String = random_id::<12>()?
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
                 json!({"what": "send-message", "task": task, "createdAt": at, "id": id, "text": text})
             }
             DeviceAction::Choice { request, index } => {

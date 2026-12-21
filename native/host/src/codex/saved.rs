@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use togle_session::{Draft, QueuedMessage, Session};
+use togle_session::{DeliveredReply, Draft, QueuedMessage, Session};
 
 const FORMAT: u16 = 1;
 const MAX_SAVED: usize = 240;
@@ -30,6 +30,8 @@ pub(super) struct Checkpoint {
     pub legacy: Option<LegacyResume>,
     pub draft: Draft,
     pub unsent: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_replies: Vec<DeliveredReply>,
     pub assets: BTreeMap<u64, PathBuf>,
     pub next_message: u64,
     pub next_image: u64,
@@ -46,6 +48,7 @@ impl Checkpoint {
             legacy: None,
             draft: Draft::default(),
             unsent: Vec::new(),
+            delivered_replies: Vec::new(),
             assets: BTreeMap::new(),
             next_message: 0,
             next_image: 0,

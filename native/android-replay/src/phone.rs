@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use togle_native_reach::{
-    Account, DeviceAction, DeviceChat, DeviceKind, DevicePrompt, DeviceReader, DeviceTask,
-    DeviceTasks, Identity, Invitation, JoinExchange, JoinProgress, JoinedDevice, ProjectEvent,
-    ProjectInboxItem, ProjectTasks, RelayEndpoint,
+    Account, DeviceAction, DeviceChat, DeviceKind, DevicePrompt, DeviceReader, DeviceReplyState,
+    DeviceTask, DeviceTasks, Identity, Invitation, JoinExchange, JoinProgress, JoinedDevice,
+    ProjectEvent, ProjectInboxItem, ProjectTasks, RelayEndpoint,
 };
 use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
@@ -37,6 +37,23 @@ const DRAFT_LIMIT: usize = 32;
 struct Drafts {
     scope: [String; 3],
     drafts: Vec<(String, String, String)>,
+    #[serde(default)]
+    outgoing: Vec<OutgoingReply>,
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct OutgoingReply {
+    host: String,
+    task: String,
+    id: String,
+    text: String,
+    acknowledged: bool,
+}
+
+impl OutgoingReply {
+    fn belongs_to(&self, host: &str, task: &str) -> bool {
+        self.host == host && self.task == task
+    }
 }
 
 enum Operation {
@@ -85,8 +102,9 @@ enum Update {
     Chat(DeviceChat),
     EarlierChat(DeviceChat),
     Committed {
+        host: String,
         task: String,
-        clear_draft: bool,
+        reply: Option<String>,
     },
     Resumed {
         sessions: DeviceTasks,
@@ -248,6 +266,7 @@ pub struct Phone {
     earlier_chat: Option<DeviceChat>,
     drafts: BTreeMap<(String, String), String>,
     drafts_scope: Option<[String; 3]>,
+    outgoing: Vec<OutgoingReply>,
     drafts_changed: Option<Instant>,
     needs_refresh: bool,
     terminal: Option<LiveTerminal>,
@@ -319,6 +338,7 @@ impl Phone {
             earlier_chat: None,
             drafts: BTreeMap::new(),
             drafts_scope: None,
+            outgoing: Vec::new(),
             drafts_changed: None,
             needs_refresh: false,
             terminal: None,
@@ -550,6 +570,7 @@ impl Phone {
             } => {
                 log::info!("Native workspace loaded");
                 self.drafts.clear();
+                self.outgoing.clear();
                 self.drafts_scope = drafts.map(|drafts| {
                     for (host, task, text) in drafts.drafts.into_iter().take(DRAFT_LIMIT) {
                         if text.len() <= 4000
@@ -559,6 +580,18 @@ impl Phone {
                             self.drafts.insert((host, task), text);
                         }
                     }
+                    self.outgoing = drafts
+                        .outgoing
+                        .into_iter()
+                        .take(DRAFT_LIMIT)
+                        .filter(|reply| {
+                            !reply.text.trim().is_empty()
+                                && reply.text.len() <= 4000
+                                && reply.id.len() == 24
+                                && reply.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                                && devices.iter().any(|(id, _)| *id == reply.host)
+                        })
+                        .collect();
                     drafts.scope
                 });
                 self.account = account;
@@ -638,6 +671,7 @@ impl Phone {
                         .as_ref()
                         .is_some_and(|view| view.task == chat.task)
                 {
+                    self.reconcile_outgoing(&chat);
                     if !chat.history_allowed
                         || self
                             .earlier_chat
@@ -684,15 +718,29 @@ impl Phone {
                     self.earlier_chat = Some(page);
                 }
             }
-            Update::Committed { task, clear_draft } => {
-                if let Some(host) = self.active.clone() {
-                    if clear_draft {
-                        self.drafts.remove(&(host.clone(), task.clone()));
-                        self.checkpoint_drafts();
+            Update::Committed { host, task, reply } => {
+                let open = self.active.as_deref() == Some(&host)
+                    && self.chat.as_ref().is_some_and(|chat| chat.task == task);
+                if let Some(id) = reply
+                    && let Some(index) = self
+                        .outgoing
+                        .iter()
+                        .position(|local| local.belongs_to(&host, &task) && local.id == id)
+                {
+                    if open
+                        && self
+                            .chat
+                            .as_ref()
+                            .is_some_and(|chat| chat.receipts.is_none())
+                    {
+                        self.outgoing.remove(index);
+                    } else {
+                        self.outgoing[index].acknowledged = true;
                     }
-                    if self.resume_view.is_none() {
-                        self.run(Operation::Chat(host, task));
-                    }
+                    self.checkpoint_drafts();
+                }
+                if open && self.resume_view.is_none() {
+                    self.run(Operation::Chat(host, task));
                 }
             }
             Update::Resumed { sessions, view } => {
@@ -708,6 +756,7 @@ impl Phone {
                         let read_only = chat.can_send == Some(false)
                             && chat.pending.as_ref().is_some_and(Vec::is_empty)
                             && !chat.history_allowed;
+                        self.reconcile_outgoing(&chat);
                         self.chat = Some(chat);
                         self.last_chat_check = Some(Instant::now());
                         self.needs_refresh = false;
@@ -743,10 +792,10 @@ impl Phone {
         }
     }
 
-    fn checkpoint_drafts(&mut self) {
+    fn checkpoint_drafts(&mut self) -> bool {
         self.drafts_changed = None;
         let Some(scope) = self.drafts_scope.clone() else {
-            return;
+            return false;
         };
         let drafts = self
             .drafts
@@ -755,13 +804,99 @@ impl Phone {
             .map(|((host, task), text)| (host.clone(), task.clone(), text.clone()))
             .take(DRAFT_LIMIT)
             .collect();
-        let result = serde_json::to_string(&Drafts { scope, drafts })
-            .map(Zeroizing::new)
-            .map_err(anyhow::Error::from)
-            .and_then(|data| Vault::new(self.store.clone()).save(Record::Drafts, &data));
+        let result = serde_json::to_string(&Drafts {
+            scope,
+            drafts,
+            outgoing: self.outgoing.clone(),
+        })
+        .map(Zeroizing::new)
+        .map_err(anyhow::Error::from)
+        .and_then(|data| Vault::new(self.store.clone()).save(Record::Drafts, &data));
         if result.is_err() {
             self.error =
                 Some("The draft is available here, but could not be saved on this phone.".into());
+        }
+        result.is_ok()
+    }
+
+    fn reconcile_outgoing(&mut self, chat: &DeviceChat) {
+        let (Some(host), Some(receipts)) = (&self.active, &chat.receipts) else {
+            return;
+        };
+        let previous = self.outgoing.len();
+        let mut changed = false;
+        self.outgoing.retain_mut(|local| {
+            if !local.belongs_to(host, &chat.task) {
+                return true;
+            }
+            let receipt = receipts.iter().find(|receipt| receipt.id == local.id);
+            if receipt.is_none() && local.acknowledged {
+                local.acknowledged = false;
+                changed = true;
+            }
+            !receipt.is_some_and(|receipt| {
+                receipt.state == DeviceReplyState::Delivered
+                    && receipt.cursor.as_ref().is_some_and(|cursor| {
+                        chat.activity
+                            .iter()
+                            .any(|line| line.cursor.as_ref() == Some(cursor))
+                    })
+            })
+        });
+        if changed || previous != self.outgoing.len() {
+            self.checkpoint_drafts();
+        }
+    }
+
+    fn start_chat_action(&mut self, host: String, task: String, action: DeviceAction) {
+        if let DeviceAction::Send { id, text } = &action {
+            if self.outgoing.len() >= DRAFT_LIMIT {
+                self.error = Some("Review an earlier reply before sending again.".into());
+                return;
+            }
+            let key = (host.clone(), task.clone());
+            let saved = self.drafts.remove(&key);
+            self.outgoing.push(OutgoingReply {
+                host: host.clone(),
+                task: task.clone(),
+                id: id.clone(),
+                text: text.clone(),
+                acknowledged: false,
+            });
+            if !self.checkpoint_drafts() {
+                self.outgoing.pop();
+                if let Some(saved) = saved {
+                    self.drafts.insert(key, saved);
+                }
+                self.error =
+                    Some("Could not save this reply on the phone. The draft is still open.".into());
+                return;
+            }
+        }
+        self.needs_refresh = true;
+        self.run(Operation::Act(host, task, action));
+    }
+
+    fn recover_reply_draft(&mut self, host: String, task: String, id: &str) {
+        let key = (host, task);
+        if self
+            .drafts
+            .get(&key)
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            return;
+        }
+        if let Some(index) = self
+            .outgoing
+            .iter()
+            .position(|reply| reply.belongs_to(&key.0, &key.1) && reply.id == id)
+        {
+            let reply = self.outgoing.remove(index);
+            self.drafts.insert(key.clone(), reply.text.clone());
+            if !self.checkpoint_drafts() {
+                self.drafts.remove(&key);
+                self.outgoing.insert(index, reply);
+            }
         }
     }
 
@@ -840,12 +975,16 @@ impl Phone {
                         )
                         .clicked()
                     {
-                        action = Some(DeviceAction::Send(draft.clone()));
+                        match DeviceAction::reply(draft.clone()) {
+                            Ok(reply) => action = Some(reply),
+                            Err(error) => self.error = Some(error.to_string()),
+                        }
                     }
                 });
             }
         });
         let mut earlier = None;
+        let mut recover = None;
         let transcript = egui::ScrollArea::vertical()
             .id_salt(("device-chat", &host, &task))
             .stick_to_bottom(true)
@@ -872,11 +1011,77 @@ impl Phone {
                     .chain(&chat.activity)
                 {
                     if row.kind == "you" {
-                        prompts.push((phone_user_message(ui, &row.text, true), row.text.as_str()));
+                        prompts.push((
+                            phone_user_message(ui, &row.text, Some(true), None),
+                            row.text.as_str(),
+                        ));
                     } else {
                         ui.label(&row.text);
                     }
                     ui.add_space(8.0);
+                }
+                if can_send || chat.receipts.is_some() {
+                    let receipts = chat.receipts.as_deref().unwrap_or_default();
+                    let drafts_empty = self
+                        .drafts
+                        .get(&(host.clone(), task.clone()))
+                        .is_none_or(|text| text.trim().is_empty());
+                    for receipt in receipts {
+                        let local = self
+                            .outgoing
+                            .iter()
+                            .find(|reply| reply.belongs_to(&host, &task) && reply.id == receipt.id);
+                        let Some(text) = local
+                            .map(|reply| reply.text.as_str())
+                            .or(receipt.text.as_deref())
+                        else {
+                            continue;
+                        };
+                        let (tick, label) = match receipt.state {
+                            DeviceReplyState::Queued => (Some(false), Some("Queued")),
+                            DeviceReplyState::Unconfirmed => (None, Some("Delivery unconfirmed")),
+                            DeviceReplyState::Delivered if local.is_some() => (Some(true), None),
+                            DeviceReplyState::Delivered => continue,
+                        };
+                        prompts.push((phone_user_message(ui, text, tick, label), text));
+                        if receipt.state == DeviceReplyState::Unconfirmed
+                            && local.is_some()
+                            && ui
+                                .add_enabled(
+                                    drafts_empty && self.pending.is_none(),
+                                    egui::Button::new("Keep as draft"),
+                                )
+                                .clicked()
+                        {
+                            recover = Some(receipt.id.clone());
+                        }
+                        ui.add_space(8.0);
+                    }
+                    for local in self.outgoing.iter().filter(|reply| {
+                        reply.belongs_to(&host, &task)
+                            && !receipts.iter().any(|receipt| receipt.id == reply.id)
+                    }) {
+                        let (tick, label) = if local.acknowledged {
+                            (Some(false), "Queued")
+                        } else {
+                            (None, "Delivery unconfirmed")
+                        };
+                        prompts.push((
+                            phone_user_message(ui, &local.text, tick, Some(label)),
+                            local.text.as_str(),
+                        ));
+                        if !local.acknowledged
+                            && ui
+                                .add_enabled(
+                                    drafts_empty && self.pending.is_none(),
+                                    egui::Button::new("Keep as draft"),
+                                )
+                                .clicked()
+                        {
+                            recover = Some(local.id.clone());
+                        }
+                        ui.add_space(8.0);
+                    }
                 }
                 ui.add_enabled_ui(self.pending.is_none() && !self.needs_refresh, |ui| {
                     for request in pending {
@@ -926,8 +1131,9 @@ impl Phone {
             "You",
         );
         if let Some(action) = action {
-            self.needs_refresh = true;
-            self.run(Operation::Act(host, task, action));
+            self.start_chat_action(host, task, action);
+        } else if let Some(id) = recover {
+            self.recover_reply_draft(host, task, &id);
         } else if let Some(cursor) = earlier {
             self.run(Operation::EarlierChat(host, task, cursor));
         } else if refresh {
@@ -1356,6 +1562,7 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
                     .unwrap_or(Drafts {
                         scope: draft_scope,
                         drafts: Vec::new(),
+                        outgoing: Vec::new(),
                     }),
             );
             joined
@@ -1396,10 +1603,13 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
         Operation::EarlierChat(_, task, cursor) => {
             Ok(Update::EarlierChat(reader.earlier_chat(&task, &cursor)?))
         }
-        Operation::Act(_, task, action) => {
-            let clear_draft = matches!(action, DeviceAction::Send(_));
+        Operation::Act(host, task, action) => {
+            let reply = match &action {
+                DeviceAction::Send { id, .. } => Some(id.clone()),
+                _ => None,
+            };
             reader.act(&task, action)?;
-            Ok(Update::Committed { task, clear_draft })
+            Ok(Update::Committed { host, task, reply })
         }
         Operation::Resume(_, view) => {
             let sessions = reader.tasks()?;
@@ -1437,7 +1647,12 @@ fn read_project(reader: &mut DeviceReader, page: ProjectPage) -> Result<Project>
     })
 }
 
-fn phone_user_message(ui: &mut egui::Ui, text: &str, delivered: bool) -> egui::Rect {
+fn phone_user_message(
+    ui: &mut egui::Ui,
+    text: &str,
+    receipt: Option<bool>,
+    status: Option<&str>,
+) -> egui::Rect {
     egui::Frame::new()
         .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.38))
         .inner_margin(8)
@@ -1446,8 +1661,11 @@ fn phone_user_message(ui: &mut egui::Ui, text: &str, delivered: bool) -> egui::R
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.small("You");
-                if delivered {
-                    togle_native_terminal::canvas::draw_receipt(ui, true);
+                if let Some(delivered) = receipt {
+                    togle_native_terminal::canvas::draw_receipt(ui, delivered);
+                }
+                if let Some(status) = status {
+                    ui.small(status);
                 }
             });
             ui.label(text);

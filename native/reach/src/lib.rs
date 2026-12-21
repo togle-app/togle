@@ -26,8 +26,9 @@ pub use peer::{PeerExchange, PeerMessage};
 pub use permissions::{Action, Current, DeviceGrant, DeviceKind, PhoneAccess};
 pub use protocol::{DeviceUpdateRequired, check_device_protocol, stamp_device_protocol};
 pub use reader::{
-    DeviceAction, DeviceChat, DevicePane, DevicePrompt, DeviceReader, DeviceRequest, DeviceTask,
-    DeviceTasks, ProjectEvent, ProjectInboxItem, ProjectPrepare, ProjectTasks,
+    DeviceAction, DeviceChat, DevicePane, DevicePrompt, DeviceReader, DeviceReplyState,
+    DeviceRequest, DeviceTask, DeviceTasks, ProjectEvent, ProjectInboxItem, ProjectPrepare,
+    ProjectTasks,
 };
 pub use relay::{
     Courier, DevicePresence, InvitationRoom, MemberPass, RelayAuthorization, RelayEndpoint,

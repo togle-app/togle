@@ -233,7 +233,11 @@ impl LiveTerminal {
     }
 
     pub fn session(&self) -> (String, DeviceTask) {
-        (self.host.clone(), self.task.clone())
+        let mut task = self.task.clone();
+        if let Some(panes) = &mut task.native_panes {
+            panes.clone_from(&self.panes);
+        }
+        (self.host.clone(), task)
     }
 
     pub(super) fn query(
