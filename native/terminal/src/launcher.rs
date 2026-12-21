@@ -62,7 +62,11 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn connect(ghostty: PathBuf, endpoint: PathBuf) -> Result<Self> {
+    pub fn connect(
+        ghostty: PathBuf,
+        endpoint: PathBuf,
+        update_record: Option<PathBuf>,
+    ) -> Result<Self> {
         let mut client = Client::connect(&endpoint)?;
         let setup = match client.call(Action::LocalSetup) {
             Ok(Reply::LocalSetup(setup)) => setup,
@@ -70,6 +74,8 @@ impl Launcher {
             Err(error) => return Err(error.into()),
             _ => bail!("Could not read local agents and profiles"),
         };
+        let mut geni = crate::geni::Geni::default();
+        geni.set_host_update_record(update_record);
         Ok(Self {
             ghostty,
             endpoint,
@@ -80,7 +86,7 @@ impl Launcher {
             filter: SessionFilter::All,
             page: Page::Agents,
             tasks: crate::tasks::TaskPanel::default(),
-            geni: crate::geni::Geni::default(),
+            geni,
             inbox: crate::services::ServicePanel::default(),
             meetings: crate::services::ServicePanel::default(),
             preparation: crate::meetings::Preparation::default(),

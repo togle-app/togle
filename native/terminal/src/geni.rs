@@ -65,6 +65,10 @@ pub struct Geni {
 }
 
 impl Geni {
+    pub(crate) fn set_host_update_record(&mut self, path: Option<std::path::PathBuf>) {
+        self.host_update.record_path = path;
+    }
+
     pub fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
         let interval = Duration::from_secs(1);
         ctx.request_repaint_after(interval);
@@ -128,7 +132,7 @@ impl Geni {
 
     pub fn host_reconnected(&mut self) {
         self.checked_connection = false;
-        self.host_update = crate::host_update::HostUpdate::default();
+        self.host_update.reset();
         self.offered_screen = None;
         if let Some(pending) = self.pending.take() {
             self.add_message(

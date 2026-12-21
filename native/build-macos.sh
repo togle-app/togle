@@ -78,6 +78,6 @@ PLIST
 fi
 /usr/bin/codesign --verify --deep --strict "$app"
 if [ "$run" = --launch ]; then
-    open "$app"
+    open -n "$app"
 fi
 printf '%s\n' "$app"

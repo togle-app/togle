@@ -24,6 +24,7 @@ struct CloseTerminal {
 
 #[derive(Default)]
 pub(crate) struct HostUpdate {
+    pub(crate) record_path: Option<std::path::PathBuf>,
     version: Option<HostVersion>,
     staged: Option<StagedUpdate>,
     checked: Option<Instant>,
@@ -34,6 +35,13 @@ pub(crate) struct HostUpdate {
 }
 
 impl HostUpdate {
+    pub(crate) fn reset(&mut self) {
+        *self = Self {
+            record_path: self.record_path.take(),
+            ..Self::default()
+        };
+    }
+
     fn refresh(&mut self, ctx: &egui::Context, client: &mut Client) {
         if self.version.is_none()
             && let Ok(Reply::HostInfo {
@@ -49,7 +57,9 @@ impl HostUpdate {
                 update_review,
             });
         }
-        let Some(path) = std::env::var_os("TOGLE_NATIVE_HOST_UPDATE_RECORD") else {
+        let Some(path) = self.record_path.clone().or_else(|| {
+            std::env::var_os("TOGLE_NATIVE_HOST_UPDATE_RECORD").map(std::path::PathBuf::from)
+        }) else {
             return;
         };
         let interval = Duration::from_secs(2);

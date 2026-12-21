@@ -622,7 +622,11 @@ fn main() -> Result<()> {
         None
     };
     #[cfg(target_os = "macos")]
-    let args = args.chain(bundled.into_iter().flatten());
+    let args = args.chain(bundled.iter().flat_map(|(args, _)| args.iter().cloned()));
+    #[cfg(target_os = "macos")]
+    let update_record = bundled.as_ref().map(|(_, update)| update.record.clone());
+    #[cfg(not(target_os = "macos"))]
+    let update_record = None;
     let mut args = args;
     let ghostty = args.next().map(PathBuf::from).context(
         "Usage: togle-native-terminal <Ghostty library> <workspace endpoint | replay recording.json [allow|refuse] | attach endpoint session>",
@@ -631,7 +635,11 @@ fn main() -> Result<()> {
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
             let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
-            Box::new(launcher::Launcher::connect(ghostty, endpoint)?)
+            Box::new(launcher::Launcher::connect(
+                ghostty,
+                endpoint,
+                update_record,
+            )?)
         }
         Some("replay") => {
             let path = args

@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod bundle_update;
 mod chat_history;
 mod codex;
 mod geni;

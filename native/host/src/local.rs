@@ -11,6 +11,10 @@ use togle_session::{AgentProfile, InstalledAgent, LocalSetup, Provider};
 
 pub fn claim_data() -> io::Result<File> {
     let directory = dev_home().map_err(io::Error::other)?;
+    claim_data_at(&directory)
+}
+
+pub(crate) fn claim_data_at(directory: &Path) -> io::Result<File> {
     let path = directory.join("host.lock");
     #[cfg(unix)]
     {
@@ -18,11 +22,11 @@ pub fn claim_data() -> io::Result<File> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&directory)?;
+            .create(directory)?;
         crate::server::check_directory(&path, false)?;
     }
     #[cfg(windows)]
-    fs::create_dir_all(&directory)?;
+    fs::create_dir_all(directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
