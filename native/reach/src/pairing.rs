@@ -11,6 +11,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+mod legacy_phone;
+
 const ROOM_BYTES: usize = 16 * 1024;
 const SEND: &[u8] = b"togle-reach-v1|pairing-new-device|pairing-computer";
 const RECEIVE: &[u8] = b"togle-reach-v1|pairing-computer|pairing-new-device";
@@ -272,6 +274,28 @@ impl Drop for SavedMembership {
 }
 
 impl JoinedDevice {
+    /// Verify an Expo phone's original pairing from its protected platform store.
+    ///
+    /// The caller must authenticate the account and establish the source realm
+    /// independently of the two legacy records.
+    pub fn migrate_legacy_phone(
+        identity: &str,
+        book: &str,
+        authenticated_user: &str,
+        source_scope: &str,
+        target_scope: &str,
+        now: u64,
+    ) -> Result<Zeroizing<String>> {
+        legacy_phone::convert_membership(
+            identity,
+            book,
+            authenticated_user,
+            source_scope,
+            target_scope,
+            now,
+        )
+    }
+
     pub fn renew_manager(&mut self, identity: &Identity, at: u64) -> Result<bool> {
         let owner = identity.public_keys();
         if self.roster.owner() != &owner {

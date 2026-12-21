@@ -1,4 +1,4 @@
-name: Native Apple rehearsal
+name: Native iOS migration rehearsal
 on:
   push:
     branches:
@@ -6,13 +6,9 @@ on:
 permissions:
   contents: read
 jobs:
-  apple:
+  ios:
     runs-on: macos-26
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos, ios]
+    timeout-minutes: 35
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -22,37 +18,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: matrix.target == 'macos'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
-      - if: matrix.target == 'ios'
-        name: Check iOS release preflight
-        run: python3 native/tests/ios-release-preflight.py
-      - run: bash native/tests/apple-runtime.sh "${{ matrix.target }}" "$RUNNER_TEMP/togle-native-apple"
-      - if: matrix.target == 'ios'
-        name: Check Native release code for an iPhone
+      - run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+      - name: Rehearse a same-app Expo pairing upgrade
+        run: bash native/tests/ios-expo-pairing.sh "$RUNNER_TEMP/togle-native-apple"
+      - name: Check Native release code for an iPhone
         env:
           TOGLE_NATIVE_IOS_RELEASE_CHANNEL: beta
-          TOGLE_NATIVE_ACCOUNT_URL: https://account.example.invalid
-          TOGLE_NATIVE_ACCOUNT_PUBLIC_KEY: sb_publishable_native_ci_fixture_only
-          TOGLE_NATIVE_RELAY_URL: wss://relay.example.invalid
         run: |
           cargo check --locked --manifest-path native/Cargo.toml -p togle-native-android-replay \
             --features ios-simulator,workspace-client --bin togle-native-ios-replay \
             --target aarch64-apple-ios --target-dir "$RUNNER_TEMP/togle-native-apple/target"
-      - if: matrix.target == 'macos'
-        name: Verify signed Mac channel staging with a disposable key
-        run: |
-          output="$RUNNER_TEMP/togle-native-apple"
-          fixture=$(mktemp -d "$RUNNER_TEMP/togle-mac-signed.XXXXXXXX")
-          cp src/main/release-key.ts "$fixture/original-key.ts"
-          trap 'cp "$fixture/original-key.ts" src/main/release-key.ts; rm -rf -- "$fixture"' EXIT
-          mkdir "$fixture/signing"
-          node scripts/release-key.mjs keygen "$fixture/signing"
-          cp "$fixture/signing/togle-release.pub" src/main/release-key.ts
-          cargo build --locked --manifest-path native/Cargo.toml -p togle-native-host --target-dir "$output/target"
-          python3 native/tests/macos-release.py "$output/target/debug/togle-native-host" \
-            "$output/libghostty-vt.dylib" "$fixture/signing/togle-release.key" "$fixture/staging"

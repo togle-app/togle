@@ -139,6 +139,8 @@ enum Update {
         drafts: Option<Drafts>,
         picture_drafts: Option<attachment::Drafts>,
         membership_saved: bool,
+        #[cfg(target_os = "ios")]
+        recovery_failed: bool,
     },
     CodeSent,
     Sessions(DeviceTasks),
@@ -690,6 +692,8 @@ impl Phone {
                 drafts,
                 picture_drafts,
                 membership_saved,
+                #[cfg(target_os = "ios")]
+                recovery_failed,
             } => {
                 #[cfg(target_os = "android")]
                 log::info!("Native workspace loaded");
@@ -726,6 +730,12 @@ impl Phone {
                 self.earlier_chat = None;
                 self.replacing_group = false;
                 self.membership_saved = membership_saved;
+                #[cfg(target_os = "ios")]
+                if recovery_failed {
+                    self.error = Some(
+                        "Could not restore the saved Beta pairing. Pair this phone again.".into(),
+                    );
+                }
                 if self
                     .active
                     .as_ref()
@@ -1976,14 +1986,21 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         .as_ref()
         .map(|data| account.restore(data))
         .transpose()?;
+    #[cfg(target_os = "ios")]
+    let mut recovery_failed = false;
     match operation {
         Operation::Code(email) => {
             account.send_code(&email)?;
             return Ok(Update::CodeSent);
         }
         Operation::SignIn(email, code) => {
-            let verified = account.verify(&email, code.trim(), now()?)?;
+            let at = now()?;
+            let verified = account.verify(&email, code.trim(), at)?;
             vault.save(Record::Account, &verified.store_payload()?)?;
+            #[cfg(target_os = "ios")]
+            {
+                recovery_failed = vault.recover_expo_pairing(&verified, &scope, at).is_err();
+            }
             session = Some(verified);
         }
         Operation::Pair(invitation, name, replace) => {
@@ -2101,6 +2118,8 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
             .and_then(|drafts| attachment::Drafts::restore(&root, &drafts.scope).ok()),
         drafts,
         membership_saved: membership.is_some(),
+        #[cfg(target_os = "ios")]
+        recovery_failed,
     })
 }
 
