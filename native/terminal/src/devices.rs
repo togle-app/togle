@@ -369,46 +369,6 @@ impl PairedSessions {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paired_chat_removes_cached_messages_when_access_expires_or_is_withdrawn() {
-        let requested = Instant::now();
-        let mut paired = PairedSessions {
-            selected: Some(("thread".into(), "Fixture Chat".into())),
-            chat_requested: Some(requested),
-            ..Default::default()
-        };
-        let message = || SharedMessage {
-            user: true,
-            text: "Shared draft".into(),
-        };
-        let answered = requested + Duration::from_secs(2);
-        paired.confirm_chat(vec![message()], answered);
-        assert_eq!(paired.messages.len(), 1);
-        assert_eq!(
-            paired.chat_access_remaining(answered),
-            Some(Duration::from_secs(13))
-        );
-
-        let expired = requested + CHAT_ACCESS_TIMEOUT;
-        assert_eq!(paired.chat_access_remaining(expired), None);
-        assert!(paired.messages.is_empty());
-        paired.confirm_chat(vec![message()], expired);
-        assert!(paired.messages.is_empty());
-
-        paired.chat_requested = Some(expired);
-        paired.confirm_chat(vec![message()], expired);
-        assert_eq!(paired.messages.len(), 1);
-        paired.read_error("The host did not share that conversation".into());
-        assert!(paired.messages.is_empty());
-        assert!(paired.chat_confirmed.is_none());
-        assert!(paired.notice.is_some());
-    }
-}
-
 impl Devices {
     pub fn show(&mut self, ctx: &egui::Context, client: &mut Client) {
         let interval = Duration::from_secs(1);
@@ -743,4 +703,44 @@ fn remove_device_button(ui: &mut egui::Ui, removing: &mut Option<String>, device
         *removing = None;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_chat_removes_cached_messages_when_access_expires_or_is_withdrawn() {
+        let requested = Instant::now();
+        let mut paired = PairedSessions {
+            selected: Some(("thread".into(), "Fixture Chat".into())),
+            chat_requested: Some(requested),
+            ..Default::default()
+        };
+        let message = || SharedMessage {
+            user: true,
+            text: "Shared draft".into(),
+        };
+        let answered = requested + Duration::from_secs(2);
+        paired.confirm_chat(vec![message()], answered);
+        assert_eq!(paired.messages.len(), 1);
+        assert_eq!(
+            paired.chat_access_remaining(answered),
+            Some(Duration::from_secs(13))
+        );
+
+        let expired = requested + CHAT_ACCESS_TIMEOUT;
+        assert_eq!(paired.chat_access_remaining(expired), None);
+        assert!(paired.messages.is_empty());
+        paired.confirm_chat(vec![message()], expired);
+        assert!(paired.messages.is_empty());
+
+        paired.chat_requested = Some(expired);
+        paired.confirm_chat(vec![message()], expired);
+        assert_eq!(paired.messages.len(), 1);
+        paired.read_error("The host did not share that conversation".into());
+        assert!(paired.messages.is_empty());
+        assert!(paired.chat_confirmed.is_none());
+        assert!(paired.notice.is_some());
+    }
 }
