@@ -187,6 +187,8 @@ Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the inst
 
 Native phone drafts are stored in encrypted app storage with the paired account and device. Switching between Chat and Terminal for the same session keeps the existing device connection. Phones with the host's Chat grant can open earlier messages for shared conversations. Revocation clears those pages on refresh.
 
+**Update required** means the app and host use different protocol versions. Update the app or selected host, then check again on desktop or refresh the host list on the phone. The app checks compatibility before sending changes.
+
 In the phone's Terminal, tap **Select** and then tap a row or drag over several cells. **Copy** puts the selected text on the system clipboard. **Paste** inserts a single line of plain text. Press **Enter** when you're ready to submit it.
 
 Enable **Share project Tasks** for a paired phone from the host's **Settings → Devices**. The phone can read titles of tasks linked entirely to the shared project and the status of that project's scheduled jobs. It can refresh Tasks and returns to Agents if the grant is withdrawn.

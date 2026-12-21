@@ -52,6 +52,123 @@ fn list(client: &mut Client) -> Vec<Session> {
     }
 }
 
+fn local_name(path: &Path) -> io::Result<interprocess::local_socket::Name<'_>> {
+    use interprocess::local_socket::prelude::*;
+    #[cfg(unix)]
+    return path
+        .as_os_str()
+        .to_fs_name::<interprocess::local_socket::GenericFilePath>();
+    #[cfg(windows)]
+    path.to_str()
+        .unwrap()
+        .to_ns_name::<interprocess::local_socket::GenericNamespaced>()
+}
+
+#[test]
+fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow::Result<()> {
+    use interprocess::local_socket::{Stream, prelude::*};
+    use serde_json::json;
+    use togle_session::{Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame};
+
+    let dir = tempfile::tempdir()?;
+    let endpoint = endpoint(dir.path());
+    let mut host = Running(
+        Command::new(env!("CARGO_BIN_EXE_togle-native-host"))
+            .arg(&endpoint)
+            .arg("serve")
+            .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("data"))
+            .env_remove("TOGLE_NATIVE_UPDATE_GATE")
+            .spawn()?,
+    );
+    let mut raw = until(|| Stream::connect(local_name(&endpoint).unwrap()).ok());
+    for action in [
+        json!({"action":"save_task", "title":"Never create this", "notes":"", "done":false}),
+        json!({"action":"a_future_action", "format":2}),
+        json!({"action":"shutdown"}),
+    ] {
+        write_frame(
+            &mut raw,
+            &Request {
+                version: VERSION + 1,
+                action,
+            },
+        )?;
+        assert!(
+            matches!(read_frame::<Reply>(&mut raw)?, Some(Reply::Error(error)) if error == UPDATE_REQUIRED)
+        );
+    }
+    write_frame(
+        &mut raw,
+        &Request {
+            version: VERSION + 1,
+            action: Action::HostInfo,
+        },
+    )?;
+    assert!(matches!(
+        read_frame::<Reply>(&mut raw)?,
+        Some(Reply::HostInfo {
+            protocol: VERSION,
+            ..
+        })
+    ));
+
+    let mut client = Client::connect(&endpoint)?;
+    assert!(matches!(client.call(Action::Tasks)?, Reply::Tasks(tasks) if tasks.is_empty()));
+    assert!(matches!(client.call(Action::Shutdown)?, Reply::Ok));
+    assert!(host.0.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn client_probes_a_newer_host_without_sending_the_write() -> anyhow::Result<()> {
+    use interprocess::local_socket::{ListenerOptions, prelude::*};
+    use togle_session::{Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame};
+
+    let dir = tempfile::tempdir()?;
+    let endpoint = endpoint(dir.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(endpoint.parent().unwrap())?;
+    }
+    let listener = ListenerOptions::new()
+        .name(local_name(&endpoint)?)
+        .create_sync()?;
+    let mock = thread::spawn(move || {
+        let mut peer = listener.accept().unwrap();
+        let request = read_frame::<Request>(&mut peer).unwrap().unwrap();
+        assert!(matches!(request.action, Action::HostInfo));
+        write_frame(
+            &mut peer,
+            &Reply::HostInfo {
+                revision: "future-fixture".into(),
+                protocol: VERSION + 1,
+                store: 1,
+                staged: false,
+            },
+        )
+        .unwrap();
+        assert!(read_frame::<Request>(&mut peer).unwrap().is_none());
+    });
+    let mut client = Client::connect(&endpoint)?;
+    let error = client
+        .call(Action::SaveTask {
+            id: None,
+            version: None,
+            title: "Fixture write".into(),
+            notes: String::new(),
+            done: false,
+        })
+        .unwrap_err();
+    assert_eq!(error.to_string(), UPDATE_REQUIRED);
+    assert!(client.update_required());
+    drop(client);
+    mock.join().unwrap();
+    Ok(())
+}
+
 #[test]
 fn copied_codex_resume_keeps_the_same_session_and_unconfirmed_messages() -> anyhow::Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};

@@ -20,6 +20,8 @@ const androidFixture = 'app.togle.native.dev.fixture'
 const verifyMicrophoneDenial = process.env.TOGLE_NATIVE_TEST_MIC_PERMISSION === '1'
 const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
 const verifyClipboard = process.env.TOGLE_NATIVE_TEST_CLIPBOARD === '1'
+const verifyPairedProtocol = process.env.TOGLE_NATIVE_TEST_PAIRED_PROTOCOL === '1'
+const verifyHostProtocol = process.env.TOGLE_NATIVE_TEST_HOST_PROTOCOL === '1'
 assert(!verifyPreparation || (android && process.env.TOGLE_NATIVE_CODEX), 'Use LDPlayer and an installed Codex for preparation')
 const preparationText = 'Fixture agenda from the approved meeting preparation.'
 const ssh = process.env.TOGLE_NATIVE_TEST_SSH
@@ -159,21 +161,26 @@ async function androidDevice() {
   const tap = (x, y) => adb('shell', 'input', 'tap', String(x), String(y))
   const type = (value) => adb('shell', 'input', 'text', value)
   const remoteUi = '/data/local/tmp/togle-native-' + run + '.xml'
+  const labels = () => {
+    try {
+      const dump = adb('shell', 'uiautomator', 'dump', remoteUi).toString()
+      if (!dump.includes(`dumped to: ${remoteUi}`)) return []
+      return Array.from(adb('shell', 'cat', remoteUi).toString().matchAll(/<node\s+([^>]+)>/g), row => row[1])
+        .filter(attributes => attributes.includes(`package="${androidFixture}"`))
+    } finally {
+      adb('shell', 'rm', '-f', remoteUi)
+    }
+  }
+  const named = (attributes, label) => attributes.includes(`text="${label}"`) ||
+    attributes.includes(`content-desc="${label}"`)
+  const seeLabel = (label) => labels().some(attributes => named(attributes, label))
   const tapLabel = async (label) => {
     const bounds = await until(() => {
-      try {
-        const dump = adb('shell', 'uiautomator', 'dump', remoteUi).toString()
-        if (!dump.includes(`dumped to: ${remoteUi}`)) return undefined
-        const tree = adb('shell', 'cat', remoteUi).toString()
-        for (const [, attributes] of tree.matchAll(/<node\s+([^>]+)>/g)) {
-          if (!attributes.includes(`package="${androidFixture}"`) ||
-              !attributes.includes('clickable="true"') || !attributes.includes('enabled="true"')) continue
-          if (!attributes.includes(`text="${label}"`) && !attributes.includes(`content-desc="${label}"`)) continue
-          const match = attributes.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
-          if (match) return match.slice(1).map(Number)
-        }
-      } finally {
-        adb('shell', 'rm', '-f', remoteUi)
+      for (const attributes of labels()) {
+        if (!attributes.includes('clickable="true"') || !attributes.includes('enabled="true"') ||
+            !named(attributes, label)) continue
+        const match = attributes.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+        if (match) return match.slice(1).map(Number)
       }
     }, `Android control "${label}"`, 18)
     const [left, top, right, bottom] = bounds
@@ -225,7 +232,7 @@ async function androidDevice() {
     } catch { throw new Error('Android did not accept the fixture invitation') }
     tap(94, replacing ? 262 : 188)
   }
-  return {adb, pid, tap, tapLabel, type, capture, logHas, enterInvitation}
+  return {adb, pid, tap, tapLabel, seeLabel, type, capture, logHas, enterInvitation}
 }
 
 async function androidTerminal(session, manager, ids, local) {
@@ -248,7 +255,7 @@ async function androidTerminal(session, manager, ids, local) {
     timezone: 'UTC', time: '09:00', repeat: 'daily',
   }})
   assert.equal(schedule.result, 'scheduled_job', JSON.stringify(schedule))
-  const {adb, pid, tap, tapLabel, type, capture, logHas, enterInvitation} = await androidDevice()
+  const {adb, pid, tap, tapLabel, seeLabel, type, capture, logHas, enterInvitation} = await androidDevice()
   await manager.openInvite()
   await enterInvitation(manager.state().invite.code)
   const guest = await until(() => manager.state().adding?.device, 'Native Android invite review')
@@ -262,7 +269,30 @@ async function androidTerminal(session, manager, ids, local) {
   const choices = manager.state().devices.filter(device => device.role === 'computer').map(device => device.device).sort()
   const index = choices.indexOf(ids.native)
   if (index < 0) throw new Error('Fixture computer is missing from the phone roster')
-  if (index > 0) {
+  if (verifyPairedProtocol) {
+    assert.equal(choices.length, 2)
+    const other = choices.findIndex(device => device !== ids.native)
+    const send = manager.send
+    assert.equal(typeof send, 'function')
+    manager.send = function (device, note, ...args) {
+      const response = device === guest && note.kind === 'tasks' ? {...note, nativeProtocol: 2} : note
+      return send.call(this, device, response, ...args)
+    }
+    try {
+      tap(126, 111)
+      tap(126, 151 + other * 34)
+      await tapLabel('Refresh agents')
+      await until(() => seeLabel('Update required'), 'an incompatible paired host notice on Android')
+      assert(!seeLabel('Desktop fixture'), 'Android showed sessions from the incompatible host')
+      console.log('Native Android showed Update required for an incompatible paired host.')
+    } finally {
+      manager.send = send
+    }
+  }
+  if (verifyPairedProtocol) {
+    await tapLabel('Fixture manager')
+    await tapLabel('Native fixture computer')
+  } else if (index > 0) {
     tap(126, 111)
     tap(126, 151 + index * 34)
   } else {
@@ -711,6 +741,33 @@ try {
     input: ssh ? 'echo TOGLE_DEVICE_FIXTURE\r' : 'echo TOGLE_DEVICE_FIXTURE>>device-probe.txt\r'}
   await phone.terminalWatch.ask(guest, type)
   await assert.rejects(phone.terminalWatch.ask(guest, type), /Stale terminal input/)
+  if (verifyHostProtocol) {
+    const send = phone.send
+    assert.equal(typeof send, 'function')
+    phone.send = function (device, note, ...args) {
+      const request = device === guest && note.kind === 'terminal-request'
+        ? {...note, nativeProtocol: 2} : note
+      return send.call(this, device, request, ...args)
+    }
+    try {
+      await assert.rejects(phone.terminalWatch.ask(guest, {
+        ...type, sequence: 2, input: 'echo TOGLE_NATIVE_INCOMPATIBLE_FIXTURE\r',
+      }, 1800), /disconnected/i)
+    } finally {
+      phone.send = send
+    }
+    await phone.terminalWatch.ask(guest, {
+      ...type, sequence: 2, input: 'echo TOGLE_NATIVE_COMPATIBLE_FIXTURE\r',
+    })
+    const terminalOutput = async () => {
+      const report = await client.call('read', {session: sharedSession, after: 0})
+      return Buffer.from(report.data.bytes).toString()
+    }
+    await until(async () => (await terminalOutput()).includes('TOGLE_NATIVE_COMPATIBLE_FIXTURE'),
+      'the compatible terminal input')
+    assert(!(await terminalOutput()).includes('TOGLE_NATIVE_INCOMPATIBLE_FIXTURE'))
+    console.log('The Native host blocked incompatible terminal input and kept the same sequence available.')
+  }
   if (ssh) {
     await until(async () => {
       const output = await client.call('read', {session: sharedSession, after: 0})

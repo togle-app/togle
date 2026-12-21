@@ -486,6 +486,23 @@ impl Phone {
             Err(error) => {
                 self.error = Some(error.to_string());
                 self.earlier_chat = None;
+                if error.is::<togle_native_reach::DeviceUpdateRequired>() {
+                    self.tasks.clear();
+                    self.project = None;
+                    self.project_allowed = [false; 3];
+                    self.agent_setup_allowed = false;
+                    self.new_session = false;
+                    self.agent_setup = None;
+                    self.setup_form = AgentSetup::default();
+                    self.chat = None;
+                    self.meeting_chat = None;
+                    self.captions = None;
+                    self.terminal_visible = false;
+                    if let Some(terminal) = self.terminal.take() {
+                        terminal.keep_view(false);
+                    }
+                    return;
+                }
                 if checking_agent_setup {
                     self.setup_form.clear_sign_in();
                 }

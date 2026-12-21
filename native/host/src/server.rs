@@ -179,25 +179,17 @@ impl Host {
         })
     }
 
-    fn request(&mut self, client: u64, request: Request) -> Result<Reply> {
-        anyhow::ensure!(
-            request.version == VERSION,
-            "Incompatible session protocol. Update Togle Native Dev."
-        );
+    fn request(&mut self, client: u64, action: Action) -> Result<Reply> {
         anyhow::ensure!(!self.shutting_down, "Host is stopping");
         let staged = gate_closed(self.update_gate.as_deref());
         anyhow::ensure!(
-            !staged
-                || matches!(
-                    request.action,
-                    Action::HostInfo | Action::List | Action::Shutdown
-                ),
+            !staged || matches!(action, Action::HostInfo | Action::List | Action::Shutdown),
             "Native Dev is checking an update"
         );
         if !staged {
             self.recover_workspace()?;
         }
-        match request.action {
+        match action {
             Action::HostInfo => Ok(Reply::HostInfo {
                 revision: std::env::var("TOGLE_NATIVE_HOST_REVISION")
                     .unwrap_or_else(|_| "local".into()),
@@ -1102,6 +1094,9 @@ impl Host {
         connection: &str,
         request: serde_json::Value,
     ) -> Result<Vec<serde_json::Value>> {
+        if togle_native_reach::check_device_protocol(&request).is_err() {
+            return Ok(vec![serde_json::json!({"kind": "native-update-required"})]);
+        }
         anyhow::ensure!(
             !self.shutting_down && !gate_closed(self.update_gate.as_deref()),
             "The native host is restarting"
@@ -1393,15 +1388,12 @@ impl Host {
                 );
                 let Reply::GeniTicket(ticket) = self.request(
                     REMOTE_MEETING_CLIENT,
-                    Request {
-                        version: VERSION,
-                        action: Action::AskMeetingGeni {
-                            id,
-                            text,
-                            include_sources: false,
-                            transcript: None,
-                            live_transcript: false,
-                        },
+                    Action::AskMeetingGeni {
+                        id,
+                        text,
+                        include_sources: false,
+                        transcript: None,
+                        live_transcript: false,
                     },
                 )?
                 else {
@@ -2826,12 +2818,22 @@ pub fn serve(path: &Path) -> io::Result<()> {
 }
 
 fn run_client(stream: &mut Stream, host: &Mutex<Host>, client: u64) -> bool {
-    while let Ok(Some(request)) = read_frame::<Request>(stream) {
-        let shutdown = matches!(request.action, Action::Shutdown);
+    while let Ok(Some(request)) = read_frame::<Request<serde_json::Value>>(stream) {
+        // HostInfo is a read-only probe with the same envelope across protocol versions.
+        if request.version != VERSION && request.action["action"] != "host_info" {
+            if write_frame(stream, &Reply::Error(togle_session::UPDATE_REQUIRED.into())).is_err() {
+                break;
+            }
+            continue;
+        }
+        let Ok(action) = serde_json::from_value(request.action) else {
+            break;
+        };
+        let shutdown = matches!(action, Action::Shutdown);
         let reply = host
             .lock()
             .unwrap()
-            .request(client, request)
+            .request(client, action)
             .unwrap_or_else(|error| Reply::Error(error.to_string()));
         let shutdown = shutdown && matches!(reply, Reply::Ok);
         if write_frame(stream, &reply).is_err() || shutdown {

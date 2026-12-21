@@ -198,6 +198,10 @@ function Set-TogleNativeHost {
 
         $files = Get-NativeFiles $candidate
         $live = Get-NativeStatus $files.Program
+        if (!$live -and $record.current -and $record.current -ne $candidate) {
+            $recorded = Get-NativeFiles $record.current
+            $live = Get-NativeStatus $recorded.Program
+        }
         if ($live.revision -eq $candidate -and !$live.staged) {
             if (!(Test-Path -LiteralPath $recordPath) -or $record.pending -or $record.reason) {
                 Save-NativeUpdateRecord $candidate $record.previous '' ''
@@ -218,8 +222,10 @@ function Set-TogleNativeHost {
             }
         }
         if ($live) {
+            # Use the running revision's own client for its final request.
+            $operator = if ($previous) { $previous.Program } else { $files.Program }
             $ErrorActionPreference = 'Continue'
-            $reason = & $files.Program $Endpoint shutdown 2>&1
+            $reason = & $operator $Endpoint shutdown 2>&1
             $stopped = $LASTEXITCODE -eq 0
             $ErrorActionPreference = 'Stop'
             if (!$stopped) {
@@ -244,7 +250,7 @@ function Set-TogleNativeHost {
                 return
             }
             $limit = [DateTime]::UtcNow.AddSeconds(10)
-            while (Get-NativeStatus $files.Program) {
+            while (Get-NativeStatus $operator) {
                 if ([DateTime]::UtcNow -gt $limit) { throw 'The prior Native Dev host is still stopping.' }
                 Start-Sleep -Milliseconds 125
             }

@@ -3,6 +3,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 pub const VERSION: u16 = 1;
+pub const UPDATE_REQUIRED: &str = "Update required";
 pub const CAPTION_RATE: u32 = 24_000;
 pub const CAPTION_SAMPLES: usize = 12_000;
 pub const OUTPUT_BYTES: usize = 128 * 1024;
@@ -10,9 +11,9 @@ pub const INPUT_BYTES: usize = 4 * 1024;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Request {
+pub struct Request<T = Action> {
     pub version: u16,
-    pub action: Action,
+    pub action: T,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -476,7 +477,7 @@ impl AgentProfile {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LocalSetup {
     pub agents: Vec<InstalledAgent>,
     pub profiles: Vec<AgentProfile>,

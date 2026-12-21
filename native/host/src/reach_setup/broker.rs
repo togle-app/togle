@@ -2,7 +2,7 @@ use super::{
     Connection,
     manager::{Manager, Owner},
     now,
-    reads::Read,
+    reads::{Read, ReadProgress},
     vault::{Record, Vault},
 };
 use anyhow::{Context, Result, ensure};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use togle_native_reach::{
     Account, Courier, DeviceKind, Identity, JoinedDevice, PeerExchange, PeerMessage,
-    RelayAuthorization, RelayEndpoint, Roster,
+    RelayAuthorization, RelayEndpoint, Roster, stamp_device_protocol,
 };
 
 pub struct Broker(Arc<AtomicBool>);
@@ -234,10 +234,21 @@ fn connect(
                     if !running.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    if let Some(index) = link.reads.iter().position(|read| {
-                        read.host == id && !read.expired() && read.receive(&request)
-                    }) {
-                        link.reads.remove(index);
+                    if let Some((index, progress)) =
+                        link.reads.iter_mut().enumerate().find_map(|(index, read)| {
+                            (read.host == id && !read.expired())
+                                .then(|| read.receive(&request))
+                                .flatten()
+                                .map(|progress| (index, progress))
+                        })
+                    {
+                        if matches!(progress, ReadProgress::Complete) {
+                            link.reads.remove(index);
+                        }
+                        continue;
+                    }
+                    if request["kind"] == "native-update-required" {
+                        // A late reply cannot start a new request to the peer.
                         continue;
                     }
                     let Some(folder) = folder else { continue };
@@ -252,7 +263,8 @@ fn connect(
                         peer.connection_id(),
                         request,
                     ) {
-                        for response in responses {
+                        for mut response in responses {
+                            stamp_device_protocol(&mut response);
                             let packet = peer.seal(&response, &link.joined.roster, now()?)?;
                             link.relay.send(packet)?;
                         }
@@ -380,6 +392,9 @@ impl Link {
             .map(|device| device.device)
             .collect();
         trace(|| format!("Trusted online devices: {}", online.len()));
+        self.reads.retain_mut(|read| {
+            !self.peers.contains_key(&read.host) || online.contains(&read.host) || read.reset()
+        });
         self.peers.retain(|id, _| online.contains(id));
         for id in online {
             if let Some(peer) = self.peers.get_mut(&id) {

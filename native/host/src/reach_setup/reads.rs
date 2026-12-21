@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     time::{Duration, Instant},
 };
+use togle_native_reach::{check_device_protocol, stamp_device_protocol};
 use togle_session::{DeviceAgentRequest, DeviceAgentResult, Reply, SharedMessage, SharedSession};
 
 pub struct Read {
@@ -13,6 +14,12 @@ pub struct Read {
     reply: SyncSender<Result<Reply>>,
     pub requested: Instant,
     pub sent: bool,
+    protocol_checked: bool,
+}
+
+pub enum ReadProgress {
+    Checked,
+    Complete,
 }
 
 enum Query {
@@ -124,6 +131,7 @@ impl Reads {
                 reply,
                 requested: now,
                 sent: false,
+                protocol_checked: false,
             })
             .map_err(|_| anyhow::anyhow!("The Dev relay is unavailable or busy"))?;
         self.tickets.insert(
@@ -176,34 +184,66 @@ impl Read {
     }
 
     pub fn note(&self, at: u64) -> Value {
-        match &self.query {
-            Query::Sessions { .. } => json!({"kind": "want", "at": at, "greeting": true}),
+        let mut note = match &self.query {
+            _ if self.reading_list() => json!({"kind": "want", "at": at, "greeting": true}),
             Query::Chat { id, task } => json!({"kind": "phone-read", "n": id, "at": at,
                 "query": {"kind": "session", "task": task, "view": "chat"}}),
             Query::Agent { id, operation } => {
                 json!({"kind":"native-agent-setup", "n": id, "at": at, "request":operation})
             }
-        }
+            Query::Sessions { .. } => unreachable!("session requests read the list"),
+        };
+        stamp_device_protocol(&mut note);
+        note
+    }
+
+    fn checking_protocol(&self) -> bool {
+        !self.protocol_checked
+            && matches!(&self.query, Query::Agent { operation, .. } if operation.mutates())
+    }
+
+    fn reading_list(&self) -> bool {
+        self.checking_protocol() || matches!(self.query, Query::Sessions { .. })
     }
 
     pub fn same_list(&self, other: &Self) -> bool {
-        self.host == other.host
-            && matches!(self.query, Query::Sessions { .. })
-            && matches!(other.query, Query::Sessions { .. })
+        self.host == other.host && self.reading_list() && other.reading_list()
     }
 
     pub fn reset(&mut self) -> bool {
-        if self.sent && matches!(&self.query, Query::Agent {operation, ..} if operation.mutates()) {
+        if self.sent
+            && self.protocol_checked
+            && matches!(&self.query, Query::Agent {operation, ..} if operation.mutates())
+        {
             let _ = self.reply.try_send(Err(anyhow::anyhow!(
                 "The device did not confirm the action. Check its sessions before trying again."
             )));
             return false;
         }
         self.sent = false;
+        self.protocol_checked = false;
         true
     }
 
-    pub fn receive(&self, note: &Value) -> bool {
+    pub fn receive(&mut self, note: &Value) -> Option<ReadProgress> {
+        if !self.sent {
+            return None;
+        }
+        if let Err(error) = check_device_protocol(note) {
+            let _ = self.reply.try_send(Err(error.into()));
+            return Some(ReadProgress::Complete);
+        }
+        if self.checking_protocol() && note["kind"] == "tasks" {
+            if note["nativeAgentSetup"] != true {
+                let _ = self
+                    .reply
+                    .try_send(Err(anyhow::anyhow!("This device cannot set up agents")));
+                return Some(ReadProgress::Complete);
+            }
+            self.sent = false;
+            self.protocol_checked = true;
+            return Some(ReadProgress::Checked);
+        }
         let result = match &self.query {
             Query::Sessions { include_setup } if note["kind"] == "tasks" => {
                 session_list(note, *include_setup)
@@ -218,10 +258,10 @@ impl Read {
                     .map(Reply::DeviceAgentResult)
                     .context("The paired host returned an invalid agent setup response")
             }
-            _ => return false,
+            _ => return None,
         };
         let _ = self.reply.try_send(result);
-        true
+        Some(ReadProgress::Complete)
     }
 }
 
@@ -283,4 +323,62 @@ fn chat(note: &Value, task: &str) -> Result<Reply> {
         .take(60)
         .collect();
     Ok(Reply::SharedChat(messages))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_changes_wait_for_a_compatible_device_report() {
+        let (reply, answer) = sync_channel(1);
+        let mut read = Read {
+            host: "fixture".into(),
+            query: Query::Agent {
+                id: "fixture-request".into(),
+                operation: DeviceAgentRequest::Install {
+                    provider: togle_session::Provider::Codex,
+                },
+            },
+            reply,
+            requested: Instant::now(),
+            sent: true,
+            protocol_checked: false,
+        };
+
+        assert_eq!(read.note(1)["kind"], "want");
+        let unsupported = json!({"kind":"tasks", "nativeProtocol":2, "nativeAgentSetup":true});
+        assert!(matches!(
+            read.receive(&unsupported),
+            Some(ReadProgress::Complete)
+        ));
+        assert!(
+            answer
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .is::<togle_native_reach::DeviceUpdateRequired>()
+        );
+        assert_eq!(read.note(1)["kind"], "want");
+
+        let mut compatible = json!({"kind":"tasks", "nativeAgentSetup":true});
+        stamp_device_protocol(&mut compatible);
+        assert!(matches!(
+            read.receive(&compatible),
+            Some(ReadProgress::Checked)
+        ));
+        assert_eq!(read.note(1)["kind"], "native-agent-setup");
+        assert!(
+            read.reset(),
+            "a pending change needs a new probe after reconnect"
+        );
+        assert_eq!(read.note(1)["kind"], "want");
+        read.sent = true;
+        assert!(matches!(
+            read.receive(&compatible),
+            Some(ReadProgress::Checked)
+        ));
+        read.sent = true;
+        assert!(!read.reset(), "an unconfirmed change must not be retried");
+    }
 }

@@ -193,6 +193,9 @@ impl PairedSessions {
                     self.ticket = None;
                 }
                 Ok(Reply::Error(error)) => {
+                    if error == togle_session::UPDATE_REQUIRED {
+                        self.reset_view();
+                    }
                     self.notice = Some(error);
                     self.ticket = None;
                 }

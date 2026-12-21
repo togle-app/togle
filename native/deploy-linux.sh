@@ -127,17 +127,19 @@ key_compatible() {
         [ "$("$artifact/togle-native-host" "$socket" headless-key-format 2>/dev/null)" = private-file-v1 ]
 }
 key_compatible || fail "The candidate cannot open the headless device credential store."
+shutdown_client="$artifact/togle-native-host"
 if [ -n "$current_revision" ]; then
     current_host="$base/versions/$current_revision/togle-native-host"
     [ "$("$current_host" "$socket" store-format)" = "$format" ] ||
         fail "This update needs an explicit data migration before switching."
+    shutdown_client="$current_host"
 fi
 if [ -f "$current" ]; then
     cp -p "$current" "$backup"
 fi
 if systemctl --user is-active --quiet "$unit"; then
     announced=
-    while ! reason=$("$artifact/togle-native-host" "$socket" shutdown 2>&1); do
+    while ! reason=$("$shutdown_client" "$socket" shutdown 2>&1); do
         reason=${reason#Error: }
         case "$reason" in
             'Host has active sessions'|'Device pairing is still in progress'|\

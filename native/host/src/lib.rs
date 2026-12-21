@@ -33,7 +33,7 @@ use interprocess::local_socket::GenericNamespaced;
 use interprocess::local_socket::{Name, Stream, prelude::*};
 use std::io;
 use std::path::{Path, PathBuf};
-use togle_session::{Action, Reply, Request, VERSION, read_frame, write_frame};
+use togle_session::{Action, Reply, Request, UPDATE_REQUIRED, VERSION, read_frame, write_frame};
 
 pub use codex::profile_home;
 pub use release::verify_update;
@@ -232,6 +232,8 @@ pub struct Client {
     endpoint: PathBuf,
     stream: Option<Stream>,
     generation: u64,
+    compatible: bool,
+    update_required: bool,
 }
 
 impl Client {
@@ -240,10 +242,68 @@ impl Client {
             endpoint: path.to_path_buf(),
             stream: Some(connect_stream(path)?),
             generation: 0,
+            compatible: false,
+            update_required: false,
         })
     }
 
     pub fn call(&mut self, action: Action) -> io::Result<Reply> {
+        if matches!(action, Action::HostInfo) {
+            return self.host_info();
+        }
+        if !self.compatible {
+            if self.update_required && self.stream.is_some() {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, UPDATE_REQUIRED));
+            }
+            let info = self.host_info()?;
+            if self.update_required {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, UPDATE_REQUIRED));
+            }
+            if !self.compatible {
+                return Ok(info);
+            }
+        }
+        let reply = self.exchange(action)?;
+        self.check_version_error(reply)
+    }
+
+    pub fn update_required(&self) -> bool {
+        self.update_required
+    }
+
+    fn host_info(&mut self) -> io::Result<Reply> {
+        self.compatible = false;
+        let reply = self.exchange(Action::HostInfo)?;
+        let reply = self.check_version_error(reply)?;
+        match &reply {
+            Reply::HostInfo { protocol, .. } => {
+                self.compatible = *protocol == VERSION;
+                self.update_required = !self.compatible;
+            }
+            Reply::Error(_) => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The host did not report its session protocol",
+                ));
+            }
+        }
+        Ok(reply)
+    }
+
+    fn check_version_error(&mut self, reply: Reply) -> io::Result<Reply> {
+        if matches!(&reply, Reply::Error(message) if message == UPDATE_REQUIRED
+            || message == "Incompatible session protocol. Update Togle Native Dev.")
+        {
+            self.compatible = false;
+            self.update_required = true;
+            Err(io::Error::new(io::ErrorKind::Unsupported, UPDATE_REQUIRED))
+        } else {
+            Ok(reply)
+        }
+    }
+
+    fn exchange(&mut self, action: Action) -> io::Result<Reply> {
         // A later request can reconnect after an update. Never resend a failed request.
         if self.stream.is_none() {
             self.stream = Some(connect_stream(&self.endpoint)?);
@@ -259,6 +319,7 @@ impl Client {
             .and_then(|response| response.ok_or_else(|| io::Error::other("Host disconnected")));
         if reply.is_err() {
             self.stream = None;
+            self.compatible = false;
         }
         reply
     }

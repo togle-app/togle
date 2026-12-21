@@ -47,6 +47,7 @@ pub struct Launcher {
     desktop_menu: Option<crate::desktop_macos::DesktopMenu>,
     device_settings: bool,
     refreshed: Option<Instant>,
+    checked_compatibility: Option<Instant>,
     setup: LocalSetup,
     local: bool,
     provider: Option<Provider>,
@@ -63,8 +64,11 @@ pub struct Launcher {
 impl Launcher {
     pub fn connect(ghostty: PathBuf, endpoint: PathBuf) -> Result<Self> {
         let mut client = Client::connect(&endpoint)?;
-        let Reply::LocalSetup(setup) = client.call(Action::LocalSetup)? else {
-            bail!("Could not read local agents and profiles")
+        let setup = match client.call(Action::LocalSetup) {
+            Ok(Reply::LocalSetup(setup)) => setup,
+            Err(_) if client.update_required() => LocalSetup::default(),
+            Err(error) => return Err(error.into()),
+            _ => bail!("Could not read local agents and profiles"),
         };
         Ok(Self {
             ghostty,
@@ -91,6 +95,7 @@ impl Launcher {
             desktop_menu: None,
             device_settings: false,
             refreshed: None,
+            checked_compatibility: None,
             setup,
             local: false,
             provider: None,
@@ -112,6 +117,34 @@ impl Launcher {
         self.sessions = sessions;
         self.refreshed = Some(Instant::now());
         Ok(())
+    }
+
+    fn show_protocol_update(&mut self, ctx: &egui::Context) {
+        let retry = egui::CentralPanel::default()
+            .show(ctx, |ui| {
+                ui.heading(togle_session::UPDATE_REQUIRED);
+                ui.label(
+                    "Update Togle Native Dev so the app and host use the same session protocol.",
+                );
+                ui.button("Check again").clicked()
+            })
+            .inner;
+        let interval = Duration::from_secs(2);
+        ctx.request_repaint_after(interval);
+        if retry
+            || self
+                .checked_compatibility
+                .is_none_or(|last| last.elapsed() >= interval)
+        {
+            self.checked_compatibility = Some(Instant::now());
+            if self.client.call(Action::HostInfo).is_ok() && !self.client.update_required() {
+                self.checked_compatibility = None;
+                self.active = None;
+                self.refreshed = None;
+                self.error = self.reload_setup().err().map(|error| error.to_string());
+                ctx.request_repaint();
+            }
+        }
     }
 
     fn open(&mut self, id: u64) -> Result<()> {
@@ -437,7 +470,13 @@ impl Launcher {
 
 impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.geni.refresh(ctx, &mut self.client);
+        if !self.client.update_required() {
+            self.geni.refresh(ctx, &mut self.client);
+        }
+        if self.client.update_required() {
+            self.show_protocol_update(ctx);
+            return;
+        }
         if self.generation != self.client.generation() {
             self.generation = self.client.generation();
             self.active = None;

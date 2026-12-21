@@ -177,6 +177,7 @@ pub struct DeviceReader {
     relay: Courier,
     peer: PeerExchange,
     membership_changed: Changed,
+    initial_report: Option<DeviceTasks>,
 }
 
 impl DeviceReader {
@@ -211,6 +212,7 @@ impl DeviceReader {
             relay,
             peer,
             membership_changed: Box::new(membership_changed),
+            initial_report: None,
         };
         let deadline = Instant::now() + Duration::from_secs(22);
         let mut sent = Instant::now();
@@ -222,12 +224,20 @@ impl DeviceReader {
                 sent = Instant::now();
             }
         }
+        // A read-only request establishes the wire version before sending any action.
+        connected.initial_report = Some(connected.session_report()?);
         Ok(connected)
     }
 
     pub fn tasks(&mut self) -> Result<DeviceTasks> {
-        let at = now()?;
-        let request = json!({"kind": "want", "at": at, "greeting": true});
+        match self.initial_report.take() {
+            Some(report) => Ok(report),
+            None => self.session_report(),
+        }
+    }
+
+    fn session_report(&mut self) -> Result<DeviceTasks> {
+        let request = json!({"kind": "want", "at": now()?, "greeting": true});
         let reply = self.query(&request, |note| note["kind"] == "tasks")?;
         let mut tasks: DeviceTasks =
             serde_json::from_value(reply).context("The host sent an invalid session list")?;
@@ -395,8 +405,7 @@ impl DeviceReader {
     }
 
     fn query(&mut self, request: &Value, matches: impl Fn(&Value) -> bool) -> Result<Value> {
-        let sealed = self.peer.seal(request, &self.joined.roster, now()?)?;
-        self.relay.send(sealed)?;
+        self.send(request)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(note) = self.receive(deadline)?
@@ -408,7 +417,10 @@ impl DeviceReader {
     }
 
     pub(crate) fn send(&mut self, request: &Value) -> Result<()> {
-        let packet = self.peer.seal(request, &self.joined.roster, now()?)?;
+        self.initial_report = None;
+        let mut request = request.clone();
+        crate::stamp_device_protocol(&mut request);
+        let packet = self.peer.seal(&request, &self.joined.roster, now()?)?;
         self.relay.send(packet)
     }
 
@@ -430,7 +442,10 @@ impl DeviceReader {
                 }
                 Ok(None)
             }
-            PeerMessage::Application(note) => Ok(Some(note)),
+            PeerMessage::Application(note) => {
+                crate::check_device_protocol(&note)?;
+                Ok(Some(note))
+            }
             PeerMessage::Ignore => Ok(None),
             PeerMessage::Roster(book) => {
                 let at = now()?;
