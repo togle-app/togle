@@ -2,116 +2,50 @@ use super::vault::{Record, Vault};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eframe::egui;
-use jni::{
-    JNIEnv, JavaVM,
-    objects::{JByteArray, JClass, JObject, JString, JValue},
-    sys::{jboolean, jlong},
-};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Cursor,
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
     },
 };
-use winit::platform::android::activity::AndroidApp;
 use zeroize::Zeroizing;
+
+#[cfg(target_os = "android")]
+#[path = "attachment/android.rs"]
+mod platform;
+#[cfg(target_os = "ios")]
+#[path = "attachment/ios.rs"]
+mod platform;
+pub(super) use platform::Picker as PlatformPicker;
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENCODED_BYTES: usize = (MAX_IMAGE_BYTES * 4).div_ceil(3);
 const MAX_DRAFTS: usize = 8;
-
-static NEXT_TICKET: AtomicI64 = AtomicI64::new(1);
-static PICK: Mutex<Option<Pick>> = Mutex::new(None);
-
-struct Pick {
-    ticket: i64,
-    result: Option<PickResult>,
-}
 
 type PickResult = Result<Option<(String, Zeroizing<Vec<u8>>)>>;
 
 pub(super) struct Picker {
     pub host: String,
     pub task: String,
-    ticket: i64,
+    pub scope: [String; 3],
+    platform: PlatformPicker,
 }
 
 impl Picker {
-    pub fn open(android: &AndroidApp, host: String, task: String) -> Result<Self> {
-        let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
-        *PICK.lock().unwrap() = Some(Pick {
-            ticket,
-            result: None,
-        });
-        let picker = Self { host, task, ticket };
-        // AndroidApp owns the Activity global reference and process VM for the app lifetime.
-        let vm = unsafe { JavaVM::from_raw(android.vm_as_ptr().cast()) }?;
-        let mut env = vm.attach_current_thread()?;
-        let activity = unsafe { JObject::from_raw(android.activity_as_ptr().cast()) };
-        let opened = env.call_method(activity, "chooseChatImage", "(J)V", &[JValue::Long(ticket)]);
-        if env.exception_check()? {
-            env.exception_clear()?;
-            anyhow::bail!("Could not open Android’s image picker");
+    pub fn new(host: String, task: String, scope: [String; 3], platform: PlatformPicker) -> Self {
+        Self {
+            host,
+            task,
+            scope,
+            platform,
         }
-        opened?;
-        Ok(picker)
     }
 
     pub fn take(&self) -> Option<PickResult> {
-        let mut state = PICK.lock().unwrap();
-        let picked = state.as_mut().filter(|entry| entry.ticket == self.ticket)?;
-        picked.result.take()
-    }
-}
-
-impl Drop for Picker {
-    fn drop(&mut self) {
-        let mut state = PICK.lock().unwrap();
-        if state
-            .as_ref()
-            .is_some_and(|entry| entry.ticket == self.ticket)
-        {
-            *state = None;
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn Java_app_togle_devhost_TogleActivity_pickedChatImage(
-    mut env: JNIEnv<'_>,
-    _: JClass<'_>,
-    ticket: jlong,
-    name: JString<'_>,
-    bytes: JByteArray<'_>,
-    failed: jboolean,
-) {
-    let mut state = PICK.lock().unwrap();
-    let Some(entry) = state.as_mut().filter(|entry| entry.ticket == ticket) else {
-        return;
-    };
-    entry.result = Some((|| {
-        ensure!(failed == 0, "Choose a PNG or JPEG image up to 8 MB");
-        if bytes.is_null() {
-            return Ok(None);
-        }
-        let len = env.get_array_length(&bytes)? as usize;
-        ensure!(
-            (1..=MAX_IMAGE_BYTES).contains(&len),
-            "Choose an image up to 8 MB"
-        );
-        let bytes = Zeroizing::new(env.convert_byte_array(bytes)?);
-        let name = if name.is_null() {
-            "Image".into()
-        } else {
-            env.get_string(&name)?.into()
-        };
-        Ok(Some((name, bytes)))
-    })());
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
+        self.platform.take()
     }
 }
 

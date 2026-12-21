@@ -59,7 +59,6 @@ impl Viewer {
         Some(self.request.clone())
     }
 
-    #[cfg(target_os = "android")]
     pub fn draft(
         ctx: &egui::Context,
         host: String,

@@ -122,6 +122,8 @@ Native mobile Chat opens paired images on demand. The signed LDPlayer fixture re
 
 Android can also attach an image to a reply in a paired Native Codex conversation. The signed LDPlayer fixture selected a PNG through Android's picker, displayed it in portrait, kept the draft after a foreground change and grant withdrawal, and sent it when access returned. The host delivered the exact image bytes and preserved the desktop's separate draft. The fixture also rejected view-only uploads and partial uploads whose grant was withdrawn.
 
+iOS uses its document picker for the same encrypted attachment drafts and paired upload flow. Both iPhone and simulator targets passed strict Rust lint. The signed Android regression also passed the shared draft and upload path with the system picker. The iOS picker still needs a runtime check.
+
 The Windows workspace showed **Update required** for a host with a different local protocol and sent only read-only probes. The same window reopened the workspace after compatibility returned. LDPlayer showed the notice for an incompatible paired host and then opened a compatible host. The host rejected incompatible terminal input before dispatch and preserved the sequence number for the next compatible input. The paired version check accepts the original version 1 message format without a version marker.
 
 The version checks also passed in the Linux release build. The TSOL Dev service activated revision `c39052f4b3e6` while idle and captured output from a disposable shell. Windows staged its candidate while existing sessions were active. The signed LDPlayer build kept its saved device group after installation.

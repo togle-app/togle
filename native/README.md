@@ -177,7 +177,7 @@ Set `TOGLE_NATIVE_SHARED_FOLDER` to the absolute project folder this host can sh
 
 Use **Allow Chat and approvals** for a paired computer that needs to reply, answer a question or decide a command. The sharing host checks the grant and request before accepting the action. Paired desktop Chat shows host and agent delivery receipts.
 
-In Android Chat, use **Attach image** to pick one PNG or JPEG before sending. A Native host offers uploads for running Codex sessions with Chat access. The draft keeps the image during backgrounding and can be edited again after a definite rejection. An uncertain send stays visible until the agent confirms delivery or you discard the local image.
+In native mobile Chat, use **Attach image** to pick one PNG or JPEG before sending. A Native host offers uploads for running Codex sessions with Chat access. The draft keeps the image during backgrounding and can be edited again after a definite rejection. An uncertain send stays visible until the agent confirms delivery or you discard the local image.
 
 In **Agents**, use the device picker to browse shared sessions and read Chat from a paired computer or server. Start local sessions under **This computer**. On a paired host, **Allow agent setup** lets the selected device see installed agents, add named profiles and start a session in the shared project. Codex sign-in shows a device code for approval in ChatGPT on the device you are using. Enable device-code authorization in your ChatGPT account if prompted. Account credentials stay on the host.
 

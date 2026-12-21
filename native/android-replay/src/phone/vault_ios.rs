@@ -17,6 +17,7 @@ pub enum Record {
     Account,
     Membership,
     Drafts,
+    PictureDrafts,
 }
 
 impl Record {
@@ -25,6 +26,14 @@ impl Record {
             Self::Account => "studio-account",
             Self::Membership => "paired-membership",
             Self::Drafts => "chat-drafts",
+            Self::PictureDrafts => "chat-picture-drafts",
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::PictureDrafts => 12 * 1024 * 1024,
+            _ => MAX,
         }
     }
 }
@@ -43,9 +52,10 @@ impl Vault {
             Err(error) => return Err(error.into()),
         };
         let mut data = Vec::new();
-        file.take((MAX + 29) as u64).read_to_end(&mut data)?;
+        let limit = record.limit();
+        file.take((limit + 29) as u64).read_to_end(&mut data)?;
         ensure!(
-            (28..=MAX + 28).contains(&data.len()),
+            (28..=limit + 28).contains(&data.len()),
             "Invalid device record"
         );
         let nonce: [u8; 12] = data[..12].try_into()?;
@@ -63,7 +73,7 @@ impl Vault {
     }
 
     pub fn save(&self, record: Record, value: &str) -> Result<()> {
-        ensure!(value.len() <= MAX, "Device record is too large");
+        ensure!(value.len() <= record.limit(), "Device record is too large");
         let key = self.key(true)?;
         let mut nonce = [0; 12];
         getrandom::fill(&mut nonce).map_err(|_| anyhow!("Could not protect this device record"))?;
@@ -101,6 +111,7 @@ impl Vault {
                 if create
                     && !self.0.join(Record::Account.name()).try_exists()?
                     && !self.0.join(Record::Drafts.name()).try_exists()?
+                    && !self.0.join(Record::PictureDrafts.name()).try_exists()?
                     && !self.0.join(Record::Membership.name()).try_exists()? =>
             {
                 let mut key = Zeroizing::new([0; 32]);
