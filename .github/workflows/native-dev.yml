@@ -32,6 +32,7 @@ jobs:
   host:
     if: github.ref_name == 'build' || github.base_ref == 'build'
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}

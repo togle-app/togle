@@ -2533,6 +2533,12 @@ pub fn serve(path: &Path) -> io::Result<()> {
         }
         match listener.accept() {
             Ok(stream) => {
+                // On Darwin an accepted socket can inherit the listener's nonblocking
+                // flag. A worker must wait for the first complete request.
+                #[cfg(unix)]
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 let mut state = host.lock().unwrap();
                 if state.connected >= MAX_CLIENTS || state.shutting_down {
                     continue;

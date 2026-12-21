@@ -20,7 +20,7 @@ case "$target" in
     x86_64-apple-darwin) arch=x86_64 ;;
     *) printf '%s\n' 'Choose a supported macOS Rust target.' >&2; exit 2 ;;
 esac
-xcrun lipo -verify_arch "$arch" "$library"
+xcrun lipo "$library" -verify_arch "$arch"
 identity=${TOGLE_NATIVE_MAC_SIGN_IDENTITY:--}
 if [ "$run" = --distribution ] && [ "$identity" = - ]; then
     printf '%s\n' 'Set TOGLE_NATIVE_MAC_SIGN_IDENTITY to a Developer ID Application identity.' >&2

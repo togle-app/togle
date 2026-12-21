@@ -182,6 +182,8 @@ fn host_versions_are_checked_before_decoding_or_dispatching_actions() -> anyhow:
             .spawn()?,
     );
     let mut raw = until(|| Stream::connect(local_name(&endpoint).unwrap()).ok());
+    // Let the listener accept an idle peer before it receives its first request.
+    thread::sleep(Duration::from_millis(100));
     for action in [
         json!({"action":"save_task", "title":"Never create this", "notes":"", "done":false}),
         json!({"action":"a_future_action", "format":2}),
@@ -637,14 +639,8 @@ fn headless_geni_key_stays_sealed_across_restart() {
 fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = endpoint(dir.path());
-    let test_binary = std::env::current_exe().unwrap();
-    let binary = test_binary
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("togle-native-host{}", std::env::consts::EXE_SUFFIX));
-    let parent = Command::new(&binary)
+    let binary = Path::new(env!("CARGO_BIN_EXE_togle-native-host"));
+    let parent = Command::new(binary)
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
@@ -655,7 +651,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
     let mut host = Running(parent);
     let mut new_client = || Client::connect(&endpoint).ok();
     let mut observer = until(&mut new_client);
-    let duplicate = Command::new(&binary)
+    let duplicate = Command::new(binary)
         .arg(endpoint.with_extension("duplicate"))
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
@@ -913,7 +909,7 @@ fn terminal_survives_a_killed_client_and_rejects_repeated_input() {
             })
             .is_err()
     );
-    let replacement = Command::new(&binary)
+    let replacement = Command::new(binary)
         .arg(&endpoint)
         .arg("serve")
         .env("TOGLE_NATIVE_DEV_DATA", dir.path().join("native-data"))
