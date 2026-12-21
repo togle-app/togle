@@ -101,13 +101,11 @@ if ($Workspace) {
     $workspaceManifest = Join-Path $output "AndroidManifest.xml"
     $xml = New-Object System.Xml.XmlDocument
     $xml.Load($manifest)
-    foreach ($permission in @("android.permission.INTERNET", "android.permission.RECORD_AUDIO")) {
-        $element = $xml.CreateElement("uses-permission")
-        $name = $xml.CreateAttribute("android", "name", "http://schemas.android.com/apk/res/android")
-        $name.Value = $permission
-        [void]$element.Attributes.Append($name)
-        [void]$xml.DocumentElement.InsertBefore($element, $xml.DocumentElement.SelectSingleNode("application"))
-    }
+    $element = $xml.CreateElement("uses-permission")
+    $name = $xml.CreateAttribute("android", "name", "http://schemas.android.com/apk/res/android")
+    $name.Value = "android.permission.INTERNET"
+    [void]$element.Attributes.Append($name)
+    [void]$xml.DocumentElement.InsertBefore($element, $xml.DocumentElement.SelectSingleNode("application"))
     $xml.Save($workspaceManifest)
     $manifest = $workspaceManifest
 }

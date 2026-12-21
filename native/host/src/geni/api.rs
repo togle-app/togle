@@ -28,10 +28,7 @@ fn initial_context() -> String {
     "default-api".into()
 }
 
-#[cfg(any(
-    feature = "voice",
-    all(feature = "voice-transcription", feature = "reach-setup")
-))]
+#[cfg(feature = "voice")]
 impl Credential {
     pub fn authorization(&self) -> String {
         format!("Bearer {}", self.key.0)

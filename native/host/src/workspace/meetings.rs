@@ -68,78 +68,6 @@ impl Workspace {
         Ok(result)
     }
 
-    pub fn share_meeting_chat(&mut self, id: u64, version: u64, share: bool) -> Result<Meeting> {
-        let mut records = self.records.clone();
-        let meeting = records
-            .meetings
-            .iter_mut()
-            .find(|meeting| meeting.id == id)
-            .context("Unknown meeting")?;
-        ensure!(
-            meeting.version == version,
-            "Refresh the meeting before changing device sharing"
-        );
-        ensure!(
-            !share || meeting.calendar.is_some(),
-            "Choose a calendar meeting before sharing its Chat"
-        );
-        ensure!(
-            !share || !meeting.geni_private_sources || meeting.geni_history.is_empty(),
-            "This conversation contains private meeting context"
-        );
-        meeting.share_chat = share;
-        if !share {
-            meeting.device_captions = false;
-        }
-        if share {
-            meeting.geni_private_sources = false;
-        }
-        meeting.version += 1;
-        let result = meeting.clone();
-        self.replace(records)?;
-        Ok(result)
-    }
-
-    pub fn keep_meeting_chat_private(&mut self, id: u64) -> Result<()> {
-        let mut records = self.records.clone();
-        let meeting = records
-            .meetings
-            .iter_mut()
-            .find(|meeting| meeting.id == id)
-            .context("Unknown meeting")?;
-        ensure!(
-            !meeting.share_chat,
-            "Turn off device sharing before including private meeting context"
-        );
-        if meeting.geni_private_sources {
-            return Ok(());
-        }
-        meeting.geni_private_sources = true;
-        self.replace(records)
-    }
-
-    #[cfg(feature = "reach-setup")]
-    pub fn shared_meeting(&self, calendar_job: u64, event: &str) -> Option<u64> {
-        self.records
-            .meetings
-            .iter()
-            .find(|meeting| {
-                meeting.share_chat
-                    && !meeting.geni_private_sources
-                    && meeting.calendar.as_ref().is_some_and(|calendar| {
-                        calendar.job == calendar_job && calendar.event == event
-                    })
-            })
-            .map(|meeting| meeting.id)
-    }
-
-    #[cfg(feature = "reach-setup")]
-    pub fn can_share_meeting_chat(&self, meeting: &Meeting, folder: &std::path::Path) -> bool {
-        meeting.share_chat
-            && !meeting.geni_private_sources
-            && self.in_calendar_scope(meeting, folder)
-    }
-
     #[cfg(feature = "reach-setup")]
     fn in_calendar_scope(&self, meeting: &Meeting, folder: &std::path::Path) -> bool {
         meeting.calendar.as_ref().is_some_and(|calendar| {
@@ -261,7 +189,7 @@ impl Workspace {
                 device_preparation: false,
                 preparation_current: false,
                 device_captions: false,
-                geni_private_sources: false,
+                geni_private_sources: true,
                 preparation_job: None,
                 geni_history: Vec::new(),
                 geni_context: None,
@@ -272,43 +200,6 @@ impl Workspace {
         };
         self.replace(records)?;
         Ok(meeting)
-    }
-
-    pub fn allow_device_captions(&mut self, id: u64, version: u64, allow: bool) -> Result<Meeting> {
-        let mut records = self.records.clone();
-        let meeting = records
-            .meetings
-            .iter_mut()
-            .find(|meeting| meeting.id == id)
-            .context("Unknown meeting")?;
-        ensure!(
-            meeting.version == version,
-            "The meeting changed in another window"
-        );
-        ensure!(
-            !allow
-                || (meeting.calendar.is_some()
-                    && meeting.share_chat
-                    && !meeting.geni_private_sources),
-            "Share this meeting’s conversation first"
-        );
-        meeting.device_captions = allow;
-        meeting.version += 1;
-        let result = meeting.clone();
-        self.replace(records)?;
-        Ok(result)
-    }
-
-    #[cfg(all(feature = "reach-setup", feature = "voice-transcription"))]
-    pub fn shared_captions(&self, calendar_job: u64, event: &str) -> bool {
-        self.shared_meeting(calendar_job, event)
-            .and_then(|id| {
-                self.records
-                    .meetings
-                    .iter()
-                    .find(|meeting| meeting.id == id)
-            })
-            .is_some_and(|meeting| meeting.device_captions)
     }
 
     pub fn set_meeting_sources(

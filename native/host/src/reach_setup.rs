@@ -278,24 +278,6 @@ impl Setup {
         Ok((joined, at))
     }
 
-    pub fn calendar_access(
-        &mut self,
-        device: &str,
-        membership: u64,
-        folder: &std::path::Path,
-    ) -> Result<bool> {
-        let (joined, at) = self.membership()?;
-        let Some(pass) = joined
-            .roster
-            .trusted(device, at)
-            .filter(|pass| pass.membership() == membership)
-        else {
-            return Ok(false);
-        };
-        self.access
-            .project(&joined.roster, pass, folder, WorkspaceView::Calendar)
-    }
-
     pub fn run(&mut self, operation: Operation) -> Result<()> {
         ensure!(!self.busy(), "Finish the current device setup first");
         let connection = Connection::configured()

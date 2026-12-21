@@ -49,35 +49,6 @@ struct MeetingQuestion {
     connection: String,
 }
 
-#[cfg(feature = "reach-setup")]
-struct RemoteMeetingQuestion {
-    device: String,
-    membership: u64,
-    meeting: u64,
-    folder: PathBuf,
-    ticket: u64,
-    expires: Instant,
-}
-
-#[cfg(feature = "reach-setup")]
-struct RemoteMeetingReceipt {
-    question: RemoteMeetingQuestion,
-    error: Option<String>,
-}
-
-#[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-struct RemoteCaptionSession {
-    id: u64,
-    meeting: u64,
-    device: String,
-    membership: u64,
-    connection: String,
-    worker: crate::paired_captions::PairedCaptions,
-}
-
-#[cfg(feature = "reach-setup")]
-const REMOTE_MEETING_CLIENT: u64 = 0;
-
 struct Host {
     workspace: Workspace,
     update_gate: Option<PathBuf>,
@@ -92,12 +63,6 @@ struct Host {
     device_terminals: crate::reach_setup::Terminals,
     #[cfg(feature = "reach-setup")]
     remote_signins: BTreeMap<PathBuf, crate::codex::device_login::Login>,
-    #[cfg(feature = "reach-setup")]
-    remote_meeting: Option<RemoteMeetingQuestion>,
-    #[cfg(feature = "reach-setup")]
-    remote_meeting_receipts: BTreeMap<u64, RemoteMeetingReceipt>,
-    #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-    remote_captions: Option<RemoteCaptionSession>,
     #[cfg(feature = "voice")]
     voice: crate::voice::Voice,
     #[cfg(feature = "agent-install")]
@@ -149,12 +114,6 @@ impl Host {
             device_terminals: crate::reach_setup::Terminals::default(),
             #[cfg(feature = "reach-setup")]
             remote_signins: BTreeMap::new(),
-            #[cfg(feature = "reach-setup")]
-            remote_meeting: None,
-            #[cfg(feature = "reach-setup")]
-            remote_meeting_receipts: BTreeMap::new(),
-            #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-            remote_captions: None,
             update_gate,
             recovery_pending,
             #[cfg(feature = "voice")]
@@ -262,25 +221,6 @@ impl Host {
                 #[cfg(feature = "reach-setup")]
                 {
                     self.reach_setup.set_project(&device, view, enabled)?;
-                    if view == togle_session::WorkspaceView::Calendar
-                        && !enabled
-                        && self
-                            .remote_meeting
-                            .as_ref()
-                            .is_some_and(|question| question.device == device)
-                    {
-                        self.cancel_remote_meeting();
-                    }
-                    #[cfg(feature = "voice-transcription")]
-                    if view == togle_session::WorkspaceView::Calendar
-                        && !enabled
-                        && self
-                            .remote_captions
-                            .as_ref()
-                            .is_some_and(|capture| capture.device == device)
-                    {
-                        self.remote_captions = None;
-                    }
                     if view == togle_session::WorkspaceView::AgentSetup && !enabled {
                         for login in self
                             .remote_signins
@@ -441,9 +381,6 @@ impl Host {
                         .any(|question| question.meeting == id),
                     "Geni is already answering in this meeting"
                 );
-                if include_sources || transcript.is_some() || live_transcript {
-                    self.workspace.keep_meeting_chat_private(id)?;
-                }
                 let connection = self.geni.meeting_context()?;
                 let mut messages = self.workspace.meeting_question(
                     id,
@@ -477,15 +414,6 @@ impl Host {
                 let meeting = self
                     .workspace
                     .save_meeting(id, version, title, starts_at, calendar)?;
-                #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-                if !meeting.device_captions
-                    && self
-                        .remote_captions
-                        .as_ref()
-                        .is_some_and(|capture| capture.meeting == meeting.id)
-                {
-                    self.remote_captions = None;
-                }
                 Ok(Reply::Meeting(meeting))
             }
             Action::MeetingSources => Ok(Reply::MeetingSources(
@@ -534,50 +462,8 @@ impl Host {
             Action::ShareMeetingPreparation { id, version, share } => Ok(Reply::Meeting(
                 self.workspace.share_preparation(id, version, share)?,
             )),
-            Action::ShareMeetingChat { id, version, share } => {
-                anyhow::ensure!(
-                    !share
-                        || !self
-                            .meeting_questions
-                            .values()
-                            .any(|question| question.meeting == id),
-                    "Wait for Geni’s answer before sharing this conversation"
-                );
-                let meeting = self.workspace.share_meeting_chat(id, version, share)?;
-                #[cfg(feature = "reach-setup")]
-                if !share
-                    && self
-                        .remote_meeting
-                        .as_ref()
-                        .is_some_and(|question| question.meeting == id)
-                {
-                    self.cancel_remote_meeting();
-                }
-                #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-                if !share
-                    && self
-                        .remote_captions
-                        .as_ref()
-                        .is_some_and(|capture| capture.meeting == id)
-                {
-                    self.remote_captions = None;
-                }
-                Ok(Reply::Meeting(meeting))
-            }
-            Action::AllowDeviceCaptions { id, version, allow } => {
-                #[cfg(not(all(feature = "voice-transcription", feature = "reach-setup")))]
-                anyhow::ensure!(!allow, "Paired captions are unavailable on this host");
-                let meeting = self.workspace.allow_device_captions(id, version, allow)?;
-                #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-                if !allow
-                    && self
-                        .remote_captions
-                        .as_ref()
-                        .is_some_and(|capture| capture.meeting == id)
-                {
-                    self.remote_captions = None;
-                }
-                Ok(Reply::Meeting(meeting))
+            Action::ShareMeetingChat { .. } | Action::AllowDeviceCaptions { .. } => {
+                anyhow::bail!("Live meeting support is available on desktop")
             }
             Action::AllowDevicePreparation { id, version, allow } => Ok(Reply::Meeting(
                 self.workspace
@@ -962,11 +848,6 @@ impl Host {
                 anyhow::ensure!(!self.installer.busy(), "An agent installation is running");
                 #[cfg(feature = "voice")]
                 anyhow::ensure!(!self.voice.busy(), "Meeting audio is still in progress");
-                #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-                anyhow::ensure!(
-                    self.remote_captions.is_none(),
-                    "Paired meeting audio is still in progress"
-                );
                 anyhow::ensure!(!self.geni.busy(), "Geni is still answering");
                 anyhow::ensure!(
                     self.sessions.values().all(|s| s.process.ended())
@@ -1147,19 +1028,8 @@ impl Host {
             let id = request["n"]
                 .as_str()
                 .context("Missing caption request ID")?;
-            #[cfg(feature = "voice-transcription")]
-            let response = self
-                .device_captions(folder, &context, &request)
-                .unwrap_or_else(|error| {
-                    togle_session::DeviceCaptionResult::Error(crate::reach_setup::redacted(
-                        &error.to_string(),
-                        200,
-                    ))
-                });
-            #[cfg(not(feature = "voice-transcription"))]
-            let response = togle_session::DeviceCaptionResult::Unavailable;
             return Ok(vec![serde_json::json!({
-                "kind": "native-meeting-captions-report", "n": id, "response": response,
+                "kind": "native-meeting-captions-report", "n": id, "response": { "result": "unavailable" },
             })]);
         }
         let terminal = self.reach_setup.access.terminal(book, pass)?;
@@ -1324,9 +1194,10 @@ impl Host {
         peer: &crate::reach_setup::Peer<'_>,
         request: &serde_json::Value,
     ) -> Result<togle_session::DeviceMeetingResult> {
-        use togle_session::{
-            DeviceMeetingRequest, DeviceMeetingResult, GeniChatMessage, WorkspaceView,
-        };
+        use togle_session::DeviceMeetingResult;
+        if request["request"]["operation"] != "prepare" {
+            return Ok(DeviceMeetingResult::Unavailable);
+        }
         let at = request["at"]
             .as_u64()
             .context("Missing meeting request time")?;
@@ -1334,124 +1205,10 @@ impl Host {
             peer.now.saturating_sub(at) <= 35_000 && at <= peer.now.saturating_add(10_000),
             "The meeting request expired"
         );
-        let operation: DeviceMeetingRequest = serde_json::from_value(request["request"].clone())?;
-        let id = operation.meeting();
-        if matches!(&operation, DeviceMeetingRequest::Prepare { .. }) {
-            return self.prepare_from_device(id, folder, peer, request, at);
-        }
-        let available = self.reach_setup.access.project(
-            peer.book,
-            peer.pass,
-            folder,
-            WorkspaceView::Calendar,
-        )? && self
-            .workspace
-            .meeting(id)
-            .is_ok_and(|meeting| self.workspace.can_share_meeting_chat(&meeting, folder));
-        let owns_request = self.remote_meeting.as_ref().is_some_and(|question| {
-            question.meeting == id
-                && question.folder == folder
-                && question.device == peer.pass.keys.device
-                && question.membership == peer.pass.membership()
-        });
-        if !available {
-            if owns_request {
-                self.cancel_remote_meeting();
-            }
-            return Ok(DeviceMeetingResult::Unavailable);
-        }
-        match operation {
-            DeviceMeetingRequest::Open { .. } if owns_request => {
-                let question = self
-                    .remote_meeting
-                    .as_ref()
-                    .context("Geni is no longer answering")?;
-                return Ok(DeviceMeetingResult::Pending(question.ticket));
-            }
-            DeviceMeetingRequest::Open { .. } => {}
-            DeviceMeetingRequest::Prepare { .. } => {
-                unreachable!("Preparation uses its own grant checks")
-            }
-            DeviceMeetingRequest::Ask { text, .. } => {
-                anyhow::ensure!(
-                    self.remote_meeting.is_none(),
-                    "Geni is already answering on a paired device"
-                );
-                let nonce = request["n"]
-                    .as_str()
-                    .context("Missing meeting request ID")?;
-                anyhow::ensure!(
-                    self.reach_setup
-                        .access
-                        .reserve_reply(peer.pass, nonce, at, peer.now)?,
-                    "The question was already received"
-                );
-                let Reply::GeniTicket(ticket) = self.request(
-                    REMOTE_MEETING_CLIENT,
-                    Action::AskMeetingGeni {
-                        id,
-                        text,
-                        include_sources: false,
-                        transcript: None,
-                        live_transcript: false,
-                    },
-                )?
-                else {
-                    anyhow::bail!("Geni could not start this answer");
-                };
-                self.remote_meeting = Some(RemoteMeetingQuestion {
-                    device: peer.pass.keys.device.clone(),
-                    membership: peer.pass.membership(),
-                    meeting: id,
-                    folder: folder.to_path_buf(),
-                    ticket,
-                    expires: Instant::now() + Duration::from_secs(180),
-                });
-                return Ok(DeviceMeetingResult::Pending(ticket));
-            }
-            DeviceMeetingRequest::Poll { ticket, .. } => {
-                if owns_request
-                    && self
-                        .remote_meeting
-                        .as_ref()
-                        .is_some_and(|question| question.ticket == ticket)
-                {
-                    self.advance_remote_meeting();
-                    if self
-                        .remote_meeting
-                        .as_ref()
-                        .is_some_and(|question| question.ticket == ticket)
-                    {
-                        return Ok(DeviceMeetingResult::Pending(ticket));
-                    }
-                }
-                let Some(receipt) = self.remote_meeting_receipts.get(&ticket).filter(|receipt| {
-                    let question = &receipt.question;
-                    question.expires > Instant::now()
-                        && question.meeting == id
-                        && question.folder == folder
-                        && question.device == peer.pass.keys.device
-                        && question.membership == peer.pass.membership()
-                }) else {
-                    return Ok(DeviceMeetingResult::Unavailable);
-                };
-                if let Some(error) = &receipt.error {
-                    return Ok(DeviceMeetingResult::Error(error.clone()));
-                }
-            }
-        }
-        let meeting = self.workspace.meeting(id)?;
-        Ok(DeviceMeetingResult::Thread {
-            title: crate::reach_setup::redacted(&meeting.title, 200),
-            messages: meeting
-                .geni_history
-                .iter()
-                .map(|message| GeniChatMessage {
-                    user: message.user,
-                    text: crate::reach_setup::redacted(&message.text, 2400),
-                })
-                .collect(),
-        })
+        let id = request["request"]["meeting"]
+            .as_u64()
+            .context("Missing meeting ID")?;
+        self.prepare_from_device(id, folder, peer, request, at)
     }
 
     #[cfg(feature = "reach-setup")]
@@ -1517,155 +1274,6 @@ impl Host {
             "The preparation could not start on this host"
         );
         Ok(DeviceMeetingResult::Preparing)
-    }
-
-    #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-    fn device_captions(
-        &mut self,
-        folder: &Path,
-        peer: &crate::reach_setup::Peer<'_>,
-        request: &serde_json::Value,
-    ) -> Result<togle_session::DeviceCaptionResult> {
-        use togle_session::{DeviceCaptionRequest, DeviceCaptionResult, WorkspaceView};
-        let at = request["at"]
-            .as_u64()
-            .context("Missing captions request time")?;
-        anyhow::ensure!(
-            peer.now.saturating_sub(at) <= 10_000 && at <= peer.now.saturating_add(10_000),
-            "The captions request expired"
-        );
-        let operation: DeviceCaptionRequest = serde_json::from_value(request["request"].clone())?;
-        let id = operation.meeting();
-        let owns = self.remote_captions.as_ref().is_some_and(|capture| {
-            capture.meeting == id
-                && capture.device == peer.pass.keys.device
-                && capture.membership == peer.pass.membership()
-                && capture.connection == peer.connection
-        });
-        let allowed = self.reach_setup.access.project(
-            peer.book,
-            peer.pass,
-            folder,
-            WorkspaceView::Calendar,
-        )? && self.workspace.meeting(id).is_ok_and(|meeting| {
-            meeting.device_captions && self.workspace.can_share_meeting_chat(&meeting, folder)
-        });
-        if !allowed {
-            if owns {
-                self.remote_captions = None;
-            }
-            return Ok(DeviceCaptionResult::Unavailable);
-        }
-        let capture_id = match operation {
-            DeviceCaptionRequest::Start { .. } => {
-                anyhow::ensure!(
-                    self.remote_captions.is_none(),
-                    "Finish the current meeting recording or captions first"
-                );
-                #[cfg(feature = "voice")]
-                anyhow::ensure!(
-                    !self.voice.busy(),
-                    "Finish the current meeting recording first"
-                );
-                let nonce = request["n"].as_str().context("Missing caption start ID")?;
-                anyhow::ensure!(
-                    self.reach_setup
-                        .access
-                        .reserve_reply(peer.pass, nonce, at, peer.now)?,
-                    "This caption request was already received"
-                );
-                let mut bytes = [0; 8];
-                getrandom::fill(&mut bytes)
-                    .map_err(|_| anyhow::anyhow!("Could not start live captions"))?;
-                let capture = u64::from_le_bytes(bytes) % (1 << 52) + 1;
-                self.remote_captions = Some(RemoteCaptionSession {
-                    id: capture,
-                    meeting: id,
-                    device: peer.pass.keys.device.clone(),
-                    membership: peer.pass.membership(),
-                    connection: peer.connection.into(),
-                    worker: crate::paired_captions::PairedCaptions::start(
-                        &crate::codex::dev_home()?,
-                    )?,
-                });
-                return Ok(DeviceCaptionResult::Started(capture));
-            }
-            DeviceCaptionRequest::Audio { capture, .. }
-            | DeviceCaptionRequest::Status { capture, .. }
-            | DeviceCaptionRequest::Pause { capture, .. }
-            | DeviceCaptionRequest::Stop { capture, .. } => capture,
-        };
-        let Some(capture) = self
-            .remote_captions
-            .as_mut()
-            .filter(|capture| owns && capture.id == capture_id)
-        else {
-            return Ok(DeviceCaptionResult::Unavailable);
-        };
-        match operation {
-            DeviceCaptionRequest::Audio {
-                sequence, samples, ..
-            } => capture.worker.audio(sequence, &samples)?,
-            DeviceCaptionRequest::Stop { .. } => capture.worker.stop(),
-            DeviceCaptionRequest::Pause { paused, .. } => capture.worker.pause(paused)?,
-            _ => {}
-        }
-        let result = capture.worker.status();
-        if matches!(result, Ok(DeviceCaptionResult::Ended(_)) | Err(_)) {
-            self.remote_captions = None;
-        }
-        result
-    }
-
-    #[cfg(feature = "reach-setup")]
-    fn cancel_remote_meeting(&mut self) {
-        if let Some(question) = self.remote_meeting.take() {
-            self.geni.disconnect(REMOTE_MEETING_CLIENT);
-            self.meeting_questions.remove(&question.ticket);
-        }
-    }
-
-    #[cfg(feature = "reach-setup")]
-    fn advance_remote_meeting(&mut self) {
-        let now = Instant::now();
-        self.remote_meeting_receipts
-            .retain(|_, receipt| receipt.question.expires > now);
-        let Some(question) = &self.remote_meeting else {
-            return;
-        };
-        if question.expires <= now {
-            self.cancel_remote_meeting();
-            return;
-        }
-        let answer = self.geni.answer(REMOTE_MEETING_CLIENT, question.ticket);
-        if matches!(answer, Ok(Reply::GeniPending)) {
-            return;
-        }
-        let question = self.remote_meeting.take().unwrap();
-        if !self
-            .workspace
-            .meeting(question.meeting)
-            .is_ok_and(|meeting| {
-                self.workspace
-                    .can_share_meeting_chat(&meeting, &question.folder)
-            })
-            || !self
-                .reach_setup
-                .calendar_access(&question.device, question.membership, &question.folder)
-                .unwrap_or(false)
-        {
-            self.meeting_questions.remove(&question.ticket);
-            return;
-        }
-        let saved = self.finish_meeting_answer(REMOTE_MEETING_CLIENT, question.ticket, answer);
-        let error = saved
-            .err()
-            .map(|error| crate::reach_setup::redacted(&error.to_string(), 200));
-        if self.remote_meeting_receipts.len() >= 32 {
-            self.remote_meeting_receipts.pop_first();
-        }
-        self.remote_meeting_receipts
-            .insert(question.ticket, RemoteMeetingReceipt { question, error });
     }
 
     #[cfg(feature = "reach-setup")]
@@ -1896,14 +1504,7 @@ impl Host {
         {
             match action {
                 Action::MeetingAudio { .. } => {}
-                Action::StartMeetingCapture { live, .. } => {
-                    #[cfg(feature = "reach-setup")]
-                    anyhow::ensure!(
-                        self.remote_captions.is_none(),
-                        "Stop captions on the phone first"
-                    );
-                    self.voice.start(client, id, live)?;
-                }
+                Action::StartMeetingCapture { live, .. } => self.voice.start(client, id, live)?,
                 Action::PauseMeetingCapture { paused, .. } => {
                     self.voice.pause(client, id, paused)?
                 }
@@ -2244,15 +1845,6 @@ impl Host {
     fn tick_jobs(&mut self) {
         if self.shutting_down {
             return;
-        }
-        #[cfg(feature = "reach-setup")]
-        self.advance_remote_meeting();
-        #[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-        if let Some(captions) = &mut self.remote_captions {
-            captions.worker.expire();
-            if captions.worker.stale() {
-                self.remote_captions = None;
-            }
         }
         #[cfg(feature = "reach-setup")]
         self.remote_signins.retain(|_, login| {

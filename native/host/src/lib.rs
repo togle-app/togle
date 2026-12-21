@@ -6,16 +6,10 @@ mod install;
 mod local;
 #[cfg(any(feature = "agent-install", feature = "geni-api"))]
 mod network;
-#[cfg(all(feature = "voice-transcription", feature = "reach-setup"))]
-#[path = "voice/paired.rs"]
-mod paired_captions;
 mod process;
 #[cfg(feature = "reach-setup")]
 mod reach_setup;
-#[cfg(any(
-    feature = "voice",
-    all(feature = "voice-transcription", feature = "reach-setup")
-))]
+#[cfg(feature = "voice")]
 #[path = "voice/realtime.rs"]
 mod realtime_captions;
 mod release;

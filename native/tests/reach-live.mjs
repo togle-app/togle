@@ -17,7 +17,6 @@ assert.equal(settings.relay, 'ws://127.0.0.1:18787/v1')
 const mailbox = 'http://127.0.0.1:55434/api/v1'
 const android = process.env.TOGLE_NATIVE_TEST_ANDROID
 const androidFixture = 'app.togle.native.dev.fixture'
-const verifyMicrophoneDenial = process.env.TOGLE_NATIVE_TEST_MIC_PERMISSION === '1'
 const verifyPreparation = process.env.TOGLE_NATIVE_TEST_PREPARATION === '1'
 const verifyClipboard = process.env.TOGLE_NATIVE_TEST_CLIPBOARD === '1'
 const verifyPairedProtocol = process.env.TOGLE_NATIVE_TEST_PAIRED_PROTOCOL === '1'
@@ -58,7 +57,7 @@ if (android) {
     id: 1, version: 1, title: event.title, starts_at: start,
     calendar: { job: 1, event: event.remote }, sources: [], preparation: 'Review the fixture agenda.',
     share_preparation: true, share_chat: true, geni_private_sources: false, preparation_job: null,
-    device_captions: verifyMicrophoneDenial,
+    device_captions: true,
     geni_history: [{ user: true, text: 'What should we cover?' }, { user: false, text: 'Review the test agenda.' }],
   }
   const jobs = [calendar]
@@ -380,27 +379,19 @@ async function androidTerminal(session, manager, ids, local) {
   await until(() => sessionReports() > beforeCalendar, 'the refreshed Android calendar permission', 15)
   tap(560, 112)
   await until(() => logHas('Paired project Meetings loaded'), 'the shared Android calendar', 15)
+  await until(() => seeLabel('Fixture planning'), 'the Android calendar event', 15)
   capture('android-native-shared-calendar.png')
-  tap(61, 355)
-  await until(() => logHas('Paired meeting conversation opened'), 'the existing meeting conversation on Android', 15)
-  capture('android-native-meeting-chat.png')
-  await delay(450)
-  tap(144, 1529)
-  await delay(500)
-  type('fixture%sdraft')
-  await delay(450)
-  capture('android-native-meeting-draft.png')
-  const meetingReports = () => adb('logcat', '-d', '--pid=' + pid, '-s', 'TogleNative').toString()
-    .split('Paired meeting conversation opened').length
-  const beforeReopen = meetingReports()
-  tap(66, 112)
-  await delay(450)
-  tap(61, 355)
-  await until(() => meetingReports() > beforeReopen, 'the reopened Android meeting conversation', 15)
-  await until(() => logHas('Paired meeting draft restored'), 'the unsent meeting draft after leaving Chat', 15)
+  assert(!seeLabel('Ask Geni') && !seeLabel('Start live captions'))
+  assert.doesNotMatch(adb('shell', 'dumpsys', 'package', androidFixture).toString(),
+    /android\.permission\.RECORD_AUDIO/)
+  const meeting = (await local.call('meeting', {id: 1})).data
+  assert.equal(meeting.geni_history.at(-1).text, 'Review the test agenda.')
+  assert.equal(meeting.share_chat || meeting.device_captions, false)
+  const sharing = await local.call('share_meeting_chat', {id: 1, version: meeting.version, share: true})
+  assert.equal(sharing.result, 'error')
+  assert.match(sharing.data, /available on desktop/)
   if (verifyPreparation) {
     assert.equal(canSetUp(await grantSetup(true)), true)
-    await tapLabel('‹ Meetings')
     const beforePreparation = sessionReports()
     await tapLabel('Refresh agents')
     await until(() => sessionReports() > beforePreparation, 'the Android preparation grant', 18)
@@ -415,35 +406,16 @@ async function androidTerminal(session, manager, ids, local) {
     assert.equal(await local.call('share_meeting_preparation', {id: 1, version: result.version, share: true})
       .then(reply => reply.data?.share_preparation), true)
     console.log('Native Android started approved meeting preparation through the named Codex profile. The result stayed private until shared.')
-    const reopened = meetingReports()
-    await tapLabel('Ask Geni')
-    await until(() => meetingReports() > reopened, 'Android reopens meeting Chat after preparation', 15)
-  }
-  if (verifyMicrophoneDenial) {
-    await tapLabel('Start live captions')
-    const permissionFocused = () => /mCurrentFocus=.*GrantPermissionsActivity/.test(
-      adb('shell', 'dumpsys', 'window').toString())
-    await until(permissionFocused, 'Android microphone permission dialog', 10)
-    const permissionUi = '/data/local/tmp/togle-native-permission.xml'
-    adb('shell', 'uiautomator', 'dump', permissionUi)
-    const deny = adb('shell', 'cat', permissionUi).toString().match(
-      /permission_deny_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
-    adb('shell', 'rm', '-f', permissionUi)
-    assert(deny, 'Android did not expose the deny button')
-    const [, left, top, right, bottom] = deny.map(Number)
-    tap(Math.floor((left + right) / 2), Math.floor((top + bottom) / 2))
-    await until(() => !permissionFocused(), 'Android closes the denied microphone permission dialog', 10)
-    assert.match(adb('shell', 'dumpsys', 'package', androidFixture).toString(),
-      /android\.permission\.RECORD_AUDIO: granted=false/)
-    console.log('Native Android requested microphone access after Start and kept it disabled after Deny.')
+    await tapLabel('Preparation')
+    await until(() => seeLabel(preparationText), 'the shared prepared agenda on Android', 15)
   }
   assert.equal((await grantCalendar(false)).result, 'device_setup')
-  await until(() => logHas('Paired meeting conversation unavailable'), 'revoked Calendar access clears the open conversation', 18)
+  await until(() => !seeLabel('Fixture planning'), 'revoked Calendar access clears the event', 18)
   assert.equal((await readFile(marker, 'utf8')).trim(), 'ANDROID_NATIVE_FIXTURE')
   console.log('Native Android paired, closed an exited shell split, returned to the primary pane and typed into the same shared shell.')
   console.log('Native Android displayed project Tasks with its own grant, then cleared them when the host revoked it.')
   console.log('Native Android opened agent setup for the selected Windows host after its own grant was enabled.')
-  console.log('Native Android opened the shared meeting conversation and cleared it when Calendar access was revoked.')
+  console.log('Native Android showed the shared calendar without live controls and cleared the event when Calendar access was revoked.')
 }
 
 function ipc(endpointPath = socketPath) {

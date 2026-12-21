@@ -445,11 +445,6 @@ fn service_view(
                                             })
                                             .collect::<String>()
                                     });
-                                let meeting_chat = workspace.shared_meeting(job.id, &event.remote);
-                                #[cfg(feature = "voice-transcription")]
-                                let captions = workspace.shared_captions(job.id, &event.remote);
-                                #[cfg(not(feature = "voice-transcription"))]
-                                let captions = false;
                                 let prepare = workspace.calendar_preparation(job.id, &event.remote, folder)
                                     .map(|(meeting, state)| json!({
                                         "meeting": meeting,
@@ -459,7 +454,7 @@ fn service_view(
                                     }));
                                 Some(json!({
                                     "title": redacted(&event.title, 200), "source": source,
-                                    "start": event.start, "when": when, "preparation": preparation, "meeting_chat": meeting_chat, "prepare": prepare, "captions": captions,
+                                    "start": event.start, "when": when, "preparation": preparation, "prepare": prepare,
                                 }))
                             }),
                     );
@@ -920,31 +915,15 @@ mod tests {
         )?;
         assert!(!changed.device_preparation);
         assert!(report(&workspace, true)?["items"][0]["prepare"].is_null());
-        let current = workspace.meeting(meeting.id)?;
-        let shared = workspace.share_meeting_chat(current.id, current.version, true)?;
-        assert_eq!(
-            report(&workspace, true)?["items"][0]["meeting_chat"],
-            shared.id
-        );
-        assert!(report(&workspace, false)?.get("items").is_none());
-        assert!(workspace.can_share_meeting_chat(&shared, &folder));
-        assert!(!workspace.can_share_meeting_chat(&shared, &folder.join("different-project")));
-        assert!(workspace.keep_meeting_chat_private(shared.id).is_err());
-        let unshared = workspace.share_meeting_chat(shared.id, shared.version, false)?;
-        workspace.keep_meeting_chat_private(unshared.id)?;
         workspace.add_meeting_exchange(
-            unshared.id,
+            meeting.id,
             "Private question".into(),
             "Private answer".into(),
             "fixture-connection".into(),
         )?;
-        let current = workspace.meeting(unshared.id)?;
-        assert!(
-            workspace
-                .share_meeting_chat(current.id, current.version, true)
-                .is_err()
-        );
-        assert!(report(&workspace, true)?["items"][0]["meeting_chat"].is_null());
+        let event = &report(&workspace, true)?["items"][0];
+        assert!(event.get("meeting_chat").is_none() && event.get("captions").is_none());
+        assert!(!event.to_string().contains("Private answer"));
         Ok(())
     }
 

@@ -4,8 +4,6 @@ use std::path::PathBuf;
 
 pub const VERSION: u16 = 1;
 pub const UPDATE_REQUIRED: &str = "Update required";
-pub const CAPTION_RATE: u32 = 24_000;
-pub const CAPTION_SAMPLES: usize = 12_000;
 pub const OUTPUT_BYTES: usize = 128 * 1024;
 pub const INPUT_BYTES: usize = 4 * 1024;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -768,88 +766,14 @@ pub struct Meeting {
     pub geni_context_start: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "operation")]
-pub enum DeviceMeetingRequest {
-    Open { meeting: u64 },
-    Prepare { meeting: u64 },
-    Ask { meeting: u64, text: String },
-    Poll { meeting: u64, ticket: u64 },
-}
-
 fn is_private_meeting_chat() -> bool {
     true
-}
-
-impl DeviceMeetingRequest {
-    pub fn meeting(&self) -> u64 {
-        match self {
-            Self::Open { meeting }
-            | Self::Prepare { meeting }
-            | Self::Ask { meeting, .. }
-            | Self::Poll { meeting, .. } => *meeting,
-        }
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "result", content = "data")]
 pub enum DeviceMeetingResult {
-    Thread {
-        title: String,
-        messages: Vec<GeniChatMessage>,
-    },
-    Pending(u64),
     Preparing,
-    Unavailable,
-    Error(String),
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "operation")]
-pub enum DeviceCaptionRequest {
-    Start {
-        meeting: u64,
-    },
-    Audio {
-        meeting: u64,
-        capture: u64,
-        sequence: u64,
-        samples: Vec<i16>,
-    },
-    Status {
-        meeting: u64,
-        capture: u64,
-    },
-    Pause {
-        meeting: u64,
-        capture: u64,
-        paused: bool,
-    },
-    Stop {
-        meeting: u64,
-        capture: u64,
-    },
-}
-
-impl DeviceCaptionRequest {
-    pub fn meeting(&self) -> u64 {
-        match self {
-            Self::Start { meeting }
-            | Self::Audio { meeting, .. }
-            | Self::Status { meeting, .. }
-            | Self::Pause { meeting, .. }
-            | Self::Stop { meeting, .. } => *meeting,
-        }
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "result", content = "data")]
-pub enum DeviceCaptionResult {
-    Started(u64),
-    Captions(String),
-    Ended(String),
     Unavailable,
     Error(String),
 }

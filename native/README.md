@@ -141,7 +141,7 @@ Choose **Codex subscription** in the AI connection settings to use a named Codex
 
 Open a calendar event or create a meeting. Select the agent conversations and inbox reports to use for preparation, then choose the profile that should prepare it. **Ask Geni** keeps a private conversation with that meeting. You can choose whether to include the preparation sources.
 
-To let the phone trigger another preparation, enable **Allow paired devices to prepare this meeting** on the host after preparing that calendar event. The phone needs Calendar and Agent Setup access, plus access to any Chat or Inbox sources in the preparation. If a source changes, review the selection again on the host. Review the new preparation before sharing its excerpt. A separate control shares the meeting’s Geni conversation with paired calendar devices.
+To let the phone trigger another preparation, enable **Allow paired devices to prepare this meeting** on the host after preparing that calendar event. The phone needs Calendar and Agent Setup access, plus access to any Chat or Inbox sources in the preparation. If a source changes, review the selection again on the host. Review the new preparation before sharing its excerpt. Open Togle on your desktop for the meeting’s Geni conversation, recording and live captions.
 
 Build a voice-enabled Windows desktop with `native/dev.ps1 -Voice`. On Linux or macOS, use `TOGLE_NATIVE_VOICE=1 sh native/dev.sh` with the platform audio dependencies installed. In Chat, **F8** opens screenshot review and crop. Hold **F9** to dictate with a configured OpenAI connection. Release it to transcribe into the draft.
 
@@ -149,9 +149,7 @@ Use **Meeting audio** after participants agree. **Start recording** saves microp
 
 On Linux, run `python3 native/tests/linux-audio.py <voice-enabled-host>` with PulseAudio tools, the ALSA Pulse plugin, D-Bus and GNOME Keyring installed. The fixture uses a private session bus, virtual input and output, and generated tones to check recording, pause, window disconnect, recovery and playback. Physical microphone permissions and live provider transcription still need interactive checks.
 
-To use a paired phone's microphone, share the calendar event's Geni conversation and enable **Allow live captions from paired phones** in the meeting. On the phone, open that meeting's Chat and tap **Start live captions**. Grant microphone access if prompted, then tap Start again. Pause, resume or stop from the open meeting. The paired host sends the input to OpenAI using its configured API credential. The phone shows the transcript during that meeting view. Audio from this flow is held in memory for transcription.
-
-Build a headless Linux host for phone captions with `--features reach-setup,agent-install,voice-transcription`. To connect the AI provider on that host, run `togle-native-host <endpoint> geni-ai-connect <model-id>` with the OpenAI API key on redirected standard input. The headless host seals the credential using its private user key.
+Build a headless Linux host with `--features reach-setup,agent-install,geni-api` to configure an AI provider on it. Run `togle-native-host <endpoint> geni-ai-connect <model-id>` with the OpenAI API key on redirected standard input. The headless host seals the credential using its private user key.
 
 ## Device enrollment
 
@@ -183,7 +181,7 @@ Build with `-Fixture` and install the resulting `Togle-Native-Dev-Fixture.apk` t
 
 The Android app uses GameActivity for the Rust window and Android text input. AccessKit exposes the UI to Android accessibility services. The Dev APK retains its package ID and signing key during this activity change. [GameActivity integration](https://developer.android.com/games/agdk/game-activity) · [AccessKit](https://github.com/AccessKit/accesskit)
 
-Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model. Set `TOGLE_NATIVE_TEST_MIC_PERMISSION=1` to check that denying the Android microphone prompt keeps capture off.
+Set `TOGLE_NATIVE_TEST_PREPARATION=1` and point `TOGLE_NATIVE_CODEX` at the installed Codex executable to check preparation from the phone through a scripted local model.
 
 Native phone drafts are stored in encrypted app storage with the paired account and device. Switching between Chat and Terminal for the same session keeps the existing device connection. Phones with the host's Chat grant can open earlier messages for shared conversations. Revocation clears those pages on refresh.
 
@@ -195,7 +193,7 @@ Enable **Share project Tasks** for a paired phone from the host's **Settings →
 
 Inbox and Calendar each have their own project-sharing grant. The phone reads the resulting project reports. A phone with both Chat and Terminal access can also receive a separate session YOLO grant. The active phone terminal lease controls that permission.
 
-On an Apple Silicon Mac with Xcode, pass an iOS simulator build of the Ghostty 1.1.0 library to the replay packaging script. Give the script a simulator device ID to install and launch it there. Use the `workspace` mode for pairing and meeting Chat.
+On an Apple Silicon Mac with Xcode, pass an iOS simulator build of the Ghostty 1.1.0 library to the replay packaging script. Give the script a simulator device ID to install and launch it there. Use the `workspace` mode for pairing, calendar and meeting preparation.
 
 To build for a physical iPhone, pass the device build of the library and use `build-ios.sh <dylib> <device-id> workspace device`. Set `TOGLE_NATIVE_IOS_SIGN_IDENTITY` to an Apple Development identity and `TOGLE_NATIVE_IOS_PROVISION` to a development profile for `app.togle.native.dev.ios` that includes the device. Use an empty device ID to package without installing. [Apple device command line](https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line) · [Apple provisioning profiles](https://developer.apple.com/documentation/Technotes/tn3125-inside-code-signing-provisioning-profiles)
 

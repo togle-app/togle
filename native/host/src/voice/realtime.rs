@@ -24,7 +24,6 @@ const MAX_TEXT: usize = 64 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(8);
 // Keep the capture epoch through Stop so the consumer can drain its queued frames.
 const STOP: u64 = 1 << 63;
-pub const CANCEL: u64 = u64::MAX;
 pub type Feed = SyncSender<(u64, u32, Vec<u8>)>;
 
 pub fn stop_capture(control: &AtomicU64) {
@@ -165,9 +164,6 @@ pub fn transcribe(
     control: Arc<AtomicU64>,
     captions: Arc<Mutex<Caption>>,
 ) -> Result<()> {
-    if control.load(Ordering::Acquire) == CANCEL {
-        return Ok(());
-    }
     stream_transcript(connect(credential)?, samples, control, captions)
 }
 
@@ -177,9 +173,6 @@ fn stream_transcript(
     control: Arc<AtomicU64>,
     captions: Arc<Mutex<Caption>>,
 ) -> Result<()> {
-    if control.load(Ordering::Acquire) == CANCEL {
-        return Ok(());
-    }
     send(
         &mut socket,
         json!({"type": "session.update", "session": {
@@ -193,10 +186,6 @@ fn stream_transcript(
     )?;
     let setup_deadline = Instant::now() + RESPONSE_TIMEOUT;
     loop {
-        if control.load(Ordering::Acquire) == CANCEL {
-            let _ = socket.close(None);
-            return Ok(());
-        }
         ensure!(
             Instant::now() < setup_deadline,
             "OpenAI did not confirm live transcription"
@@ -228,10 +217,6 @@ fn stream_transcript(
     let mut generation = capture_epoch(control.load(Ordering::Acquire));
     loop {
         let current = control.load(Ordering::Acquire);
-        if current == CANCEL {
-            let _ = socket.close(None);
-            return Ok(());
-        }
         let epoch = capture_epoch(current);
         if epoch != generation {
             captions.lock().unwrap().show_drafts = false;

@@ -82,11 +82,7 @@ pub struct ProjectEvent {
     #[serde(default)]
     pub preparation: Option<String>,
     #[serde(default)]
-    pub meeting_chat: Option<u64>,
-    #[serde(default)]
     pub prepare: Option<ProjectPrepare>,
-    #[serde(default)]
-    pub captions: bool,
 }
 
 #[derive(Deserialize)]
@@ -296,12 +292,11 @@ impl DeviceReader {
         self.native_request("native-agent-setup", request)
     }
 
-    pub fn meeting_chat(&mut self, request: Value) -> Result<Value> {
-        self.native_request("native-meeting-chat", request)
-    }
-
-    pub fn meeting_captions(&mut self, request: Value) -> Result<Value> {
-        self.native_request("native-meeting-captions", request)
+    pub fn prepare_meeting(&mut self, meeting: u64) -> Result<Value> {
+        self.native_request(
+            "native-meeting-chat",
+            serde_json::json!({"operation": "prepare", "meeting": meeting}),
+        )
     }
 
     fn native_request(&mut self, kind: &str, request: Value) -> Result<Value> {

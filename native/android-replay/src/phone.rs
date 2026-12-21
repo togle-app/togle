@@ -22,14 +22,7 @@ use togle_native_reach::{
 use togle_native_terminal::agent_setup::{
     AgentSetup, DeviceAgentRequest, DeviceAgentResult, DeviceAgentSetup,
 };
-use togle_session::{CAPTION_SAMPLES, DeviceCaptionRequest, DeviceCaptionResult};
-use togle_session::{DeviceMeetingRequest, DeviceMeetingResult, GeniChatMessage};
-#[cfg(target_os = "android")]
-#[path = "phone/captions_android.rs"]
-mod microphone;
-#[cfg(target_os = "ios")]
-#[path = "phone/captions_ios.rs"]
-mod microphone;
+use togle_session::DeviceMeetingResult;
 use vault::{Record, Vault};
 #[cfg(target_os = "android")]
 use winit::platform::android::activity::AndroidApp;
@@ -54,8 +47,7 @@ enum Operation {
     Sessions(String),
     Project(String, ProjectPage),
     Agent(String, DeviceAgentRequest),
-    Meeting(String, DeviceMeetingRequest),
-    Caption(String, DeviceCaptionRequest),
+    PrepareMeeting(String, u64),
     Chat(String, String),
     EarlierChat(String, String, String),
     Act(String, String, DeviceAction),
@@ -64,11 +56,10 @@ enum Operation {
 impl Operation {
     fn target(&self) -> Option<&str> {
         match self {
-            Self::Caption(host, _) => Some(host),
             Self::Sessions(host)
             | Self::Project(host, _)
             | Self::Agent(host, _)
-            | Self::Meeting(host, _)
+            | Self::PrepareMeeting(host, _)
             | Self::Chat(host, _)
             | Self::EarlierChat(host, _, _)
             | Self::Act(host, _, _) => Some(host),
@@ -88,8 +79,7 @@ enum Update {
     Sessions(DeviceTasks),
     Project(Project),
     Agent(DeviceAgentResult),
-    Meeting(DeviceMeetingResult, DeviceMeetingRequest),
-    Caption(DeviceCaptionResult, bool),
+    MeetingPreparation(DeviceMeetingResult),
     Chat(DeviceChat),
     EarlierChat(DeviceChat),
     Committed {
@@ -120,10 +110,6 @@ enum Project {
 }
 
 impl Project {
-    fn captions_allowed(&self, meeting: u64) -> bool {
-        matches!(self, Self::Meetings(events) if events.iter().any(|event|
-            event.meeting_chat == Some(meeting) && event.captions))
-    }
     fn page(&self) -> ProjectPage {
         match self {
             Self::Tasks(_) => ProjectPage::Tasks,
@@ -132,7 +118,7 @@ impl Project {
         }
     }
 
-    fn show(&self, ui: &mut egui::Ui, can_prepare: bool) -> Option<DeviceMeetingRequest> {
+    fn show(&self, ui: &mut egui::Ui, can_prepare: bool) -> Option<u64> {
         let mut selected = None;
         match self {
             Self::Tasks(tasks) => show_project(ui, tasks),
@@ -175,13 +161,6 @@ impl Project {
                                     ui.collapsing("Preparation", |ui| ui.label(preparation));
                                 });
                             }
-                            if let Some(meeting) = event.meeting_chat {
-                                ui.push_id(meeting, |ui| {
-                                    if ui.button("Ask Geni").clicked() {
-                                        selected = Some(DeviceMeetingRequest::Open { meeting });
-                                    }
-                                });
-                            }
                             if let Some(preparation) = &event.prepare
                                 && can_prepare
                             {
@@ -200,9 +179,7 @@ impl Project {
                                         .add_enabled(!preparation.working, egui::Button::new(label))
                                         .clicked()
                                     {
-                                        selected = Some(DeviceMeetingRequest::Prepare {
-                                            meeting: preparation.meeting,
-                                        });
+                                        selected = Some(preparation.meeting);
                                     }
                                 });
                             }
@@ -212,138 +189,6 @@ impl Project {
             }
         }
         selected
-    }
-}
-
-struct MeetingChat {
-    id: u64,
-    title: String,
-    messages: Vec<GeniChatMessage>,
-    draft: String,
-    ticket: Option<u64>,
-    checking: Instant,
-    captions: String,
-}
-
-struct PhoneCaptions {
-    host: String,
-    meeting: u64,
-    id: Option<u64>,
-    mic: Option<microphone::Microphone>,
-    buffer: Vec<i16>,
-    sequence: u64,
-    stopped: bool,
-    sent_stop: bool,
-    paused: bool,
-    pause_request: Option<bool>,
-    checked: Instant,
-}
-
-impl PhoneCaptions {
-    fn stop(&mut self) -> Result<()> {
-        self.stopped = true;
-        if let Some(mic) = self.mic.take() {
-            mic.finish(&mut self.buffer)?;
-        }
-        Ok(())
-    }
-
-    fn leave_meeting(&mut self) {
-        self.mic = None;
-        self.stopped = true;
-        self.buffer.clear();
-    }
-
-    fn next_request(&mut self, capture: u64) -> DeviceCaptionRequest {
-        let meeting = self.meeting;
-        if !self.stopped
-            && let Some(paused) = self.pause_request.take()
-        {
-            self.paused = paused;
-            DeviceCaptionRequest::Pause {
-                meeting,
-                capture,
-                paused,
-            }
-        } else if !self.buffer.is_empty() {
-            let count = self.buffer.len().min(CAPTION_SAMPLES);
-            let samples = self.buffer.drain(..count).collect();
-            let sequence = self.sequence;
-            self.sequence += 1;
-            DeviceCaptionRequest::Audio {
-                meeting,
-                capture,
-                sequence,
-                samples,
-            }
-        } else if self.stopped && !self.sent_stop {
-            self.sent_stop = true;
-            DeviceCaptionRequest::Stop { meeting, capture }
-        } else {
-            DeviceCaptionRequest::Status { meeting, capture }
-        }
-    }
-
-    fn start_microphone(
-        &mut self,
-        open: impl FnOnce() -> Result<microphone::Microphone>,
-    ) -> Result<()> {
-        open()
-            .map(|microphone| self.mic = Some(microphone))
-            .inspect_err(|_| {
-                self.stopped = true;
-            })
-    }
-}
-
-#[cfg(test)]
-mod caption_tests {
-    use super::*;
-
-    #[test]
-    fn stopping_sends_every_buffered_packet_before_stop() -> Result<()> {
-        let mut capture = PhoneCaptions {
-            host: "fixture".into(),
-            meeting: 1,
-            id: Some(2),
-            mic: None,
-            buffer: vec![100; CAPTION_SAMPLES + 2],
-            sequence: 3,
-            stopped: false,
-            sent_stop: false,
-            paused: false,
-            pause_request: None,
-            checked: Instant::now(),
-        };
-        capture.stop()?;
-        assert!(matches!(
-            capture.next_request(2),
-            DeviceCaptionRequest::Audio { meeting: 1, capture: 2, sequence: 3, samples }
-                if samples.len() == CAPTION_SAMPLES
-        ));
-        assert!(matches!(
-            capture.next_request(2),
-            DeviceCaptionRequest::Audio { meeting: 1, capture: 2, sequence: 4, samples }
-                if samples == [100, 100]
-        ));
-        assert!(matches!(
-            capture.next_request(2),
-            DeviceCaptionRequest::Stop { .. }
-        ));
-        assert!(matches!(
-            capture.next_request(2),
-            DeviceCaptionRequest::Status { .. }
-        ));
-
-        capture.stopped = false;
-        capture.sent_stop = false;
-        capture.buffer.extend([200, 200]);
-        capture.leave_meeting();
-        assert!(matches!(
-            capture.next_request(2),
-            DeviceCaptionRequest::Stop { .. }
-        ));
-        Ok(())
     }
 }
 
@@ -371,10 +216,6 @@ pub struct Phone {
     project_allowed: [bool; 3],
     project: Option<Project>,
     project_request: Option<ProjectPage>,
-    meeting_chat: Option<MeetingChat>,
-    checking_meeting: bool,
-    checking_captions: bool,
-    captions: Option<PhoneCaptions>,
     checking_agent_setup: bool,
     project_check: Option<Instant>,
     agent_setup_allowed: bool,
@@ -437,10 +278,6 @@ impl Phone {
             project_allowed: [false; 3],
             project: None,
             project_request: None,
-            meeting_chat: None,
-            checking_meeting: false,
-            checking_captions: false,
-            captions: None,
             checking_agent_setup: false,
             project_check: None,
             agent_setup_allowed: false,
@@ -479,8 +316,6 @@ impl Phone {
             _ => None,
         };
         let checking_agent_setup = matches!(&operation, Operation::Agent(..));
-        let checking_meeting = matches!(&operation, Operation::Meeting(..));
-        let checking_captions = matches!(&operation, Operation::Caption(..));
         let (tx, rx) = sync_channel(1);
         let related = match &operation {
             Operation::Chat(host, task)
@@ -536,10 +371,6 @@ impl Phone {
         if worker.is_ok() {
             self.pending = Some(rx);
             self.checking_agent_setup = checking_agent_setup;
-            self.checking_meeting = checking_meeting;
-            {
-                self.checking_captions = checking_captions;
-            }
             self.project_request = project_request;
             self.error = None;
         } else {
@@ -570,8 +401,6 @@ impl Phone {
         self.pending = None;
         let project_request = self.project_request.take();
         let checking_agent_setup = std::mem::take(&mut self.checking_agent_setup);
-        let checking_meeting = std::mem::take(&mut self.checking_meeting);
-        let checking_captions = std::mem::take(&mut self.checking_captions);
         let background = std::mem::take(&mut self.refresh_in_background);
         let update = match result {
             Ok((update, connection)) => {
@@ -590,8 +419,6 @@ impl Phone {
                     self.agent_setup = None;
                     self.setup_form = AgentSetup::default();
                     self.chat = None;
-                    self.meeting_chat = None;
-                    self.captions = None;
                     self.terminal_visible = false;
                     if let Some(terminal) = self.terminal.take() {
                         terminal.keep_view(false);
@@ -600,12 +427,6 @@ impl Phone {
                 }
                 if checking_agent_setup {
                     self.setup_form.clear_sign_in();
-                }
-                if checking_meeting {
-                    self.meeting_chat = None;
-                }
-                if checking_captions {
-                    self.captions = None;
                 }
                 if let Some(page) = project_request {
                     if page == ProjectPage::Tasks {
@@ -698,67 +519,14 @@ impl Phone {
                 self.project = Some(project);
                 self.project_check = Some(Instant::now());
             }
-            Update::Meeting(result, request) => match result {
-                DeviceMeetingResult::Thread { title, messages } => {
-                    if self
-                        .meeting_chat
-                        .as_ref()
-                        .is_some_and(|chat| chat.title.is_empty())
-                    {
-                        log::info!("Paired meeting conversation opened");
-                        if self
-                            .meeting_chat
-                            .as_ref()
-                            .is_some_and(|chat| !chat.draft.is_empty())
-                        {
-                            log::info!("Paired meeting draft restored");
-                        }
-                    }
-                    if let Some(chat) = &mut self.meeting_chat {
-                        chat.title = title;
-                        chat.messages = messages;
-                        chat.ticket = None;
-                    }
-                }
-                DeviceMeetingResult::Pending(ticket) => {
-                    if let Some(chat) = &mut self.meeting_chat {
-                        if let DeviceMeetingRequest::Ask { text, .. } = &request
-                            && text == &chat.draft
-                        {
-                            chat.draft.clear();
-                            if let Some(host) = self.active.as_ref() {
-                                self.drafts.remove(&(host.clone(), meeting_draft(chat.id)));
-                                self.drafts_changed = Some(Instant::now());
-                            }
-                        }
-                        chat.ticket = Some(ticket);
-                    }
-                }
+            Update::MeetingPreparation(result) => match result {
+                DeviceMeetingResult::Preparing => self.project_check = None,
                 DeviceMeetingResult::Unavailable => {
-                    log::info!("Paired meeting conversation unavailable");
-                    if matches!(request, DeviceMeetingRequest::Prepare { .. }) {
-                        self.error = Some(
-                            "This device cannot use the meeting’s preparation sources.".into(),
-                        );
-                        return;
-                    }
-                    self.meeting_chat = None;
-                    self.project = None;
-                    if let Some(host) = self.active.clone() {
-                        self.run(Operation::Project(host, ProjectPage::Meetings));
-                    }
+                    self.error =
+                        Some("This device cannot use the meeting’s preparation sources.".into());
                 }
-                DeviceMeetingResult::Error(error) => {
-                    if let Some(chat) = &mut self.meeting_chat {
-                        chat.ticket = None;
-                    }
-                    self.error = Some(error);
-                }
-                DeviceMeetingResult::Preparing => {
-                    self.project_check = None;
-                }
+                DeviceMeetingResult::Error(error) => self.error = Some(error),
             },
-            Update::Caption(result, resumed) => self.caption_update(result, resumed),
             Update::Agent(result) => match result {
                 DeviceAgentResult::Setup(setup) => {
                     log::info!("Paired agent setup loaded");
@@ -1049,302 +817,6 @@ impl Phone {
         ui.ctx().request_repaint_after(Duration::from_secs(3));
     }
 
-    fn show_meeting_chat(&mut self, ui: &mut egui::Ui) {
-        let (Some(host), Some(chat)) = (self.active.clone(), &mut self.meeting_chat) else {
-            return;
-        };
-        let close = ui
-            .horizontal(|ui| {
-                let close = ui.button("‹ Meetings").clicked();
-                ui.strong(&chat.title);
-                close
-            })
-            .inner;
-        if close {
-            self.meeting_chat = None;
-            self.project_check = Some(Instant::now());
-            return;
-        }
-        let mut start_captions = false;
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|project| project.captions_allowed(chat.id))
-        {
-            if let Some(capture) = &mut self.captions {
-                ui.horizontal(|ui| {
-                    let ready = capture.id.is_some()
-                        && capture.pause_request.is_none()
-                        && self.pending.is_none()
-                        && !capture.stopped;
-                    let label = if capture.paused { "Resume" } else { "Pause" };
-                    if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
-                        let pause = !capture.paused;
-                        capture.pause_request = Some(pause);
-                        if pause {
-                            capture.mic = None;
-                            capture.buffer.clear();
-                        }
-                    }
-                    if ui
-                        .add_enabled(!capture.stopped, egui::Button::new("Stop live captions"))
-                        .clicked()
-                    {
-                        self.error = capture.stop().err().map(|error| error.to_string());
-                    }
-                });
-            } else {
-                start_captions = ui
-                    .add_enabled(
-                        self.pending.is_none(),
-                        egui::Button::new("Start live captions"),
-                    )
-                    .clicked();
-                ui.small("Uses your microphone and sends audio to OpenAI for transcription.");
-            }
-        }
-        let can_send = self.pending.is_none() && chat.ticket.is_none() && !chat.title.is_empty();
-        let mut ask = None;
-        let mut edited = false;
-        egui::TopBottomPanel::bottom("phone-meeting-composer").show_inside(ui, |ui| {
-            ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut chat.draft)
-                        .hint_text("Ask Geni about this meeting")
-                        .char_limit(1000)
-                        .desired_width((ui.available_width() - 70.0).max(50.0)),
-                );
-                edited |= edit.changed();
-                let ready = can_send && !chat.draft.trim().is_empty();
-                if (ui.add_enabled(ready, egui::Button::new("Send")).clicked()
-                    || (edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))))
-                    && ready
-                {
-                    ask = Some(DeviceMeetingRequest::Ask {
-                        meeting: chat.id,
-                        text: chat.draft.clone(),
-                    });
-                }
-            });
-        });
-        let transcript = egui::ScrollArea::vertical()
-            .id_salt(("paired-meeting-chat", chat.id))
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let mut prompts = Vec::new();
-                for message in &chat.messages {
-                    if message.user {
-                        prompts.push((
-                            phone_user_message(ui, &message.text, false),
-                            message.text.as_str(),
-                        ));
-                    } else {
-                        ui.label(&message.text);
-                    }
-                    ui.add_space(8.0);
-                }
-                if chat.ticket.is_some() {
-                    ui.weak("Geni is answering…");
-                }
-                if !chat.captions.is_empty() {
-                    ui.strong("Live captions");
-                    ui.label(&chat.captions);
-                    if ui
-                        .add_enabled(
-                            chat.draft.trim().is_empty(),
-                            egui::Button::new("Ask Geni about these captions"),
-                        )
-                        .on_hover_text("Review the draft before sharing it in this meeting Chat.")
-                        .clicked()
-                    {
-                        let start = chat
-                            .captions
-                            .ceil_char_boundary(chat.captions.len().saturating_sub(760));
-                        let excerpt = chat.captions[start..]
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        chat.draft = format!(
-                            "Summarize the main points from this caption excerpt. “{excerpt}”"
-                        );
-                        edited = true;
-                    }
-                }
-                prompts
-            });
-        togle_native_terminal::canvas::draw_chat_header(
-            ui,
-            transcript.inner_rect,
-            &transcript.inner,
-            "You",
-        );
-        if edited {
-            let key = (host.clone(), meeting_draft(chat.id));
-            if chat.draft.is_empty() {
-                self.drafts.remove(&key);
-                self.drafts_changed = Some(Instant::now());
-            } else if self.drafts.contains_key(&key) || self.drafts.len() < DRAFT_LIMIT {
-                self.drafts.insert(key, chat.draft.clone());
-                self.drafts_changed = Some(Instant::now());
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(300));
-        }
-        let refresh = Duration::from_secs(3);
-        if start_captions {
-            let meeting = chat.id;
-            self.start_captions(host, meeting);
-            return;
-        }
-        if ask.is_some() || (self.pending.is_none() && chat.checking.elapsed() >= refresh) {
-            let periodic = ask.is_none();
-            let request = ask.unwrap_or(match chat.ticket {
-                Some(ticket) => DeviceMeetingRequest::Poll {
-                    meeting: chat.id,
-                    ticket,
-                },
-                None => DeviceMeetingRequest::Open { meeting: chat.id },
-            });
-            chat.checking = Instant::now();
-            self.run(Operation::Meeting(host, request));
-            self.refresh_in_background = periodic && self.pending.is_some();
-        }
-        ui.ctx().request_repaint_after(refresh);
-    }
-
-    fn start_captions(&mut self, host: String, meeting: u64) {
-        #[cfg(target_os = "android")]
-        let permission = microphone::request_permission(&self.android);
-        #[cfg(target_os = "ios")]
-        let permission = microphone::request_permission();
-        match permission {
-            Ok(true) => {
-                self.captions = Some(PhoneCaptions {
-                    host: host.clone(),
-                    meeting,
-                    id: None,
-                    mic: None,
-                    buffer: Vec::new(),
-                    sequence: 0,
-                    stopped: false,
-                    sent_stop: false,
-                    paused: false,
-                    pause_request: None,
-                    checked: Instant::now(),
-                });
-                self.run(Operation::Caption(
-                    host,
-                    DeviceCaptionRequest::Start { meeting },
-                ));
-                if self.pending.is_none() {
-                    self.captions = None;
-                }
-            }
-            Ok(false) => {
-                self.error = Some("Allow microphone access, then start live captions again.".into())
-            }
-            Err(error) => {
-                self.error = Some(error.to_string());
-            }
-        }
-    }
-
-    fn caption_update(&mut self, result: DeviceCaptionResult, resumed: bool) {
-        #[cfg(target_os = "android")]
-        let open = || microphone::Microphone::start(&self.android);
-        #[cfg(target_os = "ios")]
-        let open = microphone::Microphone::start;
-        let Some(capture) = &mut self.captions else {
-            return;
-        };
-        if !self
-            .meeting_chat
-            .as_ref()
-            .is_some_and(|chat| chat.id == capture.meeting)
-        {
-            capture.leave_meeting();
-        }
-        match result {
-            DeviceCaptionResult::Started(id) => {
-                capture.id = Some(id);
-                if !capture.stopped {
-                    self.error = capture
-                        .start_microphone(open)
-                        .err()
-                        .map(|error| error.to_string());
-                }
-            }
-            DeviceCaptionResult::Captions(text) => {
-                if resumed && !capture.stopped {
-                    self.error = capture
-                        .start_microphone(open)
-                        .err()
-                        .map(|error| error.to_string());
-                }
-                if let Some(chat) = self
-                    .meeting_chat
-                    .as_mut()
-                    .filter(|chat| chat.id == capture.meeting)
-                {
-                    chat.captions = text;
-                }
-            }
-            DeviceCaptionResult::Ended(text) => {
-                if let Some(chat) = self
-                    .meeting_chat
-                    .as_mut()
-                    .filter(|chat| chat.id == capture.meeting)
-                {
-                    chat.captions = text;
-                }
-                self.captions = None;
-            }
-            DeviceCaptionResult::Unavailable => {
-                self.captions = None;
-                self.error = Some("Live captions are unavailable for this meeting.".into());
-            }
-            DeviceCaptionResult::Error(error) => {
-                self.captions = None;
-                self.error = Some(error);
-            }
-        }
-    }
-
-    fn pump_captions(&mut self, ctx: &egui::Context) {
-        let Some(capture) = &mut self.captions else {
-            return;
-        };
-        ctx.request_repaint_after(Duration::from_millis(100));
-        if !self
-            .meeting_chat
-            .as_ref()
-            .is_some_and(|chat| chat.id == capture.meeting)
-        {
-            capture.leave_meeting();
-        }
-        let Some(id) = capture.id else { return };
-        if self.pending.is_some() || capture.checked.elapsed() < Duration::from_millis(220) {
-            return;
-        }
-        if let Some(mic) = &capture.mic {
-            while capture.buffer.len() < CAPTION_SAMPLES {
-                match mic.next() {
-                    Ok(Some(samples)) => capture.buffer.extend(samples),
-                    Ok(None) => break,
-                    Err(error) => {
-                        self.error = Some(error.to_string());
-                        capture.leave_meeting();
-                        break;
-                    }
-                }
-            }
-        }
-        let host = capture.host.clone();
-        let operation = capture.next_request(id);
-        capture.checked = Instant::now();
-        self.run(Operation::Caption(host, operation));
-        self.refresh_in_background = self.pending.is_some();
-    }
-
     fn open_terminal(&mut self, host: String, task: DeviceTask) {
         if self
             .terminal
@@ -1384,7 +856,6 @@ impl eframe::App for Phone {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
-        self.pump_captions(ctx);
         if let Some(terminal) = &self.terminal
             && (self.terminal_visible || self.chat.is_some())
         {
@@ -1435,9 +906,8 @@ impl eframe::App for Phone {
             if self.pending.is_some() && !self.refresh_in_background {
                 ui.spinner();
             }
-            let interactive = self.pending.is_none()
-                || (self.refresh_in_background
-                    && (self.chat.is_some() || self.meeting_chat.is_some()));
+            let interactive =
+                self.pending.is_none() || (self.refresh_in_background && self.chat.is_some());
             ui.add_enabled_ui(interactive, |ui| {
                 if self.account.is_none() {
                     ui.add(
@@ -1504,8 +974,6 @@ impl eframe::App for Phone {
                     }
                 } else if self.chat.is_some() {
                     self.show_chat(ui);
-                } else if self.meeting_chat.is_some() {
-                    self.show_meeting_chat(ui);
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         let before = self.active.clone();
@@ -1582,26 +1050,11 @@ impl eframe::App for Phone {
                     }
                     if let Some(project) = &self.project {
                         let request = project.show(ui, self.agent_setup_allowed);
-                        if let Some(request) = request
+                        if let Some(meeting) = request
                             && self.pending.is_none()
                             && let Some(host) = self.active.clone()
                         {
-                            if let DeviceMeetingRequest::Open { meeting } = &request {
-                                self.meeting_chat = Some(MeetingChat {
-                                    id: *meeting,
-                                    title: String::new(),
-                                    messages: Vec::new(),
-                                    draft: self
-                                        .drafts
-                                        .get(&(host.clone(), meeting_draft(*meeting)))
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                    ticket: None,
-                                    checking: Instant::now(),
-                                    captions: String::new(),
-                                });
-                            }
-                            self.run(Operation::Meeting(host, request));
+                            self.run(Operation::PrepareMeeting(host, meeting));
                             return;
                         }
                         let page = project.page();
@@ -1731,14 +1184,13 @@ fn execute(root: PathBuf, operation: Operation) -> Result<Update> {
         Operation::Sessions(_)
         | Operation::Project(..)
         | Operation::Agent(..)
-        | Operation::Meeting(..)
+        | Operation::PrepareMeeting(..)
         | Operation::Chat(..)
         | Operation::EarlierChat(..)
         | Operation::Act(..) => {
             unreachable!("Device connection operation")
         }
         Operation::Status => {}
-        Operation::Caption(..) => unreachable!("Device caption operation"),
     }
     let mut drafts = None;
     let membership = vault.read(Record::Membership)?;
@@ -1796,20 +1248,11 @@ fn remote_operation(reader: &mut DeviceReader, operation: Operation) -> Result<U
             let response = reader.agent_setup(serde_json::to_value(operation)?)?;
             Ok(Update::Agent(serde_json::from_value(response)?))
         }
-        Operation::Meeting(_, operation) => {
-            let response = reader.meeting_chat(serde_json::to_value(&operation)?)?;
-            Ok(Update::Meeting(
-                serde_json::from_value(response)?,
-                operation,
-            ))
-        }
-        Operation::Caption(_, operation) => {
-            let resumed = matches!(
-                &operation,
-                DeviceCaptionRequest::Pause { paused: false, .. }
-            );
-            let response = reader.meeting_captions(serde_json::to_value(operation)?)?;
-            Ok(Update::Caption(serde_json::from_value(response)?, resumed))
+        Operation::PrepareMeeting(_, meeting) => {
+            let response = reader.prepare_meeting(meeting)?;
+            Ok(Update::MeetingPreparation(serde_json::from_value(
+                response,
+            )?))
         }
         Operation::Chat(_, task) => Ok(Update::Chat(reader.chat(&task)?)),
         Operation::EarlierChat(_, task, cursor) => {
@@ -1841,10 +1284,6 @@ fn phone_user_message(ui: &mut egui::Ui, text: &str, delivered: bool) -> egui::R
         })
         .response
         .rect
-}
-
-fn meeting_draft(id: u64) -> String {
-    format!("meeting:{id}")
 }
 
 fn show_project(ui: &mut egui::Ui, project: &ProjectTasks) {

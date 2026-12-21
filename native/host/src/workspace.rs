@@ -128,6 +128,8 @@ impl Workspace {
                     .latest
                     .as_ref()
                     .is_some_and(|run| run.session.is_some() || run.state.active())
+        }) || self.records.meetings.iter().any(|meeting| {
+            meeting.share_chat || meeting.device_captions || !meeting.geni_private_sources
         }) {
             let mut recovered = self.records.clone();
             for job in &mut recovered.jobs {
@@ -139,6 +141,15 @@ impl Workspace {
                             Some("The host stopped before the result was confirmed.".into());
                     }
                     run.session = None;
+                }
+            }
+            // Keep older builds from reopening live meeting access after rollback.
+            for meeting in &mut recovered.meetings {
+                if meeting.share_chat || meeting.device_captions || !meeting.geni_private_sources {
+                    meeting.share_chat = false;
+                    meeting.device_captions = false;
+                    meeting.geni_private_sources = true;
+                    meeting.version += 1;
                 }
             }
             self.replace(recovered)?;
@@ -310,6 +321,40 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_revokes_legacy_live_meeting_access_but_keeps_the_brief_and_thread() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut workspace = Workspace::open(root.path())?;
+        let meeting = workspace.save_meeting(None, None, "Planning".into(), None, None)?;
+        workspace.add_meeting_exchange(
+            meeting.id,
+            "Question".into(),
+            "Answer".into(),
+            "fixture".into(),
+        )?;
+        let mut records = workspace.records.clone();
+        let saved = &mut records.meetings[0];
+        saved.share_chat = true;
+        saved.device_captions = true;
+        saved.geni_private_sources = false;
+        saved.share_preparation = true;
+        saved.preparation = Some("Meeting brief".into());
+        workspace.replace(records)?;
+        let mut reopened = Workspace::open(root.path())?;
+        reopened.recover()?;
+        let recovered = Workspace::open(root.path())?.meeting(meeting.id)?;
+        assert!(
+            !recovered.share_chat && !recovered.device_captions && recovered.geni_private_sources
+        );
+        assert!(recovered.share_preparation);
+        assert_eq!(recovered.preparation.as_deref(), Some("Meeting brief"));
+        assert_eq!(recovered.geni_history.last().unwrap().text, "Answer");
+        assert_eq!(recovered.version, meeting.version + 1);
+        reopened.recover()?;
+        assert_eq!(reopened.meeting(meeting.id)?.version, recovered.version);
+        Ok(())
+    }
 
     #[test]
     fn tasks_survive_host_reopen_and_reject_stale_edits() {

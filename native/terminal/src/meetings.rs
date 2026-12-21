@@ -286,26 +286,6 @@ impl Preparation {
                 self.ask = !self.ask;
             }
             if self.ask {
-                #[cfg(feature = "voice")]
-                if meeting.share_chat {
-                    let mut allow = meeting.device_captions;
-                    if ui.checkbox(&mut allow, "Allow live captions from paired phones")
-                        .on_hover_text("When a person starts captions on their phone, its microphone audio goes to the configured transcription provider.")
-                        .changed()
-                    {
-                        action = Some(Action::AllowDeviceCaptions { id: meeting.id, version: meeting.version, allow });
-                    }
-                }
-                if meeting.calendar.is_some() {
-                    let mut share_chat = meeting.share_chat;
-                    let can_share = !meeting.geni_private_sources || meeting.geni_history.is_empty();
-                    if ui.add_enabled(
-                        self.pending.is_none() && (can_share || share_chat),
-                        egui::Checkbox::new(&mut share_chat, "Share this Geni conversation with paired calendar devices"),
-                    ).on_disabled_hover_text("This conversation contains private meeting context.").changed() {
-                        action = Some(Action::ShareMeetingChat { id: meeting.id, version: meeting.version, share: share_chat });
-                    }
-                }
                 egui::ScrollArea::vertical()
                     .id_salt("private-meeting-chat")
                     .max_height((ui.available_height() - 85.0).max(80.0))
@@ -316,13 +296,8 @@ impl Preparation {
                             ui.label(&message.text);
                         }
                     });
-                if !meeting.share_chat {
-                    ui.checkbox(
-                        &mut self.share_sources,
-                        "Include selected preparation sources",
-                    );
-                }
-                if let Some(audio) = audio.filter(|_| !meeting.share_chat) {
+                ui.checkbox(&mut self.share_sources, "Include selected preparation sources");
+                if let Some(audio) = audio {
                     if audio.live_transcript.as_ref().is_some_and(|text| !text.is_empty()) {
                         let mut include_live = self.share_live == Some(meeting.id);
                         ui.checkbox(&mut include_live, "Include live transcript");
@@ -364,9 +339,9 @@ impl Preparation {
                         action = Some(Action::AskMeetingGeni {
                             id: meeting.id,
                             text: self.question.clone(),
-                            include_sources: !meeting.share_chat && self.share_sources,
-                            transcript: self.share_transcript.filter(|(id, _)| !meeting.share_chat && *id == meeting.id).map(|(_, clip)| clip),
-                            live_transcript: !meeting.share_chat && self.share_live == Some(meeting.id)
+                            include_sources: self.share_sources,
+                            transcript: self.share_transcript.filter(|(id, _)| *id == meeting.id).map(|(_, clip)| clip),
+                            live_transcript: self.share_live == Some(meeting.id)
                                 && audio.is_some_and(|audio| audio.live_transcript.is_some()),
                         });
                     }

@@ -39,7 +39,6 @@ case "$mode" in
         bundle=app.togle.native.dev.ios
         display='Togle Native Dev'
         features=ios-simulator,workspace-client
-        microphone_usage='<key>NSMicrophoneUsageDescription</key><string>Use the microphone for live captions in an open meeting.</string>'
         ;;
     *)
         printf '%s\n' 'Choose replay or workspace.' >&2
@@ -96,7 +95,6 @@ cat >"$output/Info.plist" <<PLIST
     <key>UIDeviceFamily</key><array><integer>1</integer></array>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
     <key>UILaunchScreen</key><dict/>
-    ${microphone_usage:-}
 </dict>
 </plist>
 PLIST

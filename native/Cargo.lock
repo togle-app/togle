@@ -3417,8 +3417,6 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
 dependencies = [
- "bitflags 2.13.2",
- "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
 ]
@@ -5197,8 +5195,6 @@ dependencies = [
  "aes-gcm 0.10.3",
  "android_logger",
  "anyhow",
- "block2 0.6.2",
- "cpal",
  "eframe",
  "getrandom 0.4.4",
  "jni 0.21.1",
@@ -5206,7 +5202,6 @@ dependencies = [
  "log",
  "ndk-context",
  "objc2 0.6.5",
- "objc2-avf-audio",
  "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
