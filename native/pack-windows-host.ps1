@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?\z')][string] $Tag,
     [Parameter(Mandatory)][string] $Artifacts,
-    [Parameter(Mandatory)][string] $Output
+    [Parameter(Mandatory)][string] $Output,
+    [switch] $Desktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,11 @@ function Get-NativePeArchitecture([IO.Stream] $Stream, [string] $Name) {
 $artifactsPath = (Resolve-Path -LiteralPath $Artifacts).Path
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $names = @('togle-native-host.exe', 'ghostty-vt.dll')
+$kind = 'host'
+if ($Desktop) {
+    $names += 'togle-native-terminal.exe'
+    $kind = 'desktop'
+}
 $streams = @{}
 $stage = $null
 try {
@@ -41,11 +47,13 @@ try {
         $streams[$name] = [IO.File]::OpenRead($file.FullName)
     }
     $architecture = Get-NativePeArchitecture $streams[$names[0]] $names[0]
-    if ((Get-NativePeArchitecture $streams[$names[1]] $names[1]) -ne $architecture) {
-        throw 'The Native host and Ghostty DLL must target the same architecture.'
+    foreach ($name in ($names | Select-Object -Skip 1)) {
+        if ((Get-NativePeArchitecture $streams[$name] $name) -ne $architecture) {
+            throw 'The Native Windows bundle files must target the same architecture.'
+        }
     }
     [IO.Directory]::CreateDirectory($outputPath) | Out-Null
-    $destination = Join-Path $outputPath "Togle-Native-$($Tag.Substring(1))-windows-$architecture-host.zip"
+    $destination = Join-Path $outputPath "Togle-Native-$($Tag.Substring(1))-windows-$architecture-$kind.zip"
     $stage = Join-Path $outputPath ([IO.Path]::GetRandomFileName())
     $buffer = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
     try {

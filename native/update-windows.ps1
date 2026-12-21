@@ -282,11 +282,13 @@ function Assert-TogleNativeInstalledSignature(
 
 function Expand-TogleNativeSignedHost(
     [string] $Verifier, [string] $Endpoint, [string] $Tag, [string] $Bundle,
-    [string] $Manifest, [string] $Signature, [string] $StageDirectory, [bool] $Bootstrap
+    [string] $Manifest, [string] $Signature, [string] $StageDirectory, [bool] $Bootstrap, [bool] $Desktop
 ) {
     $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
     if ($architecture -notin 'x64', 'arm64') { throw 'Unsupported Windows host architecture.' }
-    $bundleName = "Togle-Native-$($Tag.Substring(1))-windows-$architecture-host.zip"
+    $kind = if ($Desktop) { 'desktop' } else { 'host' }
+    $maximum = if ($Desktop) { 896MB } else { 384MB }
+    $bundleName = "Togle-Native-$($Tag.Substring(1))-windows-$architecture-$kind.zip"
     if ([IO.Path]::GetFileName($Bundle) -cne $bundleName) {
         throw "Choose the Native Windows host bundle for $Tag and $architecture."
     }
@@ -294,7 +296,7 @@ function Expand-TogleNativeSignedHost(
     $manifestCopy = Join-Path $StageDirectory 'togle-update.json'
     $signatureCopy = Join-Path $StageDirectory 'togle-update.json.sig'
     foreach ($file in @(
-        @{ source = $Bundle; target = $bundleCopy; limit = 384MB },
+        @{ source = $Bundle; target = $bundleCopy; limit = $maximum },
         @{ source = $Manifest; target = $manifestCopy; limit = 128KB },
         @{ source = $Signature; target = $signatureCopy; limit = 1KB }
     )) {
@@ -321,13 +323,17 @@ function Expand-TogleNativeSignedHost(
             @{ name = 'togle-native-host.exe'; limit = 256MB },
             @{ name = 'ghostty-vt.dll'; limit = 128MB }
         )
+        if ($Desktop) { $files += @{ name = 'togle-native-terminal.exe'; limit = 512MB } }
+        $layoutError = if ($Desktop) {
+            'The signed desktop bundle must contain only the Native client, host and Ghostty library.'
+        } else { 'The signed bundle must contain only the Native host and Ghostty library.' }
         if ($zip.Entries.Count -ne $files.Count) {
-            throw 'The signed bundle must contain only the Native host and Ghostty library.'
+            throw $layoutError
         }
         foreach ($file in $files) {
             $entry = $zip.GetEntry($file.name)
             if (!$entry -or $entry.FullName -cne $file.name -or $entry.Length -lt 1 -or $entry.Length -gt $file.limit) {
-                throw 'The signed bundle must contain only the Native host and Ghostty library.'
+                throw $layoutError
             }
         }
         foreach ($file in $files) {
@@ -356,12 +362,16 @@ function Set-TogleNativeHost {
         [Parameter(Mandatory, ParameterSetName = 'Install')][string] $Library,
         [Parameter(Mandatory, ParameterSetName = 'Resume')]
         [ValidatePattern('^[a-f0-9]{64}-[a-f0-9]{64}$')][string] $ResumeRevision,
+        [Parameter(ParameterSetName = 'Resume')]
+        [ValidatePattern('^[a-f0-9]{64}$')][string] $ResumeDesktop,
         [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $SignedBundle,
         [Parameter(Mandatory, ParameterSetName = 'Signed')]
         [ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?\z')][string] $ReleaseTag,
         [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Manifest,
         [Parameter(Mandatory, ParameterSetName = 'Signed')][string] $Signature,
         [Parameter(ParameterSetName = 'Signed')][switch] $Bootstrap,
+        [Parameter(Mandatory, ParameterSetName = 'DesktopRollback')][switch] $RollbackDesktop,
+        [Parameter(Mandatory, ParameterSetName = 'DesktopOpen')][switch] $OpenDesktop,
         [Parameter(Mandatory)][string] $Endpoint,
         [Parameter(ParameterSetName = 'Install')][switch] $Rollback,
         [switch] $PassThru
@@ -381,6 +391,12 @@ function Set-TogleNativeHost {
     $limit = [DateTime]::UtcNow.AddSeconds(20)
     $lock = $null
     $record = $null
+    $desktop = $null
+    $requestedDesktop = $null
+    $isDesktopBundle = $false
+    $recoverDesktop = $false
+    $desktopWasCommitted = $false
+    $recoveredLaunch = $null
     $signedStage = $null
     $canRecordFailure = $false
     while (!$lock) {
@@ -407,9 +423,10 @@ function Set-TogleNativeHost {
         }
         function Save-NativeUpdateRecord([string] $Current, [string] $Previous, [string] $Pending, [string] $Reason) {
             $state = @{ current = $Current; previous = $Previous; pending = $Pending; reason = $Reason; workspace = $workspace }
+            if ($desktop.current -or $desktop.previous -or $desktop.pending) { $state.desktop = $desktop }
             $stage = Join-Path $base ([IO.Path]::GetRandomFileName())
             try {
-                [IO.File]::WriteAllText($stage, ($state | ConvertTo-Json -Compress))
+                [IO.File]::WriteAllText($stage, ($state | ConvertTo-Json -Depth 4 -Compress))
                 if (Test-Path -LiteralPath $recordPath) {
                     [IO.File]::Replace($stage, $recordPath, [NullString]::Value)
                 } else {
@@ -436,8 +453,47 @@ function Set-TogleNativeHost {
             }
             @{ Program = $program; Ghostty = $ghostty; Revision = $Id }
         }
+        function Get-DesktopClient([string] $Hash) {
+            if ($Hash -notmatch '^[a-f0-9]{64}$') { throw 'Invalid Native Dev desktop revision.' }
+            $client = Join-Path $base "desktop-clients/$Hash/togle-native-terminal.exe"
+            if ((Get-FileHash -LiteralPath $client).Hash.ToLowerInvariant() -ne $Hash) {
+                throw 'Native Dev desktop artifact verification failed.'
+            }
+            $client
+        }
+        function Get-DesktopLaunch($Choice, [string] $Revision) {
+            $client = Get-DesktopClient $Choice.client
+            $desktopFiles = Get-NativeFiles $Choice.host
+            @{ Program = $client; Library = $desktopFiles.Ghostty; RecordPath = $recordPath; Revision = $Revision }
+        }
+        function Assert-DesktopHealth($Choice, $Files, [string] $State) {
+            $client = Get-DesktopClient $Choice.client
+            $arguments = @(('"' + $Files.Ghostty + '"'), 'check-desktop', $Endpoint, $Files.Revision, $State)
+            $probe = Start-Process -FilePath $client -ArgumentList $arguments -WindowStyle Hidden -PassThru
+            try {
+                if (!$probe.WaitForExit(20000)) {
+                    $probe.Kill()
+                    $probe.WaitForExit(3000) | Out-Null
+                    throw 'The Native Dev desktop did not finish its health check.'
+                }
+                if ($probe.ExitCode -ne 0) {
+                    throw "The Native Dev desktop failed its health check (exit $($probe.ExitCode))."
+                }
+            } finally {
+                $probe.Dispose()
+            }
+        }
+        function Set-ActiveDesktop {
+            if ($requestedDesktop -and ($desktop.current.host -ne $requestedDesktop.host -or
+                $desktop.current.client -ne $requestedDesktop.client)) {
+                $desktop.previous = $desktop.current
+                $desktop.current = $requestedDesktop
+            }
+            $desktop.pending = $null
+        }
         if ($ResumeRevision) {
-            if ($ResumeRevision -ne $record.pending) {
+            if ($ResumeRevision -ne $record.pending -or
+                [string]$ResumeDesktop -ne [string]$record.desktop.pending.client) {
                 if ($PassThru) { return @{ Superseded = $true; Pending = $false; RecordPath = $recordPath } }
                 return
             }
@@ -448,7 +504,10 @@ function Set-TogleNativeHost {
             # A read-only check avoids hashing both large Dev builds on every busy poll.
             if ($record.reason -eq 'Host has active sessions' -and (Test-TogleNativeSessionsActive $Endpoint)) {
                 if ($PassThru) {
-                    return @{ Revision = $candidate; Pending = $true; Reason = $record.reason; RecordPath = $recordPath }
+                    return @{
+                        Revision = $candidate; DesktopRevision = $ResumeDesktop
+                        Pending = $true; Reason = $record.reason; RecordPath = $recordPath
+                    }
                 }
                 return
             }
@@ -462,7 +521,8 @@ function Set-TogleNativeHost {
                 Assert-TogleNativeBootstrapDirectory $legacyBase 'The endpoint has artifacts in an earlier Native Dev host cache.'
             }
             $cached = Get-ChildItem -LiteralPath $base -Directory | Where-Object Name -match '^[a-f0-9]{20}-[a-f0-9]{20}$'
-            if ($recordExists -or $legacyRecordExists -or $owner.Listening -or $gatePresent -or $cached) {
+            $desktopCached = Test-Path -LiteralPath (Join-Path $base 'desktop-clients')
+            if ($recordExists -or $legacyRecordExists -or $owner.Listening -or $gatePresent -or $cached -or $desktopCached) {
                 throw 'Signed Native Dev bootstrap requires an unused endpoint with no installed or staged host.'
             }
             Assert-BootstrapDirectories
@@ -478,7 +538,7 @@ function Set-TogleNativeHost {
             }
         }
         if ($record -and $record.workspace -ne $workspace) {
-            if ($record.workspace -and ($owner.Listening -or $gatePresent -or $Rollback)) {
+            if ($record.workspace -and ($owner.Listening -or $gatePresent -or $Rollback -or $RollbackDesktop -or $OpenDesktop)) {
                 throw 'This endpoint is already assigned to a different Native Dev workspace.'
             }
             if (!$owner.WorkspaceMatches -and !$gatePresent) {
@@ -487,23 +547,55 @@ function Set-TogleNativeHost {
             }
         }
 
+        $desktop = @{
+            current = $record.desktop.current
+            previous = $record.desktop.previous
+            pending = $record.desktop.pending
+        }
         if ($ResumeRevision) {
             if ($record.pending -ne $candidate) {
                 if ($PassThru) { return @{ Superseded = $true; Pending = $false; RecordPath = $recordPath } }
                 return
             }
+            $requestedDesktop = $desktop.pending
+            if ($requestedDesktop -and $requestedDesktop.host -ne $candidate) {
+                throw 'The staged client does not match its Native Dev host.'
+            }
+        } elseif ($OpenDesktop) {
+            $pendingPair = $record.pending -and $desktop.pending
+            if ($gatePresent -or ($pendingPair -and !$owner.Listening)) {
+                if (($gatePresent -and $gateWorkspace -ne $workspace) -or $record.workspace -ne $workspace) {
+                    throw 'The validation gate could not be bound to this Native Dev desktop workspace.'
+                }
+                $recoverDesktop = $true
+                $desktopWasCommitted = !$record.pending
+                $candidate = if ($desktopWasCommitted) { $record.current } else { $record.pending }
+                $requestedDesktop = if ($desktopWasCommitted) { $desktop.current } else { $desktop.pending }
+                if (!$requestedDesktop -or $requestedDesktop.host -ne $candidate) {
+                    throw 'The staged update has no matching signed Native Dev desktop revision.'
+                }
+                Get-DesktopClient $requestedDesktop.client | Out-Null
+            } else {
+                if (!$desktop.current -or !$record.current) { throw 'No signed Native Dev desktop is installed for this endpoint.' }
+                $candidate = $record.current
+            }
+        } elseif ($RollbackDesktop) {
+            $requestedDesktop = $desktop.previous
+            if (!$requestedDesktop) { throw 'No signed Native Dev desktop rollback is recorded.' }
+            $candidate = $requestedDesktop.host
         } elseif ($Rollback) {
             $candidate = $record.previous
             if (!$candidate) { throw 'No Native Dev rollback is recorded.' }
         } else {
             if ($SignedBundle) {
+                $isDesktopBundle = [IO.Path]::GetFileName($SignedBundle) -cmatch '-desktop\.zip\z'
                 $verifier = if (!$Bootstrap) {
                     if (!$record.current) { throw 'A signed update requires an installed trusted Native host.' }
                     (Get-NativeFiles $record.current).Program
                 }
                 $signedStage = Join-Path $base ('signed-' + [guid]::NewGuid().ToString('N'))
                 [IO.Directory]::CreateDirectory($signedStage) | Out-Null
-                Expand-TogleNativeSignedHost $verifier $Endpoint $ReleaseTag $SignedBundle $Manifest $Signature $signedStage $Bootstrap
+                Expand-TogleNativeSignedHost $verifier $Endpoint $ReleaseTag $SignedBundle $Manifest $Signature $signedStage $Bootstrap $isDesktopBundle
                 if ($Bootstrap) {
                     Assert-BootstrapDirectories
                     if ((Get-TogleNativeEndpointOwner $Endpoint $workspace).Listening) {
@@ -516,6 +608,18 @@ function Set-TogleNativeHost {
             $hostHash = (Get-FileHash -LiteralPath $Executable).Hash.ToLowerInvariant()
             $libraryHash = (Get-FileHash -LiteralPath $Library).Hash.ToLowerInvariant()
             $candidate = "$hostHash-$libraryHash"
+            if ($isDesktopBundle) {
+                $sourceClient = Join-Path $signedStage 'togle-native-terminal.exe'
+                $clientHash = (Get-FileHash -LiteralPath $sourceClient).Hash.ToLowerInvariant()
+                $clientFolder = Join-Path $base "desktop-clients/$clientHash"
+                $clientFile = Join-Path $clientFolder 'togle-native-terminal.exe'
+                [IO.Directory]::CreateDirectory($clientFolder) | Out-Null
+                if (!(Test-Path -LiteralPath $clientFile)) {
+                    Move-Item -LiteralPath $sourceClient -Destination $clientFile
+                }
+                Get-DesktopClient $clientHash | Out-Null
+                $requestedDesktop = @{ host = $candidate; client = $clientHash }
+            }
             $version = Get-VersionDirectory $candidate $base
             [IO.Directory]::CreateDirectory($version) | Out-Null
             foreach ($file in @(
@@ -602,16 +706,41 @@ function Set-TogleNativeHost {
                 throw 'The live Native Dev workspace could not be verified.'
             }
         }
+        if ($recoverDesktop -and $live) {
+            if (!$live.staged -or $live.revision -ne $candidate) {
+                throw 'The running host does not match the staged Native Dev desktop.'
+            }
+            $running = Get-Process -Id $verified.ProcessId
+            try {
+                if (!$running.Path -or (Get-FileHash -LiteralPath $running.Path).Hash -ine ($candidate -split '-', 2)[0]) {
+                    throw 'The staged Native Dev host files could not be verified.'
+                }
+            } finally {
+                $running.Dispose()
+            }
+        }
+        if ($OpenDesktop -and !$recoverDesktop) {
+            if ($live -and $live.revision -ne $candidate) {
+                throw 'The active Native Dev host does not match its recorded revision.'
+            }
+            $launch = Get-DesktopLaunch $desktop.current $candidate
+            if (!$live) { Start-NativeHost $files $false }
+            return $launch
+        }
         $canRecordFailure = $true
         if ($live.revision -eq $candidate -and !$live.staged) {
-            if ($record.workspace -ne $workspace -or $record.pending -or $record.reason) {
+            if ($requestedDesktop) { Assert-DesktopHealth $requestedDesktop $files 'active' }
+            Set-ActiveDesktop
+            if ($requestedDesktop -or $record.workspace -ne $workspace -or $record.pending -or $record.reason) {
                 Save-NativeUpdateRecord $candidate $record.previous '' ''
             }
             if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
             return
         }
         $previous = $null
-        $previousId = if (!$live.staged -and $live.revision -match '^[a-f0-9]{64}-[a-f0-9]{64}$') {
+        $previousId = if ($desktopWasCommitted) {
+            $record.previous
+        } elseif (!$live.staged -and $live.revision -match '^[a-f0-9]{64}-[a-f0-9]{64}$') {
             $live.revision
         } else { $record.current }
         if ($previousId -and $previousId -ne $candidate) { $previous = Get-NativeFiles $previousId }
@@ -624,14 +753,8 @@ function Set-TogleNativeHost {
                 throw 'This Native Dev artifact needs a store migration.'
             }
         }
-        if ($live -and $live.staged -and $live.revision -eq $candidate -and $gatePresent) {
-            $rollbackRevision = if ($previous) { $previous.Revision } else { $record.previous }
-            Save-NativeUpdateRecord $candidate $rollbackRevision '' ''
-            Remove-Item -LiteralPath $gate
-            if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
-            return
-        }
-        if ($live) {
+        $reuseStaged = $live -and $live.staged -and $live.revision -eq $candidate -and $gatePresent
+        if ($live -and !$reuseStaged) {
             # Use the running revision's own client for its final request.
             $operator = if ($previous) { $previous.Program } else { $files.Program }
             $ErrorActionPreference = 'Continue'
@@ -650,12 +773,17 @@ function Set-TogleNativeHost {
                     'Geni is still answering'
                 )
                 if (!$waiting) { throw "Could not stop Native Dev safely. $reason" }
-                if ($record.workspace -ne $workspace -or $record.pending -ne $candidate -or $record.reason -ne $reason) {
+                $desktop.pending = $requestedDesktop
+                if ($record.workspace -ne $workspace -or $record.pending -ne $candidate -or $record.reason -ne $reason -or
+                    [string]$record.desktop.pending.client -ne [string]$requestedDesktop.client) {
                     Save-NativeUpdateRecord $live.revision $record.previous $candidate $reason
                     Write-Host "Native Dev update staged. $reason"
                 }
                 if ($PassThru) {
-                    return @{ Revision = $candidate; Pending = $true; Reason = $reason; RecordPath = $recordPath }
+                    return @{
+                        Revision = $candidate; DesktopRevision = $requestedDesktop.client
+                        Pending = $true; Reason = $reason; RecordPath = $recordPath
+                    }
                 }
                 return
             }
@@ -666,33 +794,63 @@ function Set-TogleNativeHost {
             }
         }
 
-        Save-NativeUpdateRecord $previousId $record.previous $candidate 'Checking the staged host.'
-        [IO.File]::WriteAllText($gate, $workspace)
+        if (!$desktopWasCommitted) {
+            $desktop.pending = $requestedDesktop
+            Save-NativeUpdateRecord $previousId $record.previous $candidate 'Checking the staged host.'
+            [IO.File]::WriteAllText($gate, $workspace)
+        }
+        $canRecordFailure = $false
+        $releaseGate = $false
         try {
-            Start-NativeHost $files $true
+            if (!$reuseStaged) { Start-NativeHost $files $true }
+            if ($requestedDesktop) { Assert-DesktopHealth $requestedDesktop $files 'staged' }
             $rollbackRevision = if ($previous) { $previous.Revision } else { $record.previous }
+            Set-ActiveDesktop
             Save-NativeUpdateRecord $candidate $rollbackRevision '' ''
+            $releaseGate = $true
         } catch {
             $failure = $_
-            $ErrorActionPreference = 'Continue'
-            $staged = Get-NativeStatus $files.Program
-            if ($staged.revision -eq $candidate -and $staged.staged -and
-                (Get-TogleNativeEndpointOwner $Endpoint $workspace).WorkspaceMatches) {
+            $candidateOwner = Get-TogleNativeEndpointOwner $Endpoint $workspace
+            if ($candidateOwner.Listening) {
+                $staged = Get-NativeStatus $files.Program
+                if ($staged.revision -ne $candidate -or !$staged.staged -or !$candidateOwner.WorkspaceMatches) {
+                    throw 'Native Dev could not safely close the staged host for recovery.'
+                }
+                $process = Get-Process -Id $candidateOwner.ProcessId -ErrorAction SilentlyContinue
+                $ErrorActionPreference = 'Continue'
                 & $files.Program $Endpoint shutdown 2>$null | Out-Null
+                $closed = $LASTEXITCODE -eq 0
+                $ErrorActionPreference = 'Stop'
+                if (!$closed -or ($process -and !$process.WaitForExit(10000))) {
+                    throw 'Native Dev could not safely close the staged host for recovery.'
+                }
             }
-            $ErrorActionPreference = 'Stop'
-            if ($previous) {
-                if (Test-Path -LiteralPath $gate) { Remove-Item -LiteralPath $gate }
-                Start-NativeHost $previous $false
+            if ($previous) { Start-NativeHost $previous $true }
+            $lastPrevious = $record.previous
+            if ($desktopWasCommitted) {
+                $desktop.current = $record.desktop.previous
+                $desktop.previous = $null
+                $lastPrevious = ''
+            } else {
+                $desktop.current = $record.desktop.current
+                $desktop.previous = $record.desktop.previous
             }
-            throw $failure
+            $desktop.pending = $null
+            Save-NativeUpdateRecord $previousId $lastPrevious '' $failure.Exception.Message
+            $releaseGate = $true
+            if ($recoverDesktop -and $previous -and $desktop.current) {
+                $recoveredLaunch = Get-DesktopLaunch $desktop.current $previousId
+            } else { throw $failure }
         } finally {
-            if (Test-Path -LiteralPath $gate) { Remove-Item -LiteralPath $gate }
+            if ($releaseGate -and (Test-Path -LiteralPath $gate)) { Remove-Item -LiteralPath $gate }
         }
+        if ($recoveredLaunch) { return $recoveredLaunch }
         Write-Host "Native Dev host revision $($candidate.Substring(0, 12)) is active."
+        if ($recoverDesktop) { return (Get-DesktopLaunch $desktop.current $candidate) }
         if ($PassThru) { return @{ Revision = $candidate; Pending = $false; RecordPath = $recordPath } }
     } catch {
         if ($canRecordFailure -and $ResumeRevision -and $ResumeRevision -eq $record.pending) {
+            $desktop.pending = $null
             Save-NativeUpdateRecord $record.current $record.previous '' $_.Exception.Message
         }
         throw
@@ -714,17 +872,39 @@ function Wait-TogleNativeHost {
     param(
         [Parameter(Mandatory)][string] $Endpoint,
         [Parameter(Mandatory)][string] $Revision,
+        [ValidatePattern('^[a-f0-9]{64}$')][string] $DesktopRevision,
         [ValidateRange(1, 60)][int] $PollSeconds = 5,
         [Diagnostics.Process] $Window
     )
 
+    $request = @{ Endpoint = $Endpoint; ResumeRevision = $Revision; PassThru = $true }
+    if ($DesktopRevision) { $request.ResumeDesktop = $DesktopRevision }
     do {
         if ($Window) {
             if ($Window.WaitForExit($PollSeconds * 1000)) { return }
         } else {
             Start-Sleep -Seconds $PollSeconds
         }
-        $status = Set-TogleNativeHost -Endpoint $Endpoint -ResumeRevision $Revision -PassThru
+        $status = Set-TogleNativeHost @request
     } while ($status.Pending)
     $status
+}
+
+function Start-TogleNativeDesktop {
+    param([Parameter(Mandatory)][string] $Endpoint, [switch] $PassThru, [switch] $CheckWorkspace)
+    $launch = Set-TogleNativeHost -Endpoint $Endpoint -OpenDesktop
+    $savedRecord = $env:TOGLE_NATIVE_HOST_UPDATE_RECORD
+    try {
+        $env:TOGLE_NATIVE_HOST_UPDATE_RECORD = $launch.RecordPath
+        $library = '"' + $launch.Library + '"'
+        if ($CheckWorkspace) {
+            $arguments = @($library, 'check-desktop', $Endpoint, $launch.Revision, 'workspace')
+            Start-Process -FilePath $launch.Program -ArgumentList $arguments -WindowStyle Hidden -PassThru:$PassThru
+        } else {
+            $arguments = @($library, 'workspace', $Endpoint)
+            Start-Process -FilePath $launch.Program -ArgumentList $arguments -NoNewWindow -PassThru:$PassThru
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('TOGLE_NATIVE_HOST_UPDATE_RECORD', $savedRecord, 'Process')
+    }
 }

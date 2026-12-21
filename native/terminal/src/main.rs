@@ -706,6 +706,10 @@ fn main() -> Result<()> {
         "Usage: togle-native-terminal <Ghostty library> <workspace endpoint | replay recording.json [allow|refuse] | attach endpoint session>",
     )?;
     let mode = args.next().context("Choose workspace, replay or attach")?;
+    #[cfg(windows)]
+    if mode == "check-desktop" {
+        return check_desktop(&ghostty, args);
+    }
     let app: Box<dyn eframe::App> = match mode.to_str() {
         Some("workspace") => {
             let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
@@ -763,6 +767,75 @@ fn main() -> Result<()> {
     )
     .map_err(|error| anyhow::anyhow!("{error}"))
 }
+
+#[cfg(windows)]
+fn check_desktop(ghostty: &Path, mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
+    let endpoint = args.next().map(PathBuf::from).context("Missing endpoint")?;
+    let expected = args
+        .next()
+        .and_then(|revision| revision.into_string().ok())
+        .context("Missing host revision")?;
+    let state = args.next().context("Choose staged, active or workspace")?;
+    anyhow::ensure!(
+        (state == "staged" || state == "active" || state == "workspace") && args.next().is_none(),
+        "Choose staged, active or workspace"
+    );
+    let mut host = Client::connect(&endpoint)?;
+    let Reply::HostInfo {
+        revision,
+        protocol,
+        staged,
+        ..
+    } = host.call(Action::HostInfo)?
+    else {
+        bail!("Could not check the Native Dev host");
+    };
+    anyhow::ensure!(
+        revision == expected && protocol == togle_session::VERSION && staged == (state == "staged"),
+        "The Native Dev client and host are incompatible"
+    );
+    // The signed package supplies this library. Loading it checks the terminal ABI.
+    let _terminal = unsafe { Terminal::load(ghostty, 80, 24)? };
+
+    if state == "workspace" {
+        launcher::Launcher::connect(ghostty.to_owned(), endpoint, None)?;
+    }
+
+    #[derive(Debug)]
+    struct RendererReady;
+    impl std::fmt::Display for RendererReady {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Native Dev renderer initialized")
+        }
+    }
+    impl std::error::Error for RendererReady {}
+
+    match eframe::run_native(
+        "Togle Native Dev desktop check",
+        eframe::NativeOptions {
+            renderer: eframe::Renderer::Wgpu,
+            viewport: egui::ViewportBuilder::default()
+                .with_visible(false)
+                .with_inner_size([64.0, 64.0]),
+            ..Default::default()
+        },
+        Box::new(|context| {
+            if context.wgpu_render_state.is_none() {
+                return Err(std::io::Error::other(
+                    "Could not start the Native Dev desktop renderer",
+                )
+                .into());
+            }
+            // Eframe shows its window after the first frame. The check ends before painting.
+            Err(Box::new(RendererReady))
+        }),
+    ) {
+        Err(eframe::Error::AppCreation(error)) if error.is::<RendererReady>() => Ok(()),
+        Err(error) => bail!("{error}"),
+        Ok(()) => bail!("The Native Dev desktop renderer did not initialize"),
+    }
+}
+
 mod chat;
 #[cfg(target_os = "linux")]
 mod desktop_linux;
