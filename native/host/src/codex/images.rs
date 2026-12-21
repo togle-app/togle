@@ -6,6 +6,116 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+#[cfg(feature = "reach-setup")]
+pub(crate) struct SharedImage {
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+#[cfg(feature = "reach-setup")]
+pub(crate) fn read_shared(source: &Path) -> Result<SharedImage> {
+    read_shared_in(&dev_home()?.join("attachments"), source)
+}
+
+#[cfg(feature = "reach-setup")]
+fn read_shared_in(folder: &Path, source: &Path) -> Result<SharedImage> {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Invalid image asset")?;
+    ensure!(
+        source.parent() == Some(folder)
+            && name.starts_with("image-")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            && folder.symlink_metadata()?.is_dir()
+            && source.symlink_metadata()?.is_file()
+            && source.canonicalize()? == folder.canonicalize()?.join(name),
+        "This image is outside Native Dev attachment storage"
+    );
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(source)?;
+    let info = file.metadata()?;
+    ensure!(
+        info.is_file() && info.len() <= MAX_BYTES,
+        "This image is unavailable"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            info.nlink() == 1,
+            "This image is outside Native Dev attachment storage"
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::mem::MaybeUninit;
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+        };
+        let mut raw = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // The handle is open for the lifetime of this check. The API initializes raw on success.
+        let checked = unsafe { GetFileInformationByHandle(file.as_raw_handle(), raw.as_mut_ptr()) };
+        ensure!(checked != 0, "This image is unavailable");
+        let details = unsafe { raw.assume_init() };
+        ensure!(
+            info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && details.nNumberOfLinks == 1,
+            "This image is outside Native Dev attachment storage"
+        );
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == info.len(),
+        "This image changed while it was opened"
+    );
+    let extension = suffix(&bytes)?;
+    ensure!(name.ends_with(extension), "This image format changed");
+    let (format, content_type) = if extension == ".png" {
+        (image::ImageFormat::Png, "image/png")
+    } else {
+        (image::ImageFormat::Jpeg, "image/jpeg")
+    };
+    let mut reader = image::ImageReader::with_format(io::Cursor::new(&bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let (width, height) = reader.into_dimensions()?;
+    ensure!(
+        width != 0
+            && height != 0
+            && width <= 8192
+            && height <= 8192
+            && u64::from(width) * u64::from(height) <= 16 * 1024 * 1024,
+        "This picture is too large"
+    );
+    Ok(SharedImage {
+        content_type,
+        bytes,
+    })
+}
+
 pub fn copy(source: &Path) -> Result<(String, PathBuf)> {
     ensure!(
         source.is_absolute() && source.symlink_metadata()?.is_file(),
@@ -70,4 +180,47 @@ pub(crate) fn stage(folder: &Path, mut input: impl Read) -> Result<tempfile::Nam
     );
     asset.as_file().sync_all()?;
     Ok(asset)
+}
+
+#[cfg(all(test, feature = "reach-setup"))]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn paired_photo_bytes_only_come_from_bounded_native_image_assets() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let folder = root.path().join("attachments");
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")?;
+        let path = stage(&folder, png.as_slice())?.keep()?.1;
+        let shared = read_shared_in(&folder, &path)?;
+        assert_eq!(shared.content_type, "image/png");
+        assert_eq!(shared.bytes, png);
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode(
+            &[32, 64, 96],
+            1,
+            1,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        let path = stage(&folder, jpeg.as_slice())?.keep()?.1;
+        let shared = read_shared_in(&folder, &path)?;
+        assert_eq!(shared.content_type, "image/jpeg");
+        assert_eq!(shared.bytes, jpeg);
+        let jpeg_name = folder.join("image-mislabeled.jpg");
+        fs::write(&jpeg_name, &png)?;
+        assert!(read_shared_in(&folder, &jpeg_name).is_err());
+        let outside = root.path().join("image-outside.png");
+        fs::write(&outside, &png)?;
+        assert!(read_shared_in(&folder, &outside).is_err());
+        let link = folder.join("image-hardlink.png");
+        fs::hard_link(&outside, &link)?;
+        assert!(read_shared_in(&folder, &link).is_err());
+        let truncated = stage(&folder, &png[..16])?.keep()?.1;
+        assert!(read_shared_in(&folder, &truncated).is_err());
+        let large = File::create(folder.join("image-too-large.png"))?;
+        large.set_len(MAX_BYTES + 1)?;
+        assert!(read_shared_in(&folder, &folder.join("image-too-large.png")).is_err());
+        Ok(())
+    }
 }

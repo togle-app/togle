@@ -1,4 +1,7 @@
-use super::{AccountBinding, saved::Checkpoint};
+use super::{
+    AccountBinding,
+    saved::{Checkpoint, DeliveredImages},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -191,10 +194,22 @@ impl Conversation {
                         {
                             self.message(id, false, text);
                         }
-                        if let Some(message) = self.messages.iter_mut().find(|row| row.id == id)
-                            && let Some(images) = archival.remove(&(id.to_owned(), message.user))
-                        {
-                            message.images = images;
+                        if let Some(message) = self.messages.iter_mut().find(|row| row.id == id) {
+                            let delivered =
+                                self.checkpoint.as_ref().filter(|_| message.user).and_then(
+                                    |checkpoint| {
+                                        checkpoint
+                                            .delivered_images
+                                            .iter()
+                                            .find(|entry| entry.message == id)
+                                    },
+                                );
+                            if let Some(images) = delivered
+                                .map(|entry| entry.images.clone())
+                                .or_else(|| archival.remove(&(id.to_owned(), message.user)))
+                            {
+                                message.images = images;
+                            }
                         }
                     }
                 }
@@ -370,6 +385,19 @@ impl Conversation {
 
     pub fn earlier(&self, before: &str) -> Result<ChatPage> {
         crate::chat_history::before(&self.messages, before)
+    }
+
+    #[cfg(feature = "reach-setup")]
+    pub(super) fn shared_picture_asset(&self, message: &str, image: u64) -> Option<PathBuf> {
+        let checkpoint = self.checkpoint.as_ref()?;
+        checkpoint.delivered_images.iter().find(|entry| {
+            entry.message == message
+                && entry
+                    .images
+                    .iter()
+                    .any(|item| item.id == image && !item.copied)
+        })?;
+        self.image_assets.get(&image).cloned()
     }
 
     fn working(&self) -> bool {
@@ -925,6 +953,9 @@ impl Conversation {
                                 let client_id = format!("togle-{thread}-{}", message.id);
                                 if item["clientId"] == client_id {
                                     confirmed = self.inflight.take();
+                                    if let Some(message) = &confirmed {
+                                        self.record_delivered_images(id, &message.images);
+                                    }
                                     if let Some(origin) = confirmed
                                         .as_ref()
                                         .and_then(|entry| entry.paired_reply.clone())
@@ -999,6 +1030,29 @@ impl Conversation {
                 images: Vec::new(),
             });
         }
+    }
+
+    fn record_delivered_images(&mut self, id: &str, images: &[ImageAttachment]) {
+        let Some(checkpoint) = self.checkpoint.as_mut() else {
+            return;
+        };
+        if id.is_empty()
+            || id.len() > 128
+            || images.is_empty()
+            || checkpoint
+                .delivered_images
+                .iter()
+                .any(|row| row.message == id)
+        {
+            return;
+        }
+        if checkpoint.delivered_images.len() >= MAX_MESSAGES {
+            checkpoint.delivered_images.remove(0);
+        }
+        checkpoint.delivered_images.push(DeliveredImages {
+            message: id.into(),
+            images: images.to_vec(),
+        });
     }
 
     fn request(&mut self, packet: &Value, prompt: Option<Prompt>) {
@@ -1311,5 +1365,42 @@ mod tests {
         chat.disconnect("Connection dropped".into());
         assert!(chat.next_send().is_none());
         assert_eq!(chat.snapshot().queued[0].state, Delivery::Unconfirmed);
+    }
+
+    #[test]
+    fn recovered_image_only_delivery_matches_only_its_confirmed_user_row() -> Result<()> {
+        let session = serde_json::from_value(json!({"id":9,"pid":0,"folder":"project",
+            "codex_profile":"personal"}))?;
+        let mut checkpoint = Checkpoint::new(session, "codex".into());
+        assert!(
+            serde_json::to_value(&checkpoint)?
+                .get("delivered_images")
+                .is_none()
+        );
+        let asset = PathBuf::from("attachments/image-example.png");
+        checkpoint.assets.insert(6, asset.clone());
+        let images = vec![ImageAttachment {
+            id: 6,
+            name: "Example.png".into(),
+            copied: false,
+        }];
+        let mut chat = Conversation::from_checkpoint(checkpoint);
+        chat.record_delivered_images("delivered", &images);
+        let stored = serde_json::to_string(&chat.checkpoint)?;
+        let mut recovered = Conversation::from_checkpoint(serde_json::from_str(&stored)?);
+        recovered.restore_history(&json!([{"items":[
+            {"id":"unrelated","type":"userMessage","content":[{"type":"localImage"}]},
+            {"id":"delivered","type":"userMessage","content":[{"type":"localImage"}]}
+        ]}]));
+        assert!(recovered.messages[0].images.is_empty());
+        assert!(recovered.messages[1].text.is_empty());
+        assert_eq!(recovered.messages[1].images[0].id, 6);
+        #[cfg(feature = "reach-setup")]
+        {
+            assert_eq!(recovered.shared_picture_asset("delivered", 6), Some(asset));
+            assert!(recovered.shared_picture_asset("delivered", 5).is_none());
+            assert!(recovered.shared_picture_asset("unrelated", 6).is_none());
+        }
+        Ok(())
     }
 }

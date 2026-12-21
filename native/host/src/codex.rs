@@ -403,6 +403,14 @@ impl Codex {
         self.state.lock().unwrap().earlier(before)
     }
 
+    #[cfg(feature = "reach-setup")]
+    pub(crate) fn shared_picture_asset(&self, message: &str, image: u64) -> Option<PathBuf> {
+        self.state
+            .lock()
+            .unwrap()
+            .shared_picture_asset(message, image)
+    }
+
     pub fn busy(&self) -> bool {
         self.state.lock().unwrap().busy()
     }

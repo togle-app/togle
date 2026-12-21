@@ -2611,6 +2611,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -5276,6 +5278,7 @@ dependencies = [
  "futures-lite",
  "getrandom 0.4.4",
  "iana-time-zone",
+ "image",
  "interprocess",
  "keyring",
  "libc",

@@ -1,3 +1,5 @@
+mod pictures;
+
 use super::access::Access;
 use crate::server::SessionState;
 use crate::{
@@ -6,6 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use pictures::{Location, Pictures, Scope};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -119,6 +122,14 @@ impl Shared<'_> {
             .or_else(|| self.acp.get(&session).map(Agent::Acp))
             .filter(|agent| in_scope(agent.session(), self.folder))
     }
+
+    fn chat_session(&self, id: u64) -> Option<&Session> {
+        self.sessions.iter().find(|session| {
+            session.id == id
+                && (session.codex_profile.is_some() || session.acp)
+                && in_scope(session, self.folder)
+        })
+    }
 }
 
 pub struct Peer<'a> {
@@ -131,6 +142,7 @@ pub struct Peer<'a> {
 #[derive(Default)]
 pub struct Control {
     reviews: BTreeMap<(String, u64, u64), Review>,
+    pictures: Pictures,
 }
 
 struct Review {
@@ -142,6 +154,7 @@ struct Review {
 impl Control {
     pub fn clear(&mut self, device: &str) {
         self.reviews.retain(|(peer, _, _), _| peer != device);
+        self.pictures.clear(device);
     }
 }
 
@@ -167,6 +180,11 @@ pub fn response(
     let result = match query {
         Query::Act { n, act, .. } => {
             ensure!(receipt(&n), "Invalid device action ID");
+            if act["what"] == "attachment-picture" {
+                let picture = chat_picture(&mut control.pictures, &shared, &peer, can_act, &act);
+                return Ok(Some(json!({"kind": "acted", "n": n, "ok": true,
+                    "picture": picture, "at": now})));
+            }
             let dispatch = if can_act {
                 control.dispatch(access, &shared, &peer, act)
             } else {
@@ -252,26 +270,50 @@ pub fn response(
                 return Ok(None);
             };
             let shared_session = shared
-                .sessions
-                .iter()
-                .find(|session| {
-                    session.id == id
-                        && (session.codex_profile.is_some() || session.acp)
-                        && in_scope(session, shared.folder)
-                })
+                .chat_session(id)
                 .context("This conversation is outside the shared folder")?;
             let agent = shared.agent(id);
             let runner = if shared_session.acp { "acp" } else { "codex" };
             let history_allowed = native_history && can_act;
-            if let Some(before) = before {
+            let scope = Scope::new(&peer, shared.folder);
+            let mut attachments = |message: &ChatMessage| {
+                let Some(Agent::Codex(agent)) = agent.as_ref() else {
+                    return Vec::new();
+                };
+                if !message.user {
+                    return Vec::new();
+                }
+                message
+                    .images
+                    .iter()
+                    .enumerate()
+                    .take(4)
+                    .filter_map(|(index, image)| {
+                        agent.shared_picture_asset(&message.id, image.id)?;
+                        let picture = control.pictures.offer(
+                            now,
+                            &scope,
+                            Location {
+                                session: id,
+                                before: before.clone(),
+                                history_allowed,
+                                message: message.id.clone(),
+                                image: image.id,
+                            },
+                        )?;
+                        Some(json!({"name": format!("Image {}", index + 1), "picture": picture}))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            if let Some(before) = &before {
                 let mut report = json!({"kind": "session", "task": task, "runner": runner,
                     "activity": [], "usage": {"readings": [], "limits": []}, "history_allowed": history_allowed});
                 if history_allowed {
-                    match read_earlier(agent, shared_session, &before) {
+                    match read_earlier(agent.as_ref(), shared_session, before) {
                         Ok(page) => {
                             let start = page.messages.len().saturating_sub(24);
                             let recent = &page.messages[start..];
-                            report["activity"] = json!(activity(recent, true));
+                            report["activity"] = json!(activity(recent, true, attachments));
                             if start > 0 || page.earlier {
                                 report["earlier"] = json!(cursor(recent));
                             }
@@ -286,14 +328,14 @@ pub fn response(
                     json!({"kind": "phone-report", "n": n, "report": report}),
                 ));
             }
-            let chat = if let Some(agent) = agent {
+            let chat = if let Some(agent) = &agent {
                 agent.chat()
             } else if shared_session.acp {
                 acp::saved_chat(&codex::dev_home()?, id)?
             } else {
                 codex::saved_chat(id)?
             };
-            let mut report = conversation(&task, &chat, runner, history_allowed);
+            let mut report = conversation(&task, &chat, runner, history_allowed, &mut attachments);
             if can_act && native_receipts {
                 report["receipts"] = json!(reply_receipts(&chat, peer.pass));
             }
@@ -725,7 +767,7 @@ fn task(session: &Session, observed_at: u64) -> Value {
         "canRead": session.codex_profile.is_some() || session.acp})
 }
 
-fn read_earlier(agent: Option<Agent<'_>>, session: &Session, cursor: &str) -> Result<ChatPage> {
+fn read_earlier(agent: Option<&Agent<'_>>, session: &Session, cursor: &str) -> Result<ChatPage> {
     ensure!(cursor.len() <= 172, "Invalid conversation cursor");
     let before = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor)?)?;
     if let Some(agent) = agent {
@@ -735,6 +777,51 @@ fn read_earlier(agent: Option<Agent<'_>>, session: &Session, cursor: &str) -> Re
     } else {
         anyhow::bail!("Open the saved conversation on the host to view its earlier messages");
     }
+}
+
+fn chat_picture(
+    pictures: &mut Pictures,
+    shared: &Shared<'_>,
+    peer: &Peer<'_>,
+    can_act: bool,
+    request: &Value,
+) -> Option<Value> {
+    let id = request["task"].as_str()?.parse::<u64>().ok()?;
+    let picture = request["picture"].as_str()?;
+    let offset = request["offset"].as_u64()?;
+    if picture.len() != 43 || offset >= codex::images::MAX_BYTES {
+        return None;
+    }
+    let session = shared.chat_session(id)?;
+    let agent = shared.agent(id)?;
+    let Agent::Codex(codex) = &agent else {
+        return None;
+    };
+    let location = pictures.locate(peer.now, &Scope::new(peer, shared.folder), id, picture)?;
+    let history_allowed = location.history_allowed && can_act;
+    let messages = if let Some(before) = &location.before {
+        if !history_allowed {
+            return None;
+        }
+        read_earlier(Some(&agent), session, before).ok()?.messages
+    } else {
+        agent.chat().messages
+    };
+    let size = if history_allowed { 24 } else { 16 };
+    let visible = &messages[messages.len().saturating_sub(size)..];
+    let message = visible
+        .iter()
+        .find(|message| message.user && message.id == location.message)?;
+    if !message
+        .images
+        .iter()
+        .take(4)
+        .any(|image| image.id == location.image)
+    {
+        return None;
+    }
+    let source = codex.shared_picture_asset(&message.id, location.image)?;
+    pictures.chunk(picture, &source, offset as usize)
 }
 
 fn cursor(messages: &[ChatMessage]) -> Option<String> {
@@ -768,29 +855,45 @@ fn reply_receipts(chat: &Chat, pass: &Pass) -> Vec<Value> {
     receipts
 }
 
-fn activity(messages: &[ChatMessage], include_id: bool) -> Vec<Value> {
+fn activity(
+    messages: &[ChatMessage],
+    include_id: bool,
+    mut attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
+) -> Vec<Value> {
     messages
         .iter()
-        .filter(|message| !message.text.is_empty())
-        .map(|message| {
+        .filter_map(|message| {
+            let attachments = attachments(message);
+            if message.text.is_empty() && attachments.is_empty() {
+                return None;
+            }
             let mut row = json!({"kind": if message.user { "you" } else { "agent" },
                 "text": redacted(&message.text, 2400)});
             if include_id {
                 row["cursor"] = json!(URL_SAFE_NO_PAD.encode(&message.id));
             }
-            row
+            if !attachments.is_empty() {
+                row["attachments"] = json!(attachments);
+            }
+            Some(row)
         })
         .collect()
 }
 
-fn conversation(task: &str, chat: &Chat, runner: &str, history_allowed: bool) -> Value {
+fn conversation(
+    task: &str,
+    chat: &Chat,
+    runner: &str,
+    history_allowed: bool,
+    attachments: impl FnMut(&ChatMessage) -> Vec<Value>,
+) -> Value {
     let start = chat
         .messages
         .len()
         .saturating_sub(if history_allowed { 24 } else { 16 });
     let recent = &chat.messages[start..];
     let mut report = json!({"kind": "session", "task": task, "runner": runner,
-        "activity": activity(recent, history_allowed), "usage": {"readings": [], "limits": []}});
+        "activity": activity(recent, history_allowed, attachments), "usage": {"readings": [], "limits": []}});
     if history_allowed {
         report["history_allowed"] = json!(true);
         if start > 0 || chat.earlier {

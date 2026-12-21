@@ -20,6 +20,12 @@ pub(crate) fn has_imported_checkpoint(root: &Path, id: u64) -> Result<bool> {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(super) struct DeliveredImages {
+    pub message: String,
+    pub images: Vec<togle_session::ImageAttachment>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     format: u16,
     pub session: Session,
@@ -32,6 +38,8 @@ pub(super) struct Checkpoint {
     pub unsent: Vec<QueuedMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_replies: Vec<DeliveredReply>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered_images: Vec<DeliveredImages>,
     pub assets: BTreeMap<u64, PathBuf>,
     pub next_message: u64,
     pub next_image: u64,
@@ -49,6 +57,7 @@ impl Checkpoint {
             draft: Draft::default(),
             unsent: Vec::new(),
             delivered_replies: Vec::new(),
+            delivered_images: Vec::new(),
             assets: BTreeMap::new(),
             next_message: 0,
             next_image: 0,
