@@ -340,3 +340,44 @@ fn mac_bundle_recovers_an_interrupted_validation_without_replaying_work() -> Res
     assert!(starting.wait()?.success());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires an app staged by the signed macOS release fixture"]
+fn signed_mac_bundle_waits_for_idle_and_keeps_the_workspace_after_rollback() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let app = std::env::var_os("TOGLE_NATIVE_MAC_SIGNED_FIXTURE")
+        .map(PathBuf::from)
+        .context("Set TOGLE_NATIVE_MAC_SIGNED_FIXTURE to the verified fixture app")?;
+    let contents = app.join("Contents");
+    let revision = fs::read_to_string(contents.join("Resources/native-revision"))?
+        .trim()
+        .to_owned();
+    let previous_revision = "b".repeat(64);
+    let previous = fixture.bundle(&previous_revision, &fixture.ghostty)?;
+    let _original = fixture.launch(previous.clone())?;
+    let task = fixture.task()?;
+    let running = fixture.shell()?;
+
+    let candidate = HostBundle::open(&contents, Some(fixture.data.clone()))?;
+    let pending = fixture.launch(candidate)?;
+    assert_eq!(record(&pending.record)?["pending"], revision);
+    assert_eq!(
+        record(&pending.record)?["reason"],
+        "Host has active sessions"
+    );
+    assert_eq!(fixture.revision()?, previous_revision);
+    fixture.close(running)?;
+    fixture.wait_for_revision(&revision)?;
+    let updated = "Edited by the verified candidate";
+    assert!(matches!(fixture.call(Action::SaveTask {
+        id: Some(task), version: Some(1), title: updated.into(), notes: String::new(), done: false,
+    })?, Reply::Task(task) if task.title == updated));
+
+    let _rollback = fixture.launch(previous)?;
+    fixture.wait_for_revision(&previous_revision)?;
+    assert!(matches!(
+        fixture.call(Action::Tasks)?,
+        Reply::Tasks(tasks) if tasks.len() == 1 && tasks[0].id == task && tasks[0].title == updated
+    ));
+    Ok(())
+}

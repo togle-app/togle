@@ -24,6 +24,10 @@ The checkout launcher on Linux and macOS caches each host and its Ghostty librar
 
 On a Mac with Xcode, run `sh native/build-macos.sh <ghostty-vt.dylib> --launch` to package and open the versioned Native Dev app. It contains the desktop client, host helper and Ghostty library. A staged host switches when idle while the new window is open. Settings shows the waiting reason. If the candidate fails validation, the launcher reopens the previous bundle with the same workspace. Open an earlier compatible bundle to roll back. Set `TOGLE_NATIVE_MAC_SIGN_IDENTITY` to use an existing Apple signing identity. The default creates a local ad-hoc Dev signature. [Apple code signing guide](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
 
+For signed Mac updates, set `TOGLE_NATIVE_MAC_SIGN_IDENTITY` to your Developer ID Application identity and use `sh native/build-macos.sh <ghostty-vt.dylib> --distribution`. Notarize and staple the resulting app, then package it with `sh native/pack-macos-app.sh <release-tag> <notarized-app> <output-folder>`. Include the ZIP in the signed Togle update manifest. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+An installed Developer ID-signed Native Dev app provides the release verifier for `sh native/install-macos-update.sh <release-tag> <manifest> <signature> <bundle> <trusted-app> --launch`. The installer checks the signed manifest, bundle identifier, signing team, architecture and Apple distribution policy before opening the staged app. Use Apple's distribution workflow for the initial trusted app.
+
 ## Test the host
 
 Use Rust 1.92 or later. Run Cargo from `native/` so it loads the workspace’s linker settings. The restart test launches its own host and a disposable PTY program, kills the input client and reconnects to the same process. Set `TOGLE_GHOSTTY_VT` to include the fresh viewport and scrollback checks.

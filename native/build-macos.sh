@@ -5,8 +5,8 @@ library=${1:?Pass the verified Ghostty 1.1.0 macOS dylib}
 library=$(CDPATH='' cd -- "$(dirname -- "$library")" && pwd)/$(basename -- "$library")
 run=${2:-}
 case "$run" in
-    ''|--launch) ;;
-    *) printf '%s\n' 'Use --launch to open the Dev bundle.' >&2; exit 2 ;;
+    ''|--launch|--distribution) ;;
+    *) printf '%s\n' 'Use --launch to open the Dev bundle or --distribution to build for notarization.' >&2; exit 2 ;;
 esac
 native=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cache=${CARGO_TARGET_DIR:-"$native/target"}
@@ -22,6 +22,29 @@ case "$target" in
 esac
 xcrun lipo -verify_arch "$arch" "$library"
 identity=${TOGLE_NATIVE_MAC_SIGN_IDENTITY:--}
+if [ "$run" = --distribution ] && [ "$identity" = - ]; then
+    printf '%s\n' 'Set TOGLE_NATIVE_MAC_SIGN_IDENTITY to a Developer ID Application identity.' >&2
+    exit 2
+fi
+distribution=false
+if [ "$run" = --distribution ]; then distribution=true; fi
+sign_bundle_file() {
+    target=$1
+    shift
+    if "$distribution"; then
+        /usr/bin/codesign --force --timestamp --options runtime --sign "$identity" "$@" "$target"
+    else
+        /usr/bin/codesign --force --sign "$identity" "$target"
+    fi
+}
+verify_distribution_identity() {
+    if "$distribution"; then
+        if ! /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | grep -q '^Authority=Developer ID Application:'; then
+            printf '%s\n' 'Use a Developer ID Application certificate for a distribution build.' >&2
+            exit 1
+        fi
+    fi
+}
 
 (
     cd "$native"
@@ -30,7 +53,7 @@ identity=${TOGLE_NATIVE_MAC_SIGN_IDENTITY:--}
 )
 bin="$cache/$target/debug"
 revision=$(
-    { shasum -a 256 "$bin/togle-native-host" "$bin/togle-native-terminal" "$library" "$0"; printf '%s\n' "$identity"; } |
+    { shasum -a 256 "$bin/togle-native-host" "$bin/togle-native-terminal" "$library" "$0"; printf '%s\n' "$identity" "$distribution"; } |
         shasum -a 256 | cut -d ' ' -f 1
 )
 parent="$cache/macos-dev/$revision"
@@ -68,10 +91,27 @@ if [ ! -d "$app" ]; then
 </plist>
 PLIST
     /usr/bin/plutil -lint "$contents/Info.plist"
-    /usr/bin/codesign --force --sign "$identity" "$contents/Frameworks/libghostty-vt.dylib"
-    /usr/bin/codesign --force --sign "$identity" "$contents/Helpers/togle-native-host"
-    /usr/bin/codesign --force --sign "$identity" "$staged"
+    sign_bundle_file "$contents/Frameworks/libghostty-vt.dylib"
+    if "$distribution"; then
+        audio_entitlements="$temporary/audio-input.plist"
+        cat >"$audio_entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+        /usr/bin/plutil -lint "$audio_entitlements"
+        sign_bundle_file "$contents/Helpers/togle-native-host" --entitlements "$audio_entitlements"
+    else
+        sign_bundle_file "$contents/Helpers/togle-native-host"
+    fi
+    sign_bundle_file "$staged"
     /usr/bin/codesign --verify --deep --strict "$staged"
+    verify_distribution_identity "$staged"
     if [ ! -d "$app" ]; then
         mv "$staged" "$app"
     fi

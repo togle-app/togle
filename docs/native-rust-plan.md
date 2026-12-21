@@ -22,6 +22,8 @@ Settings lists sessions and other work holding up a staged host update. The desk
 
 The macOS bundle launcher has an idle retry, a read-only validation step and a fallback to the previous bundle. Linux rehearsals of the same launcher kept a busy shell open, skipped a superseded revision, resumed interrupted validation and preserved a saved task through rollback. Running the signed bundle and verifying Keychain access still requires a Mac.
 
+The signed Mac update rehearsal used the installed Rust verifier with a disposable signing identity. It rejected altered archives, the wrong tag, extra paths, symlinks and a missing stapled ticket. A staged bundle replaced the fixture host after its shell exited, and rollback retained an edit made on the new revision. Gatekeeper, LaunchServices and actual notarization still require a Mac. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
 The Linux checkout launcher now stages each host with its Ghostty library. The X11 rehearsal kept a shell running after the window received a hangup, waited for an active shell before switching, recovered from an invalid candidate and reopened a cached revision through `dev.sh`.
 
 The TSOL upgrade rehearsal kept the old revision available during a busy wait and switched after the fixture shell exited. A separate candidate crashed during validation. The deployer cleared that service's systemd start limit and restored the prior revision with the fixture task, profile and schedule intact. [systemctl reset-failed](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#reset-failed%20%5BPATTERN%E2%80%A6%5D)
