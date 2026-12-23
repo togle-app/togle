@@ -11,8 +11,9 @@
 .explorer .tree-machine button[data-main]{gap:6px;padding-left:5px}
 .explorer .tree-folder button[data-main]{color:var(--muted);font-size:inherit}
 .tree-folder.pinned button[data-main]{color:var(--body);font-weight:550}
-.tree-folder.pinned button[data-main] svg:nth-child(2){color:var(--accent);fill:var(--tint)}
-.explorer .tree-folder .btn,.explorer .tree-machine .btn{justify-content:center}
+.tree-folder button[data-main]:not([aria-expanded])::before{content:'';flex:0 0 13px}
+.tree-folder.pinned button[data-main] svg:last-of-type{color:var(--accent);fill:var(--tint)}
+.explorer .tree-machine .btn{justify-content:center}
 .explorer button.tree-session{gap:8px;padding:0 8px 0 10px;min-height:var(--hit);border-radius:6px;font-size:inherit;scroll-margin-top:40px}
 .explorer .tree-session:hover{background:var(--raised)}
 .explorer .tree-session.selected{color:var(--accent);background:var(--picked);box-shadow:inset 2px 0 0 var(--accent)}
@@ -23,8 +24,6 @@
 .starters button,.explorer .starters button{width:31px;height:31px;justify-content:center;color:var(--muted);border-radius:6px}
 .compact .starters button{width:28px;height:28px}
 .starters button:hover,.starters button:focus-visible{background:var(--strong);color:var(--ink)}
-.explorer.compact .pin-recent{opacity:0}
-.explorer .tree-folder:hover .pin-recent,.explorer .tree-folder:focus-within .pin-recent{opacity:1}
 .roomy .tree-machine button[data-main]{font-size:14px}
 .narrow .roomy{--hit:41px;--indent:16px;padding-inline:12px;font-size:14px}
 .narrow .starters button{width:37px;height:38px}

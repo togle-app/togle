@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {accounts,agentPane,canWrite,hosts,states,visible} from './model'
+import {accounts,agentPane,hosts,states,visible} from './model'
 import {folderKey,fullPath,labelOf,projectTree} from './projects'
 import {useDesk,Btn,I,Status,Dot} from './ui'
 import {Starters} from './project-ui'
@@ -29,7 +29,7 @@ function keys(e){
  e.preventDefault()
 }
 export function Explorer({compact=false,rows}){
- const {pins,setPins,s,v,show,go,navigate,device,narrow,panel,small,notify}=useDesk()
+ const {pins,s,v,show,go,navigate,device,narrow,panel,small}=useDesk()
  const root=useRef(null)
  const [hidden,setHidden]=useState({})
  const current=v.page==='agents'&&(!narrow||v.detail)?s.sessions.find(x=>x.id===v.agentId):null
@@ -50,12 +50,6 @@ export function Explorer({compact=false,rows}){
   })
   return ()=>cancelAnimationFrame(frame)
  },[current?.id,panel,small])
- function pin({host,folder,account}){
-  if(!canWrite(s,host,device))return
-  const item={host,folder,account}
-  setPins(old=>old.some(p=>folderKey(p)===folderKey(item))?old:[...old,item])
-  notify(labelOf(folder)+' pinned to '+hosts[host].name)
- }
  function open(x){
   const args={agentId:x.id,paneId:v.lastPane?.[x.id]||x.tabs[0].id,detail:true,focusPrompt:x.id}
   if(compact&&v.page!=='agents')go('agents',x.id,args)
@@ -72,16 +66,15 @@ export function Explorer({compact=false,rows}){
   if(filtering&&!folders.length)return null
   return <section data-node="" key={id}>
    <div className="row tree-machine"><button data-main="" className="grow" aria-expanded={expanded} onClick={()=>flip(id,expanded)}>{arrow(expanded)}<I n={h.icon} s={15}/>{h.name}<Dot color={s.live[id]?'teal':'grey'}/></button>
-   <Btn icon="folderPlus" label={'Pin folders on '+h.name} size={15} onClick={()=>{flip(id,false);show('folders',{host:id})}}/>
    <Btn icon="sliders" label={h.name+' device settings'} size={14} onClick={()=>show('settings',{tab:'devices',host:id})}/></div>
    {expanded&&<div className="branches">{folders.map(p=>{
     const opened=expand(p.key)
     return <div data-node="" key={p.key}>
      <div className={'row tree-folder'+(p.pinned?' pinned':'')}>
       <button data-main="" className="grow" aria-label={p.folder+' on '+h.name} aria-expanded={p.sessions.length?opened:undefined} title={fullPath(id,p.folder)+' · '+accounts[p.account].name+(p.pinned?' · Pinned':'')} onClick={()=>p.sessions.length?flip(p.key,opened):show('folders',{host:id,folder:p.folder})}>
-       {p.sessions.length?arrow(opened):<I n="pin" s={12}/>}<I n="folder" s={15}/><span className="ellipsis">{labelOf(p.folder)}</span>
+       {!!p.sessions.length&&arrow(opened)}<I n="folder" s={15}/><span className="ellipsis">{labelOf(p.folder)}</span>
       </button>
-      {p.pinned?<Starters project={p}/>:<Btn className="pin-recent" icon="pin" label={'Pin '+p.folder+' on '+h.name} size={14} disabled={!canWrite(s,id,device)} onClick={()=>pin(p)}/>}
+      {p.pinned&&<Starters project={p}/>}
      </div>
      {opened&&<div className="branches">{p.sessions.map(x=>{
       const chosen=x.id===current?.id
